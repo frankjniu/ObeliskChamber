@@ -33,7 +33,7 @@ bool hdr_tonemap_variant(const std::vector<uint32_t>& words, const std::string& 
     bool ok = false;
     if (words.size() <= 16384) {
         ok = spirv_hdr_tonemap(words, out);
-        // [hdr] gt_tonemap: the GT curve with its shoulder at the display's peak (from fefw-recomp by metrist38, GPL-3.0)
+        // [hdr] gt_tonemap: the GT curve with its shoulder at the display's peak (by moistman7 in fefw-recomp, 8c190fc, GPL-3.0)
         const bool gt = settings().hdr.gt_tonemap, wide = gt && settings().hdr.wide_gamut;
         if (!ok && wide && spirv_hdr_tonemap_gt(words, hdr_state().peak_ratio, out, true)) {
             ok = true;

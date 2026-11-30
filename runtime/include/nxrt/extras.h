@@ -34,8 +34,8 @@ struct HdrSettings {
     double peak_nits = 0;            // 0 = the display's reported peak (1000 when it reports none), else 200..10000
     double paper_white_nits = 0;     // 0 = Windows' SDR content brightness when HDR is on there (203 otherwise), else 80..500
     double highlight_boost = 1.0;    // 0 = the game's SDR look up to its own white, 1 = highlights reach the peak (0 .. 2)
-    // Fire Emblem Fortune's Weave's SDR tone map with its shoulder moved to the display's peak (spirv_hdr_tonemap_gt; from fefw-recomp,
-    // metrist38). Off by default: the HDR scene then shows the game's SDR picture at paper white, as before. Restart to apply.
+    // Fire Emblem Fortune's Weave's SDR tone map with its shoulder moved to the display's peak (spirv_hdr_tonemap_gt; by moistman7
+    // in fefw-recomp, 8c190fc). Off by default: the HDR scene then shows the game's SDR picture at paper white, as before. Restart to apply.
     bool gt_tonemap = false;
     bool wide_gamut = false;         // with gt_tonemap: keep the BT.2020 scene colours outside BT.709 (the tone map clips them); restart to apply
     double sdr_gamma = 0;            // HDR output: the power the game's SDR range is shown with, like a TV (0 = the sRGB curve, else 1.8..2.6)

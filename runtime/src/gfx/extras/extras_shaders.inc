@@ -31,7 +31,7 @@
 //     offset 80  vec4 g     x: modes 2 and 3, the SDR display gamma ([hdr] sdr_gamma): each channel at or below paper white is
 //                             re-decoded with this power instead of the sRGB curve (0 = unchanged); y: scene gain (1);
 //                             z: gamut expansion (0 = the exact BT.709 to BT.2020 conversion); w: dither step (0 = off).
-//                             From fefw-recomp (metrist38, GPL-3.0); this runtime sets only x.
+//                             By moistman7 in fefw-recomp (27d07ad, GPL-3.0); this runtime sets only x.
 //   Output: location 0, vec4, alpha always 1. Letterbox bars are (0, 0, 0, 1) in every mode.
 //
 // kOverlayCompositeFrag: fragment shader that draws the ImGui overlay on an HDR swapchain image. Used with kOutVert.

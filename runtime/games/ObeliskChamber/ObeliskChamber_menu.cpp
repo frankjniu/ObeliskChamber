@@ -912,7 +912,7 @@ void hdr_group(UiHost& host, Menu& m) {
         }
         row(m, "Highlight boost", When::Live, "0 keeps the SDR look, 1 lets highlights reach the peak, 2 pushes them further.");
         if (slider(m, "##hb", &h.highlight_boost, 0.0, 2.0, 0.1, "%.2f")) apply(host, m);
-        // [hdr] gt_tonemap, wide_gamut, sdr_gamma: the SDR-extended HDR of fefw-recomp (metrist38)
+        // [hdr] gt_tonemap, wide_gamut, sdr_gamma: the SDR-extended HDR by moistman7 in fefw-recomp (8c190fc, 27d07ad)
         row(m, "SDR tone map to peak", When::Restart, "On and Auto: the game's SDR tone curve with its shoulder at the display's peak, so shadows and mid-tones keep the SDR look and highlights reach the peak. Off shows the SDR picture at paper white.");
         if (check(m, "##gt", &h.gt_tonemap)) apply(host, m);
         pending_note(h.gt_tonemap != m.boot.extras.hdr.gt_tonemap, m.boot.extras.hdr.gt_tonemap ? "On" : "Off");

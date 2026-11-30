@@ -213,7 +213,7 @@ void present_on_render_thread(Window* w, int index, bool again) {
             prm.out = hs.output;
             prm.paper_white_nits = hs.paper_white_nits;
             prm.peak_nits = hs.peak_nits;
-            // [hdr] sdr_gamma: the game's SDR range on a TV's power curve instead of the sRGB curve (HDR scene only; from fefw-recomp, metrist38)
+            // [hdr] sdr_gamma: the game's SDR range on a TV's power curve instead of the sRGB curve (HDR scene only; by moistman7 in fefw-recomp, 27d07ad)
             prm.sdr_gamma = hs.scene_hdr ? static_cast<float>(extras::settings().hdr.sdr_gamma) : 0.0f;
             prm.fsr1 = extras::upscale_mode() == extras::UpscaleMode::Fsr1;
             prm.nis = extras::upscale_mode() == extras::UpscaleMode::Nis;

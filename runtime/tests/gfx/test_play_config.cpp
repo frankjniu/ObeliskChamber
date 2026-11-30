@@ -1105,7 +1105,7 @@ NXTEST(extras_numbers_range_and_auto) {
     CHECK(s.extras.upscale.sharpness == 1.0);
 }
 
-// [hdr] gt_tonemap, wide_gamut, sdr_gamma (the SDR-extended HDR from fefw-recomp): off and the sRGB curve by default, srgb / 2.2 round trip.
+// [hdr] gt_tonemap, wide_gamut, sdr_gamma (the SDR-extended HDR by moistman7 in fefw-recomp): off and the sRGB curve by default, srgb / 2.2 round trip.
 NXTEST(extras_hdr_gt_keys) {
     Settings d;
     CHECK(!d.extras.hdr.gt_tonemap);

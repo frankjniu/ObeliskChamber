@@ -31,6 +31,7 @@ bool spirv_hdr_tonemap(const std::vector<uint32_t>& in, std::vector<uint32_t>& o
 bool spirv_hdr_tonemap_lut(const std::vector<uint32_t>& in, float peak_ratio, std::vector<uint32_t>& out);
 
 
+// By moistman7 in fefw-recomp (8c190fc; wide_gamut fallback e09af3a), taken unchanged.
 // HDR patch of a GT-style tone curve (Fire Emblem Fortune's Weave, ImageProcessing.bfsha aa98bfc2796de9bf): per channel a power toe, a linear
 // middle and an exponential shoulder that approaches P = cb.data[2].x, then BT.2020 -> BT.709 and max(0, .), with no clamp at 1. The curve is
 // built from P in the shader (the linear section's length and the shoulder follow it), so every load of P becomes max(P, R) with R the peak
