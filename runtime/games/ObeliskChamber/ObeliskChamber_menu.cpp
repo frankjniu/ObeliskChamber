@@ -928,6 +928,12 @@ void hdr_group(UiHost& host, Menu& m) {
                 apply(host, m);
             }
         }
+        // [hdr] ui_nits (by moistman7 in fefw-recomp)
+        row(m, "UI brightness", When::Live, "Nits of the white of menus, text and the HUD, apart from the 3D scene; 0 = the same as paper white.");
+        if (slider(m, "##ui", &h.ui_nits, 0, 500, 10, h.ui_nits <= 0 ? "same as paper white" : "%.0f nits")) {
+            if (h.ui_nits > 0 && h.ui_nits < 40) h.ui_nits = 40;
+            apply(host, m);
+        }
         end_rows();
     }
     const extras::HdrState hs = extras::hdr_state();

@@ -116,7 +116,8 @@ bool same_settings(const Settings& a, const Settings& b) {
     const nxrt::extras::Settings &ea = a.extras, &eb = b.extras;
     if (!(ea.hdr.mode == eb.hdr.mode && ea.hdr.format == eb.hdr.format && ea.hdr.peak_nits == eb.hdr.peak_nits &&
           ea.hdr.paper_white_nits == eb.hdr.paper_white_nits && ea.hdr.highlight_boost == eb.hdr.highlight_boost &&
-          ea.hdr.gt_tonemap == eb.hdr.gt_tonemap && ea.hdr.wide_gamut == eb.hdr.wide_gamut && ea.hdr.sdr_gamma == eb.hdr.sdr_gamma))
+          ea.hdr.gt_tonemap == eb.hdr.gt_tonemap && ea.hdr.wide_gamut == eb.hdr.wide_gamut && ea.hdr.sdr_gamma == eb.hdr.sdr_gamma &&
+          ea.hdr.ui_nits == eb.hdr.ui_nits))
         return false;
     if (!(ea.upscale.mode == eb.upscale.mode && ea.upscale.sharpness == eb.upscale.sharpness && ea.upscale.fsr_dll == eb.upscale.fsr_dll &&
           ea.upscale.dlss_dll == eb.upscale.dlss_dll && ea.upscale.xess_dll == eb.upscale.xess_dll &&
@@ -1122,6 +1123,12 @@ NXTEST(extras_hdr_gt_keys) {
     CHECK(s.extras.hdr.sdr_gamma == 0.0);
     CHECK(format_settings(s).find("sdr_gamma = srgb\n") != std::string::npos);
     CHECK(!parse_settings("[hdr]\nsdr_gamma = 3\n", &s, &err));
+    // [hdr] ui_nits: 0 (the UI's white is paper white) or 40..500
+    CHECK(d.extras.hdr.ui_nits == 0.0);
+    REQUIRE_MSG(parse_settings("[hdr]\nui_nits = 120\n", &s, &err), err);
+    CHECK(s.extras.hdr.ui_nits == 120.0);
+    CHECK(format_settings(s).find("ui_nits = 120\n") != std::string::npos);
+    CHECK(!parse_settings("[hdr]\nui_nits = 20\n", &s, &err));
 }
 
 NXTEST(extras_bad_enum_words_name_the_allowed_ones) {

@@ -1288,6 +1288,7 @@ extras::Settings merge_env(const extras::Settings& from_file) {
     if (config_has("hdr", "gt_tonemap")) r.hdr.gt_tonemap = env.hdr.gt_tonemap;
     if (config_has("hdr", "wide_gamut")) r.hdr.wide_gamut = env.hdr.wide_gamut;
     if (config_has("hdr", "sdr_gamma")) r.hdr.sdr_gamma = env.hdr.sdr_gamma;
+    if (config_has("hdr", "ui_nits")) r.hdr.ui_nits = env.hdr.ui_nits;
     if (config_has("upscale", "mode")) r.upscale.mode = env.upscale.mode;
     if (config_has("upscale", "sharpness")) r.upscale.sharpness = env.upscale.sharpness;
     if (config_has("upscale", "dlss_preset")) r.upscale.dlss_preset = env.upscale.dlss_preset;

@@ -74,6 +74,8 @@ Settings settings_from_config() {
     if (s.hdr.paper_white_nits != 0 && s.hdr.paper_white_nits < 80) s.hdr.paper_white_nits = 80;
     s.hdr.highlight_boost = std::clamp(config_get_double("hdr", "highlight_boost", 1.0), 0.0, 2.0);
     s.hdr.gt_tonemap = config_get_bool("hdr", "gt_tonemap", false);
+    s.hdr.ui_nits = std::clamp(config_get_double("hdr", "ui_nits", 0.0), 0.0, 500.0);
+    if (s.hdr.ui_nits != 0 && s.hdr.ui_nits < 40) s.hdr.ui_nits = 40;
     s.hdr.wide_gamut = config_get_bool("hdr", "wide_gamut", false);
     {
         const std::string sg = lower(config_get_str("hdr", "sdr_gamma", "srgb"));
@@ -242,7 +244,22 @@ void hdr_refresh_levels() {
     const Settings es = settings();
     hdr_resolve_levels(es.hdr, hs.display_hdr, hs.display_peak_nits, hs.display_sdr_white_nits, &hs.paper_white_nits, &hs.peak_nits);
     hs.peak_ratio = hs.output == OutputKind::Sdr8 ? 1.0f : peak_ratio(hs.peak_nits, hs.paper_white_nits, static_cast<float>(es.hdr.highlight_boost));
+    hs.ui_nits = static_cast<float>(es.hdr.ui_nits);
     hdr_set_state(hs);
+}
+
+namespace {
+std::atomic<bool> g_ui_white_frame{false};   // hdr_set_ui_white_frame
+}  // namespace
+
+bool hdr_ui_split(const HdrState& hs) { return hs.scene_hdr && hs.output != OutputKind::Sdr8 && hs.ui_nits > 0; }
+
+float hdr_scene_gain(const HdrState& hs) { return hdr_ui_split(hs) ? hs.paper_white_nits / hs.ui_nits : 1.0f; }
+
+void hdr_set_ui_white_frame(bool on) { g_ui_white_frame.store(on, std::memory_order_relaxed); }
+
+float hdr_output_white_nits(const HdrState& hs) {
+    return hdr_ui_split(hs) && g_ui_white_frame.load(std::memory_order_relaxed) ? hs.ui_nits : hs.paper_white_nits;
 }
 
 bool hdr_mode_native() { return settings().hdr.mode == HdrMode::Native; }

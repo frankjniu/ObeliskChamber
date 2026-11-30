@@ -200,6 +200,7 @@ void sanitize(Settings& s) {
     h.paper_white_nits = h.paper_white_nits <= 0 ? 0 : std::clamp(h.paper_white_nits, 80.0, 500.0);
     h.highlight_boost = std::clamp(h.highlight_boost, 0.0, 2.0);
     h.sdr_gamma = h.sdr_gamma <= 0 ? 0 : std::clamp(h.sdr_gamma, 1.8, 2.6);
+    h.ui_nits = h.ui_nits <= 0 ? 0 : std::clamp(h.ui_nits, 40.0, 500.0);
     s.extras.upscale.sharpness = std::clamp(s.extras.upscale.sharpness, 0.0, 1.0);
     s.extras.picture = extras::picture_clamped(s.extras.picture);
     s.audio.volume = std::clamp(s.audio.volume, 0.0, 2.0);

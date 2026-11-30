@@ -1408,7 +1408,8 @@ void Overlay::draw(const FrameInfo& f) {
         const extras::HdrState hs = extras::hdr_state();
         s.composite.begin_overlay(f.cmd);
         render_into(s.composite.target_view(), VK_ATTACHMENT_LOAD_OP_CLEAR);
-        s.composite.composite(f.cmd, f.view, f.format, f.extent, s.ctx.renderer->output_kind(), hs.paper_white_nits, hs.peak_nits);
+        // UI white: [hdr] ui_nits when set and this frame's scene got the gain, else paper white
+        s.composite.composite(f.cmd, f.view, f.format, f.extent, s.ctx.renderer->output_kind(), extras::hdr_output_white_nits(hs), hs.peak_nits);
     } else {
         render_into(f.view, VK_ATTACHMENT_LOAD_OP_LOAD);
     }
