@@ -73,6 +73,12 @@ Settings settings_from_config() {
     s.hdr.paper_white_nits = std::clamp(config_get_double("hdr", "paper_white_nits", 0.0), 0.0, 500.0);
     if (s.hdr.paper_white_nits != 0 && s.hdr.paper_white_nits < 80) s.hdr.paper_white_nits = 80;
     s.hdr.highlight_boost = std::clamp(config_get_double("hdr", "highlight_boost", 1.0), 0.0, 2.0);
+    s.hdr.gt_tonemap = config_get_bool("hdr", "gt_tonemap", false);
+    s.hdr.wide_gamut = config_get_bool("hdr", "wide_gamut", false);
+    {
+        const std::string sg = lower(config_get_str("hdr", "sdr_gamma", "srgb"));
+        s.hdr.sdr_gamma = sg == "srgb" || sg == "0" || sg == "off" ? 0.0 : std::clamp(config_get_double("hdr", "sdr_gamma", 2.2), 1.8, 2.6);
+    }
 
     const std::string um = lower(config_get_str("upscale", "mode", "off"));
     s.upscale.mode = um == "fsr1" || um == "spatial" ? UpscaleMode::Fsr1 : um == "fsr3" ? UpscaleMode::Fsr3 : um == "dlss" ? UpscaleMode::Dlss : um == "xess" ? UpscaleMode::Xess : um == "nis" ? UpscaleMode::Nis : um == "dlaa" ? UpscaleMode::Dlaa : UpscaleMode::Off;
