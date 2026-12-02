@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cctype>
 #include <cstdio>
 #include <mutex>
@@ -76,10 +77,12 @@ Settings settings_from_config() {
     s.hdr.gt_tonemap = config_get_bool("hdr", "gt_tonemap", false);
     s.hdr.ui_nits = std::clamp(config_get_double("hdr", "ui_nits", 0.0), 0.0, 500.0);
     if (s.hdr.ui_nits != 0 && s.hdr.ui_nits < 40) s.hdr.ui_nits = 40;
-    s.hdr.wide_gamut = config_get_bool("hdr", "wide_gamut", false);
     {
         const std::string sg = lower(config_get_str("hdr", "sdr_gamma", "srgb"));
-        s.hdr.sdr_gamma = sg == "srgb" || sg == "0" || sg == "off" ? 0.0 : std::clamp(config_get_double("hdr", "sdr_gamma", 2.2), 1.8, 2.6);
+        char* end = nullptr;
+        const double g = std::strtod(sg.c_str(), &end);
+        const bool number = !sg.empty() && end && *end == '\0';
+        s.hdr.sdr_gamma = sg == "srgb" || sg == "off" || !number || g == 0 ? 0.0 : std::clamp(g, 1.8, 2.6);   // not a number: the sRGB curve
     }
 
     const std::string um = lower(config_get_str("upscale", "mode", "off"));

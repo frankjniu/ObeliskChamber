@@ -411,6 +411,7 @@ const ProgLayout* g_pl = nullptr;
 const ProgLayout* g_last_draw_pl = nullptr;
 bool g_alpha_draw = false;       // this draw uses the alpha-test layout: build_key sets the key's alpha_func
 bool g_gain_draw = false;        // [hdr] ui_nits: the scene's draw into the window texture: alpha-test layout, the scene gain pushed (hdr_gain_shader)
+bool g_pipe_gain = false;        // the bound pipeline is a scene-gain variant (its key's scene_gain; kept with g_pipe like g_pipe_xfb)
 // [hdr] ui_nits, per frame (render thread; replay_frame_presented starts the next frame). The settings are read once per frame, not per draw.
 // By moistman7 in fefw-recomp (63667db, 13e27c9).
 bool g_ui_split = false;         // extras::hdr_ui_split for this frame
@@ -3249,9 +3250,13 @@ bool build_key(GraphicsKey& key, VkPrimitiveTopology topo) {
         for (uint32_t i = 0; i < 8; ++i) key.blend_enable[i] = 0;
     }
     // The game's alpha test (alpha_test_wanted, begin_draw chose the alpha-test layout): the fragment shader variant; the reference is a push constant.
-    key.alpha_layout = (g_alpha_draw || g_gain_draw) ? 1 : 0;   // the layout begin_draw chose, also when the variant is ruled out below
     if (g_alpha_draw && key.stage[1] && !key.no_out && !key.dual_src && !key.xfb && key.color_format[0] != 0) key.alpha_func = static_cast<uint8_t>(S.color.alpha_test);
-    if (g_gain_draw && key.stage[1] && !key.no_out && !key.dual_src && !key.xfb && key.color_format[0] != 0) key.scene_gain = 1;   // [hdr] ui_nits
+    if (g_gain_draw) {   // [hdr] ui_nits only: the alpha-test layout begin_draw chose, also when the gain is ruled out
+        key.alpha_layout = 1;
+        if (key.stage[1] && !key.no_out && !key.dual_src && !key.xfb && key.color_format[0] != 0) {
+            key.scene_gain = 1;
+        }
+    }
     return true;
 }
 
@@ -3757,7 +3762,7 @@ bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* top
         if (ap != pl) { pl = ap; g_alpha_draw = true; }
     } else if (gain_wanted && hdr_gain_shader(S.stage[kFragment])) {
         const ProgLayout* ap = alpha_layout_cached(*pl);   // the same push constant range carries the scene gain
-        if (ap != pl) { pl = ap; g_gain_draw = g_gain_frame = true; }
+        if (ap != pl) { pl = ap; g_gain_draw = true; }
     }
     if (pl != g_last_draw_pl) {   // another layout than the last draw's (the alpha test came or went): the sets and the pipeline are bound again
         g_last_draw_pl = pl;
@@ -3833,6 +3838,7 @@ bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* top
         build_key(key, topo);
         g_pipe = graphics_pipeline(key, *pl);
         g_pipe_xfb = key.xfb != 0;
+        g_pipe_gain = key.scene_gain != 0;
         g_pipe_topo = topo;
         g_key_attr_count = key.attr_count;
         g_key_dummy_binding = key.dummy_binding;
@@ -4001,8 +4007,10 @@ bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* top
     }
     rs_mark(kRsSets);
     if (g_alpha_draw) vkCmdPushConstants(F->cb, pl->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof S.alpha_ref, &S.alpha_ref);
-    if (g_gain_draw)   // [hdr] ui_nits: the scene keeps paper white while the output pass maps 1.0 to the UI's white
+    if (g_gain_draw) {   // [hdr] ui_nits: the scene keeps paper white while the output pass maps 1.0 to the UI's white
         vkCmdPushConstants(F->cb, pl->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof g_ui_gain, &g_ui_gain);
+        if (g_pipe_gain) g_gain_frame = true;   // the frame's verdict counts only a draw whose pipeline really scales (not ruled out)
+    }
     if (pl->push_bytes && g_gen_tcs) {
         // the pass-through control shader's tessellation levels (NVN's fixed SetInner/OuterTessellationLevels), every draw: cheap, and
         // the layout may have changed since the last push

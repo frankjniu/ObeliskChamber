@@ -37,7 +37,6 @@ struct HdrSettings {
     // Fire Emblem Fortune's Weave's SDR tone map with its shoulder moved to the display's peak (spirv_hdr_tonemap_gt; by moistman7
     // in fefw-recomp, 8c190fc). Off by default: the HDR scene then shows the game's SDR picture at paper white, as before. Restart to apply.
     bool gt_tonemap = false;
-    bool wide_gamut = false;         // with gt_tonemap: keep the BT.2020 scene colours outside BT.709 (the tone map clips them); restart to apply
     double sdr_gamma = 0;            // HDR output: the power the game's SDR range is shown with, like a TV (0 = the sRGB curve, else 1.8..2.6)
     // 0 = the UI's white is paper white (as before), else 40..500: the UI's own white; the 3D scene keeps paper white (by moistman7 in
     // fefw-recomp, 63667db)

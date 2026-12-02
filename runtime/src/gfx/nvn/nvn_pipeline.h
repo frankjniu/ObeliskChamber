@@ -107,9 +107,10 @@ struct GraphicsKey {
     // After the tessellation stages, so that the prewarm key file keeps its record layout (it records the bytes before them): the fixed-function
     // alpha test of the game ([nvn] alpha_test). alpha_func = NVNalphaFunc 1..7 (0: none / ALWAYS); the fragment shader then runs as a variant
     // that kills the invocation when the test fails (spirv_alpha_test); the reference is a push constant (ProgLayout::alpha_push).
-    // alpha_layout = 1: built with the alpha-test layout (alpha_layout(): the program's sets plus the push constant range). It is in the key
-    // because begin_draw picks that layout before the pass is known: a draw whose pass then rules the variant out keeps alpha_func = 0 but still
-    // uses the other layout, and pipelines of incompatible layouts must not share a cache entry (fefw-recomp 2c6bd09, metrist38).
+    // alpha_layout = 1: a [hdr] ui_nits draw, built with the alpha-test layout (alpha_layout(): the program's sets plus the push constant
+    // range). In the key because begin_draw picks that layout before the pass is known: a gain draw whose pass rules the variant out keeps
+    // scene_gain = 0 but still uses the other layout, and must not share a cache entry with plain draws (as fefw-recomp 2c6bd09, metrist38).
+    // Only set with ui_nits on, so the keys of every other draw are as before.
     // scene_gain = 1: [hdr] ui_nits, the fragment shader runs as its scene-gain variant (spirv_scale_output0), the factor in the same push
     // constant (with alpha_layout = 1). Exclusive with alpha_func. By moistman7 in fefw-recomp (63667db, 13e27c9).
     uint8_t alpha_func = 0, alpha_layout = 0, scene_gain = 0, alpha_pad[5] = {};

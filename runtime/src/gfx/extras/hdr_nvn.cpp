@@ -33,15 +33,11 @@ bool hdr_tonemap_variant(const std::vector<uint32_t>& words, const std::string& 
     bool ok = false;
     if (words.size() <= 16384) {
         ok = spirv_hdr_tonemap(words, out);
-        // [hdr] gt_tonemap: the GT curve with its shoulder at the display's peak (by moistman7 in fefw-recomp, 8c190fc, GPL-3.0)
-        const bool gt = settings().hdr.gt_tonemap, wide = gt && settings().hdr.wide_gamut;
-        if (!ok && wide && spirv_hdr_tonemap_gt(words, hdr_state().peak_ratio, out, true)) {
+        // [hdr] gt_tonemap: the GT curve with its shoulder at the display's peak (by moistman7 in fefw-recomp, 8c190fc, GPL-3.0). Its
+        // keep_wide mode ([hdr] wide_gamut there) is not offered: the tone map writes an R11G11B10F target here, which drops negatives.
+        if (!ok && settings().hdr.gt_tonemap && spirv_hdr_tonemap_gt(words, hdr_state().peak_ratio, out)) {
             ok = true;
-            kind = "GT shoulder moved to peak, BT.2020 colours kept";
-        }
-        if (!ok && gt && spirv_hdr_tonemap_gt(words, hdr_state().peak_ratio, out)) {   // also [hdr] wide_gamut when its clamps did not match
-            ok = true;
-            kind = wide ? "GT shoulder moved to peak; wide_gamut not applied (the output clamps did not match)" : "GT shoulder moved to peak";
+            kind = "GT shoulder moved to peak";
         }
     }
     if (!ok && spirv_hdr_tonemap_lut(words, hdr_state().peak_ratio, out)) {
