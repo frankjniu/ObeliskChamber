@@ -69,6 +69,7 @@ export const zh = {
     'mods.installThis': '包含',
     'mods.installName': '文件夹名',
     'mods.installReplaces': '替换已安装的同名模组（保留其开关）',
+    'mods.installInside': '位于 {mod} 内，会随其一并复制：勾选后也会单独安装为一个模组',
     'mods.installWin': '新模组优先于已安装的模组（移到最上面）',
     'mods.install': '安装',
     'mods.installNone': '请至少选择一个要安装的模组。',

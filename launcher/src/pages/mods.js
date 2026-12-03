@@ -123,8 +123,8 @@ export async function render(el, ctx) {
     if (!preview) return '';
     const rows = preview.candidates
       .map(
-        (c, i) => `<div class="field install-pick" data-i="${i}">
-          <label class="pick-check"><input type="checkbox" data-pick="${i}" checked>${esc(t('mods.installThis'))}</label>
+        (c, i) => `<div class="field install-pick${c.inside != null ? ' mod-off' : ''}" data-i="${i}">
+          <label class="pick-check"><input type="checkbox" data-pick="${i}" ${c.inside != null ? '' : 'checked'}>${esc(t('mods.installThis'))}</label>
           <div class="install-name">
             <input type="text" data-name="${i}" value="${esc(c.name)}" maxlength="100" aria-label="${esc(t('mods.installName'))}">
             <div class="chips">
@@ -133,17 +133,20 @@ export async function render(el, ctx) {
               ${c.dlls ? `<span class="chip">${icon('plug')}${esc(t('mods.partDll'))}</span>` : ''}
               <span class="chip">${esc(size(c.bytes))}</span>
               ${c.exists ? `<span class="chip warn">${esc(t('mods.installReplaces'))}</span>` : ''}
+              ${c.inside != null ? `<span class="chip">${esc(t('mods.installInside', { mod: preview.candidates[c.inside]?.name || '' }))}</span>` : ''}
             </div>
             ${c.rel ? `<div class="faint mod-meta">${esc(c.rel)}</div>` : ''}
           </div>
         </div>`,
       )
       .join('');
+    // mods inside another one (variants) are listed, but not counted as mods found
+    const outer = preview.candidates.filter((c) => c.inside == null);
     return `
       <div class="card install-card">
         <h2>${icon('download')}${esc(t('mods.installTitle'))}</h2>
         <div class="path">${esc(previewFrom || preview.source)}</div>
-        <p class="dim">${esc(t(preview.candidates.length === 1 ? 'mods.installFoundOne' : 'mods.installFoundMany', { count: preview.candidates.length }))}</p>
+        <p class="dim">${esc(t(outer.length === 1 ? 'mods.installFoundOne' : 'mods.installFoundMany', { count: outer.length }))}</p>
         <div class="fields">${rows}</div>
         <div class="field" data-help="${esc(t('mods.installWinHint'))}"><label class="name">${esc(t('mods.installWin'))}</label><div class="control"><label class="switch"><input type="checkbox" id="install-win">${esc(t('common.off'))}</label></div></div>
         <div class="row"><button class="btn primary" id="install-go" ${busy ? 'disabled' : ''}>${icon('download')}${esc(t('mods.install'))}</button>
