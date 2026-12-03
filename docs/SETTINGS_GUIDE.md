@@ -130,6 +130,9 @@ the seven keys below. If you change one of them yourself, the menus show **Custo
 | `[dlss] frame_gen` (`ObeliskChamber.ini`) | `0` | Frame generation: `dlss` (RTX 40+) or `fsr3` | You have a 120 Hz+ display and the files |
 | `[hdr] mode` | `auto` | `off`; `auto` (the game's SDR picture made into HDR when Windows has HDR on); `on`; `native`, the game's own HDR picture as on a Switch 2 with an HDR TV | You have an HDR display: `native`. The game's own Brightness options then work |
 | `[hdr] peak_nits` / `paper_white_nits` | `0` / `0` | `0` takes your display's peak and Windows' SDR brightness | Your display reports wrong levels. With `native` the game may need a restart to see a change |
+| `[hdr] gt_tonemap` | `0` | `1`: the game's own tone curve, its highlights rolled off up to your display's peak instead of stopping at paper white. Only with `mode = on` or `auto` | Highlights look flat or clipped in `on`/`auto` |
+| `[hdr] sdr_gamma` | `srgb` | `2.2`: the SDR range on a 2.2 power curve (deeper shadows, like a Switch on a TV) instead of sRGB. Only with `mode = on` or `auto` | Dark scenes look washed out in `on`/`auto` |
+| `[hdr] ui_nits` | `0` | Menu, text and HUD brightness in nits (40 to 500), apart from the 3D scene; `0` keeps them at paper white. Only with `mode = on` or `auto` | Menus are too bright or too dim in `on`/`auto` |
 
 ## Loading and texture streaming (`[nvn]`, `ObeliskChamber.ini`)
 
