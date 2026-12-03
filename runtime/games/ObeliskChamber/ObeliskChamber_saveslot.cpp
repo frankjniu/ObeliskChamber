@@ -617,6 +617,16 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
         path->replace(1, 3, g_load_slot);
         return;
     }
+    // The game's save prompt after a Save pick reads "000/Auto" for the details it shows (chapter, play time), which would be the save in
+    // use. While that pick waits, the read goes to the picked slot when it holds a save, so the prompt shows what Yes overwrites. Only
+    // that read: the save itself is written from memory, and its first write (apply_pending) ends the wait. An empty slot keeps the save
+    // in use's details (the prompt's text says "New Slot").
+    if (!write && *path == "/000/Auto" && g_pending == kPendSave && g_target != g_active && Clock::now() <= g_deadline &&
+        has_save(g_target)) {
+        if (log) NXLOG_I(kTag, "save read %s goes to slot %s (the Save prompt)", path->c_str(), g_target.c_str());
+        path->replace(1, 3, g_target);
+        return;
+    }
     if (write && path->size() > 4 && path->compare(4, std::string::npos, "/Global") != 0) {      // the game is writing its save
         if (g_pending != kPendNone) apply_pending();
         g_before_new.clear();        // the slot in use is the one to stay with
