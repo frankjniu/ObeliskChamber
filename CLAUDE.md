@@ -13,7 +13,7 @@ Read this before proposing or changing anything. It says what the project is, th
 - **Nothing from the game in the repo:** no game files, dumped shaders, decompiled game code, assets or text. Native code we write ourselves is fine. Game addresses already in `recomp/games/fefw` (hot.txt, inline.txt) are the existing exception; don't add game data beyond that kind.
 - **Credit** any technique taken from another project in the commit, the PR and the code comment. Read others' code only where its license allows; from closed-source projects take ideas only, never code, and never decompile their binaries.
 - **Switch + A/B:** off by default and measured. **Merge rule** (Kai, Dec 2026): a change merges when it
-  1. is exact (screenshots match within run-to-run noise) and never worse beyond noise in any batch on any tested machine, and
+  1. is exact (screenshots match within run-to-run noise, or the PR names an intended visual change offered as a player option) and never worse beyond noise in any batch on any tested machine (mean fps, 1% low, GPU ms, hitches, load times), and
   2. either gains clearly on at least one machine (ranges apart), or leans the same way in every batch (on two machines where possible) and has a measured benefit besides fps: fewer copies, barriers or dispatches, less video memory, fewer registers, or a larger gain on weaker hardware.
   Changes that add real complexity or risk without removing work still need a clear gain. Say in the PR which case applies. Remove the switches of ideas that meet neither.
 - **No `-march=native` in release builds.** Consider AMD and Intel GPUs: say what a change does on each, or keep it vendor-gated.
@@ -118,7 +118,7 @@ Ranked by how much the evidence points at them. Each comes with what to measure 
 - **GPU-bound A/B:** uncap with `NXRT_FEFW_FPS120=1;NXRT_FEFW_FPS240=1`. Use `NXRT_PROF_GPU_STATS=300` for GPU busy time, pass ends and barriers.
 - **Log lines that matter:** the 10 s hitch summary and per-hitch lines, `load: load N` lines (time and page faults per load). Off by default, turn on when needed: `nvn.census` (memory, `[diag] load_census = 1`; it runs 1,200 presents after each load ends (about 10–20 s at 120–60 fps) and causes a stutter there, so leave it off in timing runs), `nvn.rstats` (render thread, `[nvn] replay_stats = N`) and the main-thread wait split (`[kernel] occupancy = N`).
 - **Settings:** every key has a row in `runtime/docs/CONFIG.md` (player and tuning keys, by topic, with a Kind column) or `runtime/docs/CONFIG_DEV.md` (logging, profiling, measurement, test). The build warns about a key the code reads with no row. A new key needs a row in the right topic; a key players may change also goes in `docs/SETTINGS_GUIDE.md`.
-- **Noise:** the laptop's run-to-run spread is about ±2% on mean fps and more on 1% lows. Use 4–5 runs a side, and treat overlapping ranges as no result.
+- **Noise:** the laptop's run-to-run spread is about ±2% on mean fps and more on 1% lows. Use 4–5 runs a side, and treat overlapping ranges as no clear gain. A merge on consistent direction (merge rule, section 1) needs at least two batches or two machines, each batch's direction reported; one batch is not enough.
 
 ## 7. Where things are
 | Area | Files |
