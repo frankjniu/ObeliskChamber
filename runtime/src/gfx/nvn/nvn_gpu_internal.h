@@ -148,9 +148,6 @@ enum SiteKind { kSiteBarrier = 0, kSitePassEnd = 1, kSiteReopen = 2, kSiteNarrow
 void site_count(int kind, const char* fn, int line);
 // The counts since the previous call, per frame over `frames`, the largest first: "fn:line 12.3, fn:line 4.0, ..." (at most `top`).
 std::string site_report(int kind, double frames, int top);
-// [nvn] prep_ahead: textures moved to their sampled layout ahead of a pass, and textures learned from a pass split (totals; nvn_replay.cpp).
-uint64_t prep_ahead_done();
-uint64_t prep_ahead_learned();
 // Full memory barriers this thread recorded into `cb` so far: a change since a point in its recording means one lies between.
 uint64_t memory_barrier_count(VkCommandBuffer cb);
 // [nvn] pass_barriers = tracked (S38): image_barrier derives its stage and access masks from the two layouts instead of all commands and
@@ -358,6 +355,7 @@ VkImageView tex_attachment_view(Texture* t, uint32_t level, uint32_t layer, uint
 VkFormat tex_attachment_format(Texture* t, VkFormat view_format);
 // The image can be bound as a storage image (created with NVN_TEXTURE_FLAGS_IMAGE).
 bool tex_has_storage(Texture* t);
+VkImageUsageFlags tex_usage(Texture* t);   // the image's usage flags (0: no image)
 VkFormat tex_storage_format(Texture* t, VkFormat requested);   // the view format a storage binding uses: the UNORM partner of an sRGB image
 // The layout a texture is sampled in: SHADER_READ_ONLY_OPTIMAL, or DEPTH_STENCIL_READ_ONLY_OPTIMAL for depth and stencil formats (so
 // the same layout serves a depth texture that is also the read-only depth attachment of the pass).

@@ -6,13 +6,16 @@ Read this before proposing or changing anything. It says what the project is, th
 
 **How to work here:**
 - Check every idea against "Tried" below first. Propose a tried idea again only with a reason the earlier measurement doesn't cover.
-- Every new behaviour goes behind a switch, off by default, with an A/B ("How to measure"). No gain means it doesn't merge, and its switch is removed later.
+- Every new behaviour goes behind a switch, off by default, with an A/B ("How to measure"). It merges by the merge rule in section 1; otherwise it doesn't merge, and its switch is removed later.
 - Start from "Explore first" when looking for new work.
 
 ## 1. Rules (non-negotiable)
 - **Nothing from the game in the repo:** no game files, dumped shaders, decompiled game code, assets or text. Native code we write ourselves is fine. Game addresses already in `recomp/games/fefw` (hot.txt, inline.txt) are the existing exception; don't add game data beyond that kind.
 - **Credit** any technique taken from another project in the commit, the PR and the code comment. Read others' code only where its license allows; from closed-source projects take ideas only, never code, and never decompile their binaries.
-- **Switch + A/B:** off by default, measured, merged only on a gain. Remove the switches of ideas that didn't gain.
+- **Switch + A/B:** off by default and measured. **Merge rule** (Kai, Dec 2026): a change merges when it
+  1. is exact (screenshots match within run-to-run noise, or the PR names an intended visual change offered as a player option) and never worse beyond noise in any batch on any tested machine (mean fps, 1% low, GPU ms, hitches, load times), and
+  2. either gains clearly on at least one machine (ranges apart), or leans the same way in every batch (on two machines where possible) and has a measured benefit besides fps: fewer copies, barriers or dispatches, less video memory, fewer registers, or a larger gain on weaker hardware.
+  Changes that add real complexity or risk without removing work still need a clear gain. Say in the PR which case applies. Remove the switches of ideas that meet neither.
 - **No `-march=native` in release builds.** Consider AMD and Intel GPUs: say what a change does on each, or keep it vendor-gated.
 - **Git:** never force-push or delete remote branches; never amend pushed commits. No @-mentions in GitHub text. Don't post on issues (draft the text for the owner); PR comments are fine. The owner merges the PRs made for this repo, so every PR must be safe to merge as it stands.
 - **Each PR gets a reviewer pass** (a separate read-only agent), and its findings are verified before reporting.
@@ -38,7 +41,7 @@ Read this before proposing or changing anything. It says what the project is, th
 - **2-hour soak (laptop, Nov 28, master 5f991b6):** flat over the session. Walk scenes held 59.1–59.4 fps with 1% lows of 43.6–46.0. Heap commit reached 5,205 MiB by minute 40 and stayed; 3,653 MiB was in RAM at the end. The working set peaked at 7,468 MiB. 1,018 hitches over the 2 hours (about 170 per 20 minutes), mostly at loads: file reads plus staging, and pool copies; 166 of them had no tracked cause.
 
 ## 3. Tried — don't propose again without a new reason
-Switches of ideas that weren't merged (`zero_skip`, `NX_FP_FAST`, `fp_byval`, `cpu_small`, the feedback-loop layout, `heap_pretouch`) are not in master's code; their branches hold them.
+Switches of ideas that weren't merged (`zero_skip`, `NX_FP_FAST`, `fp_byval`, `cpu_small`, the feedback-loop layout, `heap_pretouch`) are not in master's code; their branches hold them. The no-gain switches `wake_after_unlock`, `per_object_wakes` and `prep_ahead` were removed from master (Dec 2026); git history holds them.
 
 | Idea | Result |
 |---|---|
@@ -69,6 +72,8 @@ Switches of ideas that weren't merged (`zero_skip`, `NX_FP_FAST`, `fp_byval`, `c
 | Quality = Handheld (#39) | Draw count unchanged, no fps gain (kept as a player quality option; don't remove it) |
 | Merge back-to-back barrier calls (#260) | `safe`: 25% of calls merged, GPU 5.67 vs 5.63 ms, no gain. `images`: wrong picture (torch-lit dungeon darker). Not merged |
 | Release freed heap pages to Windows (#262) | Saves about 0.75 GB heap in RAM over 2 h, but +50% page faults per load and slower loads; without the trim it saves nothing on a 16 GB PC. Not merged; the switch lives only on branch `claude/release-freed`, kept for an 8 GB test |
+| `[gfx] async_compute` (#253) on the graphics family: ASTC transcodes on a second queue of the frame's family | Desktop, save 009, 5 runs a side (Dec 2): mean fps −1.1%, 1% low 63.7 → 69.7 with overlapping ranges (61.8–64.0 vs 63.2–73.7): no clear gain (the earlier 3-run +15% in the 0.3.4 notes didn't hold up). The wrong colours and gray textures seen in some on-runs were stale descriptor sets in the async contexts, fixed by #297 (0 bad in 20 runs after). On the compute-only family instead (`[gfx] async_family = compute`, #300): 1% low 61.7 → 69.2 (+12.2%, ranges apart), mean +0.7%, GPU time unchanged (desktop, Dec 3, 5 a side): a gain, so not a dead end; AMD and Intel not measured |
+| `[nvn] compute_memo` (#4): skip a compute dispatch whose inputs match the last frame's | Never engages: 0 of 36,000 dispatches skipped (desktop, Dec 3, 5 runs a side); the first dispatch's key differs every frame. Replay +1.6% from the checks |
 | Multi-threaded render thread | Rejected: weeks of work, capped by the main thread |
 | ThinLTO for players; flat call table into the SDK | Not possible with zig 0.17; about 0 calls |
 
@@ -112,8 +117,8 @@ Ranked by how much the evidence points at them. Each comes with what to measure 
 - **A/B tool:** `tools/perf/ab_run.ps1` (`-A`/`-B` environment strings, `-Runs`, `-Warmup`, a route `.tt`), then `tools/perf/perf_report.py` for per-scene mean fps, 1% low, worst frame, hitches and render-thread replay. Routes and scene meanings are in `docs/PERF_ROUTES.md`.
 - **GPU-bound A/B:** uncap with `NXRT_FEFW_FPS120=1;NXRT_FEFW_FPS240=1`. Use `NXRT_PROF_GPU_STATS=300` for GPU busy time, pass ends and barriers.
 - **Log lines that matter:** the 10 s hitch summary and per-hitch lines, `load: load N` lines (time and page faults per load). Off by default, turn on when needed: `nvn.census` (memory, `[diag] load_census = 1`; it runs 1,200 presents after each load ends (about 10–20 s at 120–60 fps) and causes a stutter there, so leave it off in timing runs), `nvn.rstats` (render thread, `[nvn] replay_stats = N`) and the main-thread wait split (`[kernel] occupancy = N`).
-- **Settings:** every switch is documented in `runtime/docs/CONFIG.md`, and the build keeps a list of known keys from it. A new key needs a row there.
-- **Noise:** the laptop's run-to-run spread is about ±2% on mean fps and more on 1% lows. Use 4–5 runs a side, and treat overlapping ranges as no result.
+- **Settings:** every key has a row in `runtime/docs/CONFIG.md` (player and tuning keys, by topic, with a Kind column) or `runtime/docs/CONFIG_DEV.md` (logging, profiling, measurement, test). The build warns about a key the code reads with no row. A new key needs a row in the right topic; a key players may change also goes in `docs/SETTINGS_GUIDE.md`.
+- **Noise:** the laptop's run-to-run spread is about ±2% on mean fps and more on 1% lows. Use 4–5 runs a side, and treat overlapping ranges as no clear gain. A merge on consistent direction (merge rule, section 1) needs at least two batches or two machines, each batch's direction reported; one batch is not enough.
 
 ## 7. Where things are
 | Area | Files |
