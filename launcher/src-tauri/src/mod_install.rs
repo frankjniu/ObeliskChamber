@@ -11,9 +11,10 @@
 //! - like theirs, everything a mod holds next to romfs/ and exefs/ is copied with it (a mod's own data folders, its manifest, README,
 //!   LICENSE and source), within a budget per mod (EXTRA_MAX_*). Links are never copied. Left out at every depth outside romfs/ and
 //!   exefs/: hidden entries (a leading `.`, or the Windows hidden attribute except on romfs/, exefs/, META_FILES and README_FILES at the
-//!   mod's top), `__MACOSX`, and folders holding their own romfs/ or exefs/ (an optional variant is a mod of its own, which nothing loads
-//!   from inside another mod; installed by choosing it as the source; not counted in the budget). The names the launcher itself uses
-//!   inside a mod folder are reserved (see META_FILES);
+//!   mod's top) and `__MACOSX`. A folder inside a mod that holds its own romfs/ or exefs/ is copied with the mod like any other folder
+//!   (by its layout it may be an optional variant, or data the mod's own code reads, so nothing is dropped; the game does not load it
+//!   from there), and is also offered as a mod of its own, not picked by default (Candidate::inside). The names the launcher itself
+//!   uses inside a mod folder are reserved (see META_FILES);
 //! - case (plan, CaseMap; names compared about as NTFS does, see fold): a mod installs the same on every file system, as Windows always
 //!   installed it. Folders whose names differ only in case are one folder (romfs/ and exefs/ named in lower case, as the game looks for
 //!   them; another folder spelt as it first appears in an archive, or, in a local folder on a case-sensitive file system, as the first of
@@ -142,6 +143,9 @@ pub struct Candidate {
     pub bytes: u64,
     /// A mod of that name is already installed (installing it again replaces it, keeping its mod.ini).
     pub exists: bool,
+    /// For a mod found inside another mod's folder (an optional variant, or data that mod's code reads: the installer cannot tell
+    /// which): that mod's index in `candidates`. Not picked by default.
+    pub inside: Option<usize>,
 }
 
 #[derive(Serialize, Debug)]
@@ -380,14 +384,25 @@ fn child_ci(dir: &Path, want: &str) -> Option<PathBuf> {
     })
 }
 
-/// The mods inside a source: folders holding romfs/ or exefs/ (any case), up to 5 levels down; a mod's own folders are not searched
-/// further (as the runtime does), hidden ones, `__MACOSX` and other titles' ID folders are skipped.
-fn find_mods(root: &Path) -> Vec<(String, PathBuf)> {
+/// A mod's folder: it holds romfs/ or exefs/ (any case), or unpacking left one out of it for a clash in case (so that install
+/// names the clash instead of the mod not being listed). `key` is the folder's path in the source, folded (see Clashes).
+fn is_mod(d: &Path, key: &str, clashes: &Clashes) -> bool {
+    child_ci(d, "romfs").is_some()
+        || child_ci(d, "exefs").is_some()
+        || clashes.get(key).is_some_and(|left| left.iter().any(|n| matches!(fold(n).as_str(), "ROMFS" | "EXEFS")))
+}
+
+/// The mods inside a source (rel, folder, the index of the mod it is inside): folders holding romfs/ or exefs/ (is_mod), up to 5
+/// levels down; hidden ones, `__MACOSX` and other titles' ID folders are skipped. A mod's romfs/ and exefs/ are not searched, its other
+/// folders are: a mod found there is listed too, marked as inside the outer mod (which copies it anyway).
+fn find_mods(root: &Path, clashes: &Clashes) -> Vec<(String, PathBuf, Option<usize>)> {
     let mut out = Vec::new();
-    fn rec(d: &Path, rel: &str, depth: usize, out: &mut Vec<(String, PathBuf)>) {
-        if child_ci(d, "romfs").is_some() || child_ci(d, "exefs").is_some() {
-            out.push((rel.to_string(), d.to_path_buf()));
-            return;
+    type Found = Vec<(String, PathBuf, Option<usize>)>;
+    fn rec(d: &Path, rel: &str, inside: Option<usize>, depth: usize, clashes: &Clashes, out: &mut Found) {
+        let here = is_mod(d, &fold(rel), clashes);
+        let inner = if here { Some(out.len()) } else { inside };
+        if here {
+            out.push((rel.to_string(), d.to_path_buf(), inside));
         }
         if depth >= MAX_DEPTH {
             return;
@@ -400,14 +415,21 @@ fn find_mods(root: &Path) -> Vec<(String, PathBuf)> {
             if n.starts_with('.') || n == "__MACOSX" {
                 continue;
             }
+            if here && (n.eq_ignore_ascii_case("romfs") || n.eq_ignore_ascii_case("exefs")) {
+                continue;
+            }
+            // inside a mod, only what its install copies (not Windows-hidden folders either)
+            if inner.is_some() && is_hidden(&e, false) {
+                continue;
+            }
             if n.len() == 16 && n.bytes().all(|c| c.is_ascii_hexdigit()) && u64::from_str_radix(&n, 16).ok() != Some(crate::setup::PROGRAM_ID) {
                 continue;
             }
             let r = if rel.is_empty() { n.clone() } else { format!("{rel}/{n}") };
-            rec(&e.path(), &r, depth + 1, out);
+            rec(&e.path(), &r, inner, depth + 1, clashes, out);
         }
     }
-    rec(root, "", 0, &mut out);
+    rec(root, "", None, 0, clashes, &mut out);
     out
 }
 
@@ -519,7 +541,7 @@ fn inspect_with(mods_dir: &Path, source: &Path, remote: Option<Remote>) -> Resul
         drop_links(&stage);
         (stage.clone(), Some(stage), clashes)
     };
-    let found = find_mods(&root);
+    let found = find_mods(&root, &clashes);
     if found.is_empty() {
         if let Some(s) = &staging {
             let _ = fs::remove_dir_all(s);
@@ -539,7 +561,7 @@ fn inspect_with(mods_dir: &Path, source: &Path, remote: Option<Remote>) -> Resul
         })
         .unwrap_or_default();
     let mut candidates = Vec::new();
-    for (rel, dir) in found {
+    for (rel, dir, inside) in found {
         let plain = suggest(&dir, &rel, &stem);
         let same = installed.iter().find(|(p, _)| *p == plain.to_ascii_lowercase()).map(|(_, n)| n.clone());
         let name = same.clone().unwrap_or(plain);
@@ -555,13 +577,14 @@ fn inspect_with(mods_dir: &Path, source: &Path, remote: Option<Remote>) -> Resul
             bytes: p.bytes,
             rel,
             name,
+            inside,
         });
     }
     let session = format!("s{}", NEXT.fetch_add(1, Ordering::Relaxed));
     // a download holding a single mod takes the name it has on its page (over its mod.json's), so the same mod downloaded again
     // finds and replaces the folder it was installed to
     if let Some(r) = &remote {
-        if candidates.len() == 1 && !candidates[0].exists {
+        if candidates.iter().filter(|c| c.inside.is_none()).count() == 1 && !candidates[0].exists {
             let plain = clean_name(&r.name);
             if let Some((_, n)) = installed.iter().find(|(p, _)| *p == plain.to_ascii_lowercase()) {
                 candidates[0].name = n.clone();
@@ -770,11 +793,6 @@ impl Plan {
             };
             if first.dir {
                 let dirs: Vec<PathBuf> = group.iter().map(|x| x.path.clone()).collect();
-                // a folder holding romfs/ or exefs/ is a mod of its own (an optional variant), which nothing loads from inside another
-                // mod: left out, and not counted
-                if sub_part == Part::Extra && dirs.iter().any(|d| child_ci(d, "romfs").is_some() || child_ci(d, "exefs").is_some()) {
-                    continue;
-                }
                 let sub_key = if key.is_empty() { first.key.clone() } else { format!("{key}/{}", first.key) };
                 self.dirs.push(to.clone());
                 self.walk(&dirs, &to, &sub_key, sub_part, clashes);
@@ -911,7 +929,7 @@ pub fn install(mods_dir: &Path, session: &str, picks: &[Pick]) -> Result<Install
     let mut plans = Vec::new();
     let mut total = 0u64;
     for (name, src, key) in &names {
-        if !(child_ci(src, "romfs").is_some() || child_ci(src, "exefs").is_some()) {
+        if !is_mod(src, key, &clashes) {
             return Err(format!("{name}: that mod is not in the source any more."));
         }
         let p = plan(src, key, &clashes);
@@ -1251,7 +1269,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_that_is_a_mod_of_its_own_is_left_out_and_not_counted() {
+    fn a_folder_inside_a_mod_that_holds_romfs_is_copied_and_also_offered_on_its_own() {
         let g = tmp("variant");
         let mods = g.join("mods");
         let src = g.join("s");
@@ -1268,18 +1286,45 @@ mod tests {
             fs::create_dir_all(src.join(f).parent().unwrap()).unwrap();
             fs::write(src.join(f), vec![0u8; n]).unwrap();
         }
+        // a code mod's own data folder can look like a variant (a DLL reading charloader/romfs/): nothing is dropped, all is counted
         let p = plan(&src, "", &Clashes::new());
-        assert_eq!((p.extra_files, p.extra_bytes, p.patches), (2, 2, 0));
-        assert!(p.check(2, 2).is_ok(), "the variants are not in the budget");
+        assert_eq!((p.extra_files, p.extra_bytes, p.patches), (7, 5006, 0));
+        assert!(p.check(6, u64::MAX).is_err(), "folders holding romfs are in the budget");
         let pv = inspect(&mods, &src).unwrap();
-        assert_eq!(pv.candidates.len(), 1);
-        assert_eq!((pv.candidates[0].files, pv.candidates[0].patches), (3, 0));
+        let listed: Vec<_> = pv.candidates.iter().map(|c| (c.rel.as_str(), c.inside)).collect();
+        assert_eq!(listed, vec![("", None), ("Optional", Some(0)), ("extras/Variant", Some(0)), ("extras/deeper/a/b", Some(0))]);
+        assert_eq!((pv.candidates[0].files, pv.candidates[0].patches), (8, 0));
+        assert_eq!((pv.candidates[2].files, pv.candidates[2].patches), (2, 1), "its own exefs counts when it is the mod");
         install(&mods, &pv.session, &[Pick { rel: String::new(), name: "V".into() }]).unwrap();
         let m = mods.join("V");
-        assert_eq!(names_in(&m), vec!["data", "extras", "romfs"]);
-        assert_eq!(names_in(&m.join("extras")), vec!["deeper", "keep.txt"]);
-        assert!(m.join("extras/deeper/a").is_dir() && !m.join("extras/deeper/a/b").exists());
-        assert!(m.join("data/romfs").is_file());
+        assert_eq!(names_in(&m), vec!["Optional", "data", "extras", "romfs"]);
+        assert!(m.join("Optional/romfs/y.bin").is_file() && m.join("extras/Variant/exefs/p.ips").is_file());
+        assert!(m.join("extras/deeper/a/b/RomFS/c.bin").is_file() && m.join("data/romfs").is_file());
+        assert_eq!(mods_in(&mods), vec!["V"]);
+        // picked as well, a variant installs as a mod of its own
+        let pv = inspect(&mods, &src).unwrap();
+        install(&mods, &pv.session, &[Pick { rel: "Optional".into(), name: "V Optional".into() }]).unwrap();
+        assert_eq!(names_in(&mods.join("V Optional")), vec!["readme.txt", "romfs"]);
+        let _ = fs::remove_dir_all(&g);
+    }
+
+    #[test]
+    fn a_mod_whose_romfs_clashes_is_listed_and_refused_with_the_reason() {
+        let g = tmp("clashmod");
+        let mods = g.join("mods");
+        for ext in ["zip", "7z"] {
+            let arc = g.join(format!("c.{ext}"));
+            let _ = fs::remove_dir_all(&mods);
+            // a file ROMFS first: the folder romfs/ clashes with it and is not unpacked, so B holds no romfs/ in the staging folder
+            arc_of(&arc, &[("A/romfs/a.bin", b"1"), ("B/ROMFS", b"2"), ("B/romfs/b.bin", b"3")]);
+            let pv = inspect(&mods, &arc).unwrap();
+            assert_eq!(pv.candidates.iter().map(|c| c.rel.as_str()).collect::<Vec<_>>(), vec!["A", "B"], "{ext}");
+            let e = install(&mods, &pv.session, &[Pick { rel: "B".into(), name: "B".into() }]).unwrap_err();
+            assert!(e.contains("same path, ignoring case"), "{ext}: {e}");
+            let pv = inspect(&mods, &arc).unwrap();
+            install(&mods, &pv.session, &[Pick { rel: "A".into(), name: "A".into() }]).unwrap();
+            assert_eq!(mods_in(&mods), vec!["A"], "{ext}");
+        }
         let _ = fs::remove_dir_all(&g);
     }
 

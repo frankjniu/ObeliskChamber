@@ -71,6 +71,7 @@ export const en = {
     'mods.installThis': 'Include',
     'mods.installName': 'Folder name',
     'mods.installReplaces': 'Replaces the installed one (its on / off kept)',
+    'mods.installInside': 'Inside {mod}, which installs it as part of itself: include it to install it on its own as well',
     'mods.installWin': 'New mods win over the installed ones (move to the top)',
     'mods.install': 'Install',
     'mods.installNone': 'Pick at least one mod to install.',

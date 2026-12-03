@@ -123,8 +123,8 @@ export async function render(el, ctx) {
     if (!preview) return '';
     const rows = preview.candidates
       .map(
-        (c, i) => `<div class="field install-pick" data-i="${i}">
-          <label class="pick-check"><input type="checkbox" data-pick="${i}" checked>${esc(t('mods.installThis'))}</label>
+        (c, i) => `<div class="field install-pick${c.inside != null ? ' mod-off' : ''}" data-i="${i}">
+          <label class="pick-check"><input type="checkbox" data-pick="${i}" ${c.inside != null ? '' : 'checked'}>${esc(t('mods.installThis'))}</label>
           <div class="install-name">
             <input type="text" data-name="${i}" value="${esc(c.name)}" maxlength="100" aria-label="${esc(t('mods.installName'))}">
             <div class="chips">
@@ -133,6 +133,7 @@ export async function render(el, ctx) {
               ${c.dlls ? `<span class="chip">${icon('plug')}${esc(t('mods.partDll'))}</span>` : ''}
               <span class="chip">${esc(size(c.bytes))}</span>
               ${c.exists ? `<span class="chip warn">${esc(t('mods.installReplaces'))}</span>` : ''}
+              ${c.inside != null ? `<span class="chip">${esc(t('mods.installInside', { mod: preview.candidates[c.inside]?.name || '' }))}</span>` : ''}
             </div>
             ${c.rel ? `<div class="faint mod-meta">${esc(c.rel)}</div>` : ''}
           </div>
