@@ -392,6 +392,8 @@ private:
     std::string dir_;
     std::string edited_dir_;                                                // [nvn] edited_shaders: the folder of edited modules (open)
     std::unordered_set<std::string> edited_;                                // hashes that have <edited_dir_>/<hash>.spv (set in open, then read only)
+    bool edited_always_ = false;                                            // [nvn] edited_shaders = true (auto: NVIDIA only, edited_wanted)
+    bool edited_wanted();
     bool open_ = false;
     std::string results_;                                                   // results.tsv, read once
     int resources_col_ = -1;                                                // column index of "resources"
@@ -406,5 +408,9 @@ private:
 // if that is empty, the first of ./shader_cache/spirv and <executable folder>/shader_cache/spirv that has a
 // results.tsv. A failed open is logged once and every find returns null.
 ShaderCache& shader_cache();
+
+// The GPU's PCI vendor id (0x10de NVIDIA), set when the device is brought up: [nvn] edited_shaders = auto uses the edited modules on
+// NVIDIA only, the one vendor they were measured on.
+void shaders_set_gpu_vendor(uint32_t vendor);
 
 }  // namespace nxrt::nvn::be

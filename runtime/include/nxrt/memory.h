@@ -60,6 +60,9 @@ void unmapped_install();
 void unmapped_release(uint64_t addr, uint64_t size);
 int unmapped_base_register_for_test(const uint8_t* code);
 bool unmapped_keeps_base_for_test(const uint8_t* code);   // the redirect keeps what the instruction wrote to the base register   // the memory operand's base register (0..15), -1 if it can't be moved
+bool unmapped_effective_address_for_test(const uint8_t* code, const uint64_t regs[16], uint64_t* ea);   // base + index*scale + disp of the memory operand
+void unmapped_set_eden_for_test(bool on);   // [memory] unmapped_eden after unmapped_install (tests)
+bool unmapped_knows_lifted_for_test(uint64_t host_fn);   // the fault handler's list of lifted functions holds it (tests)
 
 // ---- heap section ---------------------------------------------------------------------------------------------------
 // One pagefile-backed section (SEC_RESERVE, nothing is charged until committed) with a primary view at kHeapBase. Under Wine
