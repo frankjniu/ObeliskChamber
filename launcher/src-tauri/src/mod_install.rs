@@ -13,7 +13,8 @@
 //!   exefs/: hidden entries (a leading `.`, or the Windows hidden attribute except on romfs/, exefs/, META_FILES and README_FILES at the
 //!   mod's top) and `__MACOSX`. A folder inside a mod that holds its own romfs/ or exefs/ is copied with the mod like any other folder
 //!   (by its layout it may be an optional variant, or data the mod's own code reads, so nothing is dropped; the game does not load it
-//!   from there), and is also offered as a mod of its own, not picked by default (Candidate::inside). The names the launcher itself
+//!   from there), bound apart from the other extras (by MAX_*, as an archive is), and is also offered as a mod of its own: not picked
+//!   by default, named after the outer mod, without a download's page details (Candidate::inside). The names the launcher itself
 //!   uses inside a mod folder are reserved (see META_FILES);
 //! - case (plan, CaseMap; names compared about as NTFS does, see fold): a mod installs the same on every file system, as Windows always
 //!   installed it. Folders whose names differ only in case are one folder (romfs/ and exefs/ named in lower case, as the game looks for
@@ -594,6 +595,16 @@ fn inspect_with(mods_dir: &Path, source: &Path, remote: Option<Remote>) -> Resul
             }
         }
     }
+    // a mod inside another one is named after it ("Outer - Optional"), not by its own mod.json, which is often the outer one's copy:
+    // installing it must not replace the outer mod
+    for i in 0..candidates.len() {
+        let Some(o) = candidates[i].inside else { continue };
+        let leaf = candidates[i].rel.rsplit('/').next().unwrap_or("").to_string();
+        let plain = clean_name(&format!("{} - {leaf}", candidates[o].name));
+        let same = installed.iter().find(|(p, _)| *p == plain.to_ascii_lowercase()).map(|(_, n)| n.clone());
+        candidates[i].exists = same.is_some();
+        candidates[i].name = same.unwrap_or(plain);
+    }
     with_sessions(|s| s.insert(session.clone(), Session { root, staging, clashes, remote }));
     Ok(Preview { session, source: source.to_string_lossy().into_owned(), candidates })
 }
@@ -657,9 +668,14 @@ struct Plan {
     /// Every file copied, and its bytes.
     files_n: u64,
     bytes: u64,
-    /// The part of that outside romfs/ and exefs/ (bound by EXTRA_MAX_*).
+    /// The part of that outside romfs/ and exefs/ (bound by EXTRA_MAX_*), but for folders holding their own romfs/ or exefs/
+    /// (variants: bound together by MAX_FILES / MAX_BYTES, as an archive is, since one variant alone can be a whole texture pack).
     extra_files: u64,
     extra_bytes: u64,
+    variant_files: u64,
+    variant_bytes: u64,
+    /// >0 while walking inside such a folder.
+    in_variant: u32,
     /// exefs/ patches (.ips .ips32 .pchtxt .sites: Set up builds them in) and code mods (.dll), as the game uses them.
     patches: u32,
     dlls: u32,
@@ -795,7 +811,10 @@ impl Plan {
                 let dirs: Vec<PathBuf> = group.iter().map(|x| x.path.clone()).collect();
                 let sub_key = if key.is_empty() { first.key.clone() } else { format!("{key}/{}", first.key) };
                 self.dirs.push(to.clone());
+                let variant = sub_part == Part::Extra && dirs.iter().any(|d| child_ci(d, "romfs").is_some() || child_ci(d, "exefs").is_some());
+                self.in_variant += variant as u32;
                 self.walk(&dirs, &to, &sub_key, sub_part, clashes);
+                self.in_variant -= variant as u32;
             } else {
                 self.add(to, first.path.clone(), first.len, part);
             }
@@ -812,6 +831,13 @@ impl Plan {
                 _ => {}
             },
             Part::Romfs => {}
+            _ if self.in_variant > 0 => {
+                self.variant_files += 1;
+                self.variant_bytes += len;
+                if self.variant_files > MAX_FILES as u64 {
+                    return;
+                }
+            }
             Part::Top | Part::Extra => {
                 self.extra_files += 1;
                 self.extra_bytes += len;
@@ -834,6 +860,14 @@ impl Plan {
                 self.extra_files,
                 self.extra_bytes / 1_000_000,
                 max_bytes / 1_000_000
+            ));
+        }
+        if self.variant_files > MAX_FILES as u64 || self.variant_bytes > MAX_BYTES {
+            return Err(format!(
+                "its folders holding their own romfs or exefs come to {} files / {} MB (the limit is {MAX_FILES} files / {} MB): not installed. Put it into mods/ by hand if it should be.",
+                self.variant_files,
+                self.variant_bytes / 1_000_000,
+                MAX_BYTES / 1_000_000
             ));
         }
         Ok(())
@@ -919,7 +953,9 @@ pub fn install(mods_dir: &Path, session: &str, picks: &[Pick]) -> Result<Install
         }
         let rel = if p.rel.is_empty() { PathBuf::new() } else { safe_rel(&p.rel).ok_or("That mod is not in the source.")? };
         let key = fold(&rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"));
-        names.push((name, root.join(rel), key));
+        // inside another picked or not picked mod (a variant): the download's page describes the outer mod, not this one
+        let inner = rel.ancestors().skip(1).any(|a| is_mod(&root.join(a), &fold(&a.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")), &clashes));
+        names.push((name, root.join(rel), key, inner));
     }
     let mut done = Vec::new();
     let mut needs_setup = false;
@@ -928,7 +964,7 @@ pub fn install(mods_dir: &Path, session: &str, picks: &[Pick]) -> Result<Install
     // a later pick cannot fail for that after earlier ones are in); the total is what install_one copies, for the progress bar
     let mut plans = Vec::new();
     let mut total = 0u64;
-    for (name, src, key) in &names {
+    for (name, src, key, _) in &names {
         if !is_mod(src, key, &clashes) {
             return Err(format!("{name}: that mod is not in the source any more."));
         }
@@ -938,10 +974,10 @@ pub fn install(mods_dir: &Path, session: &str, picks: &[Pick]) -> Result<Install
         plans.push(p);
     }
     set_progress("install", 0, total);
-    for ((name, _, _), p) in names.iter().zip(&plans) {
+    for ((name, _, _, inner), p) in names.iter().zip(&plans) {
         // Set up has to build the game again for exefs patches (not for a patch-like file elsewhere in the mod)
         needs_setup |= p.patches > 0;
-        install_one(mods_dir, p, name, meta.as_ref()).map_err(|e| if done.is_empty() { e } else { format!("{e} ({} installed before it)", done.len()) })?;
+        install_one(mods_dir, p, name, if *inner { None } else { meta.as_ref() }).map_err(|e| if done.is_empty() { e } else { format!("{e} ({} installed before it)", done.len()) })?;
         done.push(name.clone());
     }
     cancel_locked(session);
@@ -1286,10 +1322,12 @@ mod tests {
             fs::create_dir_all(src.join(f).parent().unwrap()).unwrap();
             fs::write(src.join(f), vec![0u8; n]).unwrap();
         }
-        // a code mod's own data folder can look like a variant (a DLL reading charloader/romfs/): nothing is dropped, all is counted
+        // a code mod's own data folder can look like a variant (a DLL reading charloader/romfs/): nothing is dropped; folders holding
+        // romfs or exefs are counted apart from the other extras (a variant can be as big as a texture pack)
         let p = plan(&src, "", &Clashes::new());
-        assert_eq!((p.extra_files, p.extra_bytes, p.patches), (7, 5006, 0));
-        assert!(p.check(6, u64::MAX).is_err(), "folders holding romfs are in the budget");
+        assert_eq!((p.extra_files, p.extra_bytes, p.patches), (2, 2, 0));
+        assert_eq!((p.variant_files, p.variant_bytes), (5, 5004));
+        assert!(p.check(2, 2).is_ok(), "variants are not in the extras budget");
         let pv = inspect(&mods, &src).unwrap();
         let listed: Vec<_> = pv.candidates.iter().map(|c| (c.rel.as_str(), c.inside)).collect();
         assert_eq!(listed, vec![("", None), ("Optional", Some(0)), ("extras/Variant", Some(0)), ("extras/deeper/a/b", Some(0))]);
@@ -1301,10 +1339,17 @@ mod tests {
         assert!(m.join("Optional/romfs/y.bin").is_file() && m.join("extras/Variant/exefs/p.ips").is_file());
         assert!(m.join("extras/deeper/a/b/RomFS/c.bin").is_file() && m.join("data/romfs").is_file());
         assert_eq!(mods_in(&mods), vec!["V"]);
-        // picked as well, a variant installs as a mod of its own
+        // picked, a variant installs as a mod of its own, named after the outer one even when it has the outer one's mod.json: it
+        // never replaces the outer mod
+        fs::write(src.join("mod.json"), br#"{"name":"Pack"}"#).unwrap();
+        fs::write(src.join("Optional/mod.json"), br#"{"name":"Pack"}"#).unwrap();
         let pv = inspect(&mods, &src).unwrap();
-        install(&mods, &pv.session, &[Pick { rel: "Optional".into(), name: "V Optional".into() }]).unwrap();
-        assert_eq!(names_in(&mods.join("V Optional")), vec!["readme.txt", "romfs"]);
+        assert_eq!(pv.candidates[1].name, "Pack - Optional");
+        assert!(!pv.candidates[1].exists);
+        install(&mods, &pv.session, &[Pick { rel: "Optional".into(), name: pv.candidates[1].name.clone() }]).unwrap();
+        assert_eq!(names_in(&mods.join("Pack - Optional")), vec!["mod.json", "readme.txt", "romfs"]);
+        assert_eq!(mods_in(&mods), vec!["Pack - Optional", "V"]);
+        assert!(mods.join("V/romfs/x.bin").is_file());
         let _ = fs::remove_dir_all(&g);
     }
 

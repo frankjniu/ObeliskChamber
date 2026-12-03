@@ -140,11 +140,13 @@ export async function render(el, ctx) {
         </div>`,
       )
       .join('');
+    // mods inside another one (variants) are listed, but not counted as mods found
+    const outer = preview.candidates.filter((c) => c.inside == null);
     return `
       <div class="card install-card">
         <h2>${icon('download')}${esc(t('mods.installTitle'))}</h2>
         <div class="path">${esc(previewFrom || preview.source)}</div>
-        <p class="dim">${esc(t(preview.candidates.length === 1 ? 'mods.installFoundOne' : 'mods.installFoundMany', { count: preview.candidates.length }))}</p>
+        <p class="dim">${esc(t(outer.length === 1 ? 'mods.installFoundOne' : 'mods.installFoundMany', { count: outer.length }))}</p>
         <div class="fields">${rows}</div>
         <div class="field" data-help="${esc(t('mods.installWinHint'))}"><label class="name">${esc(t('mods.installWin'))}</label><div class="control"><label class="switch"><input type="checkbox" id="install-win">${esc(t('common.off'))}</label></div></div>
         <div class="row"><button class="btn primary" id="install-go" ${busy ? 'disabled' : ''}>${icon('download')}${esc(t('mods.install'))}</button>
