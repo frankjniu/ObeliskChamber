@@ -89,7 +89,6 @@ bool g_had_save = false;         // the slot in use was seen with a save: when i
 Pending g_pending = kPendNone;   // what the game's next write to the save does first
 std::string g_target;
 Clock::time_point g_deadline;
-Clock::time_point g_pick_at{};          // when a slot was picked for Save ([fefw] save_prompt_files)
 Clock::time_point g_written_at{};       // the game's last write to the save
 std::string g_load_slot;               // the slot whose save the game's Continue prompt is showing for the Load list
 Clock::time_point g_load_at{};         // when that prompt was asked for ([fefw] load_prompt_files)
@@ -618,19 +617,6 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
         path->replace(1, 3, g_load_slot);
         return;
     }
-    // [fefw] save_prompt_files (test, off): the game's save prompt after a Save pick reads "000/Auto" for the details it shows (chapter,
-    // play time), which are the save in use's. For 2 minutes after the pick, and only until the game writes anything (its save starts
-    // with Global, then checks whether Auto exists: that check must see the slot in use), the read goes to the picked slot when both
-    // it and the slot in use hold a save, so the prompt shows what Yes overwrites. Off until a test shows the prompt does not keep
-    // that save's header in memory for the save Yes writes (the same open question as load_prompt_files).
-    static const bool save_files = config_get_bool("fefw", "save_prompt_files", false);
-    if (save_files && !write && *path == "/000/Auto" && g_pending == kPendSave && g_target != g_active &&
-        Clock::now() - g_pick_at <= std::chrono::minutes(2) && g_written_at < g_pick_at && has_save(g_target) &&
-        has_save(g_active)) {
-        if (log) NXLOG_I(kTag, "save read %s goes to slot %s (the Save prompt)", path->c_str(), g_target.c_str());
-        path->replace(1, 3, g_target);
-        return;
-    }
     if (write && path->size() > 4 && path->compare(4, std::string::npos, "/Global") != 0) {      // the game is writing its save
         if (g_pending != kPendNone) apply_pending();
         g_before_new.clear();        // the slot in use is the one to stay with
@@ -1099,7 +1085,6 @@ uint32_t row_pick(::Ctx* c, int i) {
         g_target = slot;
         g_pending = kPendSave;
         g_deadline = Clock::now() + kPrompt;      // the game's prompt may stay up for a while
-        g_pick_at = Clock::now();
         NXLOG_I(kTag, "Save: slot %s picked, the game's save prompt follows", g_target.c_str());
     }
     const uint32_t answer = static_cast<uint32_t>(call(c, g_base + kSaveA, {g_save_item}));
