@@ -6,13 +6,16 @@ Read this before proposing or changing anything. It says what the project is, th
 
 **How to work here:**
 - Check every idea against "Tried" below first. Propose a tried idea again only with a reason the earlier measurement doesn't cover.
-- Every new behaviour goes behind a switch, off by default, with an A/B ("How to measure"). No gain means it doesn't merge, and its switch is removed later.
+- Every new behaviour goes behind a switch, off by default, with an A/B ("How to measure"). It merges by the merge rule in section 1; otherwise it doesn't merge, and its switch is removed later.
 - Start from "Explore first" when looking for new work.
 
 ## 1. Rules (non-negotiable)
 - **Nothing from the game in the repo:** no game files, dumped shaders, decompiled game code, assets or text. Native code we write ourselves is fine. Game addresses already in `recomp/games/fefw` (hot.txt, inline.txt) are the existing exception; don't add game data beyond that kind.
 - **Credit** any technique taken from another project in the commit, the PR and the code comment. Read others' code only where its license allows; from closed-source projects take ideas only, never code, and never decompile their binaries.
-- **Switch + A/B:** off by default, measured, merged only on a gain. Remove the switches of ideas that didn't gain.
+- **Switch + A/B:** off by default and measured. **Merge rule** (Kai, Dec 2026): a change merges when it
+  1. is exact (screenshots match within run-to-run noise) and never worse beyond noise in any batch on any tested machine, and
+  2. either gains clearly on at least one machine (ranges apart), or leans the same way in every batch (on two machines where possible) and has a measured benefit besides fps: fewer copies, barriers or dispatches, less video memory, fewer registers, or a larger gain on weaker hardware.
+  Changes that add real complexity or risk without removing work still need a clear gain. Say in the PR which case applies. Remove the switches of ideas that meet neither.
 - **No `-march=native` in release builds.** Consider AMD and Intel GPUs: say what a change does on each, or keep it vendor-gated.
 - **Git:** never force-push or delete remote branches; never amend pushed commits. No @-mentions in GitHub text. Don't post on issues (draft the text for the owner); PR comments are fine. The owner merges the PRs made for this repo, so every PR must be safe to merge as it stands.
 - **Each PR gets a reviewer pass** (a separate read-only agent), and its findings are verified before reporting.
