@@ -2774,9 +2774,12 @@ void tex_residency_tick(Frame& f) {
     }
     held_total += static_cast<uint64_t>(held);
     static int logged = 0;
-    if ((n || held) && (logged++ < 40 || logged % 50 == 0))
+    static uint32_t held_logged_ms = 0;   // a look that only kept textures logs at most every 10 s (it can repeat every present over the line)
+    const bool held_only = !n && held && (held_logged_ms == 0 || now - held_logged_ms >= 10000u);
+    if (held_only) held_logged_ms = now ? now : 1;
+    if ((n && (logged++ < 40 || logged % 50 == 0)) || held_only)
         NXLOG_I(kTag, "residency: video memory at %d%% of the %.2f GiB budget: %d textures unused for %u s and more demoted (%.0f MB given back; %zu demoted "
-                      "in all, %d of %zu candidates; %d kept for a pending transcode, %llu in all)%s", pct,
+                      "in all, %d of %zu candidates; %d kept for a pending transcode, %llu times in all)%s", pct,
                 static_cast<double>(budget) / (1024.0 * 1024.0 * 1024.0), n, idle_ms / 1000, static_cast<double>(freed) / (1024.0 * 1024.0),
                 g_demoted.size(), n, cand.size(), held, static_cast<unsigned long long>(held_total),
                 urgent ? " [urgent]" : (trim ? " [trim: residency_trim_idle_s]" : ""));
