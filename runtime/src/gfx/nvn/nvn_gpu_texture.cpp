@@ -2746,14 +2746,16 @@ void tex_residency_tick(Frame& f) {
     std::unordered_set<const Texture*> transcoding;
     astc_gpu_pending_textures(transcoding);
     std::vector<std::pair<uint32_t, Texture*>> cand;
+    int held = 0;                   // textures this look would have demoted but kept for a pending transcode
+    static uint64_t held_total = 0;
     for (const Texture* ct : reg) {
         Texture* t = const_cast<Texture*>(ct);
         const TexGpu* g = t->gpu;
         if (!demotable(t, g)) continue;
-        if (!transcoding.empty() && transcoding.count(ct)) continue;
         if (cooldown && g->promoted_ms && now - g->promoted_ms < kPromoteCooldownMs) continue;   // made whole again a moment ago
         const uint32_t age = now - g->seen_ms.load(std::memory_order_relaxed);
         if (age < idle_ms || age > 0x80000000u) continue;
+        if (!transcoding.empty() && transcoding.count(ct)) { ++held; continue; }   // idle enough, but its transcode has not landed
         cand.emplace_back(age, t);
     }
     std::sort(cand.begin(), cand.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
@@ -2770,11 +2772,14 @@ void tex_residency_tick(Frame& f) {
         g_gauge_demoted_mb.add(static_cast<int64_t>(saved >> 20));
         g_gauge_demotions.add(1);
     }
+    held_total += static_cast<uint64_t>(held);
     static int logged = 0;
-    if (n && (logged++ < 40 || logged % 50 == 0))
+    if ((n || held) && (logged++ < 40 || logged % 50 == 0))
         NXLOG_I(kTag, "residency: video memory at %d%% of the %.2f GiB budget: %d textures unused for %u s and more demoted (%.0f MB given back; %zu demoted "
-                      "in all, %d of %zu candidates)%s", pct, static_cast<double>(budget) / (1024.0 * 1024.0 * 1024.0), n, idle_ms / 1000,
-                static_cast<double>(freed) / (1024.0 * 1024.0), g_demoted.size(), n, cand.size(), urgent ? " [urgent]" : (trim ? " [trim: residency_trim_idle_s]" : ""));
+                      "in all, %d of %zu candidates; %d kept for a pending transcode, %llu in all)%s", pct,
+                static_cast<double>(budget) / (1024.0 * 1024.0 * 1024.0), n, idle_ms / 1000, static_cast<double>(freed) / (1024.0 * 1024.0),
+                g_demoted.size(), n, cand.size(), held, static_cast<unsigned long long>(held_total),
+                urgent ? " [urgent]" : (trim ? " [trim: residency_trim_idle_s]" : ""));
 }
 
 // Once per present: the demoted textures a draw used again (everything once the marks are incomplete) are made whole, the most recently
