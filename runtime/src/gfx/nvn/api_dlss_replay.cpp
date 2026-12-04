@@ -436,14 +436,14 @@ void maybe_dump(Frame& f, NetGpu& n, const DlssEval& e, const Region& c, const R
     });
 }
 
-// [dlss] sdk_direct (A/B, default off): `output` lets DLSS write straight into the game's output texture (Streamline tags it with its
-// region: subrect base) instead of a scratch RGBA16F image that blit_out then copies in, which saves a full-size read and write and a full
-// barrier per evaluation at output size. Only DLSS (FSR 3 and XeSS keep the copy), and only for an output texture of one level and one
-// layer, with storage usage, a format DLSS writes linearly (not sRGB: the blit encoded sRGB), and the region inside the image. Else the
-// copy path runs as before. Read once.
+// [dlss] sdk_direct (off switch, default `output` since 0.3.5; `off` brings back the copy): `output` lets DLSS write straight into the
+// game's output texture (Streamline tags it with its region: subrect base) instead of a scratch RGBA16F image that blit_out then copies
+// in, which saves a full-size read and write and a full barrier per evaluation at output size. Only DLSS (FSR 3 and XeSS keep the copy),
+// and only for an output texture of one level and one layer, with storage usage, a format DLSS writes linearly (not sRGB: the blit encoded
+// sRGB), and the region inside the image. Else the copy path runs as before. Read once.
 bool sdk_direct_output() {
     static const bool on = [] {
-        std::string v = config_get_str("dlss", "sdk_direct", "off");
+        std::string v = config_get_str("dlss", "sdk_direct", "output");
         for (char& ch : v) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         const bool o = v == "output";
         if (o) NXLOG_I(kTag, "[dlss] sdk_direct = output: DLSS writes into the game's output texture where it can");
