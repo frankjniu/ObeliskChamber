@@ -997,12 +997,14 @@ void row_help(int i, char* out, size_t n) {
         saved = has_save(slot);
         if (saved) describe(slot, &when), note = read_note(slot);
     }
-    std::string at = when.empty() ? std::string() : "Saved " + when + ". ";
-    if (saved && g_notes) at = (note.empty() ? std::string() : "\"" + utf8_cut(note, 40) + "\" ") + at + "\xEE\x83\xA3 Note. ";
-    if (is_load_row(i)) std::snprintf(out, n, "%sLoads this slot. Progress since your last save is lost.", at.c_str());
-    else if (!saved) std::snprintf(out, n, "Saves to a new slot and keeps the slot in use as it is.");
+    // One line each (Kai, Dec 3): the slot's note and date, what A does, and what it costs.
+    std::string at = when.empty() ? std::string() : "Saved " + when + ".";
+    if (saved && g_notes) at = (note.empty() ? std::string() : "\"" + utf8_cut(note, 40) + "\"  ") + at + "  \xEE\x83\xA3 Note";
+    if (!at.empty()) at += "\n";
+    if (is_load_row(i)) std::snprintf(out, n, "%sLoads this slot.\nProgress since your last save is lost.", at.c_str());
+    else if (!saved) std::snprintf(out, n, "Saves to a new slot.\nThe slot in use stays as it is.");
     else if (slot == g_row_active) std::snprintf(out, n, "%sSaves to the slot in use.", at.c_str());
-    else std::snprintf(out, n, "%sSaves over this slot. Its old contents are kept in a .bak folder.", at.c_str());
+    else std::snprintf(out, n, "%sSaves over this slot.\nIts old contents are kept in a .bak folder.", at.c_str());
 }
 // Y on a row with a save: the on-screen keyboard asks for the slot's note on its own thread (the game keeps running; the keyboard holds
 // the input while it is open). OK writes it ("" removes it), cancel leaves it; the rows are drawn again.
@@ -1046,10 +1048,10 @@ bool rows_dirty() {
     std::lock_guard<std::mutex> lk(g_mu);
     return Clock::now() - g_written_at < std::chrono::seconds(3);
 }
-// The list closes after a save to another slot (apply_pending), once nothing is over it and the save's writes are 2 s past. Once.
+// The list closes after a save to another slot (apply_pending), once nothing is over it and the save's writes are 0.3 s past. Once.
 bool rows_close() {
     std::lock_guard<std::mutex> lk(g_mu);
-    if (!g_close_list || Clock::now() - g_written_at < std::chrono::seconds(2)) return false;
+    if (!g_close_list || Clock::now() - g_written_at < std::chrono::milliseconds(300)) return false;
     g_close_list = false;
     NXLOG_I(kTag, "Save: saved to slot %s, the list closes (it opens again with its rows as they are now)", g_active.c_str());
     return true;

@@ -544,7 +544,7 @@ static_assert(sizeof(Entry) == 56);
 Entry g_entries[kRowCount] = {};
 char g_value[kRowCount][64] = {};
 Entry g_list_entry[kListPages] = {}; // one per tab: a row's entry only tells its page
-char g_list_label[64] = {}, g_list_value[64] = {}, g_list_help[160] = {};
+char g_list_label[64] = {}, g_list_value[64] = {}, g_list_help[320] = {};
 
 // The pick list's row behind an item, -1 when it is not one.
 int list_row(uint64_t item) {
