@@ -92,7 +92,7 @@ Clock::time_point g_deadline;
 Clock::time_point g_pick_at{};          // when a slot was picked for Save ([fefw] save_prompt_files)
 bool g_prompt_armed = false;            // the next read of 000/Auto is the prompt box's (one read per Save or Load pick)
 std::string g_box_slot;                 // the slot that box is to show
-bool g_close_list = false;              // a save to the New Slot row is done: the list closes (rows_close)
+bool g_close_list = false;              // a save to another slot is done: the list closes (rows_close); rows refuse A meanwhile
 std::string g_new_row;                  // the Save tab's New Slot folder when the list was opened
 bool g_prompt_made = false;             // "<root>/prompt" may exist (prompt_drop removes it)
 Clock::time_point g_written_at{};       // the game's last write to the save
@@ -540,9 +540,9 @@ void apply_pending() {
     }
     NXLOG_I(kTag, "saving to slot %s (a copy of slot %s, %d pending change(s) moved with it): %s", target.c_str(), g_active.c_str(), moved, dst.string().c_str());
     set_active(target);
-    // The list's New Slot row now holds this save and its "(in use)" mark is on the old slot: the rows are fixed while the list is open,
-    // so it closes once the save's prompt and steps are gone (rows_close), and opens again right with a new New Slot row.
-    if (target == g_new_row) g_close_list = true;
+    // The list's "(in use)" mark is on the old slot, and after a save to the New Slot row that row holds this save: the rows are fixed
+    // while the list is open, so it closes once the save's prompt and steps are gone (rows_close), and opens again right.
+    g_close_list = true;
 }
 
 // The name the player gave the hero, as the game holds it: one std::string (libc++) at main + 0x2243348, filled by the naming scene
@@ -1046,12 +1046,12 @@ bool rows_dirty() {
     std::lock_guard<std::mutex> lk(g_mu);
     return Clock::now() - g_written_at < std::chrono::seconds(3);
 }
-// The list closes after a save to its New Slot row (apply_pending), once nothing is over it. Once.
+// The list closes after a save to another slot (apply_pending), once nothing is over it and the save's writes are 2 s past. Once.
 bool rows_close() {
     std::lock_guard<std::mutex> lk(g_mu);
-    if (!g_close_list || Clock::now() - g_written_at < std::chrono::seconds(1)) return false;
+    if (!g_close_list || Clock::now() - g_written_at < std::chrono::seconds(2)) return false;
     g_close_list = false;
-    NXLOG_I(kTag, "Save: slot %s was the New Slot row: the list closes, it opens again with a new one", g_active.c_str());
+    NXLOG_I(kTag, "Save: saved to slot %s, the list closes (it opens again with its rows as they are now)", g_active.c_str());
     return true;
 }
 // B on the list, or on a prompt over it: a row picked for Save or Load is forgotten.
@@ -1104,7 +1104,7 @@ uint32_t load_pick(::Ctx* c, int i) {
     if (slot.empty() || !g_load_ok) return kPickRefused;
     {
         std::lock_guard<std::mutex> lk(g_mu);
-        if (!has_save(slot)) return kPickRefused;
+        if (g_close_list || !has_save(slot)) return kPickRefused;
     }
     if (!g_prompt_ok) return load_direct(c, i, slot);
     const uint64_t root = save_root();
@@ -1169,6 +1169,7 @@ uint32_t row_pick(::Ctx* c, int i) {
     if (slot.empty() || !g_save_item || kind_of(g_save_item) != kSave) return kPickRefused;
     {
         std::lock_guard<std::mutex> lk(g_mu);
+        if (g_close_list) return kPickRefused;      // the rows are out of date until the list opens again
         g_load_slot.clear();
         g_target = slot;
         g_pending = kPendSave;
@@ -1183,6 +1184,7 @@ uint32_t row_pick(::Ctx* c, int i) {
     if (answer != kPickDialog) {      // the game did not ask (it answered something else): nothing is armed
         std::lock_guard<std::mutex> lk(g_mu);
         g_pending = kPendNone;
+        prompt_drop();
         NXLOG_I(kTag, "Save: the game's Save entry answered %u, no prompt", answer);
     }
     return answer;
