@@ -1043,6 +1043,43 @@ void menu_init(::Ctx* c) {
         if (help_fix_on()) help_hold(menu);
     }
 }
+// [fefw] help_wrap (default on). The help box at the bottom is one line of about 95 letters wide and the text is centred, so a longer
+// help line ran past both of its sides (Kai's screenshot, Dec 3). With this on, a help text is broken at the last space before
+// kHelpWrap letters (a letter is a UTF-8 code point, so a button glyph counts once), keeping the line breaks it already has. A word
+// longer than a line is left whole. The box holds three lines (the Save list's help is three).
+constexpr int kHelpWrap = 80;
+bool help_wrap_on() {
+    static const bool on = config_get_bool("fefw", "help_wrap", true);
+    return on;
+}
+const char* help_wrap(const char* in) {
+    static char out[512];
+    if (!help_wrap_on()) return in;
+    size_t o = 0, space = sizeof out;   // space: where the line's last space was written, or sizeof out for none
+    int col = 0, col_at_space = 0;
+    for (const char* p = in; *p && o + 1 < sizeof out; ++p) {
+        const char ch = *p;
+        if (ch == '\n') {
+            out[o++] = ch;
+            col = 0;
+            space = sizeof out;
+            continue;
+        }
+        if (ch == ' ') {
+            space = o;
+            col_at_space = col;
+        }
+        out[o++] = ch;
+        if ((static_cast<unsigned char>(ch) & 0xc0) != 0x80) ++col;
+        if (col > kHelpWrap && space != sizeof out) {
+            out[space] = '\n';
+            col -= col_at_space + 1;
+            space = sizeof out;
+        }
+    }
+    out[o] = 0;
+    return out;
+}
 // slot 88: the current row's help line
 void menu_help(::Ctx* c) {
     const uint64_t menu = c->x[0];
@@ -1057,6 +1094,7 @@ void menu_help(::Ctx* c) {
         if (g_list.help) g_list.help(li, g_list_help, sizeof g_list_help);
         text = g_list_help;
     }
+    text = help_wrap(text);
     call(c, g_base + kSetText, {menu + kMenuLayout, g_base + kStrInfoTxt, ptr(text)});
     if (const uint64_t align = call(c, g_base + kFindAlign, {menu + kMenuLayout, g_base + kStrInfo})) call(c, g_base + kAlignUpdate, {align});
 }
