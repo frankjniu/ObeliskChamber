@@ -1,0 +1,99 @@
+{
+ "name": "setups",
+ "description": "Player settings other than the defaults: each one boots, loads a save and draws real pictures.",
+ "defaults": {
+  "route": "smoke_continue.tt",
+  "save_slot": "000",
+  "timeout_s": 420,
+  "reruns": 1,
+  "expect": {
+   "scenes": [
+    "smoke_still",
+    "smoke_walk"
+   ],
+   "shots_not_blank": true,
+   "end_reason": "script pass"
+  }
+ },
+ "cases": [
+  {
+   "name": "fps120",
+   "env": {
+    "NXRT_FEFW_FPS120": "1"
+   },
+   "about": "gameplay at 120 fps"
+  },
+  {
+   "name": "fps60",
+   "env": {
+    "NXRT_FEFW_FPS60": "1"
+   },
+   "about": "gameplay at 60 fps"
+  },
+  {
+   "name": "quality_handheld",
+   "env": {
+    "NXRT_FEFW_QUALITY": "handheld"
+   },
+   "about": "the handheld quality option (#39)"
+  },
+  {
+   "name": "output_1080p",
+   "env": {
+    "NXRT_FEFW_OUTPUT": "1080p"
+   },
+   "about": "1080p output"
+  },
+  {
+   "name": "output_2160p",
+   "env": {
+    "NXRT_FEFW_OUTPUT": "2160p"
+   },
+   "about": "4K output"
+  },
+  {
+   "name": "upscaler_bilinear",
+   "env": {
+    "NXRT_DLSS_UPSCALER": "bilinear"
+   },
+   "about": "no temporal upscaler"
+  },
+  {
+   "name": "upscale_fsr1",
+   "env": {
+    "NXRT_UPSCALE_MODE": "fsr1",
+    "NXRT_UPSCALE_SCENE_SCALE": "67"
+   },
+   "about": "FSR 1 at 67% scene scale"
+  },
+  {
+   "name": "hdr_on",
+   "env": {
+    "NXRT_HDR_MODE": "on"
+   },
+   "about": "HDR output without an HDR display"
+  },
+  {
+   "name": "no_save_slots",
+   "env": {
+    "NXRT_FEFW_SAVE_SLOTS": "false"
+   },
+   "about": "the game's own single save"
+  },
+  {
+   "name": "present_mailbox",
+   "env": {
+    "NXRT_GFX_PRESENT_MODE": "mailbox"
+   },
+   "about": "mailbox present"
+  },
+  {
+   "name": "dlss",
+   "vendor": "nvidia",
+   "env": {
+    "NXRT_DLSS_UPSCALER": "dlss"
+   },
+   "about": "DLSS (NVIDIA RTX only)"
+  }
+ ]
+}

@@ -1,0 +1,6 @@
+# Error lines (tag: message) that are expected and not counted as new problems by the max_new_log_errors check.
+# One Python regular expression per line, matched anywhere in "tag: message". Keep each one narrow, and say why it is here.
+#
+# Fault cases inject errors on purpose; their suite turns the check off instead of listing them here.
+#
+# (none yet: the first nightly run on each PC shows which error lines a normal run has; add them here with a reason)

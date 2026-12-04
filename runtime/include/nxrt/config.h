@@ -5,7 +5,8 @@
 // Lookup order for config_get_*("diag", "watchdog_seconds", def):
 //   1. environment variable NXRT_DIAG_WATCHDOG_SECONDS   (NXRT_ + upper-case section + '_' + upper-case key)
 //   2. the ini value
-//   3. the default
+//   3. the value of the [dev] profile in use, if it names the key
+//   4. the default
 // Keys outside any section use the section name "" and the env name NXRT_<KEY>.
 #pragma once
 #include <cstdint>
@@ -34,6 +35,15 @@ const char* config_source(const char* section, const char* key);
 void config_log_effective();
 // Logs (warning) every ini key nothing has read yet, naming the right section when the key is read in another one. Returns the count.
 int config_log_unread(double seconds);
+// [dev] profile (docs/TESTING.md): a named set of defaults for test runs ("perf", "test"); a key the environment or the ini sets wins over it,
+// and a value from it reads back with the source "profile". "" when none is set.
+std::string config_profile();
+// Every setting given to this run, for the run record (runlog.h): ini lines (and config_set values) as section/key, NXRT_ environment
+// variables by name (section "env"), and the profile's values that nothing overrides. Sorted by source, section, key.
+struct ConfigEntry {
+    std::string section, key, value, source;   // source: "ini", "env" or "profile"
+};
+std::vector<ConfigEntry> config_given();
 // The environment variable name used for a key, e.g. NXRT_DIAG_WATCHDOG_SECONDS.
 std::string config_env_name(const char* section, const char* key);
 

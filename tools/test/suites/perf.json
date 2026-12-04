@@ -1,0 +1,30 @@
+{
+ "name": "perf",
+ "description": "Frame rates of the default route against this PC's budgets (machine.json \"budgets\": {\"perf\": {...}}); a quick guard, not an A/B (use testrun.py ab for that).",
+ "defaults": {
+  "route": "perf_walk.tt",
+  "profile": "perf",
+  "timeout_s": 600,
+  "reruns": 0,
+  "expect": {
+   "scenes": [
+    "still",
+    "walk",
+    "camera"
+   ],
+   "end_reason": "script pass"
+  }
+ },
+ "cases": [
+  {
+   "name": "walk_000",
+   "save_slot": "000",
+   "about": "still/walk/camera scenes on save 000"
+  },
+  {
+   "name": "walk_004",
+   "save_slot": "004",
+   "about": "still/walk/camera scenes on save 004"
+  }
+ ]
+}

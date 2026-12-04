@@ -23,6 +23,7 @@
 #endif
 
 #include "nxrt/boot_timeline.h"
+#include "nxrt/runlog.h"
 #include "nxrt/config.h"
 #include "nxrt/diag.h"
 #include "nxrt/gauge.h"
@@ -1330,6 +1331,21 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     VkFenceCreateInfo fci = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     if (vkCreateFence(device_, &fci, nullptr, &impl_->once_fence) == VK_SUCCESS) vk_gauge_fences().add(1);
 
+    {   // the run record (runlog.h): which GPU and driver this run used, as the driver names them ("NVIDIA" / "621.47")
+        VkPhysicalDeviceDriverProperties drv = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &drv};
+        vkGetPhysicalDeviceProperties2(physical_, &p2);
+        VkPhysicalDeviceMemoryProperties mp{};
+        vkGetPhysicalDeviceMemoryProperties(physical_, &mp);
+        uint64_t vram = 0;
+        for (uint32_t i = 0; i < mp.memoryHeapCount; i++)
+            if (mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) vram = std::max<uint64_t>(vram, mp.memoryHeaps[i].size);
+        runlog_gpu(props_.deviceName, props_.vendorID, props_.deviceID, drv.driverName, drv.driverInfo, props_.driverVersion, props_.apiVersion, vram);
+        // validation messages as gauges: the run record's exit summary and the soak lines carry them ([gfx] validation)
+        Impl* im = impl_;
+        gauge_register("vk.validation_errors", [im] { return static_cast<int64_t>(im->errors.load()); });
+        gauge_register("vk.validation_warnings", [im] { return static_cast<int64_t>(im->warnings.load()); });
+    }
     boot_mark("vulkan device");
     NXLOG_I(kTag, "device ready: %s, queue family %u, validation %s, %s", props_.deviceName, queue_family_, validation_ ? "on" : "off",
             headless ? "headless" : "window surface");
@@ -1342,6 +1358,8 @@ Device::~Device() {
         if (impl_->once_fence) { vkDestroyFence(device_, impl_->once_fence, nullptr); vk_gauge_fences().sub(1); }
         if (impl_->once_pool) { vkDestroyCommandPool(device_, impl_->once_pool, nullptr); vk_gauge_command_pools().sub(1); }
     }
+    gauge_unregister("vk.validation_errors");
+    gauge_unregister("vk.validation_warnings");
     unregister_vma_gauges();   // before the allocator goes: the gauges read it (the registry lock makes this wait for a running read)
     extras::framegen_shutdown(this);
     extras::xess_shutdown();   // the XeSS context holds device memory

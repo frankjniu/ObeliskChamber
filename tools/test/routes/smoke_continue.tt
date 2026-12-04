@@ -1,0 +1,41 @@
+# Smoke: boot, Continue the slot in use, reach the map or the field, walk a little, open and close the + menu, end.
+# tools/test/suites/smoke.json runs it on every test save. Front end timing: continue_common.txt.
+@timeout 0
+
+@at 10200
+@shot 01_title
+press A
+@at 19900
+@shot 02_menu
+press A
+@at 24400
+@shot 03_prompt
+press A
+
+# the save's area: loads end, then a frame that draws like an area (menus and loading tips draw under 40)
+@loaded 2000 draws=100 timeout=240000
+@log SCENE start smoke_still
+@sleep 5000
+@log SCENE end smoke_still
+@shot 04_loaded
+
+@log SCENE start smoke_walk
+stick left 0 1
+@sleep 4000
+stick left 1 0
+@sleep 2000
+stick left 0 -1
+@sleep 4000
+stick left 0 0
+@sleep 1000
+@log SCENE end smoke_walk
+@shot 05_walked
+
+# the + menu (the save list's tabs live there) and back
+press PLUS
+@sleep 2500
+@shot 06_menu
+press B
+@sleep 2500
+@shot 07_back
+@pass

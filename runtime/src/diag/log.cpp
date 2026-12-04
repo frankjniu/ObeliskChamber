@@ -292,6 +292,11 @@ void log_set_sink(LogSink sink, void* user) {
     g_sink_user = user;
 }
 
+namespace {
+std::atomic<LogEventHook> g_event_hook{nullptr};
+}
+void log_set_event_hook(LogEventHook hook) { g_event_hook.store(hook, std::memory_order_release); }
+
 void logv(LogLevel l, const char* tag, const char* fmt, va_list ap) {
     if (!g_inited.load(std::memory_order_acquire)) {
         Resolved r = resolve(LogOptions{});  // first use: defaults, plus env and config
@@ -313,6 +318,9 @@ void logv(LogLevel l, const char* tag, const char* fmt, va_list ap) {
         msg.resize(cut);
         msg += "...";
     }
+    // errors and warnings (never left out by the repeat limit below), and Info lines for the tags the run record asks for
+    if (li <= static_cast<int>(LogLevel::Info))
+        if (LogEventHook h = g_event_hook.load(std::memory_order_acquire)) h(l, tag ? tag : "", msg.c_str());
 
     std::lock_guard<std::recursive_mutex> g(g_mu);
     const bool async = async_on();

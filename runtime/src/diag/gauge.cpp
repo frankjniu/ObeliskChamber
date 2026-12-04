@@ -20,6 +20,7 @@
 #include "nxrt/config.h"
 #include "nxrt/diag.h"
 #include "nxrt/log.h"
+#include "nxrt/runlog.h"
 
 namespace nxrt {
 namespace {
@@ -277,7 +278,14 @@ void monitor_run(double summary_s) {
                 g_pending.clear();
             }
             if (cnt) {
-                NXLOG_W("hitch", "%s", format_event(worst, cnt - 1).c_str());
+                const std::string text = format_event(worst, cnt - 1);
+                NXLOG_W("hitch", "%s", text.c_str());
+                if (runlog_on()) {
+                    char f[160];
+                    std::snprintf(f, sizeof f, "\"ms\":%.2f,\"frame\":%llu,\"others\":%zu,\"loading\":%s,\"text\":", worst.ms,
+                                  static_cast<unsigned long long>(worst.frame), cnt - 1, load_info().loading ? "true" : "false");
+                    runlog_event("hitch", f + runlog_str(text));
+                }
                 last_line = now;
             }
         }
@@ -303,6 +311,12 @@ void monitor_run(double summary_s) {
                 const FrameStats st = stats_of(dt);
                 NXLOG_I("hitch", "%llu frames in %.1f s: mean %.1f fps, 1%% low %.1f fps, worst %.1f ms, %zu over 2x the median (%.1f ms)",
                         (unsigned long long)window_frames, st.span_s, st.mean_fps, st.low1_fps, st.worst_ms, st.over2x, st.median_ms);
+                if (runlog_on()) {
+                    char f[224];
+                    std::snprintf(f, sizeof f, "\"frames\":%llu,\"span_s\":%.2f,\"fps\":%.2f,\"low1\":%.2f,\"worst_ms\":%.2f,\"median_ms\":%.3f,\"over2x\":%zu",
+                                  (unsigned long long)window_frames, st.span_s, st.mean_fps, st.low1_fps, st.worst_ms, st.median_ms, st.over2x);
+                    runlog_event("fps", f);
+                }
             } else if (seen_frames) {
                 NXLOG_W("hitch", "no frame presented in the last %.1f s", summary_s);
             }
@@ -535,6 +549,7 @@ void hitch_scene(const char* label, bool begin) {
         sc.first = n;
         for (int i = 0; i < kHpCount; i++) sc.phase0[i] = hitch_phase_total_ms(i);
         NXLOG_I("hitch", "scene '%s' begins at frame %llu", sc.label.c_str(), static_cast<unsigned long long>(n));
+        if (runlog_on()) runlog_event("scene_begin", "\"name\":" + runlog_str(sc.label));
         if (SceneHookBegin h = g_scene_hook_begin.load(std::memory_order_acquire)) h();
         return;
     }
@@ -565,6 +580,14 @@ void hitch_scene(const char* label, bool begin) {
                      "%zu over 2x the median (%.2f ms); render thread ms/frame: replay %.2f, present %.2f (limiter %.2f), idle %.2f",
             sc.label.c_str(), st.frames, st.span_s, st.mean_fps, st.low1_fps, st.worst_ms, over25, over50, st.over2x, st.median_ms,
             per_frame(kHpRenderReplay), per_frame(kHpRenderPresent), per_frame(kHpRenderLimiter), per_frame(kHpRenderIdle));
+    if (runlog_on()) {
+        char f[400];
+        std::snprintf(f, sizeof f, ",\"frames\":%zu,\"span_s\":%.3f,\"fps\":%.3f,\"low1\":%.3f,\"worst_ms\":%.3f,\"over25\":%zu,\"over50\":%zu,"
+                      "\"over2x\":%zu,\"median_ms\":%.4f,\"replay_ms\":%.4f,\"present_ms\":%.4f,\"limiter_ms\":%.4f,\"idle_ms\":%.4f",
+                      st.frames, st.span_s, st.mean_fps, st.low1_fps, st.worst_ms, over25, over50, st.over2x, st.median_ms, per_frame(kHpRenderReplay),
+                      per_frame(kHpRenderPresent), per_frame(kHpRenderLimiter), per_frame(kHpRenderIdle));
+        runlog_event("scene_end", "\"name\":" + runlog_str(sc.label) + f);
+    }
     if (SceneHookEnd h = g_scene_hook_end.load(std::memory_order_acquire)) h(sc.label.c_str(), frames);
 }
 
@@ -689,35 +712,48 @@ std::string load_line(const LoadEpisode& ep) {
     return out;
 }
 
+// The run record's fields of a load (number, seconds, loading screens, page faults); "" when the run record is off.
+void load_event_fields(const LoadEpisode& ep, std::string& out) {
+    if (!runlog_on()) return;
+    char t[192];
+    snprintf(t, sizeof t, "\"n\":%llu,\"s\":%.3f,\"parts\":%u,\"faults\":%llu", static_cast<unsigned long long>(ep.number),
+             static_cast<double>(ep.end.qpc - ep.start.qpc) / qpc_freq(), ep.parts, static_cast<unsigned long long>(ep.end.faults - ep.start.faults));
+    out = t;
+}
+
 // From the presenting thread at every frame: logs and closes an episode whose last loading screen ended kLoadQuietMs ago.
 void load_episode_tick() {
     if (!g_load_ep_open.load(std::memory_order_relaxed)) return;
-    std::string line;
+    std::string line, ev;
     {
         std::lock_guard<std::mutex> lk(g_load_mu);
         if (!g_load_ep.open || !g_load_ep.end_ms || GetTickCount64() - g_load_ep.end_ms < kLoadQuietMs) return;
         line = load_line(g_load_ep);
+        load_event_fields(g_load_ep, ev);
         g_load_ep.open = false;
         g_load_prev_ok = g_load_prev2_ok = false;  // the next frames take fresh ones
         g_load_cand_ok = false;
         g_load_ep_open.store(false, std::memory_order_relaxed);
     }
     NXLOG_I("load", "%s", line.c_str());
+    if (!ev.empty()) runlog_event("load", ev + ",\"text\":" + runlog_str(line));
 }
 }  // namespace
 
 void load_log_flush() {
     if (!g_load_ep_open.load(std::memory_order_relaxed)) return;
-    std::string line;
+    std::string line, ev;
     {
         std::lock_guard<std::mutex> lk(g_load_mu);
         if (!g_load_ep.open) return;
         if (!g_load_ep.end_ms) load_snap(g_load_ep.end);      // still on a loading screen: up to now
         line = load_line(g_load_ep) + " (logged at exit)";
+        load_event_fields(g_load_ep, ev);
         g_load_ep.open = false;
         g_load_ep_open.store(false, std::memory_order_relaxed);
     }
     NXLOG_I("load", "%s", line.c_str());
+    if (!ev.empty()) runlog_event("load", ev + ",\"at_exit\":true,\"text\":" + runlog_str(line));
 }
 
 void note_load_frame(bool low, bool stalled) {
@@ -790,7 +826,8 @@ void note_loading(bool loading) {
     } else {
         g_load_end_ms.store(now, std::memory_order_relaxed);
     }
-    g_loading.store(loading, std::memory_order_release);
+    if (g_loading.exchange(loading, std::memory_order_acq_rel) != loading && runlog_on())
+        runlog_event(loading ? "loading_on" : "loading_off", std::string("\"draws\":") + std::to_string(g_last_draws.load(std::memory_order_relaxed)));
 }
 LoadInfo load_info() {
     LoadInfo li;
