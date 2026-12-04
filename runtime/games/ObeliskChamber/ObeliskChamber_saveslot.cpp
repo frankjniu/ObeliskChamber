@@ -1043,10 +1043,14 @@ void row_y(int i) {
     }).detach();
 }
 
-// The rows' values are read from the files: they are drawn again for a moment after the game wrote to the save.
+// The rows' values are read from the files: they are drawn again for a moment after the game wrote to the save, and for the first second
+// after the list opens (a row's value is only set when the game draws that row, and a row could first show the value an earlier list left
+// in its text: Kai saw another save's details on the New Slot row until the tab changed).
+Clock::time_point g_list_opened{};
 bool rows_dirty() {
     std::lock_guard<std::mutex> lk(g_mu);
-    return Clock::now() - g_written_at < std::chrono::seconds(3);
+    const auto now = Clock::now();
+    return now - g_written_at < std::chrono::seconds(3) || now - g_list_opened < std::chrono::seconds(1);
 }
 // The list closes after a save to another slot (apply_pending), once nothing is over it and the save's writes are 0.3 s past. Once.
 bool rows_close() {
@@ -1206,6 +1210,7 @@ void save_acall(::Ctx* c) {
             g_rows.insert(g_rows.begin(), next_free());
             g_row_active = g_active;
             g_new_row = g_rows.front();
+            g_list_opened = Clock::now();
             g_close_list = false;
         }
     }
