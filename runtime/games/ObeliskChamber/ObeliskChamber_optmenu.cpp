@@ -929,6 +929,11 @@ void list_update(::Ctx* c) {
     const int i = list_row(item);
     const bool prompt = i >= 0 && under_prompt(c, item);
     if (i >= 0 && g_list.y) list_y(c, item, i, prompt);
+    // the owner asks for the list to close (a save changed what its rows are), once nothing is over it any more
+    if (i >= 0 && !prompt && g_prompt == kPromptNone && g_list.close && g_list.close()) {
+        optmenu_close_list(c);
+        return;
+    }
     if (i < 0 || i >= kListMax || !g_list.dirty) return;
     static bool told = false;
     if (!told) {

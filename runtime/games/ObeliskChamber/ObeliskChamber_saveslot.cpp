@@ -90,7 +90,10 @@ Pending g_pending = kPendNone;   // what the game's next write to the save does 
 std::string g_target;
 Clock::time_point g_deadline;
 Clock::time_point g_pick_at{};          // when a slot was picked for Save ([fefw] save_prompt_files)
-bool g_prompt_armed = false;            // the next read of 000/Auto is the Save prompt box's (one read per pick)
+bool g_prompt_armed = false;            // the next read of 000/Auto is the prompt box's (one read per Save or Load pick)
+std::string g_box_slot;                 // the slot that box is to show
+bool g_close_list = false;              // a save to the New Slot row is done: the list closes (rows_close)
+std::string g_new_row;                  // the Save tab's New Slot folder when the list was opened
 bool g_prompt_made = false;             // "<root>/prompt" may exist (prompt_drop removes it)
 Clock::time_point g_written_at{};       // the game's last write to the save
 std::string g_load_slot;               // the slot whose save the game's Continue prompt is showing for the Load list
@@ -537,6 +540,9 @@ void apply_pending() {
     }
     NXLOG_I(kTag, "saving to slot %s (a copy of slot %s, %d pending change(s) moved with it): %s", target.c_str(), g_active.c_str(), moved, dst.string().c_str());
     set_active(target);
+    // The list's New Slot row now holds this save and its "(in use)" mark is on the old slot: the rows are fixed while the list is open,
+    // so it closes once the save's prompt and steps are gone (rows_close), and opens again right with a new New Slot row.
+    if (target == g_new_row) g_close_list = true;
 }
 
 // The name the player gave the hero, as the game holds it: one std::string (libc++) at main + 0x2243348, filled by the naming scene
@@ -588,7 +594,8 @@ void keep_hero_name() {
 
 // ---- the Save prompt's box ([fefw] save_prompt_files) --------------------------------------------------------------------------------------
 constexpr const char* kPromptDir = "prompt";   // not a slot name: scan() and the slot copies never see it
-constexpr size_t kPlayIdAt = 0x69;              // the playthrough id in every save file's header (ReportInfo compares it)
+constexpr size_t kPlayIdAt = 0x67;              // the playthrough id in every save file's header (ReportInfo compares it): stream byte 67,
+                                                // the stream starting at 0x24 after the magic and its own header
 // Writes "<root>/prompt/Auto": slot `from`'s Auto with slot `id_of`'s playthrough id, through a temporary file renamed into place, so a
 // reader never sees half a file. g_mu held. False when either file is unreadable or the copy could not be written.
 bool prompt_copy(const std::string& from, const std::string& id_of) {
@@ -648,6 +655,29 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
         return;
     }
     if (path->size() < 4 || path->compare(0, 4, "/000") != 0 || (path->size() > 4 && (*path)[4] != '/')) return;
+    // [fefw] save_prompt_files (test, off): the box above the Save list's prompt and the Load list's Continue prompt
+    // (game::menu::ReportInfo, setup 0x16db6a0) reads "000/Auto"'s header for its picture, chapter and play time, but draws nothing
+    // unless the header's playthrough id (4 bytes at kPlayIdAt, the same in every file of one playthrough) matches the game's in memory.
+    // (The Load prompt reads "vNNN/Auto" twice for the load itself, then "000/Auto" for the box: the slot in use.) So for 2 minutes after
+    // a pick, and only until the game writes anything (a save starts with Global, then checks whether Auto exists: that check must see
+    // the slot in use), the box's read goes to a copy of the picked slot's Auto carrying the slot in use's id (prompt_copy). The copy is
+    // only read: the box reads the header into its own stack, and a save is written from the game's memory. Only the first such read
+    // after a pick goes there (one read per pick in Kai's Dec 3 runs), and the Continue prompt's Yes and No drop it before the game's own
+    // answer runs, so no later read of Auto, such as the load after Yes, gets the copy. Off until a run confirms that.
+    static const bool save_files = config_get_bool("fefw", "save_prompt_files", false);
+    if (write && (g_prompt_armed || g_prompt_made)) prompt_drop();
+    if (save_files && g_prompt_armed && !write && *path == "/000/Auto") {
+        g_prompt_armed = false;
+        if (g_box_slot != g_active && Clock::now() - g_pick_at <= std::chrono::minutes(2) && g_written_at < g_pick_at &&
+            has_save(g_box_slot) && has_save(g_active)) {
+            if (prompt_copy(g_box_slot, g_active)) {
+                if (log) NXLOG_I(kTag, "save read %s goes to slot %s's copy (the prompt's box)", path->c_str(), g_box_slot.c_str());
+                *path = std::string("/") + kPromptDir + "/Auto";
+                return;
+            }
+            NXLOG_I(kTag, "prompt's box: no copy of slot %s, it shows slot %s", g_box_slot.c_str(), g_active.c_str());
+        }
+    }
     // [fefw] load_prompt_files (test, off): while the game's Continue prompt shows another slot's save for the Load list (g_load_slot,
     // for at most 2 minutes), its other reads of "000" go to that slot too. The prompt is handed "vNNN/Auto", but what it shows beside it
     // (the character, the routes done) may come from the save's other files, read through the game's fixed "000" paths, so from the slot
@@ -659,27 +689,6 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
         if (log) NXLOG_I(kTag, "save read %s goes to slot %s (the Load list's prompt)", path->c_str(), g_load_slot.c_str());
         path->replace(1, 3, g_load_slot);
         return;
-    }
-    // [fefw] save_prompt_files (test, off): the box above the Save list's prompt (game::menu::ReportInfo, setup 0x16db6a0) reads
-    // "000/Auto"'s header for its picture, chapter and play time, but draws nothing unless the header's playthrough id (4 bytes at
-    // kPlayIdAt, the same in every file of one playthrough) matches the game's in memory. So for 2 minutes after a Save pick, and only
-    // until the game writes anything (its save starts with Global, then checks whether Auto exists: that check must see the slot in
-    // use), the read goes to a copy of the picked slot's Auto carrying the slot in use's id (prompt_copy). The copy is only read: the
-    // box reads the header into its own stack, and the save is written from the game's memory. Only the first such read after a pick
-    // goes there (the box reads it once; the log of Kai's Dec 3 run shows one read per pick), so no later read of Auto, such as a reload,
-    // can get another playthrough's file. Off until a run confirms that.
-    static const bool save_files = config_get_bool("fefw", "save_prompt_files", false);
-    if (write && (g_prompt_armed || g_prompt_made)) prompt_drop();
-    if (save_files && g_prompt_armed && !write && *path == "/000/Auto" && g_pending == kPendSave && g_target != g_active &&
-        Clock::now() - g_pick_at <= std::chrono::minutes(2) && g_written_at < g_pick_at && has_save(g_target) &&
-        has_save(g_active)) {
-        g_prompt_armed = false;
-        if (prompt_copy(g_target, g_active)) {
-            if (log) NXLOG_I(kTag, "save read %s goes to slot %s's copy (the Save prompt)", path->c_str(), g_target.c_str());
-            *path = std::string("/") + kPromptDir + "/Auto";
-            return;
-        }
-        NXLOG_I(kTag, "Save prompt: no copy of slot %s, the box shows slot %s", g_target.c_str(), g_active.c_str());
     }
     if (write && path->size() > 4 && path->compare(4, std::string::npos, "/Global") != 0) {      // the game is writing its save
         if (g_pending != kPendNone) apply_pending();
@@ -1037,6 +1046,14 @@ bool rows_dirty() {
     std::lock_guard<std::mutex> lk(g_mu);
     return Clock::now() - g_written_at < std::chrono::seconds(3);
 }
+// The list closes after a save to its New Slot row (apply_pending), once nothing is over it. Once.
+bool rows_close() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (!g_close_list || Clock::now() - g_written_at < std::chrono::seconds(1)) return false;
+    g_close_list = false;
+    NXLOG_I(kTag, "Save: slot %s was the New Slot row: the list closes, it opens again with a new one", g_active.c_str());
+    return true;
+}
 // B on the list, or on a prompt over it: a row picked for Save or Load is forgotten.
 void rows_back() {
     std::lock_guard<std::mutex> lk(g_mu);
@@ -1102,6 +1119,10 @@ uint32_t load_pick(::Ctx* c, int i) {
         g_pending = kPendNone;
         g_load_slot = slot;
         g_load_at = Clock::now();
+        g_pick_at = g_load_at;
+        prompt_drop();
+        g_box_slot = slot;
+        g_prompt_armed = slot != g_active;
         NXLOG_I(kTag, "Load: the game's Continue prompt for slot %s", slot.c_str());
     }
     call(c, g_base + kContinuePrompt, {root, reinterpret_cast<uint64_t>(view), reinterpret_cast<uint64_t>(fn)});
@@ -1112,6 +1133,7 @@ void prompt_yes(::Ctx* c) {
     bool from_list = false;
     {
         std::lock_guard<std::mutex> lk(g_mu);
+        prompt_drop();
         if (!g_load_slot.empty() && has_save(g_load_slot)) {
             from_list = true;
             g_pending = kPendNone;
@@ -1134,6 +1156,7 @@ void prompt_yes(::Ctx* c) {
 void prompt_no(::Ctx* c) {
     {
         std::lock_guard<std::mutex> lk(g_mu);
+        prompt_drop();
         if (!g_load_slot.empty()) NXLOG_I(kTag, "Load: no, slot %s stays as it is", g_load_slot.c_str());
         g_load_slot.clear();
     }
@@ -1152,6 +1175,7 @@ uint32_t row_pick(::Ctx* c, int i) {
         g_deadline = Clock::now() + kPrompt;      // the game's prompt may stay up for a while
         g_pick_at = Clock::now();
         prompt_drop();
+        g_box_slot = g_target;
         g_prompt_armed = g_target != g_active;
         NXLOG_I(kTag, "Save: slot %s picked, the game's save prompt follows", g_target.c_str());
     }
@@ -1177,6 +1201,8 @@ void save_acall(::Ctx* c) {
             g_load_rows = static_cast<int>(g_rows.size());
             g_rows.insert(g_rows.begin(), next_free());
             g_row_active = g_active;
+            g_new_row = g_rows.front();
+            g_close_list = false;
         }
     }
     if (known && rd(item + 0x52, &ready) && ready == 1) {
@@ -1193,6 +1219,7 @@ void save_acall(::Ctx* c) {
         list.pick = row_pick;
         list.back = rows_back;
         list.dirty = rows_dirty;
+        list.close = rows_close;
         if (g_notes) list.y = row_y;
         g_save_item = item;
         g_load_armed = -1;
