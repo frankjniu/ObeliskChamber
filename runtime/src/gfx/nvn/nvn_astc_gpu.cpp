@@ -26,6 +26,7 @@
 #include "nxrt/config.h"
 #include "nxrt/ftrace.h"
 #include "nxrt/gauge.h"
+#include "nxrt/host_device.h"
 #include "nxrt/log.h"
 #include "nxrt/memory.h"
 #include "astc2bc7.h"
@@ -95,7 +96,7 @@ VkDeviceSize region_bc(const Region& r, Kind k) { return k == Kind::Rgba ? 0 : d
 struct Work {
     Ref<Texture> t;
     uint32_t gen = 0;                 // Texture::prep_gen the blocks were read at
-    const void* image = nullptr;      // tex_gpu_identity at the time
+    uint64_t image = 0;               // tex_gpu_image_id at the time (fefw-recomp #250)
     PreparedTexture prep;             // the gpu_astc result (its data is empty when a job staged it)
     gfx::Buffer staged;               // the job's upload buffer with the blocks, or null
     Job j;                            // kind, footprint and every region (Region::src: offsets in the blocks)
@@ -127,7 +128,7 @@ struct AsyncCtx {
     // what the landing needs
     Ref<Texture> t;
     uint32_t gen = 0;
-    const void* image = nullptr;
+    uint64_t image = 0;
     VkFormat format = VK_FORMAT_UNDEFINED;
     bool last = false;
     int slot = -1;
@@ -889,10 +890,12 @@ void init_locked() {
         s.st.store(2);
         return;
     }
-    // auto leaves integrated GPUs on the CPU path: on an AMD Radeon iGPU a new area's transcodes (with [gfx] astc_bc = bc1, its default
-    // there) held frames for 1 to 2 s each, up to Windows' 2 s GPU timeout, and one run ended in VK_ERROR_DEVICE_LOST. [gfx] astc_gpu = on
-    // still uses the GPU there.
-    if (m == "auto" && device().properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+    // auto leaves integrated GPUs on the CPU path under Windows: on an AMD Radeon iGPU a new area's transcodes (with [gfx] astc_bc = bc1, its
+    // default there) held frames for 1 to 2 s each, up to Windows' 2 s GPU timeout, and one run ended in VK_ERROR_DEVICE_LOST. [gfx] astc_gpu =
+    // on still uses the GPU there. An AMD integrated GPU under Wine/Proton (Steam Deck, ROG Ally on Linux: RADV, no WDDM timeout) uses the GPU:
+    // fefw-recomp #129 (metrist38) measured 0.5-1.4 ms per million texels there, astc_gpu_handoff_ms and astc_gpu_cap_ms still guarding.
+    if (m == "auto" && device().properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU &&
+        !(nxrt::host_is_wine() && device().properties().vendorID == 0x1002)) {
         NXLOG_I(kTag, "ASTC textures are transcoded on the CPU on this integrated GPU ([gfx] astc_gpu = auto; on uses the GPU)");
         s.st.store(2);
         return;
@@ -923,7 +926,10 @@ void init_locked() {
     s.load_s = std::clamp(nxrt::config_get_double("gfx", "astc_gpu_load_s", 3.0), 0.0, 60.0);
     s.slow = std::clamp(nxrt::config_get_double("nvn", "astc_gpu_slow", 1.0), 1.0, 1000.0);
     s.is_auto = m == "auto";
-    s.handoff_ms = std::clamp(nxrt::config_get_double("gfx", "astc_gpu_handoff_ms", 10.0), 0.0, 1000.0);
+    // 60 on an integrated GPU under Wine/Proton: the Steam Deck threshold of fefw-recomp #322 (metrist38), where there is no WDDM 2 s timeout
+    // for a slow pass to hit; 10 elsewhere, as before. Not measured here (no such machine).
+    const bool wine_igpu = nxrt::host_is_wine() && device().properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    s.handoff_ms = std::clamp(nxrt::config_get_double("gfx", "astc_gpu_handoff_ms", wine_igpu ? 60.0 : 10.0), 0.0, 1000.0);
     s.cap_ms = std::clamp(nxrt::config_get_double("gfx", "astc_gpu_cap_ms", 250.0), 0.0, 10000.0);
     const auto t0 = std::chrono::steady_clock::now();
     std::string why;
@@ -1145,8 +1151,9 @@ bool build_work(Texture* t, PreparedTexture& prep, gfx::Buffer& staged, Work& w)
     w.j.bh = prep.src_block_h;
     w.j.srgb = prep.src_srgb;
     if (!kind_ok || w.j.bw < 4 || w.j.bh < 4 || w.j.bw > 12 || w.j.bh > 12 || prep.level.empty() || !prep.layers) return false;
-    const uint32_t drop = tex_level_drop(t), levels = tex_levels(t);
-    if (tex_layers(t) != prep.layers || tex_vk_format(t) != prep.format) return false;
+    // the image's own level count (tex_levels less the dropped top levels; fefw-recomp #330, metrist38)
+    const uint32_t drop = tex_level_drop(t), levels = tex_image_levels(t);
+    if (!levels || tex_layers(t) != prep.layers || tex_vk_format(t) != prep.format) return false;
     // a band is about 2 ms of GPU time at the measured rate, and whole rows of both block sizes (ASTC rows of bh texels, BC rows of 4)
     const uint64_t band_texels = static_cast<uint64_t>(std::clamp(rate_now() * 2.0, 65536.0, 4194304.0));
     uint32_t step = w.j.bh;
@@ -1193,7 +1200,7 @@ bool build_work(Texture* t, PreparedTexture& prep, gfx::Buffer& staged, Work& w)
     w.store = cache && w.j.kind != Kind::Rgba && !prep.gpu_cache_file.empty() && drop == 0 && levels >= prep.level.size();
     w.t = Ref<Texture>::share(t);
     w.gen = t->prep_gen.load(std::memory_order_acquire);
-    w.image = tex_gpu_identity(t);
+    w.image = tex_gpu_image_id(t);
     w.prep = std::move(prep);
     w.staged = staged;
     staged = gfx::Buffer{};
@@ -1697,7 +1704,7 @@ void async_land(Frame& f) {
     for (AsyncCtx* cp : ready) {
         AsyncCtx& c = *cp;
         Texture* t = c.t.get();
-        const bool live = t && !t->destroyed.load() && t->prep_gen.load(std::memory_order_acquire) == c.gen && tex_gpu_identity(t) == c.image &&
+        const bool live = t && !t->destroyed.load() && t->prep_gen.load(std::memory_order_acquire) == c.gen && tex_gpu_image_id(t) == c.image &&
                           tex_vk_format(t) == c.format;
         bool copied = false;
         if (live) {
@@ -1860,7 +1867,7 @@ void astc_gpu_pump(Frame& f) {
     while (!s.q.empty()) {
         Work& w = s.q.front();
         Texture* t = w.t.get();
-        const bool live = !t->destroyed.load() && t->prep_gen.load(std::memory_order_acquire) == w.gen && w.image && tex_gpu_identity(t) == w.image && tex_vk_format(t) == w.prep.format;
+        const bool live = !t->destroyed.load() && t->prep_gen.load(std::memory_order_acquire) == w.gen && w.image && tex_gpu_image_id(t) == w.image && tex_vk_format(t) == w.prep.format;
         if (!live) {                       // finalized, written again (the new content comes the usual way) or its image was made again
             drop_work(w);
             s.q.pop_front();

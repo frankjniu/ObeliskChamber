@@ -615,13 +615,16 @@ void init_once() {
     g_lto = config_get_bool("nvn", "gpl_lto", false);
     // [nvn] gpl_cold: true / false, or auto (the default): off on a CPU with 8 hardware threads or fewer, where compiling the parts of every
     // program the game sets (most are never drawn: 15% bound in a 2026-11-16 log, 12% in EmblemWeave's) takes cores from an area load; on
-    // more threads the spare cores build them ahead and a new program's first draw finds its parts ready.
+    // more threads the spare cores build them ahead and a new program's first draw finds its parts ready. auto is off on an integrated GPU
+    // too (fefw-recomp #308, metrist38): it shares the package's power and memory bandwidth with the CPU, so compiling parts no draw needs
+    // slows the GPU itself.
     {
         const std::string c = config_get_str("nvn", "gpl_cold", "auto");
         const unsigned hwc = std::max(1u, nxrt::host_threads());
-        g_cold = (c == "auto") ? hwc > 8 : !(c == "false" || c == "0" || c == "off");
+        const bool igpu = device().properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+        g_cold = (c == "auto") ? (hwc > 8 && !igpu) : !(c == "false" || c == "0" || c == "off");
         NXLOG_I(kTag, "parts of programs not drawn yet: %s ([nvn] gpl_cold = %s%s)", g_cold ? "compiled ahead" : "compiled when a draw needs them",
-                c.c_str(), c == "auto" ? (hwc > 8 ? ", more than 8 hardware threads" : ", 8 hardware threads or fewer") : "");
+                c.c_str(), c != "auto" ? "" : igpu ? ", integrated GPU" : (hwc > 8 ? ", more than 8 hardware threads" : ", 8 hardware threads or fewer"));
     }
     {
         const std::string m = config_get_str("nvn", "gpl_upgrade", "whole");

@@ -323,6 +323,7 @@ bool tex_hdr_promoted(Texture* t);   // an 8-bit sRGB render target kept as RGBA
 VkImageAspectFlags tex_aspect(Texture* t);
 VkExtent3D tex_extent(Texture* t, uint32_t level = 0);
 uint32_t tex_levels(Texture* t);
+uint32_t tex_image_levels(Texture* t);   // the Vulkan image's levels (tex_levels less tex_level_drop once made; 0: no image; fefw-recomp #330)
 uint32_t tex_level_drop(Texture* t);   // NVN levels the image leaves out at the top ([gfx] texture_detail; 0 for nearly every texture)
 uint32_t tex_layers(Texture* t);
 bool tex_is_depth(Texture* t);

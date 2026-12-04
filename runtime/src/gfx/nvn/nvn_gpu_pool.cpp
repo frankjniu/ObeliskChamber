@@ -187,6 +187,45 @@ bool slabs_on() {
 }
 
 // Imports pool bytes [off, off + size) of g into c. False (c.failed) when it cannot.
+// The memory type a host import uses, of the ones its pointer allows. NVIDIA and other discrete GPUs: the first, as always. Integrated and
+// AMD GPUs (fefw-recomp #308, metrist38): HOST_COHERENT, then HOST_CACHED (write-back like the CPU's pages, not a write-combined or uncached
+// path on unified memory), avoiding AMD's DEVICE_COHERENT / DEVICE_UNCACHED types, then DEVICE_LOCAL; never PROTECTED. Logged once.
+uint32_t host_import_memory_type(uint32_t bits) {
+    struct Pick {
+        bool scored = false;
+        VkPhysicalDeviceMemoryProperties mp{};
+    };
+    static const Pick pick = [] {
+        Pick p;
+        const auto& props = device().properties();
+        p.scored = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU || props.vendorID == 0x1002;
+        if (p.scored) vkGetPhysicalDeviceMemoryProperties(device().physical(), &p.mp);
+        return p;
+    }();
+    uint32_t first = 0;
+    while (first < 32 && !(bits & (1u << first))) ++first;
+    if (!pick.scored || first >= 32) return first;
+    uint32_t best = first;
+    int best_score = -1;
+    const uint32_t n = std::min<uint32_t>(pick.mp.memoryTypeCount, VK_MAX_MEMORY_TYPES);
+    for (uint32_t i = 0; i < n; ++i) {
+        if (!(bits & (1u << i))) continue;
+        const VkMemoryPropertyFlags f = pick.mp.memoryTypes[i].propertyFlags;
+        if (f & VK_MEMORY_PROPERTY_PROTECTED_BIT) continue;
+        const bool visible = f & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, coherent = f & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                   cached = f & VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+        int score = (visible && coherent && cached) ? 40 : (visible && coherent) ? 30 : coherent ? 20 : 10;
+        if (!(f & (VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD | VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD))) score += 4;
+        if (f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) score += 2;
+        if (score > best_score) best_score = score, best = i;
+    }
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true, std::memory_order_relaxed))
+        NXLOG_I(kTag, "host-memory import: memory type %u (flags 0x%x) of the allowed 0x%x (integrated or AMD GPU; first allowed: %u)", best,
+                static_cast<unsigned>(pick.mp.memoryTypes[best].propertyFlags), bits, first);
+    return best;
+}
+
 bool import_range(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size, const char* what, size_t index, size_t count, bool batch = true) {
     c.tried = true;
     c.off = off;
@@ -273,8 +312,7 @@ bool import_range(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size, const c
     vkGetBufferMemoryRequirements(dev.device(), c.buffer, &req);
     hp.memoryTypeBits &= req.memoryTypeBits;
     if (!hp.memoryTypeBits || req.size > size) { c.failed = true; destroy_chunk(c); c.tried = c.failed = true; return false; }
-    uint32_t ty = 0;
-    while (!(hp.memoryTypeBits & (1u << ty))) ++ty;
+    const uint32_t ty = host_import_memory_type(hp.memoryTypeBits);
     VkImportMemoryHostPointerInfoEXT imp = {VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT};
     imp.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
     imp.pHostPointer = import_ptr;
