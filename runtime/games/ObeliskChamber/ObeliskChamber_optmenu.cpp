@@ -44,6 +44,7 @@
 #include "nxrt/config.h"
 #include "nxrt/dispatch.h"
 #include "nxrt/extras.h"
+#include "nxrt/input_source.h"
 #include "nxrt/log.h"
 #include "nxrt/memory.h"
 #include "nxrt/nvn_backend.h"
@@ -543,7 +544,7 @@ static_assert(sizeof(Entry) == 56);
 Entry g_entries[kRowCount] = {};
 char g_value[kRowCount][64] = {};
 Entry g_list_entry[kListPages] = {}; // one per tab: a row's entry only tells its page
-char g_list_label[64] = {}, g_list_value[64] = {}, g_list_help[160] = {};
+char g_list_label[64] = {}, g_list_value[64] = {}, g_list_help[320] = {};
 
 // The pick list's row behind an item, -1 when it is not one.
 int list_row(uint64_t item) {
@@ -904,6 +905,21 @@ void list_bcall(::Ctx* c) {
     }
     pass(c, g_ivt[2 + kISlotBCall]);
 }
+// Y on the list (OptList::y): the game's menus give Y nothing here, so the button is read from the pads the game reads (the hid service's
+// last sample: pads and the keyboard's pad keys; nothing while an overlay or the on-screen keyboard holds the input), on the current row's
+// update, once per press. A press must start after the list opened (g_list_y_held starts true).
+bool g_list_y_held = true;
+bool y_down() { return (hid::sampled_buttons() & hid::btn(hid::kBtnY)) != 0; }
+void list_y(::Ctx* c, uint64_t item, int i, bool prompt) {
+    uint64_t cur = 0;
+    if (!g_list_menu || !rd(g_list_menu + kMenuCurrent, &cur) || cur != item) return;
+    const bool down = y_down();
+    const bool press = down && !g_list_y_held;
+    g_list_y_held = down;
+    (void)c;
+    if (press && !prompt) g_list.y(i);
+}
+
 // The row's update (slot 18): while the owner says its values may have changed, they are drawn again a few times a second.
 uint32_t g_list_gen = 0, g_list_seen[kListMax] = {};
 std::chrono::steady_clock::time_point g_list_gen_at;
@@ -911,21 +927,31 @@ void list_update(::Ctx* c) {
     const uint64_t item = c->x[0];
     pass(c, g_update_orig);
     const int i = list_row(item);
-    if (i >= 0) under_prompt(c, item);
-    if (i < 0 || i >= kListMax || !g_list.dirty) return;
+    const bool prompt = i >= 0 && under_prompt(c, item);
+    if (i >= 0 && g_list.y) list_y(c, item, i, prompt);
+    // the owner asks for the list to close (a save changed what its rows are), once nothing is over it any more
+    if (i >= 0 && !prompt && g_prompt == kPromptNone && g_list.close && g_list.close()) {
+        optmenu_close_list(c);
+        return;
+    }
+    if (i < 0 || i >= kListMax) return;
     static bool told = false;
     if (!told) {
         told = true;
         NXLOG_I(kTag, "pick list rows are updated by the game each frame: their values can follow a save");
     }
     const auto now = std::chrono::steady_clock::now();
-    if (g_list.dirty() && now - g_list_gen_at > std::chrono::milliseconds(300)) {
+    if (g_list.dirty && g_list.dirty() && now - g_list_gen_at > std::chrono::milliseconds(300)) {
         g_list_gen_at = now;
         ++g_list_gen;
     }
+    // Each row is drawn again once per generation, and the list's opening starts a new one: the game's first draw of a row can come
+    // before its text part is there (list_value then sets nothing, and the row showed the text the game's reused part last held: another
+    // slot's details on the New Slot row, seen on a PC). A row whose part is not there yet is tried again on its next update.
     if (g_list_seen[i] == g_list_gen) return;
+    if (!part_alive(item + kItemBase)) return;
     g_list_seen[i] = g_list_gen;
-    if (part_alive(item + kItemBase)) call(c, g_ivt2[2 + kISlotRedraw], {item});
+    call(c, g_ivt2[2 + kISlotRedraw], {item});
 }
 
 // The tab bar's label function: (this, int* page) -> std::string in x8 (libc++, short form: every name is under 23 bytes).
@@ -1252,7 +1278,7 @@ void build_ours(::Ctx* c, uint64_t menu, int screen) {
         g_report_at_open = 0, g_report_seen = 0;
         if (g_report_ok) rd(g_base + kReportWindow, &g_report_at_open);
     }
-    if (list) std::fill(std::begin(g_list_seen), std::end(g_list_seen), g_list_gen);
+    if (list) std::fill(std::begin(g_list_seen), std::end(g_list_seen), g_list_gen - 1);   // each row is drawn again once (list_update)
     else
         for (int i = 0; i < kRowCount; ++i) g_entries[i].page = row_shown(kRows[i]) ? static_cast<uint8_t>(kRows[i].page) : 0xff;   // 0xff: on no tab
     wr<uint64_t>(menu, ptr(list ? &g_mvt2[2] : &g_mvt[2]));
@@ -1473,6 +1499,7 @@ bool optmenu_open_list(::Ctx* c, uint64_t item, const OptList& list) {
     if (!rd(item + 0x8, &menu) || !menu) return false;
     if (rd(menu + 0x98, &root) && root) menu = root;
     g_list = list;
+    g_list_y_held = true;
     g_pending = kScreenList;
     call(c, g_base + kCreate, {menu, 0, 0});
     const bool built = g_pending == kScreenNone;
