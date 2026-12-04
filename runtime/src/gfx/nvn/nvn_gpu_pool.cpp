@@ -186,7 +186,6 @@ bool slabs_on() {
     return on;
 }
 
-// Imports pool bytes [off, off + size) of g into c. False (c.failed) when it cannot.
 // The memory type a host import uses, of the ones its pointer allows (fefw-recomp #308, metrist38, on every GPU as there): HOST_COHERENT,
 // then HOST_CACHED (write-back like the CPU's pages, not a write-combined or uncached path on unified memory), avoiding AMD's
 // DEVICE_COHERENT / DEVICE_UNCACHED types, then DEVICE_LOCAL; never PROTECTED. It was the first allowed type. Logged once, with that first.
@@ -220,6 +219,7 @@ uint32_t host_import_memory_type(uint32_t bits) {
     return best;
 }
 
+// Imports pool bytes [off, off + size) of g into c. False (c.failed) when it cannot.
 bool import_range(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size, const char* what, size_t index, size_t count, bool batch = true) {
     c.tried = true;
     c.off = off;

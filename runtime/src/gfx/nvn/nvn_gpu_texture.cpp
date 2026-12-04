@@ -2733,7 +2733,8 @@ void tex_residency_tick(Frame& f) {
     // stay paced by video memory alone. -1 on other GPUs.
     const int sys_pct = nxrt::gfx::video_sysram_usage_percent();
     if (sys_pct >= std::min(100, std::max(cfg.percent, 92))) pct = std::max(pct, nxrt::gfx::video_usage_percent());
-    if (sys_pct >= std::min(100, std::max(cfg.percent, 92)) && sys_pct > pct) {
+    const bool sys_drives = sys_pct >= std::min(100, std::max(cfg.percent, 92)) && sys_pct > pct;
+    if (sys_drives) {
         static bool noted = false;
         if (!noted) {
             noted = true;
@@ -2808,7 +2809,7 @@ void tex_residency_tick(Frame& f) {
                       "in all, %d of %zu candidates; %d kept for a pending transcode, %llu times in all)%s", pct,
                 static_cast<double>(budget) / (1024.0 * 1024.0 * 1024.0), n, idle_ms / 1000, static_cast<double>(freed) / (1024.0 * 1024.0),
                 g_demoted.size(), n, cand.size(), held, static_cast<unsigned long long>(held_total),
-                urgent ? " [urgent]" : (trim ? " [trim: residency_trim_idle_s]" : ""));
+                sys_drives ? " [system RAM: residency_sysram]" : urgent ? " [urgent]" : (trim ? " [trim: residency_trim_idle_s]" : ""));
 }
 
 // Once per present: the demoted textures a draw used again (everything once the marks are incomplete) are made whole, the most recently

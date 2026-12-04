@@ -15,6 +15,7 @@
 #include "nxrt/config.h"
 #include "nxrt/haptic.h"
 #include "nxrt/input.h"
+#include "nxrt/host_device.h"
 #include "nxrt/log.h"
 #include "pad_diag.h"
 
@@ -367,7 +368,8 @@ void rescan_missed_pads() {
     }
     ++g_pad_rescan;
     g_pad_rescan_from = SDL_GetTicks();
-    if (pad_diag::xinput_slots() <= 0) return;
+    // Proton only (fefw-recomp #179 was tested there, not on native Windows)
+    if (!nxrt::host_is_wine() || pad_diag::xinput_slots() <= 0) return;
     NXLOG_W(kTag, "XInput has a controller that SDL does not list: restarting SDL's joystick support");
     constexpr SDL_InitFlags kFlags = SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD;
     SDL_QuitSubSystem(kFlags);
