@@ -585,33 +585,22 @@ void item_value(::Ctx* c) {
     row_name(*r, row_get(*r), text, sizeof g_value[0]);
     call(c, g_base + kSetText, {base, g_base + kStrTxt, ptr(text)});
 }
-// The options menu the cursor was last seen in (menu_help), for the rows that change other rows' values.
-uint64_t g_opt_menu = 0;
-// Graphics Preset writes three other rows' keys, and those three decide what the preset row shows: after a step on any of them every row of
-// the menu shows its value again. Only when `item` is one of the menu's items, so the menu is the one open now.
+// Graphics Preset writes three other rows' keys, and those three decide what the preset row shows: after a step on any of them every row on
+// screen shows its value again (item_update).
 bool links_rows(const Row* r) {
     if (!r) return false;
     if (r->set == preset_set) return true;
     return r->sec && !std::strcmp(r->sec, "fefw") &&
            (!std::strcmp(r->key, "render_ratio") || !std::strcmp(r->key, "shadow_size") || !std::strcmp(r->key, "quality"));
 }
-void redraw_all(::Ctx* c, uint64_t item) {
-    uint64_t vt = 0, b = 0, e = 0;
-    const uint64_t menu = g_opt_menu;
-    if (!menu || !rd(menu, &vt) || vt != ptr(&g_mvt[2]) || !rd(menu + kMenuItems, &b) || !rd(menu + kMenuItems + 8, &e) || e <= b || (e - b) % 8 ||
-        e - b > 8 * 4096 || !mem::is_mapped(b, e - b))
-        return;
-    bool mine = false;
-    for (uint64_t p = b; p < e && !mine; p += 8) mine = *reinterpret_cast<const uint64_t*>(p) == item;
-    if (!mine) return;
-    for (uint64_t p = b; p < e; p += 8) {
-        uint64_t row = 0;
-        if (rd(p, &row) && row != item && row_of(row) && part_alive(row + kItemBase)) call(c, g_ivt[2 + kISlotRedraw], {row});
-    }
-}
 // The rows' update (slot 18, every frame for a row on screen; the game's own, then ours). After a step on Graphics Preset, Render Scale, Shadow
-// Resolution or Quality every row draws its value again a few times over 0.6 s: those steps rebuild the render targets (twice: the second
-// rebuild a few frames later), and on a PC the preset row kept showing its old name though the step had happened and been drawn.
+// Resolution or Quality, and after Restore Defaults, every row on screen draws its value again a few times over 0.6 s: those steps rebuild
+// the render targets (twice: the second rebuild a few frames later), and on a PC the preset row kept showing its old name though the step
+// had happened and been drawn.
+// Only rows on screen: the game's list has text parts for the lines it shows and hands them to other rows as it scrolls, and a row off
+// screen still holds a live pointer to a part another row now shows. Drawing every row of the menu (the old redraw_all, and Restore
+// Defaults) wrote the values of rows further down into the top rows' boxes: after a scroll and a preset step the Graphics page's top
+// rows showed the values of the rows 15 below them (Upscaler's "DLSS" on Graphics Preset, DLSS Model's "E" on Output Size; Kai, Dec 3).
 uint64_t g_update_orig = 0;              // the game's slot 18 (also the pick list's, list_update)
 std::chrono::steady_clock::time_point g_rows_until, g_rows_gen_at;
 uint32_t g_rows_gen = 0, g_row_seen[kRowCount] = {};
@@ -643,8 +632,7 @@ void item_step(::Ctx* c, int dir) {
     }
     call(c, g_ivt[2 + kISlotRedraw], {item});
     if (links_rows(r)) {
-        redraw_all(c, item);
-        rows_redraw_soon();   // and again over the next frames: a step that rebuilds the render targets lost the value drawn now
+        rows_redraw_soon();   // the other rows on screen, over the next frames: a step that rebuilds the render targets lost the value drawn now
     }
     if (const uint64_t base = part_alive(item + kItemBase)) call(c, g_base + kArrow, {base, dir < 0 ? 1ull : 0ull});
     c->x[0] = 1;
@@ -1012,7 +1000,6 @@ void menu_help(::Ctx* c) {
     const Row* r = cur ? row_of(cur) : nullptr;
     const int li = cur ? list_row(cur) : -1;
     if (!r && li < 0) return;
-    if (r) g_opt_menu = menu;
     const char* text = r && r->help ? r->help : kEmpty;
     if (li >= 0) {
         g_list_help[0] = 0;
@@ -1076,8 +1063,7 @@ constexpr uint64_t kVtPromptChoice = 0x20b0530;
 std::chrono::steady_clock::time_point g_reset_asked_at;
 void reset_yes(::Ctx* c) {
     const uint64_t self = c->x[0];
-    uint64_t menu = 0, b = 0, e = 0, item = 0, item_vt = 0, item_fn = 0;
-    rd(self + 8, &menu);
+    uint64_t item = 0, item_vt = 0, item_fn = 0;
     rd(c->x[1], &item);
     if (item) rd(item, &item_vt), rd(item + 0x80, &item_fn);
     const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - g_reset_asked_at).count();
@@ -1092,14 +1078,7 @@ void reset_yes(::Ctx* c) {
     }
     NXLOG_I(kTag, "reset: confirmed on the prompt after %lld ms", ms);
     reset_all();
-    if (!menu || !rd(menu + kMenuItems, &b) || !rd(menu + kMenuItems + 8, &e) || e <= b || (e - b) % 8 || e - b > 8 * 4096 || !mem::is_mapped(b, e - b)) {
-        c->x[0] = 2;
-        return;
-    }
-    for (uint64_t p = b; p < e; p += 8) {
-        uint64_t row = 0;
-        if (rd(p, &row) && row_of(row) && part_alive(row + kItemBase)) call(c, g_ivt[2 + kISlotRedraw], {row});
-    }
+    rows_redraw_soon();      // the rows on screen draw their values again (item_update; not every row: see there)
     c->x[0] = 2;
 }
 // The two clones of "yes": the game's, which write its vtable into the copy, then ours over it.
