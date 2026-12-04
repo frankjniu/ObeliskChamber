@@ -2416,6 +2416,7 @@ bool resid_pressure_pacing() {
 constexpr uint32_t kPromoteCooldownMs = 30000;
 
 bool tex_promote_for_test(Texture* t, Frame& f) { return tex_promote(t, f); }
+bool tex_demote_for_test(Texture* t, Frame& f) { return t && t->gpu && !t->gpu->failed && tex_demote(t, t->gpu, f) > 0; }
 
 void tex_mark_seen(Texture* t) {
     if (t && t->gpu && !t->gpu->failed) t->gpu->seen_ms.store(resid_ms(), std::memory_order_relaxed);
@@ -2731,10 +2732,22 @@ void tex_residency_tick(Frame& f) {
     // system RAM, so the host's RAM use counts too, from max(residency_percent, 92)%, and the OS's video memory figure with it. Lower, it
     // fired all the time on a 16 GB handheld, which sits at 85-89% with video memory at half its budget. Only demotion looks at it; restores
     // stay paced by video memory alone. -1 on other GPUs.
+    // Cool-down (ours, not in #212): the RAM figure counts every process, so demoting textures may not bring it under the line, and over
+    // it every look would be urgent (10 s idle, up to 512 MiB). A look that RAM started is followed by the next one RAM may start 30 s
+    // later, or 5 minutes later when RAM did not fall since the one before; it starts afresh once RAM is under the line.
     const int sys_pct = nxrt::gfx::video_sysram_usage_percent();
-    if (sys_pct >= std::min(100, std::max(cfg.percent, 92))) pct = std::max(pct, nxrt::gfx::video_usage_percent());
-    const bool sys_drives = sys_pct >= std::min(100, std::max(cfg.percent, 92)) && sys_pct > pct;
+    const int sys_line = std::min(100, std::max(cfg.percent, 92));
+    static uint32_t sys_last_ms = 0, sys_wait_ms = 0;
+    static int sys_last_pct = -1;
+    bool sys_over = sys_pct >= sys_line;
+    if (!sys_over) sys_last_ms = 0, sys_last_pct = -1;
+    else if (sys_last_ms && now - sys_last_ms < sys_wait_ms) sys_over = false;   // cooling down
+    if (sys_over) pct = std::max(pct, nxrt::gfx::video_usage_percent());
+    const bool sys_drives = sys_over && sys_pct > pct;
     if (sys_drives) {
+        sys_wait_ms = (sys_last_pct >= 0 && sys_pct >= sys_last_pct) ? 300000u : 30000u;
+        sys_last_ms = now ? now : 1;
+        sys_last_pct = sys_pct;
         static bool noted = false;
         if (!noted) {
             noted = true;

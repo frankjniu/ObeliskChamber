@@ -14,7 +14,6 @@ mod nup;
 mod pipelines;
 mod play;
 mod prepare;
-mod screen;
 mod settings;
 mod setup;
 mod steam;

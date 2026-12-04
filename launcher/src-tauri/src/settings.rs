@@ -191,10 +191,6 @@ pub fn install_locales(dir: &Path, p: &Paths) {
 
 /// Writes ObeliskChamber.ini's paths (kept: every other key, and a save folder the player chose). Used by setup and before every Play.
 pub fn ensure_play_paths(dir: &Path, p: &Paths) -> Result<(), String> {
-    ensure_play_paths_on(dir, p, crate::screen::size)
-}
-
-fn ensure_play_paths_on(dir: &Path, p: &Paths, screen: impl FnOnce() -> Option<(u32, u32)>) -> Result<(), String> {
     let path = game_ini(dir);
     let new = !path.exists();
     let mut ini = load(&path).unwrap_or_else(|| {
@@ -221,9 +217,7 @@ fn ensure_play_paths_on(dir: &Path, p: &Paths, screen: impl FnOnce() -> Option<(
         ini.set("boot", "gfx", "window");
         ini.set("dlss", "upscaler", "taau");
         ini.set("fefw", "fps60", "0");
-        // the console's docked 2560x1440 where the screen has room for it, else 1080p or 720p (a Steam Deck gets 720p); only in a first
-        // ini, so never over a player's choice (screen.rs; fefw-recomp #159, metrist38)
-        ini.set("fefw", "output", crate::screen::output_for(screen()));
+        ini.set("fefw", "output", "console");
     }
     if changed {
         write_atomic(&path, &ini.to_text())?;
@@ -281,23 +275,6 @@ mod tests {
             package: None,
             lighting_edit: false,
         }
-    }
-
-    #[test]
-    fn a_first_ini_fits_the_output_to_the_screen_once() {
-        let repo = tmp("repo-output");
-        let game = tmp("game-output");
-        let p = paths_with(&repo, &game);
-        ensure_play_paths_on(&game, &p, || Some((800, 1280))).unwrap();
-        assert_eq!(load(&game_ini(&game)).unwrap().get("fefw", "output").as_deref(), Some("720p"));
-        // the ini exists now: a later choice stays and the screen is not asked again
-        apply(&game, &[Edit { file: "game".into(), section: "fefw".into(), key: "output".into(), value: "console".into() }]).unwrap();
-        ensure_play_paths_on(&game, &p, || panic!("asked again")).unwrap();
-        assert_eq!(load(&game_ini(&game)).unwrap().get("fefw", "output").as_deref(), Some("console"));
-        // an unknown screen keeps the console's size
-        let game2 = tmp("game-output-unknown");
-        ensure_play_paths_on(&game2, &paths_with(&repo, &game2), || None).unwrap();
-        assert_eq!(load(&game_ini(&game2)).unwrap().get("fefw", "output").as_deref(), Some("console"));
     }
 
     #[test]
