@@ -665,7 +665,8 @@ int pump_events(bool wait, int timeout_ms) {
     rescan_missed_pads();
     if (g_pad_snapshot_at != 0 && SDL_GetTicks() >= g_pad_snapshot_at) {
         g_pad_snapshot_at = 0;
-        if (g_pads.empty()) pad_diag::log_snapshot("after 10 s with no gamepad open");
+        // the repeat at 10 s under Wine/Proton only, where the missed pad was seen; on Windows the start snapshot is enough
+        if (g_pads.empty() && nxrt::host_is_wine()) pad_diag::log_snapshot("after 10 s with no gamepad open");
     }
     return handled;
 }

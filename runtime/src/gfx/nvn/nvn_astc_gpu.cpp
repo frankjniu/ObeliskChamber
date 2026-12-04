@@ -160,6 +160,7 @@ struct State {
     int cache = 2;                    // [gfx] astc_gpu_cache: 0 off, 1 on, 2 auto (only while the GPU is slower than kCacheRate)
     int read = 2;                     // [gfx] astc_gpu_cache_read: 0 off, 1 on, 2 auto (only while the GPU is slower than kCacheRate)
     std::atomic<int> speed{0};        // 0 not measured yet, 1 faster than kCacheRate, 2 slower (rate_now after 6 samples; read by any thread)
+    bool speed_pinned = false;        // an integrated GPU: speed stays 2 (set at init, before any pass)
     // [gfx] astc_gpu_handoff_ms (auto only): a GPU whose last passes stay slower than this many ms per M texel (AstcRateWindow) hands ASTC
     // back to the CPU path for the rest of the session (#126: a GTX 970 ran at ~43 ms per M texel, single passes up to 214 ms, and the
     // Dagsion load held the GPU for 2 s: Windows' GPU timeout, VK_ERROR_DEVICE_LOST). Desktop GPUs of the last years run at 1 to 2.5.
@@ -926,14 +927,20 @@ void init_locked() {
     s.load_s = std::clamp(nxrt::config_get_double("gfx", "astc_gpu_load_s", 3.0), 0.0, 60.0);
     s.slow = std::clamp(nxrt::config_get_double("nvn", "astc_gpu_slow", 1.0), 1.0, 1000.0);
     s.is_auto = m == "auto";
-    // fefw-recomp #322's defaults (metrist38): 60 on an integrated GPU under Wine/Proton (the Steam Deck: no WDDM 2 s timeout there for a
-    // slow pass to hit), 25 elsewhere (was 10). Desktop GPUs measure 1 to 2.5 ms per M texel and never reach either; a GTX 970 class card
-    // (36 to 45, #126) is still handed off. Not measured here on a GPU between 10 and 25.
+    // 60 on an integrated GPU under Wine/Proton: the Steam Deck threshold of fefw-recomp #322 (metrist38), measured there (BC7 13 to 18 ms
+    // per M texel, and no WDDM 2 s timeout for a slow pass to hit); 10 elsewhere, as before. Their 25 elsewhere came with their per-format
+    // hand-off (a slow BC7 no longer sends a fast BC1 to the CPU too), which this runtime does not have, so it is not taken.
     const bool igpu = device().properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-    s.handoff_ms = std::clamp(nxrt::config_get_double("gfx", "astc_gpu_handoff_ms", (igpu && nxrt::host_is_wine()) ? 60.0 : 25.0), 0.0, 1000.0);
-    // an integrated GPU starts in the cached class (BC7 / BC1 results written to and read from [nvn] bc7_cache) until its own passes are
-    // timed: its GPU time is the frame's (fefw-recomp #303, metrist38)
-    if (igpu) s.speed.store(2, std::memory_order_relaxed);
+    s.handoff_ms = std::clamp(nxrt::config_get_double("gfx", "astc_gpu_handoff_ms", (igpu && nxrt::host_is_wine()) ? 60.0 : 10.0), 0.0, 1000.0);
+    // An integrated GPU stays in the cached class (results written to and read from [nvn] bc7_cache): its transcodes take the frame's own
+    // GPU time, and none is fast enough on BC7 for the cache to lose (the Steam Deck's BC7 is 13 to 18 ms per M texel, the line 2.5).
+    // fefw-recomp #303 (metrist38) starts it there and moves it by each format's median; this runtime times all formats in one window,
+    // where fast BC1 passes would move it out within seconds, so it is pinned. Their Z1 Extreme: 2,565 GPU transcodes -> 132 with a warm
+    // cache, stand-ins on screen 10.4 s -> 0.2 s on average.
+    if (igpu) {
+        s.speed.store(2, std::memory_order_relaxed);
+        s.speed_pinned = true;
+    }
     s.cap_ms = std::clamp(nxrt::config_get_double("gfx", "astc_gpu_cap_ms", 250.0), 0.0, 10000.0);
     const auto t0 = std::chrono::steady_clock::now();
     std::string why;
@@ -1400,7 +1407,7 @@ Pass run_work(Work& w, Frame& f, bool budgeted) {
                             s2.rate = 0.8 * s2.rate + 0.2 * (static_cast<double>(texels) / ms);
                             ++s2.rate_samples;
                             s2.peak = std::max(s2.peak, static_cast<double>(texels) / ms);
-                            if (s2.rate_samples >= 6) s2.speed.store(s2.peak / s2.slow < kCacheRate ? 2 : 1, std::memory_order_relaxed);
+                            if (s2.rate_samples >= 6 && !s2.speed_pinned) s2.speed.store(s2.peak / s2.slow < kCacheRate ? 2 : 1, std::memory_order_relaxed);
                             s2.win.add(static_cast<double>(texels) / ms);
                             // the limit against the raw rates: [nvn] astc_gpu_slow makes every pass that many times slower
                             if (s2.is_auto && s2.handoff_ms > 0.0 && !s2.handoff.load() &&
