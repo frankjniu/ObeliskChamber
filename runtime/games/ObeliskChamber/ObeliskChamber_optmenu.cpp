@@ -35,6 +35,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ObeliskChamber_game.h"
@@ -602,34 +603,53 @@ bool links_rows(const Row* r) {
 // update (slot 18, 0x1718f40) runs for every row of the page, on screen or not, so a redraw from it, or one over all the menu's rows
 // (the old redraw_all and Restore Defaults loops), wrote rows further down into the top rows' boxes: after a scroll and a preset step the
 // Graphics page's top rows showed the values of the rows 15 below them (Upscaler's "DLSS" on Graphics Preset, DLSS Model's "E" on Output
-// Size; Kai, Dec 3). So a row draws again only when top <= k < top + N (rows_on_screen; offsets read from the lifted code, Dec 3).
+// Size; Kai, Dec 3). So a row draws again only when top <= k < top + N (row_on_screen; offsets read from the lifted code, Dec 3).
 uint64_t g_update_orig = 0;              // the game's slot 18 (also the pick list's, list_update)
 std::chrono::steady_clock::time_point g_rows_until, g_rows_gen_at;
 uint32_t g_rows_gen = 0, g_row_seen[kRowCount] = {};
 constexpr uint64_t kMenuItemsVec = 0xe8, kMenuTop = 0x228, kMenuLines = 0x248;
 constexpr uint64_t kItemMenu = 0x8, kISlotShownOff = 6 * 8;   // item: its menu; vtable slot 6: shown on the menu's current page
-std::vector<uint64_t> g_on_screen;      // the rows on screen, worked out once per redraw generation
-// The items of `menu` on screen now (see above); empty when the menu's numbers do not read as expected.
-void rows_on_screen(::Ctx* c, uint64_t menu) {
-    g_on_screen.clear();
+// The page's shown rows and their positions k, worked out once per redraw generation; whether a row is on screen is checked against the
+// menu's first row on screen at the moment it would draw (a scroll inside a generation moves it).
+std::vector<std::pair<uint64_t, uint32_t>> g_row_pos;
+uint64_t g_row_pos_menu = 0;
+uint32_t g_row_lines = 0;
+void rows_positions(::Ctx* c, uint64_t menu) {
+    g_row_pos.clear();
+    g_row_pos_menu = 0;
     uint64_t b = 0, e = 0;
-    uint32_t top = 0, lines = 0;
+    uint32_t lines = 0;
     if (!menu || !rd(menu + kMenuItemsVec, &b) || !rd(menu + kMenuItemsVec + 8, &e) || e <= b || (e - b) % 8 || e - b > 8 * 4096 ||
-        !mem::is_mapped(b, e - b) || !rd(menu + kMenuTop, &top) || !rd(menu + kMenuLines, &lines) || lines == 0 || lines > 64)
+        !mem::is_mapped(b, e - b) || !rd(menu + kMenuLines, &lines) || lines == 0 || lines > 64) {
+        static bool warned = false;
+        if (!warned) {
+            warned = true;
+            NXLOG_W(kTag, "options rows: the menu's rows or line count do not read as expected: rows are not drawn again after a preset step");
+        }
         return;
+    }
     uint32_t k = 0;
     for (uint64_t p = b; p < e; p += 8) {
         uint64_t it = 0, vt = 0, shown_fn = 0;
-        if (!rd(p, &it) || !it || !rd(it, &vt) || !rd(vt + kISlotShownOff, &shown_fn) || !shown_fn) continue;
+        if (!rd(p, &it) || !it || !rd(it, &vt) || !rd(vt + kISlotShownOff, &shown_fn) || !shown_fn || !fn_lookup(shown_fn)) continue;
         if (!(call(c, shown_fn, {it}) & 1)) continue;
-        if (k >= top && k < top + lines) g_on_screen.push_back(it);
-        ++k;
+        g_row_pos.emplace_back(it, k++);
     }
+    g_row_pos_menu = menu, g_row_lines = lines;
     static int told = 0;
-    if (told < 8) {
+    uint32_t top = 0;
+    if (told < 8 && rd(menu + kMenuTop, &top)) {
         ++told;
-        NXLOG_I(kTag, "options rows: %u shown on the page, first on screen %u, %u lines: %zu row(s) redrawn", k, top, lines, g_on_screen.size());
+        NXLOG_I(kTag, "options rows: %u shown on the page, first on screen %u, %u lines", k, top, lines);
     }
+}
+// `item` is on screen now: top <= k < top + N.
+bool row_on_screen(uint64_t item) {
+    uint32_t top = 0;
+    if (!g_row_pos_menu || !rd(g_row_pos_menu + kMenuTop, &top)) return false;
+    for (const auto& [it, k] : g_row_pos)
+        if (it == item) return k >= top && k < top + g_row_lines;
+    return false;
 }
 void rows_redraw_soon() { g_rows_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500); }
 void item_update(::Ctx* c) {
@@ -643,12 +663,12 @@ void item_update(::Ctx* c) {
         ++g_rows_gen;
         uint64_t menu = 0;
         rd(item + kItemMenu, &menu);
-        rows_on_screen(c, menu);
+        rows_positions(c, menu);
     }
     uint32_t& seen = g_row_seen[r - kRows];
     if (seen == g_rows_gen) return;
     seen = g_rows_gen;
-    if (std::find(g_on_screen.begin(), g_on_screen.end(), item) == g_on_screen.end()) return;   // off screen: its part shows another row
+    if (!row_on_screen(item)) return;   // off screen: its part shows another row
     if (part_alive(item + kItemBase)) call(c, g_ivt[2 + kISlotRedraw], {item});
 }
 
