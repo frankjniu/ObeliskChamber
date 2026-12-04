@@ -89,6 +89,7 @@ bool g_had_save = false;         // the slot in use was seen with a save: when i
 Pending g_pending = kPendNone;   // what the game's next write to the save does first
 std::string g_target;
 Clock::time_point g_deadline;
+Clock::time_point g_pick_at{};          // when a slot was picked for Save ([fefw] save_prompt_files)
 Clock::time_point g_written_at{};       // the game's last write to the save
 std::string g_load_slot;               // the slot whose save the game's Continue prompt is showing for the Load list
 Clock::time_point g_load_at{};         // when that prompt was asked for ([fefw] load_prompt_files)
@@ -583,6 +584,29 @@ void keep_hero_name() {
     if (out) NXLOG_I(kTag, "the hero's name in slot %s: \"%s\"", g_active.c_str(), name.c_str());
 }
 
+// ---- the Save prompt's box ([fefw] save_prompt_files) --------------------------------------------------------------------------------------
+constexpr const char* kPromptDir = "prompt";   // not a slot name: scan() and the slot copies never see it
+constexpr size_t kPlayIdAt = 0x69;              // the playthrough id in every save file's header (ReportInfo compares it)
+// Writes "<root>/prompt/Auto": slot `from`'s Auto with slot `id_of`'s playthrough id. g_mu held. False when either file is unreadable.
+bool prompt_copy(const std::string& from, const std::string& id_of) {
+    auto load = [](const stdfs::path& p, std::string* out) {
+        std::ifstream f(p, std::ios::binary);
+        if (!f) return false;
+        out->assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        return out->size() >= kPlayIdAt + 4 && static_cast<uint8_t>((*out)[0]) == 0xdd && static_cast<uint8_t>((*out)[1]) == 0xbc &&
+               static_cast<uint8_t>((*out)[2]) == 0xef && static_cast<uint8_t>((*out)[3]) == 0xcd;
+    };
+    std::string data, own;
+    if (!load(dir_of(from) / "Auto", &data) || !load(dir_of(id_of) / "Auto", &own)) return false;
+    std::memcpy(&data[kPlayIdAt], &own[kPlayIdAt], 4);
+    std::error_code ec;
+    const stdfs::path dir = root_path() / kPromptDir;
+    stdfs::create_directories(dir, ec);
+    std::ofstream f(dir / "Auto", std::ios::binary | std::ios::trunc);
+    f.write(data.data(), static_cast<std::streamsize>(data.size()));
+    return static_cast<bool>(f);
+}
+
 // services::SavePathHook: "/000/..." is the slot in use. Any guest thread.
 void path_hook(const std::string& host_root, std::string* path, bool write) {
     std::lock_guard<std::mutex> lk(g_mu);
@@ -616,6 +640,23 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
         if (log) NXLOG_I(kTag, "save read %s goes to slot %s (the Load list's prompt)", path->c_str(), g_load_slot.c_str());
         path->replace(1, 3, g_load_slot);
         return;
+    }
+    // [fefw] save_prompt_files (test, off): the box above the Save list's prompt (game::menu::ReportInfo, setup 0x16db6a0) reads
+    // "000/Auto"'s header for its picture, chapter and play time, but draws nothing unless the header's playthrough id (4 bytes at
+    // kPlayIdAt, the same in every file of one playthrough) matches the game's in memory. So for 2 minutes after a Save pick, and only
+    // until the game writes anything (its save starts with Global, then checks whether Auto exists: that check must see the slot in
+    // use), the read goes to a copy of the picked slot's Auto carrying the slot in use's id (prompt_copy). The copy is only read: the
+    // box reads the header into its own stack, and the save is written from the game's memory. Off until a run confirms that.
+    static const bool save_files = config_get_bool("fefw", "save_prompt_files", false);
+    if (save_files && !write && *path == "/000/Auto" && g_pending == kPendSave && g_target != g_active &&
+        Clock::now() - g_pick_at <= std::chrono::minutes(2) && g_written_at < g_pick_at && has_save(g_target) &&
+        has_save(g_active)) {
+        if (prompt_copy(g_target, g_active)) {
+            if (log) NXLOG_I(kTag, "save read %s goes to slot %s's copy (the Save prompt)", path->c_str(), g_target.c_str());
+            *path = std::string("/") + kPromptDir + "/Auto";
+            return;
+        }
+        NXLOG_W(kTag, "Save prompt: no copy of slot %s, the box shows slot %s", g_target.c_str(), g_active.c_str());
     }
     if (write && path->size() > 4 && path->compare(4, std::string::npos, "/Global") != 0) {      // the game is writing its save
         if (g_pending != kPendNone) apply_pending();
@@ -1085,6 +1126,7 @@ uint32_t row_pick(::Ctx* c, int i) {
         g_target = slot;
         g_pending = kPendSave;
         g_deadline = Clock::now() + kPrompt;      // the game's prompt may stay up for a while
+        g_pick_at = Clock::now();
         NXLOG_I(kTag, "Save: slot %s picked, the game's save prompt follows", g_target.c_str());
     }
     const uint32_t answer = static_cast<uint32_t>(call(c, g_base + kSaveA, {g_save_item}));
