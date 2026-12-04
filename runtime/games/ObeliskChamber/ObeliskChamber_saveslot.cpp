@@ -97,7 +97,6 @@ std::string g_new_row;                  // the Save tab's New Slot folder when t
 bool g_prompt_made = false;             // "<root>/prompt" may exist (prompt_drop removes it)
 Clock::time_point g_written_at{};       // the game's last write to the save
 std::string g_load_slot;               // the slot whose save the game's Continue prompt is showing for the Load list
-Clock::time_point g_load_at{};         // when that prompt was asked for ([fefw] load_prompt_files)
 std::vector<std::string> g_cache;      // the slots, for the labels
 Clock::time_point g_cache_at;
 bool g_cache_ok = false;
@@ -659,16 +658,16 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
         return;
     }
     if (path->size() < 4 || path->compare(0, 4, "/000") != 0 || (path->size() > 4 && (*path)[4] != '/')) return;
-    // [fefw] save_prompt_files (test, off): the box above the Save list's prompt and the Load list's Continue prompt
-    // (game::menu::ReportInfo, setup 0x16db6a0) reads "000/Auto"'s header for its picture, chapter and play time, but draws nothing
+    // [fefw] save_prompt_files (on; false: the box shows the save in use, as the game does): the box above the Save list's prompt and
+    // the Load list's Continue prompt (game::menu::ReportInfo, setup 0x16db6a0) reads "000/Auto"'s header for its picture, chapter and play time, but draws nothing
     // unless the header's playthrough id (4 bytes at kPlayIdAt, the same in every file of one playthrough) matches the game's in memory.
     // (The Load prompt reads "vNNN/Auto" twice for the load itself, then "000/Auto" for the box: the slot in use.) So for 2 minutes after
     // a pick, and only until the game writes anything (a save starts with Global, then checks whether Auto exists: that check must see
     // the slot in use), the box's read goes to a copy of the picked slot's Auto carrying the slot in use's id (prompt_copy). The copy is
     // only read: the box reads the header into its own stack, and a save is written from the game's memory. Only the first such read
     // after a pick goes there (one read per pick in Kai's Dec 3 runs), and the Continue prompt's Yes and No drop it before the game's own
-    // answer runs, so no later read of Auto, such as the load after Yes, gets the copy. Off until a run confirms that.
-    static const bool save_files = config_get_bool("fefw", "save_prompt_files", false);
+    // answer runs, so no later read of Auto, such as the load after Yes, gets the copy. Kai's runs (Dec 3) showed the right box on both tabs.
+    static const bool save_files = config_get_bool("fefw", "save_prompt_files", true);
     if (write && (g_prompt_armed || g_prompt_made)) prompt_drop();
     if (save_files && g_prompt_armed && !write && *path == "/000/Auto") {
         g_prompt_armed = false;
@@ -681,18 +680,6 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
             }
             NXLOG_I(kTag, "prompt's box: no copy of slot %s, it shows slot %s", g_box_slot.c_str(), g_active.c_str());
         }
-    }
-    // [fefw] load_prompt_files (test, off): while the game's Continue prompt shows another slot's save for the Load list (g_load_slot,
-    // for at most 2 minutes), its other reads of "000" go to that slot too. The prompt is handed "vNNN/Auto", but what it shows beside it
-    // (the character, the routes done) may come from the save's other files, read through the game's fixed "000" paths, so from the slot
-    // in use (#277). Reads only. Off until a test shows the prompt does not load those files into the playthrough in memory (a No would
-    // then keep another slot's routes, and the next save write them here).
-    static const bool load_files = config_get_bool("fefw", "load_prompt_files", false);
-    if (load_files && !write && !g_load_slot.empty() && g_load_slot != g_active && path->size() > 4 &&
-        Clock::now() - g_load_at <= std::chrono::minutes(2)) {
-        if (log) NXLOG_I(kTag, "save read %s goes to slot %s (the Load list's prompt)", path->c_str(), g_load_slot.c_str());
-        path->replace(1, 3, g_load_slot);
-        return;
     }
     if (write && path->size() > 4 && path->compare(4, std::string::npos, "/Global") != 0) {      // the game is writing its save
         if (g_pending != kPendNone) apply_pending();
@@ -1124,8 +1111,7 @@ uint32_t load_pick(::Ctx* c, int i) {
         std::lock_guard<std::mutex> lk(g_mu);
         g_pending = kPendNone;
         g_load_slot = slot;
-        g_load_at = Clock::now();
-        g_pick_at = g_load_at;
+        g_pick_at = Clock::now();
         prompt_drop();
         g_box_slot = slot;
         g_prompt_armed = slot != g_active;
