@@ -2727,11 +2727,13 @@ void tex_residency_tick(Frame& f) {
     uint64_t budget = 0;
     int pct = resid_pressure(&budget);
     if (pct < 0 || !budget) return;
-    // Integrated GPU ([gfx] residency_sysram, auto on there; fefw-recomp #128 and #212, metrist38): its textures live in system RAM, so the
-    // host's RAM use counts too, from max(residency_percent, 92)%. Lower, it fired all the time on a 16 GB handheld, which sits at 85-89%
-    // with video memory at half its budget. Only demotion looks at it; restores stay paced by video memory alone. -1 on other GPUs.
+    // Unified memory ([gfx] residency_sysram, auto on there; fefw-recomp #128 and #212, metrist38): an integrated GPU's textures live in
+    // system RAM, so the host's RAM use counts too, from max(residency_percent, 92)%, and the OS's video memory figure with it. Lower, it
+    // fired all the time on a 16 GB handheld, which sits at 85-89% with video memory at half its budget. Only demotion looks at it; restores
+    // stay paced by video memory alone. -1 on other GPUs.
     const int sys_pct = nxrt::gfx::video_sysram_usage_percent();
-    if (sys_pct >= std::max(cfg.percent, 92) && sys_pct > pct) {
+    if (sys_pct >= std::min(100, std::max(cfg.percent, 92))) pct = std::max(pct, nxrt::gfx::video_usage_percent());
+    if (sys_pct >= std::min(100, std::max(cfg.percent, 92)) && sys_pct > pct) {
         static bool noted = false;
         if (!noted) {
             noted = true;

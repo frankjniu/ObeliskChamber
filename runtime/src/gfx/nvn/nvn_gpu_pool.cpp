@@ -187,30 +187,24 @@ bool slabs_on() {
 }
 
 // Imports pool bytes [off, off + size) of g into c. False (c.failed) when it cannot.
-// The memory type a host import uses, of the ones its pointer allows. NVIDIA and other discrete GPUs: the first, as always. Integrated and
-// AMD GPUs (fefw-recomp #308, metrist38): HOST_COHERENT, then HOST_CACHED (write-back like the CPU's pages, not a write-combined or uncached
-// path on unified memory), avoiding AMD's DEVICE_COHERENT / DEVICE_UNCACHED types, then DEVICE_LOCAL; never PROTECTED. Logged once.
+// The memory type a host import uses, of the ones its pointer allows (fefw-recomp #308, metrist38, on every GPU as there): HOST_COHERENT,
+// then HOST_CACHED (write-back like the CPU's pages, not a write-combined or uncached path on unified memory), avoiding AMD's
+// DEVICE_COHERENT / DEVICE_UNCACHED types, then DEVICE_LOCAL; never PROTECTED. It was the first allowed type. Logged once, with that first.
 uint32_t host_import_memory_type(uint32_t bits) {
-    struct Pick {
-        bool scored = false;
-        VkPhysicalDeviceMemoryProperties mp{};
-    };
-    static const Pick pick = [] {
-        Pick p;
-        const auto& props = device().properties();
-        p.scored = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU || props.vendorID == 0x1002;
-        if (p.scored) vkGetPhysicalDeviceMemoryProperties(device().physical(), &p.mp);
-        return p;
+    static const VkPhysicalDeviceMemoryProperties mp = [] {
+        VkPhysicalDeviceMemoryProperties m{};
+        vkGetPhysicalDeviceMemoryProperties(device().physical(), &m);
+        return m;
     }();
     uint32_t first = 0;
     while (first < 32 && !(bits & (1u << first))) ++first;
-    if (!pick.scored || first >= 32) return first;
+    if (first >= 32) return first;
     uint32_t best = first;
     int best_score = -1;
-    const uint32_t n = std::min<uint32_t>(pick.mp.memoryTypeCount, VK_MAX_MEMORY_TYPES);
+    const uint32_t n = std::min<uint32_t>(mp.memoryTypeCount, VK_MAX_MEMORY_TYPES);
     for (uint32_t i = 0; i < n; ++i) {
         if (!(bits & (1u << i))) continue;
-        const VkMemoryPropertyFlags f = pick.mp.memoryTypes[i].propertyFlags;
+        const VkMemoryPropertyFlags f = mp.memoryTypes[i].propertyFlags;
         if (f & VK_MEMORY_PROPERTY_PROTECTED_BIT) continue;
         const bool visible = f & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, coherent = f & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                    cached = f & VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
@@ -221,8 +215,8 @@ uint32_t host_import_memory_type(uint32_t bits) {
     }
     static std::atomic<bool> logged{false};
     if (!logged.exchange(true, std::memory_order_relaxed))
-        NXLOG_I(kTag, "host-memory import: memory type %u (flags 0x%x) of the allowed 0x%x (integrated or AMD GPU; first allowed: %u)", best,
-                static_cast<unsigned>(pick.mp.memoryTypes[best].propertyFlags), bits, first);
+        NXLOG_I(kTag, "host-memory import: memory type %u (flags 0x%x) of the allowed 0x%x (first allowed: %u)", best,
+                static_cast<unsigned>(mp.memoryTypes[best].propertyFlags), bits, first);
     return best;
 }
 

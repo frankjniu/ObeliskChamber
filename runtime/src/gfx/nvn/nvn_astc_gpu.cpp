@@ -926,10 +926,14 @@ void init_locked() {
     s.load_s = std::clamp(nxrt::config_get_double("gfx", "astc_gpu_load_s", 3.0), 0.0, 60.0);
     s.slow = std::clamp(nxrt::config_get_double("nvn", "astc_gpu_slow", 1.0), 1.0, 1000.0);
     s.is_auto = m == "auto";
-    // 60 on an integrated GPU under Wine/Proton: the Steam Deck threshold of fefw-recomp #322 (metrist38), where there is no WDDM 2 s timeout
-    // for a slow pass to hit; 10 elsewhere, as before. Not measured here (no such machine).
-    const bool wine_igpu = nxrt::host_is_wine() && device().properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-    s.handoff_ms = std::clamp(nxrt::config_get_double("gfx", "astc_gpu_handoff_ms", wine_igpu ? 60.0 : 10.0), 0.0, 1000.0);
+    // fefw-recomp #322's defaults (metrist38): 60 on an integrated GPU under Wine/Proton (the Steam Deck: no WDDM 2 s timeout there for a
+    // slow pass to hit), 25 elsewhere (was 10). Desktop GPUs measure 1 to 2.5 ms per M texel and never reach either; a GTX 970 class card
+    // (36 to 45, #126) is still handed off. Not measured here on a GPU between 10 and 25.
+    const bool igpu = device().properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    s.handoff_ms = std::clamp(nxrt::config_get_double("gfx", "astc_gpu_handoff_ms", (igpu && nxrt::host_is_wine()) ? 60.0 : 25.0), 0.0, 1000.0);
+    // an integrated GPU starts in the cached class (BC7 / BC1 results written to and read from [nvn] bc7_cache) until its own passes are
+    // timed: its GPU time is the frame's (fefw-recomp #303, metrist38)
+    if (igpu) s.speed.store(2, std::memory_order_relaxed);
     s.cap_ms = std::clamp(nxrt::config_get_double("gfx", "astc_gpu_cap_ms", 250.0), 0.0, 10000.0);
     const auto t0 = std::chrono::steady_clock::now();
     std::string why;

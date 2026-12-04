@@ -355,7 +355,9 @@ int g_video_heap = -1;                 // the largest device-local heap (guarded
 // The heaps the video memory figures sum: the largest device-local heap, plus on an integrated GPU with a small BIOS carveout its shared
 // system RAM heap (vk_video_budget_heap_mask; fefw-recomp #304, metrist38). Guarded by g_guard_mu.
 uint32_t g_video_heap_mask = 0;
-bool g_video_integrated = false;       // VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU (its memory is system RAM); guarded by g_guard_mu
+// Unified memory: an integrated GPU, or one with no device-local heap of its own (vk_guard_discount_heap < 0), whose video memory is system
+// RAM (fefw-recomp #128's test). Guarded by g_guard_mu.
+bool g_video_unified = false;
 
 struct BudgetSum {
     uint64_t usage = 0, budget = 0, heap_size = 0, block_bytes = 0, alloc_bytes = 0;
@@ -404,7 +406,7 @@ void register_vma_gauges(VmaAllocator a, VkPhysicalDeviceType type) {
         g_guard_vma = a;
         g_video_heap = static_cast<int>(heap);
         g_video_heap_mask = mask;
-        g_video_integrated = type == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+        g_video_unified = type == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU || g_guard_heap < 0;
     }
     if (mask != (1u << heap)) {
         const BudgetSum s = sum_video_budget(a, mask);
@@ -431,7 +433,7 @@ void unregister_vma_gauges() {
         g_guard_vma = nullptr;
         g_video_heap = -1;
         g_video_heap_mask = 0;
-        g_video_integrated = false;
+        g_video_unified = false;
         g_guard_heap = -1;
     }
     const char* const names[] = {"vma.device_usage_mb", "vma.device_budget_mb", "vma.alloc_count", "vma.alloc_mb", "vma.block_count", "vma.block_mb"};
@@ -583,8 +585,8 @@ int video_live_percent() {
     return pct;
 }
 
-// [gfx] residency_sysram (auto: on for integrated GPUs): on an integrated GPU, whose textures live in system RAM, the host's physical RAM
-// use in percent (sampled at most every 250 ms); -1 on other GPUs, with the key off, or when not known. Technique from fefw-recomp #128
+// [gfx] residency_sysram (auto: on with unified memory): on a GPU whose video memory is system RAM (g_video_unified), the host's physical
+// RAM use in percent (sampled at most every 250 ms); -1 on other GPUs, with the key off, or when not known. Technique from fefw-recomp #128
 // (metrist38).
 int video_sysram_usage_percent() {
     static std::atomic<int64_t> next_ms{0};
@@ -592,13 +594,13 @@ int video_sysram_usage_percent() {
     const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     int64_t due = next_ms.load(std::memory_order_relaxed);
     if (now < due || !next_ms.compare_exchange_strong(due, now + 250, std::memory_order_relaxed)) return last.load(std::memory_order_relaxed);
-    bool integrated = false;
+    bool unified = false;
     {
         std::lock_guard<std::mutex> lk(g_guard_mu);
-        integrated = g_guard_vma && g_video_heap_mask && g_video_integrated;
+        unified = g_guard_vma && g_video_heap_mask && g_video_unified;
     }
     static const bool on = quirk_key("residency_sysram", true);
-    const int pct = (integrated && on) ? nxrt::memguard_sysram_usage_percent() : -1;
+    const int pct = (unified && on) ? nxrt::memguard_sysram_usage_percent() : -1;
     last.store(pct, std::memory_order_relaxed);
     return pct;
 }

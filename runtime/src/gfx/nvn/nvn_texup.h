@@ -34,6 +34,8 @@ Stats stats();
 // The first pass (texprep's transcodes of textures with no cache entry yet, which draw a stand-in until they finish) calls these around each
 // transcode. While any is running the upgrade workers take no new job: the first pass is what the player waits for, the upgrade is polish, and both
 // at once kept every core of a laptop busy for minutes after each new area (issues #122, #128).
+// The device is an integrated GPU: [gfx] astc_upgrade_threads defaults to 1 (fefw-recomp #254). Before the first submit (bring_up).
+void set_integrated_gpu(bool integrated);
 void first_pass_begin();
 void first_pass_end();
 
