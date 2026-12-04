@@ -52,6 +52,26 @@ NXTEST(guard_non_discrete_gpu_with_a_private_device_local_heap) {
     CHECK_EQ(nxrt::gfx::vk_guard_discount_heap(mp, VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU), 1);
 }
 
+// fefw-recomp #304 (metrist38): an integrated GPU's small carveout is counted with its shared heap; nothing else changes.
+NXTEST(budget_heaps_small_carveout_on_integrated_gpu) {
+    VkPhysicalDeviceMemoryProperties mp{};
+    heap(mp, 0, 512ull << 20, true);   // BIOS carveout
+    heap(mp, 1, 14 * kGiB, false);     // shared system RAM
+    CHECK_EQ(nxrt::gfx::vk_video_budget_heap_mask(mp, VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, 0), 0x3u);
+    CHECK_EQ(nxrt::gfx::vk_video_budget_heap_mask(mp, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, 0), 0x1u);
+}
+
+NXTEST(budget_heaps_one_heap_otherwise) {
+    VkPhysicalDeviceMemoryProperties mp{};
+    heap(mp, 0, 16 * kGiB, false);
+    heap(mp, 1, 8 * kGiB, true);
+    CHECK_EQ(nxrt::gfx::vk_video_budget_heap_mask(mp, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, 1), 0x2u);
+    VkPhysicalDeviceMemoryProperties ig{};   // an integrated GPU with a large device-local heap (as the Steam Deck reports)
+    heap(ig, 0, 8 * kGiB, true);
+    heap(ig, 1, 8 * kGiB, false);
+    CHECK_EQ(nxrt::gfx::vk_video_budget_heap_mask(ig, VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, 0), 0x1u);
+}
+
 NXTEST(guard_no_device_local_heap) {
     VkPhysicalDeviceMemoryProperties mp{};
     heap(mp, 0, 16 * kGiB, false);

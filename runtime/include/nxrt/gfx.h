@@ -184,6 +184,10 @@ void set_device_lost_extra(std::string (*fn)());
 bool video_memory_pressure();       // [gfx] pressure_detail is on and the usage is over 90% of that budget (sampled at most every 250 ms)
 int video_usage_percent();          // this process' use of that budget in percent, on every GPU (sampled at most every 250 ms; -1: not known)
 int video_live_percent();           // the same less the room free inside VMA's blocks (reused by the next allocations): [gfx] residency
+// Unified memory only (an integrated GPU, or one with no device-local heap of its own; [gfx] residency_sysram, auto on there): the host's
+// physical RAM in use in percent, as its textures live there (sampled at most every 250 ms); -1 on other GPUs or when not known
+// (fefw-recomp #128, metrist38).
+int video_sysram_usage_percent();
 
 struct DeviceLimitsExt {
     uint64_t min_imported_host_alignment = 0;   // VK_EXT_external_memory_host (0: not available)

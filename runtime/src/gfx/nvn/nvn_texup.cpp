@@ -45,6 +45,7 @@ struct State {
     std::atomic<bool> stop{false};
     uint64_t held_bytes = 0, budget = 0;
     int want_threads = -1;   // -1: not read yet
+    bool integrated = false; // set_integrated_gpu
     Stats st;
     std::chrono::steady_clock::time_point last_log = std::chrono::steady_clock::now();
     bool warned_budget = false;
@@ -107,13 +108,22 @@ void read_settings_locked(State& s) {
     if (s.want_threads >= 0) return;
     const int cpus = static_cast<int>(std::max(1u, nxrt::host_threads()));
     // Polish nothing waits for: one thread up to 15 hardware threads, two from 16 (it was up to four, which with the first pass kept a laptop's
-    // cores busy for minutes after each new area, #122)
-    s.want_threads = static_cast<int>(std::clamp<int64_t>(config_get_int("gfx", "astc_upgrade_threads", std::max(1, std::min(2, cpus / 8))), 0, 16));
+    // cores busy for minutes after each new area, #122); one on an integrated GPU, which shares the package's power with the CPU (fefw-recomp
+    // #254, metrist38)
+    const int dflt = s.integrated ? 1 : std::max(1, std::min(2, cpus / 8));
+    s.want_threads = static_cast<int>(std::clamp<int64_t>(config_get_int("gfx", "astc_upgrade_threads", dflt), 0, 16));
     s.budget = static_cast<uint64_t>(std::max<int64_t>(8, config_get_int("gfx", "astc_upgrade_mb", nxrt::mem::limit_by_ram(192, 128, 64)))) << 20;
     if (s.want_threads > 0)
         NXLOG_I(kTag, "texture cache upgrade: %d low-priority thread(s), up to %llu MB of waiting work", s.want_threads, static_cast<unsigned long long>(s.budget >> 20));
 }
 }  // namespace
+
+void set_integrated_gpu(bool integrated) {
+    State& s = S();
+    std::lock_guard<std::mutex> lk(s.mu);
+    s.integrated = integrated;
+    if (s.threads.empty()) s.want_threads = -1;   // read again with it, unless workers already run
+}
 
 void first_pass_begin() { g_first_pass.fetch_add(1, std::memory_order_relaxed); }
 void first_pass_end() { g_first_pass.fetch_sub(1, std::memory_order_relaxed); }

@@ -323,6 +323,7 @@ bool tex_hdr_promoted(Texture* t);   // an 8-bit sRGB render target kept as RGBA
 VkImageAspectFlags tex_aspect(Texture* t);
 VkExtent3D tex_extent(Texture* t, uint32_t level = 0);
 uint32_t tex_levels(Texture* t);
+uint32_t tex_image_levels(Texture* t);   // the Vulkan image's levels (tex_levels less tex_level_drop once made; 0: no image; fefw-recomp #330)
 uint32_t tex_level_drop(Texture* t);   // NVN levels the image leaves out at the top ([gfx] texture_detail; 0 for nearly every texture)
 uint32_t tex_layers(Texture* t);
 bool tex_is_depth(Texture* t);
@@ -336,6 +337,7 @@ bool tex_first_upload_deferrable(Texture* t);
 // memory (written by the CPU, never by the GPU) whose image no command has used yet: no image, or one still in the undefined layout
 // (every use transitions it first). Not a sparse texture of a virtual pool.
 bool tex_early_upload_ok(Texture* t);
+bool tex_demote_for_test(Texture* t, Frame& f);    // shrinks t in place (tex_demote), bypassing residency's choice (tests)
 bool tex_promote_for_test(Texture* t, Frame& f);   // the residency restore's new image (tex_promote), without a demotion before it
 // The image holds a stand-in of the texture's current content and the texture is waiting for its upload (its job's result is there, or the
 // render thread will keep the stand-in): the swap may wait a frame (the pool upload budget). Render thread.

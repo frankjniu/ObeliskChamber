@@ -1917,8 +1917,19 @@ uint64_t g_sh_uses = 0, g_sh_from_mirror = 0, g_sh_bytes_mirror = 0, g_sh_bytes_
 uint64_t g_sh_direct = 0, g_sh_direct_filled = 0, g_sh_bytes_fill = 0, g_sh_merged = 0, g_sh_flushes = 0;
 constexpr VkDeviceSize kShadowMax = 16ull << 20;
 
+// [nvn] compute_shadows (auto: on, off on integrated GPUs). auto off there from fefw-recomp #129 (metrist38): an integrated GPU's memory is
+// system RAM, so the host-imported buffers are already where a device-local shadow would be; the copies only add bandwidth and barriers.
 bool compute_shadows_on() {
-    static const bool on = nxrt::config_get_bool("nvn", "compute_shadows", true);
+    static const bool on = [] {
+        std::string v = nxrt::config_get_str("nvn", "compute_shadows", "auto");
+        for (char& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (v.empty() || v == "auto") {
+            const bool igpu = device().properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+            if (igpu) NXLOG_I(kTag, "[nvn] compute_shadows = auto: off (integrated GPU)");
+            return !igpu;
+        }
+        return nxrt::config_get_bool("nvn", "compute_shadows", true);
+    }();
     return on;
 }
 bool compute_direct_on() {

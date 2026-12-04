@@ -131,6 +131,9 @@ void astc_gpu_shutdown();          // device idle: frees the pipelines and buffe
 bool tex_copy_buffer_regions(Texture* t, Frame& f, VkBuffer buf, const std::vector<VkBufferImageCopy>& regions);
 // nvn_gpu_texture.cpp: identity of t's image (null: none), to tell whether a queued transcode still belongs to it.
 const void* tex_gpu_identity(Texture* t);
+// nvn_gpu_texture.cpp: a value new to every image t gets, also when it is remade in place with another shape or format (rescale, demotion,
+// BC5 remake); 0: none. A queued transcode that finds another value drops its regions (fefw-recomp #250, metrist38).
+uint64_t tex_gpu_image_id(Texture* t);
 
 }  // namespace gpu
 }  // namespace nxrt::nvn::be
