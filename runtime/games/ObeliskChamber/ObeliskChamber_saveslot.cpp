@@ -22,7 +22,7 @@
 //
 // Each row shows what the save's own header says (below): the chapter and the play time.
 // Notes (#277): Y on a row with a save opens the on-screen keyboard (services_api.h swkbdui, the one the game's own keyboard requests use)
-// for a name or note of that slot, kept as "note.txt" in the slot's folder (the game ignores it; a copy of the slot takes it along). The
+// for a name or note of that slot, kept as "note.txt" in the slot's folder (the game ignores it; a save to another slot starts that slot without a note). The
 // row's label and help line show it. [fefw] save_notes = false: no notes.
 //
 // Picking a slot for Save copies nothing: the change waits for the game's first write to a file of the save other than Global (the save
@@ -538,6 +538,10 @@ void apply_pending() {
         undo();
         return;
     }
+    // A note names one save (Kai, Dec 3): the slot in use keeps its note, the new copy starts without one (the old one of the slot saved
+    // over stays in its .bak folder). The hero's name (hero.txt) goes along: it is the same playthrough.
+    stdfs::remove(dst / kNoteFile, ec);
+    ec.clear();
     NXLOG_I(kTag, "saving to slot %s (a copy of slot %s, %d pending change(s) moved with it): %s", target.c_str(), g_active.c_str(), moved, dst.string().c_str());
     set_active(target);
     // The list's "(in use)" mark is on the old slot, and after a save to the New Slot row that row holds this save: the rows are fixed
