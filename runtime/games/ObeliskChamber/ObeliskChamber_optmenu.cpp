@@ -85,11 +85,10 @@ constexpr int kListPages = 3;        // the tab bar's own count: no more cursor 
 constexpr uint64_t kBaseNext = 0x874dc0, kBasePrev = 0x874dd0;   // BasicMenuItem's own slots 39 / 40: no value, no change
 constexpr int kISlotACall = 25, kISlotBCall = 26, kISlotUpdate = 18;
 // The game's reset prompt (slot 114, 0x16a48e0): 0x878e20(menu, &message id, &yes, &no, &empty) with std::function objects whose first
-// word is their vtable; "yes" (vtable 0x20bad10) holds the menu at +8, "no" (0x20bad90) holds nothing. Ours is the same prompt with a "yes"
+// word is their vtable; "yes" (vtable 0x20bad10) holds the menu at +8 (not read any more), "no" (0x20bad90) holds nothing. Ours is the same prompt with a "yes"
 // of our own: a copy of that vtable whose invoke (slot 6) and the two clones (slots 2 and 3, which write the vtable) are thunks.
 constexpr uint64_t kPrompt = 0x878e20, kVtResetYes = 0x20bad10, kVtResetNo = 0x20bad90, kStrResetAsk = 0x1afac9e;
 constexpr int kFSlotCloneNew = 2, kFSlotCloneAt = 3;
-constexpr uint64_t kMenuItems = 0xe8;    // BasicMenu: its items, a vector of pointers (begin, end)
 uint64_t g_yvt[2 + 9] = {};              // "yes" of the reset prompt (kTabFnSlots slots)
 uint64_t g_yes_new = 0, g_yes_at = 0;    // the game's own clones
 bool g_reset_ok = false;
@@ -594,7 +593,7 @@ bool links_rows(const Row* r) {
            (!std::strcmp(r->key, "render_ratio") || !std::strcmp(r->key, "shadow_size") || !std::strcmp(r->key, "quality"));
 }
 // The rows' update (slot 18, every frame for a row on screen; the game's own, then ours). After a step on Graphics Preset, Render Scale, Shadow
-// Resolution or Quality, and after Restore Defaults, every row on screen draws its value again a few times over 0.6 s: those steps rebuild
+// Resolution or Quality, and after Restore Defaults, every row on screen draws its value again a few times over 1.5 s (long enough for a render-target rebuild that holds frames): those steps rebuild
 // the render targets (twice: the second rebuild a few frames later), and on a PC the preset row kept showing its old name though the step
 // had happened and been drawn.
 // Only rows on screen: the game's list has text parts for the lines it shows and hands them to other rows as it scrolls, and a row off
@@ -604,7 +603,7 @@ bool links_rows(const Row* r) {
 uint64_t g_update_orig = 0;              // the game's slot 18 (also the pick list's, list_update)
 std::chrono::steady_clock::time_point g_rows_until, g_rows_gen_at;
 uint32_t g_rows_gen = 0, g_row_seen[kRowCount] = {};
-void rows_redraw_soon() { g_rows_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(600); }
+void rows_redraw_soon() { g_rows_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500); }
 void item_update(::Ctx* c) {
     const uint64_t item = c->x[0];
     pass(c, g_update_orig);
