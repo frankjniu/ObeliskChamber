@@ -934,20 +934,24 @@ void list_update(::Ctx* c) {
         optmenu_close_list(c);
         return;
     }
-    if (i < 0 || i >= kListMax || !g_list.dirty) return;
+    if (i < 0 || i >= kListMax) return;
     static bool told = false;
     if (!told) {
         told = true;
         NXLOG_I(kTag, "pick list rows are updated by the game each frame: their values can follow a save");
     }
     const auto now = std::chrono::steady_clock::now();
-    if (g_list.dirty() && now - g_list_gen_at > std::chrono::milliseconds(300)) {
+    if (g_list.dirty && g_list.dirty() && now - g_list_gen_at > std::chrono::milliseconds(300)) {
         g_list_gen_at = now;
         ++g_list_gen;
     }
+    // Each row is drawn again once per generation, and the list's opening starts a new one: the game's first draw of a row can come
+    // before its text part is there (list_value then sets nothing, and the row showed the text the game's reused part last held: another
+    // slot's details on the New Slot row, seen on a PC). A row whose part is not there yet is tried again on its next update.
     if (g_list_seen[i] == g_list_gen) return;
+    if (!part_alive(item + kItemBase)) return;
     g_list_seen[i] = g_list_gen;
-    if (part_alive(item + kItemBase)) call(c, g_ivt2[2 + kISlotRedraw], {item});
+    call(c, g_ivt2[2 + kISlotRedraw], {item});
 }
 
 // The tab bar's label function: (this, int* page) -> std::string in x8 (libc++, short form: every name is under 23 bytes).
@@ -1274,7 +1278,7 @@ void build_ours(::Ctx* c, uint64_t menu, int screen) {
         g_report_at_open = 0, g_report_seen = 0;
         if (g_report_ok) rd(g_base + kReportWindow, &g_report_at_open);
     }
-    if (list) std::fill(std::begin(g_list_seen), std::end(g_list_seen), g_list_gen);
+    if (list) std::fill(std::begin(g_list_seen), std::end(g_list_seen), g_list_gen - 1);   // each row is drawn again once (list_update)
     else
         for (int i = 0; i < kRowCount; ++i) g_entries[i].page = row_shown(kRows[i]) ? static_cast<uint8_t>(kRows[i].page) : 0xff;   // 0xff: on no tab
     wr<uint64_t>(menu, ptr(list ? &g_mvt2[2] : &g_mvt[2]));
