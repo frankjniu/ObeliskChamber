@@ -69,22 +69,44 @@ def compare(recs_a, recs_b):
     return rows
 
 
+PRIMARY = ('fps', 'low1')          # the merge rule's numbers per scene; the rest of the table is shown, not judged
+RUN_PRIMARY = ('loads_s', 'hitches')
+
+
+def _worse(rows):
+    """(scenes with a primary metric worse beyond noise, whole-run primary rows worse beyond noise, number of scenes)"""
+    scenes = {r['scene'] for r in rows if r['scene'] != '(run)'}
+    bad_scenes = sorted({r['scene'] for r in rows if r['metric'] in PRIMARY and r['apart'] and r['direction'] == 'worse'})
+    bad_run = [r for r in rows if r['metric'] in RUN_PRIMARY and r['apart'] and r['direction'] == 'worse']
+    return bad_scenes, bad_run, len(scenes)
+
+
 def verdict(rows, shots_differ=None):
     """The merge rule's reading of one batch: (word, reasons).
 
-    "worse": some metric is worse with the ranges apart (never worse beyond noise fails); "gain": nothing worse beyond noise and a
-    scene's mean fps or 1% low is better with the ranges apart; "leans": every scene's mean fps median is at least A's (a second batch
-    or machine must lean the same way before it counts); "noise": none of these. Pictures that differ make it "not exact" whatever the
+    Judged on the merge rule's numbers only: each scene's mean fps and 1% low, the whole run's load time and hitches (worst frame,
+    replay ms and the rest are in the table for reading). With several metrics in each of several scenes, one of them lands "apart"
+    by chance now and then, so one scene alone is not called worse:
+    "worse": two or more scenes (or the only scene, or loads or hitches) worse with the ranges apart; "check": one scene of several
+    worse with the ranges apart (run it again); "gain": nothing worse and a scene's mean fps or 1% low better with the ranges apart;
+    "leans": every scene's mean fps median is at least A's (a second batch or machine must lean the same way before it counts, and
+    the change needs a measured benefit besides fps); "noise": none of these. Pictures that differ make it "not exact" whatever the
     numbers say, unless the change is meant to look different (the PR has to say so)."""
     reasons = []
     if shots_differ:
         reasons.append('pictures differ beyond run-to-run noise: %s' % ', '.join(shots_differ[:5]))
-    worse = [r for r in rows if r['apart'] and r['direction'] == 'worse']
-    gains = [r for r in rows if r['apart'] and r['direction'] == 'better' and r['metric'] in ('fps', 'low1')]
+    bad_scenes, bad_run, n_scenes = _worse(rows)
+    worse_rows = [r for r in rows if r['apart'] and r['direction'] == 'worse' and
+                  (r['metric'] in PRIMARY or r['metric'] in RUN_PRIMARY)]
+    gains = [r for r in rows if r['apart'] and r['direction'] == 'better' and r['metric'] in PRIMARY]
     fps = [r for r in rows if r['metric'] == 'fps']
-    if worse:
-        reasons += ['%s %s worse: %+.1f%% (ranges apart)' % (r['scene'], r['label'], r['delta_pct']) for r in worse]
+    if bad_run or len(bad_scenes) >= min(2, max(1, n_scenes)):
+        reasons += ['%s %s worse: %+.1f%% (ranges apart)' % (r['scene'], r['label'], r['delta_pct']) for r in worse_rows]
         word = 'worse'
+    elif bad_scenes:
+        reasons += ['%s %s worse: %+.1f%% (ranges apart) in one scene of %d: run again before reading it' %
+                    (r['scene'], r['label'], r['delta_pct'], n_scenes) for r in worse_rows]
+        word = 'check'
     elif gains:
         reasons += ['%s %s %+.1f%% (ranges apart)' % (r['scene'], r['label'], r['delta_pct']) for r in gains]
         word = 'gain'
@@ -94,7 +116,7 @@ def verdict(rows, shots_differ=None):
         word = 'leans'
     else:
         word = 'noise'
-        reasons.append('no metric apart')
+        reasons.append('no mean fps, 1% low, load time or hitch count apart')
     if shots_differ:
         word = 'not exact' if word != 'worse' else word
     if len(reasons) > 8:
@@ -103,8 +125,9 @@ def verdict(rows, shots_differ=None):
 
 
 def should_stop(rows, pairs, min_pairs=3, stop_on_gain=False):
-    """(stop, why) after `pairs` A/B pairs: stop early on a clear loss (it cannot merge; more runs only cost time), and, when asked,
-    on a clear gain. Never before min_pairs (2 runs a side are too few for ranges to mean much)."""
+    """(stop, why) after `pairs` A/B pairs: stop early when B is clearly worse (the verdict's "worse": two scenes, the only scene, or
+    loads or hitches, with ranges apart), since it cannot merge and more runs only cost time; with stop_on_gain also on a clear gain.
+    Never before min_pairs (2 runs a side are too few for ranges to mean much)."""
     if pairs < min_pairs:
         return False, ''
     word, reasons = verdict(rows)

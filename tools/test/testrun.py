@@ -107,20 +107,26 @@ def one_launch(cfg, case, case_dir, exe, run_tag):
     ini, save_dir = sandbox.make(cfg, case_dir, ini_edits, saves=case.get('saves', True))
     before = sandbox.snapshot(save_dir)
     env = {'NXRT_DEV_PROFILE': case.get('profile', 'test')}
-    if save_dir:
-        env['NXRT_FS_SAVE_DIR'] = save_dir
+    env['NXRT_FS_SAVE_DIR'] = save_dir
     if case.get('save_slot'):
         env['NXRT_FEFW_SAVE_SLOT'] = case['save_slot']
+    timeout_s = case.get('timeout_s', cfg['timeout_s'])
     if case.get('route'):
         env['NXRT_TEST_SCRIPT'] = machine.find_route(cfg, case['route'])
+        # a script's own wall-clock limit is 900 s by default: the case's limit instead, a little under the runner's, so the game ends
+        # itself (exit 124 with a run record) before the runner has to kill it
+        env['NXRT_TEST_WALL_TIMEOUT_S'] = str(max(60, int(timeout_s) - 30))
     if env['NXRT_DEV_PROFILE'] == 'test':
         env['NXRT_DIAG_FRAME_CSV'] = 'frames.csv'   # into the case folder (launch.py), not the run folder all runs share
     if case.get('cold_cache'):
-        env['NXRT_NVN_SPIRV_SALT'] = '{run}'      # a cold shader compile, as on a player's first start, without deleting a cache
+        # a cold shader compile, as on a player's first start, without deleting a cache: a salt new to every run (the time too, so the
+        # next night is cold again) and a pipeline cache file of the run's own, so the run folder's cache gets nothing from it
+        env['NXRT_NVN_SPIRV_SALT'] = '{run}_' + stamp()
+        env['NXRT_NVN_PIPELINE_CACHE'] = os.path.join(case_dir, 'pipeline_cache.bin')
     env.update(case.get('env', {}))
     crash_p, freeze_p = report_paths(exe)
     t_crash, t_freeze = mtime(crash_p), mtime(freeze_p)
-    res = launch.run(cfg, exe, ini, case_dir, env, case.get('timeout_s', cfg['timeout_s']), run_tag)
+    res = launch.run(cfg, exe, ini, case_dir, env, timeout_s, run_tag)
     ctx = checks.Context(res, runrecord.RunRecord(res['events']), case_dir,
                          crash_text=take_report(crash_p, t_crash, case_dir), freeze_text=take_report(freeze_p, t_freeze, case_dir),
                          save_diff=sandbox.diff(before, sandbox.snapshot(save_dir)),
@@ -169,7 +175,7 @@ def cmd_run(cfg, a):
     hist = history.load()
     vendor = preflight.gpu_vendor(cfg)
     head = {'suite': suite['name'], 'machine': cfg['name'], 'time': now().strftime('%Y-%m-%d %H:%M %Z'), 'exe': exe,
-            'build': builds.git_commit(), 'preflight': []}
+            'build': builds.build_name(exe), 'preflight': []}
     results = []
     with launch.KeepAwake():
         for case in cases:
@@ -260,10 +266,10 @@ def cmd_ab(cfg, a):
     order = []
     for i in range(a.runs):                     # A B, B A, A B ...: drift over the session falls on both sides
         order += [0, 1] if i % 2 == 0 else [1, 0]
-    order = [0] * a.warmup + order
+    order = [0, 1] * a.warmup + order   # both sides warm up: a build or switch of its own has cold caches of its own
     with launch.KeepAwake():
         for idx, side in enumerate(order):
-            warm = idx < a.warmup
+            warm = idx < 2 * a.warmup
             if not a.no_preflight:
                 ok, notes, _ = preflight.check(cfg, out)
                 if not ok:
@@ -281,7 +287,7 @@ def cmd_ab(cfg, a):
                 recs[side].append(ctx.rec)
                 shots[side].append(res['shots'])
             pairs = min(len(recs[0]), len(recs[1]))
-            if not warm and idx % 2 == (a.warmup + 1) % 2 and pairs >= 1:
+            if not warm and idx % 2 == 1 and pairs >= 1:   # after each pair
                 stop, why_stop = abstats.should_stop(abstats.compare(recs[0], recs[1]), pairs, a.min_pairs, a.stop_on_gain)
                 if stop:
                     stopped = why_stop
@@ -305,7 +311,12 @@ def cmd_queue(cfg, a):
         return 0
 
     def handler(args):
-        code = main(args)
+        if a.machine and '--machine' not in args:
+            args = ['--machine', a.machine] + list(args)
+        try:
+            code = main(args)
+        except SystemExit as e:   # argparse on a bad job: that job fails, the queue goes on
+            code = e.code if isinstance(e.code, int) else 2
         return code == 0, 'exit %s' % code
     for name, ok, note in queue.run(handler):
         print('%s: %s (%s)' % (name, 'ok' if ok else 'FAILED', note))

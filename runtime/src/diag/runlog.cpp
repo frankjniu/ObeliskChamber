@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
@@ -128,13 +129,18 @@ void check_watches() {
         const bool ok = read_watch(w, &v);
         const bool was = w.valid.load(std::memory_order_relaxed);
         const double old = w.value.load(std::memory_order_relaxed);
-        if (ok == was && (!ok || v == old)) continue;
+        if (ok == was && (!ok || v == old || (v != v && old != old))) continue;   // NaN: unchanged when both are
         w.value.store(v, std::memory_order_relaxed);
         w.valid.store(ok, std::memory_order_release);
         if (++w.events > 1000) continue;   // a value that changes all the time (a timer): the first 1000 changes only
         char b[160];
-        if (ok && was) std::snprintf(b, sizeof b, ",\"v\":%.17g,\"old\":%.17g", v, old);
-        else if (ok) std::snprintf(b, sizeof b, ",\"v\":%.17g", v);
+        char nv[40], no[40];   // JSON has no NaN or infinity: null
+        if (std::isfinite(v)) std::snprintf(nv, sizeof nv, "%.17g", v);
+        else std::snprintf(nv, sizeof nv, "null");
+        if (std::isfinite(old)) std::snprintf(no, sizeof no, "%.17g", old);
+        else std::snprintf(no, sizeof no, "null");
+        if (ok && was) std::snprintf(b, sizeof b, ",\"v\":%s,\"old\":%s", nv, no);
+        else if (ok) std::snprintf(b, sizeof b, ",\"v\":%s", nv);
         else std::snprintf(b, sizeof b, ",\"unreadable\":true");
         runlog_event("watch", "\"name\":" + runlog_str(w.name) + b + (w.events == 1000 ? ",\"last\":true" : ""));
     }
@@ -194,10 +200,13 @@ void ring_put(const std::string& line) {
 
 // try_only: the crash path (the lock's owner may be the thread that crashed). Otherwise a bounded wait, so an event written from inside a
 // crash or freeze report (the log's error hook) can never hang the process.
-void file_put(const std::string& line, bool try_only) {
+std::atomic<bool> g_closed{false};   // the exit summary is written: the file's last line stays the summary
+
+void file_put(const std::string& line, bool try_only, bool last = false) {
     std::unique_lock<std::timed_mutex> lk(g_mu, std::defer_lock);
     if (try_only ? !lk.try_lock() : !lk.try_lock_for(std::chrono::milliseconds(200))) return;
-    if (!g_file) return;
+    if (!g_file || g_closed.load(std::memory_order_relaxed)) return;
+    if (last) g_closed.store(true, std::memory_order_relaxed);
     std::fwrite(line.data(), 1, line.size(), g_file);
     std::fflush(g_file);
 }
@@ -524,12 +533,17 @@ void runlog_event(const char* kind, const std::string& fields) {
     if (!g_on.load(std::memory_order_relaxed)) return;
     const std::string line = line_of(kind, fields);
     g_events.fetch_add(1, std::memory_order_relaxed);
-    {
+    // A crash inside the count update (a fault in emplace_back on a corrupt heap) reaches here again on the same thread through the crash
+    // report's log lines: that call skips the count instead of locking g_count_mu a second time.
+    static thread_local bool t_counting = false;
+    if (!t_counting) {
+        t_counting = true;
         std::lock_guard<std::mutex> lk(g_count_mu);
         const char* k = kind ? kind : "?";
         auto it = std::find_if(g_counts.begin(), g_counts.end(), [&](const auto& p) { return p.first == k; });
         if (it == g_counts.end()) g_counts.emplace_back(k, 1);
         else it->second++;
+        t_counting = false;
     }
     if (kind && !std::strcmp(kind, "hitch")) g_hitch_events.fetch_add(1, std::memory_order_relaxed);
     if (kind && !std::strcmp(kind, "load")) g_load_events.fetch_add(1, std::memory_order_relaxed);
@@ -711,7 +725,15 @@ void runlog_end(const char* reason, int exit_code, bool safe, const std::string&
     }
     const std::string line = line_of("end", f);
     ring_put(line);
-    file_put(line, !safe);
+    file_put(line, !safe, true);
+    // the telemetry and hitch-stack threads stop (on the crash path only when the lock is free: they are gone with the process anyway)
+    Threads& t = threads();
+    std::unique_lock<std::mutex> lk(t.m, std::defer_lock);
+    if (safe ? (lk.lock(), true) : lk.try_lock()) {
+        t.stop = true;
+        lk.unlock();
+        t.cv.notify_all();
+    }
 }
 
 }  // namespace nxrt

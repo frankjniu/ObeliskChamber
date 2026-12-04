@@ -75,9 +75,9 @@ every case gets, a case's own win) and `cases`. A case:
 | `save_slot` | `[fefw] save_slot` for the run |
 | `env`, `ini` | environment variables (`NXRT_...`; `{run}` and `{case_dir}` are replaced) and ini edits (`"section.key": value`) |
 | `profile` | `[dev] profile`, default `test` (`perf` for timing runs: no stack captures or file events) |
-| `cold_cache` | a new shader cache salt per run: every shader compiled anew, as on a player's first start |
-| `saves` | `false`: no save folder at all |
-| `timeout_s`, `reruns` | the run's time limit; tries after a failure (a pass on a retry is "flaky") |
+| `cold_cache` | a shader salt new to every run and a pipeline cache file in the case folder: every shader compiled anew, as on a player's first start, and the run folder's caches untouched |
+| `saves` | `false`: an empty save folder of the run's own (a first start); never the PC's real one |
+| `timeout_s`, `reruns` | the run's time limit (a script gets `[test] wall_timeout_s` 30 s under it, so it ends itself with exit 124); tries after a failure (a pass on a retry is "flaky") |
 | `vendor`, `machines`, `disabled` | run only on this GPU vendor or these PCs; skip with a reason |
 | `expect` | the checks (below); `"check": null` turns off a default one |
 
@@ -99,14 +99,18 @@ list; with a route also exit 0 and the script's verdict `pass`. More checks (too
 
 ## A/B runs
 
-`testrun.py ab` runs side A once as a warm-up (left out), then A and B alternating in pairs (A B, B A, ...) so drift falls on both sides,
-up to `--runs` a side, on `perf_walk.tt` (scenes `still`, `walk`, `camera`) or `--route`. A run that did not pass is left out and named.
-After every pair from the third on it compares the sides per scene (mean fps, 1% low, worst frame, render thread replay, frames over
-50 ms) and per run (all loads, first frame, hitches, peak working set): a metric whose ranges are apart is a difference, overlapping
-ranges are noise. It stops early when B is clearly worse (it cannot merge; more runs only cost time), and with `--stop-on-gain` when the
-gain is clear. The screenshots are compared with tools/perf/shot_diff.py. The report's verdict follows the merge rule (CLAUDE.md
-section 1) for one batch: `worse`, `gain`, `leans` (needs a second batch or the other PC leaning the same way, and a benefit besides
-fps), `noise`, or `not exact` when the pictures differ beyond run-to-run noise.
+`testrun.py ab` runs each side once as a warm-up (left out: a build or a switch of its own starts with cold caches of its own), then
+A and B alternating in pairs (A B, B A, ...) so drift falls on both sides, up to `--runs` a side, on `perf_walk.tt` (scenes `still`,
+`walk`, `camera`) or `--route`. A run that did not pass is left out and named. The table compares the sides per scene (mean fps, 1% low,
+worst frame, render thread replay, frames over 50 ms) and per run (all loads, first frame, hitches, peak working set): a metric whose
+ranges are apart is a difference, overlapping ranges are noise.
+
+The verdict follows the merge rule (CLAUDE.md section 1) for one batch, judged on its numbers only (each scene's mean fps and 1% low,
+the run's load time and hitches; the rest is for reading). With that many comparisons one lands apart by chance now and then, so one
+scene alone is not called worse: `worse` (two or more scenes, the only scene, or loads or hitches worse with ranges apart), `check` (one
+scene of several worse: run again), `gain`, `leans` (needs a second batch or the other PC leaning the same way, and a benefit besides
+fps), `noise`, or `not exact` when the screenshots (tools/perf/shot_diff.py) differ beyond run-to-run noise. From the third pair on it
+stops early on `worse` (it cannot merge; more runs only cost time), and with `--stop-on-gain` on `gain`.
 
 Two builds: `build-cache <release folder> --name <name>` copies the folder's exe and DLLs to `work\builds\<name>\` (never rebuilding
 the run folder), and `--exe-a build:<name>` / `--exe-b build:<name>` run them.
@@ -125,7 +129,7 @@ the run folder), and `--exe-a build:<name>` / `--exe-b build:<name>` run them.
 | `shot` | each screenshot |
 | `log_error`, `log_warn`, `logline` | error and warning lines; info lines of the `[diag] log_events` tags (saves, menus, movies, the script) |
 | `tel` | every `[diag] telemetry_s`: CPU use of the game and of the rest of the PC, CPU clock, free RAM, working set; GPU clock, temperature, power, use, video memory, throttle reasons (NVIDIA) |
-| `hitch_stack` | `[diag] hitch_stacks_ms`: every thread's stack while a slow frame is still in progress |
+| `hitch_stacks` | `[diag] hitch_stacks_ms`: every thread's stack while a slow frame is still in progress |
 | `wait`, `wait_dropped` | `[kernel] wait_events_us` with `[kernel] occupancy`: the main thread's long waits and the job that woke it (queue time against run time) |
 | `file`, `read` | `[diag] file_events`: every file opened and every RomFS read with its time |
 | `watch` | `[diag] watch`: changes of guest values named by address (map, chapter, menu state, once their addresses are known) |

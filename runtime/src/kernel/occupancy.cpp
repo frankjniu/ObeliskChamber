@@ -67,10 +67,12 @@ constexpr size_t kMaxWaitRecs = 20000;   // between two drains (1 s); more are c
 uint64_t g_wait_dropped = 0;             // g_k
 
 void drain_waits() {
-    std::vector<WaitRec> recs;
+    std::vector<WaitRec> recs, fresh;
+    fresh.reserve(kMaxWaitRecs);   // allocated here, so the wait path never grows the vector under g_k
     uint64_t dropped;
     AcquireSRWLockExclusive(&detail::g_k);
     recs.swap(g_wait_recs);
+    g_wait_recs.swap(fresh);
     dropped = g_wait_dropped;
     g_wait_dropped = 0;
     ReleaseSRWLockExclusive(&detail::g_k);

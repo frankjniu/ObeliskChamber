@@ -52,6 +52,19 @@ def listing():
     return out
 
 
+def build_name(exe):
+    """What build an exe is: a cached build's name and commit (its build.json), else the repository's commit."""
+    info = os.path.join(os.path.dirname(os.path.abspath(exe)), 'build.json')
+    if os.path.exists(info):
+        try:
+            with open(info, encoding='utf-8') as f:
+                b = json.load(f)
+            return '%s (%s)' % (b.get('name', ''), b.get('commit', '?'))
+        except (OSError, ValueError):
+            pass
+    return git_commit()
+
+
 def resolve_exe(spec, default):
     """"build:<name>" -> that cached build's exe; a path -> itself; empty -> default"""
     if not spec:

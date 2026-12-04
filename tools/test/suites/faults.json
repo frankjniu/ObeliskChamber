@@ -130,7 +130,8 @@
     "log_contains": [
      "[test] freeze_after_s"
     ]
-   }
+   },
+   "route": "boot_idle.tt"
   },
   {
    "name": "vk_small_alloc_fail",

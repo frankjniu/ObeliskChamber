@@ -46,17 +46,19 @@ def make(cfg, case_dir, ini_edits=None, saves=True):
     for k, v in (ini_edits or {}).items():
         sec, key = k.split('.', 1)
         text = ini_set(text, sec, key, v)
-    save_dir = ''
+    # always a save folder of the run's own: the test saves, or empty with saves=False (a first start), never the PC's real one
+    save_dir = os.path.join(case_dir, 'save')
+    if os.path.exists(save_dir):
+        shutil.rmtree(save_dir)
     if saves:
         src = cfg['saves']
         if not os.path.isdir(src):
             raise FileNotFoundError('test saves not found: %s (machine.json "saves")' % src)
-        save_dir = os.path.join(case_dir, 'save')
-        if os.path.exists(save_dir):
-            shutil.rmtree(save_dir)
         shutil.copytree(src, save_dir, ignore=shutil.ignore_patterns('README.txt'))
-        # the game's ini names the save folder too: the environment wins over it, and the ini copy says the same
-        text = ini_set(text, 'fs', 'save_dir', save_dir.replace('\\', '/'))
+    else:
+        os.makedirs(save_dir)
+    # the game's ini names the save folder too: the environment wins over it, and the ini copy says the same
+    text = ini_set(text, 'fs', 'save_dir', save_dir.replace('\\', '/'))
     ini = os.path.join(case_dir, 'ObeliskChamber.ini')
     with open(ini, 'w', encoding='utf-8') as f:
         f.write(text)
