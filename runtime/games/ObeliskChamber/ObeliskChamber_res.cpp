@@ -17,6 +17,7 @@
 // [fefw] shadow_size = 0 (the config's) | 512..8192                                (shadow-map base size)
 // [fefw] quality = console | docked                                                (docked: config 0's quality fields in every config)
 // [fefw] rt_pool_overflow_mb = 3072 | 0..3072                                       (room past the render-target pool, below)
+// [fefw] portrait_pool_overflow_mb = 256 | 0..1024                                 (room past the talk-portrait pool, below)
 //
 // The render-target pool. Graphics init makes it at 0x646f88 (`mov w9, #0x3f000000`, flags 0xa1: CPU no access, GPU cached,
 // compressible) as a pool object of 0x160 bytes (0x5d640): the NVNmemoryPool at +8 over 0x3f000000 bytes of the game's heap, and at +0x108
@@ -117,9 +118,10 @@ constexpr int64_t kOverflowStart = (1ll << 30) / kUnit;   // the room past the p
 constexpr int64_t kOverflowMaxMb = 3072;        // up to 4 GiB of offsets in all
 // The UI's talk-portrait capture pool (issue #313): the third pool the UI's graphics memory (made by 0xca0ae0 on HeapUiSys) makes, 64 MiB,
 // flags 0xa1, of the same pool class (a NumberLineAllocator at +0x108 in 256-byte units). Each talk portrait's capture puts 4 textures in it
-// (2 full, 2 half size, RGBA8) and big layout textures share it. [fefw] portrait_full widens the capture to the whole ultrawide margin: at
-// 32:9 a large portrait's 33 MiB capture found no room (offset -1) and was drawn wrong, and wider outputs need up to 62 MiB for one. It gets
-// a room past its end too ([fefw] portrait_pool_overflow_mb): what fits in the pool stays where the game puts it.
+// (2 full, 2 half size, RGBA8) and big layout textures share it. [fefw] portrait_full widened the capture to the whole ultrawide margin, and
+// at 32:9 a large portrait's 33 MiB capture found no room (offset -1) and was drawn wrong. It now widens by the portrait's own art (at most
+// about 29 MiB), and the pool gets a room past its end as a safety net ([fefw] portrait_pool_overflow_mb): what fits stays where the game
+// puts it.
 constexpr uint64_t kPortraitPoolSize = 0x4000000;
 constexpr int64_t kPortraitOverflowMaxMb = 1024;
 
@@ -150,6 +152,7 @@ void call_sdk(::Ctx* c, SdkFn& f) {
 // The room past one render-target pool, in the allocator's units: what the pool's allocator cannot place goes here (first fit).
 struct Room {
     int64_t size = 0;                  // units
+    int placed = 0;                    // allocations placed past the pool so far (logs)
     const char* name = "";             // for the logs
     std::map<int64_t, int64_t> free;   // start -> length
     std::map<int64_t, int64_t> used;   // start -> length
@@ -164,7 +167,6 @@ struct RtPool {
     std::atomic<bool> extended{false};
     std::mutex mu;
     std::map<uint64_t, Room> rooms;    // the pool's NumberLineAllocator (guest address) -> its room
-    uint64_t placed = 0;               // allocations placed in a room so far (logs)
 };
 
 RtPool& rp() {
@@ -283,7 +285,7 @@ void nla_allocate(::Ctx* c, SdkFn& f, bool aligned) {
     const int32_t v = static_cast<int32_t>(at);
     std::memcpy(reinterpret_cast<void*>(out), &v, 4);
     c->x[0] = 1;
-    if (p.placed++ < 24)
+    if (it->second.placed++ < 24)
         NXLOG_I(kTag, "%s full: %lld KiB placed past it at offset 0x%llx (%lld MiB past the pool in use)", it->second.name, static_cast<long long>(count * kUnit >> 10),
                 static_cast<unsigned long long>(at * kUnit), static_cast<long long>(it->second.in_use * kUnit >> 20));
 }

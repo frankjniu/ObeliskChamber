@@ -731,7 +731,8 @@ void full_set_region(uint64_t att, uint64_t slot, uint64_t w, bool talk) {
     // the art's edge on the left of the screen, in the bone's own units, from the skeleton data's bounds (skeleton space, the root's pose)
     const uint64_t skel = rdv<uint64_t>(bone + 0x10), bd = rdv<uint64_t>(bone + 0x08);
     const uint64_t sd = guest_ptr(skel) ? rdv<uint64_t>(skel + 0x08) : 0;
-    if (!guest_ptr(sd) || !guest_ptr(bd) || !mem::is_mapped(sd + 0x130, 16) || !mem::is_mapped(bd + 0x3c, 16)) return;
+    if (!guest_ptr(sd) || !guest_ptr(bd) || !mem::is_mapped(sd + 0x130, 16) || !mem::is_mapped(bd + 0x3c, 0x1c)) return;
+    if (rdv<float>(bd + 0x44) != 0.0f || rdv<float>(bd + 0x50) != 0.0f) return;   // a rotated or sheared root: its space is not the bounds' axes
     const float bx = rdv<float>(sd + 0x130), bw = rdv<float>(sd + 0x138), rx = rdv<float>(bd + 0x3c), rsx = rdv<float>(bd + 0x48);
     if (!(std::fabs(rsx) > 1e-3f) || !(bw > 0.0f) || !std::isfinite(bx) || !std::isfinite(bw) || !std::isfinite(rx)) return;
     const float e1 = (bx - rx) / rsx, e2 = (bx + bw - rx) / rsx;
