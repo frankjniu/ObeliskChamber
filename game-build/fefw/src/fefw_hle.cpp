@@ -315,78 +315,44 @@ int cull_screen_area(uint64_t o, uint64_t box) {
 
 // Coarse depth tiles. Object: tile data at +0 (pointer), the width in tiles of four pixels at +0x18 and the height in rows at +0x1c
 // (int). Each tile is 0x30 bytes and starts with four floats, one per pixel column; a row of tiles is width * 0x30 bytes. A screen
-// rectangle (-1..1, y up) becomes pixel columns and rows (y flipped), clamped to the buffer. Returns 1 when every pixel the rectangle
-// covers has a tile value above `depth` (CMGE false, so NaN counts as above): hidden. 0 as soon as one does not, or when `skip` is set.
-// Full tiles first, then the partial tile column on the left and the one on the right, as the original walks them.
-inline bool tile_any_ge(const cf32* t, float depth, uint32_t keep) {   // keep: bit i set = pixel column i is tested
-    for (int i = 0; i < 4; ++i) if (((keep >> i) & 1) && depth >= t[i]) return true;
-    return false;
+// rectangle (-1..1, y up) becomes pixel columns x0..x1 and rows y0..y1 (y flipped), clamped to the buffer. The box is hidden (1) when
+// no covered pixel has a tile value at or below `depth` (a NaN on either side does not count); 0 as soon as one has, or when `skip` is
+// set. The answer depends only on which pixels are covered, so the order they are looked at in is free. The covered pixels, per tile
+// column, are those the game's test looks at:
+//   - whole tiles from (x0 + 3) / 4 (at most width - 1) to (x1 - 3) / 4 (0 when x1 < 3);
+//   - in the tile before those, the pixels from x0 % 4 on (when x0 is not a tile's first pixel);
+//   - in the tile after them, the pixels below (x1 - 3) % 4, or the whole tile when x1 is 0..2.
+// (These are pixels x0..x1 in the usual case; the rules above also hold at the buffer's edges and for one-pixel rectangles.)
+inline bool tile_any_le(const uint8_t* t, __m128 depth, int lanes) {   // lanes: bit i = pixel column i of the tile
+    return (_mm_movemask_ps(_mm_cmpge_ps(depth, _mm_loadu_ps(reinterpret_cast<const float*>(t)))) & lanes) != 0;
 }
+// -1: a buffer size this version does not cover (negative, or so large that the game's 32-bit pixel numbers wrap); the caller then
+// runs the game's own test.
 int cull_depth_tiles(uint64_t hiz, float min_x, float max_x, float min_y, float max_y, float depth, bool skip) {
     if (skip) return 0;
-    const int32_t wt = *reinterpret_cast<const ci32*>(hiz + 0x18), ht = *reinterpret_cast<const ci32*>(hiz + 0x1c);
-    const uint32_t px_w = static_cast<uint32_t>(wt) << 2;
-    const float half_w = static_cast<float>(static_cast<int32_t>(px_w)) * 0.5f, half_h = static_cast<float>(ht) * 0.5f;
-    const int32_t lim_x = static_cast<int32_t>(px_w - 1u), lim_y = static_cast<int32_t>(static_cast<uint32_t>(ht) - 1u);
-    auto clampi = [](int32_t v, int32_t hi) { v = v > 0 ? v : 0; return v < hi ? v : hi; };
-    const int32_t x0 = clampi(a64_cvtzs(cull_fma(half_w, min_x, half_w)), lim_x);
-    const int32_t x1 = clampi(a64_cvtzs(cull_fma(half_w, max_x, half_w)), lim_x);
-    const int32_t y0 = clampi(a64_cvtzs(cull_fma(-half_h, max_y, half_h)), lim_y);
-    const int32_t y1 = clampi(a64_cvtzs(cull_fma(-half_h, min_y, half_h)), lim_y);
-    // First and last full tile column: (x0 + 3) / 4 (rounded toward zero) at most width - 1, and (x1 - 3) / 4 (rounded down) at least 0.
-    const int32_t a = static_cast<int32_t>(static_cast<uint32_t>(x0) + 3u);
-    const int32_t c0_raw = static_cast<int32_t>(static_cast<int64_t>(x0) + 3 < 0 ? static_cast<uint32_t>(x0) + 6u : static_cast<uint32_t>(a)) >> 2;
-    const int32_t wm1 = static_cast<int32_t>(static_cast<uint32_t>(wt) - 1u);
-    const int32_t c0 = wm1 < c0_raw ? wm1 : c0_raw;
-    const int32_t xr = static_cast<int32_t>(static_cast<uint32_t>(x1) - 3u);
-    const int32_t pre = static_cast<int64_t>(x1) - 3 < 0 ? x1 : xr;
-    const int32_t c1_shift = pre >> 2;
-    const int32_t c1 = pre < 0 ? 0 : c1_shift;
-    const uint8_t* data = *reinterpret_cast<const uint8_t* const*>(hiz);
-    const int64_t stride = static_cast<int64_t>(wt) * 0x30;
-    const uint8_t* row0 = data + stride * static_cast<int64_t>(y0);
-    if (!(y1 < y0) && c0 <= c1) {
-        const uint8_t* row = row0 + static_cast<int64_t>(c0) * 0x30;
-        const uint32_t cols = static_cast<uint32_t>(c1) - static_cast<uint32_t>(c0) + 1u;
-        int64_t y = y0;
-        do {
-            const uint8_t* t = row;
-            uint32_t n = cols;
-            do {
-                if (tile_any_ge(reinterpret_cast<const cf32*>(t), depth, 0xf)) return 0;
-                t += 0x30;
-            } while (--n != 0);
-            ++y;
-            row += stride;
-        } while (static_cast<uint32_t>(y) != static_cast<uint32_t>(y1) + 1u);
-    }
-    // Left partial column: the pixels of tile c0 - 1 from x0 % 4 on.
-    const uint32_t neg = 0u - static_cast<uint32_t>(x0);
-    const uint32_t r0 = static_cast<int32_t>(neg) < 0 ? (static_cast<uint32_t>(x0) & 3u) : 0u - (neg & 3u);
-    if (r0 != 0 && !(y1 < y0)) {
-        const uint32_t keep = (~0u << (r0 & 31)) & 0xfu;            // pixel columns r0..3
-        const uint8_t* t = row0 + static_cast<int64_t>(c0) * 0x30 - 0x30;
-        uint32_t n = static_cast<uint32_t>(y1) - static_cast<uint32_t>(y0) + 1u;
-        do {
-            if (tile_any_ge(reinterpret_cast<const cf32*>(t), depth, keep)) return 0;
-            t += stride;
-        } while (--n != 0);
-    }
-    // Right partial column: the pixels of tile c1 + 1 below the remainder (x1 - 3) - 4 * ((x1 - 3) / 4), unless it is 0. (When x1 < 3
-    // the remainder is x1 - 3 itself, and the shift by its low five bits keeps every pixel of the tile.)
-    const uint32_t rem = static_cast<uint32_t>(xr) - (static_cast<uint32_t>(c1_shift) << 2);
-    if (rem == 0) return 1;
+    const int64_t wt = *reinterpret_cast<const ci32*>(hiz + 0x18), ht = *reinterpret_cast<const ci32*>(hiz + 0x1c);
+    if (wt < 0 || ht < 0 || wt > (1 << 24) || ht > (1 << 24)) return -1;
+    const float half_w = static_cast<float>(wt * 4) * 0.5f, half_h = static_cast<float>(ht) * 0.5f;
+    auto pixel = [](float v, int64_t count) {                          // FCVTZS, then clamped to 0..count - 1
+        const int64_t p = a64_cvtzs(v);
+        return p < 0 ? 0 : (p < count - 1 ? p : count - 1);
+    };
+    const int64_t x0 = pixel(cull_fma(half_w, min_x, half_w), wt * 4), x1 = pixel(cull_fma(half_w, max_x, half_w), wt * 4);
+    const int64_t y0 = pixel(cull_fma(-half_h, max_y, half_h), ht), y1 = pixel(cull_fma(-half_h, min_y, half_h), ht);
     if (y1 < y0) return 1;
-    const uint32_t keep = ~(~0u << (rem & 31)) & 0xfu;
-    const uint8_t* t = row0 + static_cast<uint64_t>(static_cast<uint32_t>(c1)) * 0x30 + 0x30;
-    uint32_t n = static_cast<uint32_t>(y1) - static_cast<uint32_t>(y0);
-    for (;;) {
-        const bool more = n != 0;
-        --n;
-        if (tile_any_ge(reinterpret_cast<const cf32*>(t), depth, keep)) return 0;
-        t += stride;
-        if (!more) return 1;
+    const int64_t full_lo = (x0 + 3) / 4 < wt - 1 ? (x0 + 3) / 4 : wt - 1;
+    const int64_t full_hi = x1 < 3 ? 0 : (x1 - 3) / 4;
+    const int left = x0 > 0 && x0 % 4 ? (0xf << (x0 % 4)) & 0xf : 0;
+    const int right = x1 < 0 ? 0 : x1 < 3 ? 0xf : (1 << ((x1 - 3) % 4)) - 1;
+    const __m128 d = _mm_set1_ps(depth);
+    const uint8_t* row = *reinterpret_cast<const uint8_t* const*>(hiz) + wt * 0x30 * y0;
+    for (int64_t y = y0; y <= y1; ++y, row += wt * 0x30) {
+        for (int64_t c = full_lo; c <= full_hi; ++c)
+            if (tile_any_le(row + c * 0x30, d, 0xf)) return 0;
+        if (left && tile_any_le(row + (full_lo - 1) * 0x30, d, left)) return 0;
+        if (right && tile_any_le(row + (full_hi + 1) * 0x30, d, right)) return 0;
     }
+    return 1;
 }
 // The tile test as the game calls it: x1 points at {min x, max x, min y, max y, depth, skip byte}.
 int cull_depth_tiles_call(uint64_t hiz, uint64_t r) {
@@ -421,7 +387,8 @@ int cull_occlusion_box(uint64_t o, uint64_t box) {
         hi_x = a64_max(hi_x, x), hi_y = a64_max(hi_y, y), hi_z = a64_max(hi_z, z);
     }
     const uint64_t hiz = *reinterpret_cast<const uint64_t*>(o + 0x10);
-    return cull_depth_tiles(hiz, lo_x, hi_x, lo_y, hi_y, hi_z, false) ^ 1;
+    const int r = cull_depth_tiles(hiz, lo_x, hi_x, lo_y, hi_y, hi_z, false);
+    return r < 0 ? r : r ^ 1;
 }
 
 int cull_screen_mode() {
@@ -482,9 +449,9 @@ void cull_screen_call(Ctx* c, void (*orig)(Ctx*), const char* name, int which, i
         fprintf(stderr, "fefw_hle: FEFW_HLE_CULL_SCREEN=%d: native screen-space culling tests %s\n", mode, mode == 2 ? "compared" : "on");
     const uint64_t obj = c->x[0], arg = c->x[1];
     const int r = Native(obj, arg);
-    if (mode == 2) {
+    if (r < 0 || mode == 2) {
         orig(c);
-        cull_verify(name, which, r, obj, arg, c, obj_bytes, arg_bytes);
+        if (r >= 0) cull_verify(name, which, r, obj, arg, c, obj_bytes, arg_bytes);
         return;
     }
     c->x[0] = static_cast<uint32_t>(r);
