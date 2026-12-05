@@ -821,16 +821,24 @@ extern "C" void nx_hle_object_pass_c(Ctx* c, void (*orig)(Ctx*)) {
 // tree with more than 256 pending nodes reaches.
 namespace {
 
-int physx_raycast_mode() {
-    static int mode = -1;
-    int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
+int physx_switch(int* mode, const char* name, const char* what) {
+    int v = __atomic_load_n(mode, __ATOMIC_RELAXED);
     if (v < 0) {
-        const char* e = getenv("FEFW_HLE_PHYSX_RAYCAST");
+        const char* e = getenv(name);
         v = e && e[0] == '1' && !e[1] ? 1 : 0;
-        __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
-        if (v) fprintf(stderr, "fefw_hle: FEFW_HLE_PHYSX_RAYCAST=1: native PhysX tree raycast on\n");
+        __atomic_store_n(mode, v, __ATOMIC_RELAXED);
+        if (v) fprintf(stderr, "fefw_hle: %s=1: native PhysX %s on\n", name, what);
     }
     return v;
+}
+int physx_raycast_mode() {
+    static int mode = -1;
+    return physx_switch(&mode, "FEFW_HLE_PHYSX_RAYCAST", "tree raycast");
+}
+// The inflated walk (swept shapes: movement and camera collision) has its own switch, so an A/B can tell the two apart.
+int physx_sweep_mode() {
+    static int mode = -1;
+    return physx_switch(&mode, "FEFW_HLE_PHYSX_SWEEP", "tree walk for swept shapes");
 }
 
 inline __m128 v_fma(__m128 a, __m128 b, __m128 c) {   // a * b + c, fused as the game's FMLA (see cull_fma)
@@ -1005,9 +1013,10 @@ extern "C" void nx_hle_physx_raycast(Ctx* c, void (*orig)(Ctx*)) {
     if (!physx_raycast_mode()) return orig(c);
     c->x[0] = physx_raycast<false>(c);
 }
-// The same walk for a swept shape: every box grown by the inflation at x6 (PhysX's AABBTreeRaycast<true>).
+// The same walk for a swept shape: every box grown by the inflation at x6 (PhysX's AABBTreeRaycast<true>). FEFW_HLE_PHYSX_SWEEP=1
+// turns it on (off by default).
 extern "C" void nx_hle_physx_raycast_inflated(Ctx* c, void (*orig)(Ctx*)) {
-    if (!physx_raycast_mode()) return orig(c);
+    if (!physx_sweep_mode()) return orig(c);
     c->x[0] = physx_raycast<true>(c);
 }
 
