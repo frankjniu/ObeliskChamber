@@ -30,6 +30,9 @@ The program, settings and package files carry the new name (`ObeliskChamber.exe`
 mods and settings keep working. A settings file from before the rename (`fefw.ini`) is copied to the new name the first time the game
 or the launcher starts.
 
+Everything the original already does (60 / 120 fps, DLSS, FSR 3 and XeSS, frame generation, ultrawide, Linux and Steam Deck) is
+still here: see [what Goldoire's fefw-recomp gives players](#the-original-fefw-recomp-by-goldoire). On top of that:
+
 ### Inside the game's own menus
 - **Recomp Options** under **+ > System**: Display, Graphics, Frame Rate and Audio tabs built from the game's own Settings widgets.
   Most settings apply to the running game.
@@ -49,14 +52,14 @@ or the launcher starts.
 ### Picture
 - **Graphics presets** (Low / Medium / High / Ultra) in the launcher, the F1 menu and Recomp Options, including the game's own
   reflections, ambient occlusion, crowd and scenery detail.
-- **The game's own HDR picture** (`[hdr] mode = native`): its 10-bit frames go to an HDR display unchanged; optionally its own tone
-  curve stretched to your display's peak.
-- **More of ultrawide**: talk portraits widened to show their whole art, full-screen pictures and framed panels that keep their
+- **The game's own HDR picture** (`[hdr] mode = native`): its 10-bit frames go to an HDR display unchanged. In the runtime's own
+  HDR mode (`on` / `auto`), the game's tone curve can be extended to your display's peak instead (`[hdr] gt_tonemap`).
+- **More of ultrawide**: talk portraits widened to show much more of their art, full-screen pictures and framed panels that keep their
   shape, and the world map's dots and routes staying on the map.
 - **DLSS writes straight into the game's output**, a DLSS model choice that applies live, and dynamic resolution that lowers the
   render size only where it gains frame rate.
-- A **Handheld** quality choice beside Docked, stereo or 5.1 sound, and fixes for **Intel GPUs** and for **Steam Deck** and
-  other integrated GPUs.
+- A **Handheld** quality choice beside Docked, stereo or 5.1 sound, and fixes for **Intel GPUs**, and for **Steam Deck** and
+  other integrated GPUs (from metrist38's fefw-recomp; not tested on our side).
 
 ### Modding
 - Emulator-style **code patches** (`.ips`, IPS32, `.pchtxt`, including code caves) are built into the game at Set up.
@@ -78,7 +81,7 @@ or the launcher starts.
   and runtime tests on every change.
 
 <details>
-<summary><b>The full list of changes since the original</b></summary>
+<summary><b>Detailed list of earlier changes (to 0.3.4; newer ones are in the <a href="docs/releases">release notes</a>)</b></summary>
 
 Release by release: [docs/releases](docs/releases) (0.3.0 onwards; earlier notes are on the [Releases](../../releases) page).
 
@@ -163,7 +166,7 @@ The maintainer's changes in this fork were written with Claude (Anthropic's AI m
 - A 64-bit CPU with SSE4.2 and POPCNT: an Intel Core i3 / i5 / i7 from the first generation (Nehalem, 2008) or newer, or an AMD FX
   (2011) / Ryzen or newer. Set up builds the game for your processor: CPUs with FMA3 (Intel Core from Haswell, 2013, and AMD from
   Piledriver, 2012) get the faster build. Others, such as Sandy Bridge, Ivy Bridge, Xeon E5 v1 / v2, the first AMD FX and Pentium or
-  Celeron chips without AVX, get a compatible build, which can be slower in float-heavy scenes. Older processors (Core 2, AMD Phenom)
+  Celeron chips from 2010 on without AVX, get a compatible build that plays the same, a little slower in busy scenes. Older processors (Core 2, AMD Phenom)
   are not supported; Set up and `ObeliskChamber.exe` say so instead of crashing
 - A GPU with Vulkan 1.3 and an up-to-date driver
 - 16 GB of RAM and about 30 GB of free disk space
@@ -186,19 +189,21 @@ Your saves are in the `save\` folder next to the launcher.
 
 Download `ObeliskChamber-<version>-linux-x64.tar.gz` instead, extract it and run `ObeliskChamber-launcher.AppImage`; the steps are the same. The
 game runs through Proton: Play needs Steam with a Proton installed, [umu-launcher](https://github.com/Open-Wine-Components/umu-launcher) (`umu-run`) or Wine, or
-press **Add to Steam** on the Play page and start it from Steam (also in the Steam Deck's Game Mode). After an update, run Set up in
-the launcher (Desktop Mode on a Deck) before playing from Steam.
+press **Add to Steam** on the Play page and start it from Steam (also in the Steam Deck's Game Mode). After an update, if the launcher says
+Set up has to run again, run it (Desktop Mode on a Deck) before playing from Steam.
 
 ### Updating to a new release
 
 The launcher checks for new releases when it starts (**About > Check when the launcher starts**). When one is out, an
-**Update to ...** entry appears in its menu: press it, and the launcher downloads the release, checks it against GitHub's
-checksum, and installs it over the old files (putting the old ones back if anything fails); then press **Restart launcher**. Your saves,
-settings, mods and shader cache are kept. It also tells you whether **Set up** has to run again (only when the new release changes
-the game build). This works the same with the Linux package.
+**Update to ...** entry appears in its menu. It opens **About** with the release notes; press **Update to ...** there, and the
+launcher downloads the release, checks it against GitHub's checksum and installs it over the old files (putting the old ones back if
+anything fails). Then press **Restart launcher**. Your saves, settings, mods, upscaler files and shader cache are kept. It also tells
+you whether **Set up** has to run again (only when the new release changes the game build). This works the same with the Linux
+package. Launchers before 0.2.2 (and the original fefw-recomp's) look for updates in the original's repository, so update those by
+hand once; a launcher run from a source checkout says so and is updated with git.
 
-To update by hand instead, extract the new zip to a new folder, copy your `save\` folder (and `mods\`, if you use mods) into it,
-and run **Set up** again.
+To update by hand instead, extract the new zip (or `.tar.gz`) to a new folder, copy into it your `save\` folder, `ObeliskChamber.ini`
+and `controls.ini`, and `mods\` and `upscalers\` if you use them, and run **Set up** again.
 
 ## Settings and upscalers
 
@@ -308,6 +313,7 @@ Left side: a key name (`Return`, `Space`, `Left Shift`, `Up`, `Keypad 8` ...). R
 switch a key off. An older `controls.ini` gets the keys above added at the next start (only keys you have not bound yourself; the
 old file is kept as `controls.ini.bak`). To go back to the default keys, delete the `[bindings.*]` sections. Controller options (stick dead zones,
 button mapping, prompts) are under **Settings** and **F1 > Controls**.
+
 </details>
 
 ### Mouse
@@ -439,22 +445,21 @@ What Goldoire's fefw-recomp gives players (with its contributors, named below):
 - Windowed, borderless or fullscreen
 - Keyboard, mouse (through the game's own mouse controls) or any controller, with matching button prompts
 - An in-game settings overlay (**F1**)
-- Every game language, DLC from your own dump, RomFS mods and code mods as DLLs
+- Every game language, DLC from your own dump and RomFS mods
 - Movies, volume up to 200%, and the game's photos saved to an album folder
 - A launcher that sets everything up from your dump, with nothing else to install, and updates itself
 
 Its contributors: **Stellarznith** (DualSense haptic feedback, the F1 upscaler and frame generation status, translations),
 **Aidan Kinzett** (the Linux package and starting the game through Steam's Proton or Wine, a clearer Set up error),
-**Paulius (Kompas9)** (ultrawide fixes, torch shadows, storage-buffer reads, Vulkan layer handling), **ranbinrang-rgb** (code mods
-as DLLs), **Abubakar-ux** (the frame rate counter with frame generation) and **rushodian-jpg** (video memory budget and priorities,
+**Paulius (Kompas9)** (ultrawide fixes, torch shadows, storage-buffer reads, Vulkan layer handling), **Abubakar-ux** (the frame rate counter with frame generation) and **rushodian-jpg** (video memory budget and priorities,
 texture memory gauges, reopening the sound device when it is lost, a write-watch fix), and everyone who filed issues and helped
 test it.
 
 ### How much comes from where
 
 Measured on 2026-12-05 (release 0.3.6) by the lines of the repository's own text files as `git blame` attributes them over
-the full history (third-party folders, licence texts and lock files left out, 443,493 lines). Each commit counts for the fork it came
-from, whoever brought it in.
+the full history (third-party folders, licence texts and lock files left out, 443,493 lines). Commits from Kompas9's and Stephen Jayakar's
+forks count for those forks, whoever brought them in; other contributors' commits count in this fork's contributors row.
 
 | | Lines | Share |
 |---|---|---|
@@ -551,6 +556,9 @@ The idea and its findings; our own code, written here.
   loops and inline multiply-adds for the compatible build.
 - **ProjectReLink**: Vulkan objects destroyed on a low-priority thread (`[nvn] reaper`). **TotK Recomp**: the profile stamp that
   warns when a runtime profile is out of date.
+- **Eglantine** by Duck912: tagging the game's own images for DLSS, the idea behind DLSS direct output.
+- **y9999** (#281) and **moistman7** (fefw-recomp): the extended HDR tone curve (`[hdr] gt_tonemap`).
+- metrist38's **fefw-recomp**: the Steam Deck, integrated-GPU and Proton fixes of 0.3.5 (#307).
 - The Intel players on issue #81, whose logs and test runs made the Intel fixes possible.
 - **Mi-Kel** ([EmblemWeave #71](https://github.com/XiONDiGiTaL/EmblemWeave/pull/71)): the code mods' panels (the Mods window on
   F8 and the menu's Mods tab, `add_panel`, `panel_visible`, the `NxModUi` widgets). Ported from that pull request (GPL-3.0, as here)
@@ -560,7 +568,7 @@ The idea and its findings; our own code, written here.
 - **[xinthefreefallxai](https://github.com/xinthefreefallxai)**: maintainer. Chose what to build, directed the work, tested every
   change on real hardware and made the releases.
 - **Claude** (Anthropic's AI model): wrote the maintainer's code changes under that direction.
-- **ranbinrang-rgb**: mods that bring their own hook sites (`exefs/*.sites`, lifted by Set up), with the checks around them: a
+- **ranbinrang-rgb**: code mods as DLLs (their pull request #141 to the original, brought in here), and mods that bring their own hook sites (`exefs/*.sites`, lifted by Set up), with the checks around them: a
   mod's sites are kept while it is switched off, hooks are checked against the lifted list, the Mods menu names mods that need
   Set up, and Set up warns about midhook sites where the condition flags are still live; and the same checks for a launcher run
   from a source checkout (Set up notices a mod's new sites and lifts them).
