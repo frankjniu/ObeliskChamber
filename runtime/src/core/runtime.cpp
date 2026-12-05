@@ -33,6 +33,7 @@
 namespace nxrt {
 void install_switch2_hle();   // src/core/switch2.cpp
 void trace_sites_install();   // src/diag/trace_sites.cpp
+void fn_record_install();     // src/diag/fn_record.cpp
 namespace {
 std::mutex g_lock;
 bool g_up = false;
@@ -72,6 +73,7 @@ bool init(const InitOptions& opt) {
         media::install_movie_decoder_hle();   // Switch 2: movie::VideoDecoder on dav1d for AV1 movies (src/media/movie_vdec.cpp)
         install_switch2_hle();        // Switch 2: the GPU driver boot answers on the host (src/core/switch2.cpp)
         trace_sites_install();        // [diag] trace_sites: bring-up register probes at mid hook sites (src/diag/trace_sites.cpp)
+        fn_record_install();          // [diag] fn_record: calls saved for the lifter's whole-function tests (src/diag/fn_record.cpp)
     }
     if (opt.memguard) memguard_start();
     if (opt.watchdog) watchdog_start();
