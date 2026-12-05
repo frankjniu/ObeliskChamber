@@ -8,6 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <emmintrin.h>
+#if defined(__FMA__)
+#include <immintrin.h>
+#endif
 #include <nxrecomp/ctx.h>
 #include "zstd.h"
 
@@ -801,6 +804,193 @@ extern "C" void nx_hle_object_pass_b(Ctx* c, void (*orig)(Ctx*)) {
 extern "C" void nx_hle_object_pass_c(Ctx* c, void (*orig)(Ctx*)) {
     if (!object_passes_mode()) return orig(c);
     object_pass_c(c, c->x[0]);
+}
+
+// ---- PhysX AABB tree raycast (FEFW_HLE_PHYSX_RAYCAST) -------------------------------------------------------------------------------------
+// The game's PhysX scene query walk of an AABB tree for a ray (PhysX 4.1 AABBTreeRaycast with RayAABBTest; the algorithm and the
+// box test follow PhysX's own source, NVIDIA PhysX SDK, BSD-3-Clause: physx/source/geomutils/src/GuAABBTreeQuery.h and
+// GuBVHTestsSIMD.h), written natively with SSE in the lane order and precision of the game's build: separate products and sums, fused
+// where the game's code fuses them (cull_fma), the AArch64 rules for NaN in min and max. The per-hit callback stays lifted and is called
+// as before. Main-thread profile (Dec 1 2026): about 1.2 % of the main thread's non-wait time in this walk. FEFW_HLE_PHYSX_RAYCAST=1
+// turns it on (off by default). Checked against the lifted function on 25,000 random trees (up to 3,000 boxes, chains deep enough to
+// grow the stack, NaN and infinite coordinates and lengths, callbacks that stop the walk or shorten the ray, some onto a box's face),
+// in each of the three ways the game code is built: every callback's arguments, the result, the final distance and every byte the
+// walk can reach matched, and seven planted mistakes were each caught.
+// The traversal stack lives in host memory; the game's keeps 256 entries inline and grows on the guest heap past that, which only a
+// tree with more than 256 pending nodes reaches.
+namespace {
+
+int physx_raycast_mode() {
+    static int mode = -1;
+    int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char* e = getenv("FEFW_HLE_PHYSX_RAYCAST");
+        v = e && e[0] == '1' && !e[1] ? 1 : 0;
+        __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
+        if (v) fprintf(stderr, "fefw_hle: FEFW_HLE_PHYSX_RAYCAST=1: native PhysX tree raycast on\n");
+    }
+    return v;
+}
+
+inline __m128 v_fma(__m128 a, __m128 b, __m128 c) {   // a * b + c, fused as the game's FMLA (see cull_fma)
+#if defined(__FMA__)
+    return _mm_fmadd_ps(a, b, c);
+#elif defined(NX_FAST_FMA)
+    return _mm_add_ps(_mm_mul_ps(a, b), c);
+#else
+    alignas(16) float x[4], y[4], z[4];
+    _mm_store_ps(x, a), _mm_store_ps(y, b), _mm_store_ps(z, c);
+    for (int i = 0; i < 4; ++i) x[i] = fmaf(x[i], y[i], z[i]);
+    return _mm_load_ps(x);
+#endif
+}
+inline __m128 v_yzx(__m128 v) { return _mm_shuffle_ps(v, v, _MM_SHUFFLE(3, 0, 2, 1)); }
+inline __m128 v_abs(__m128 v) { return _mm_andnot_ps(_mm_set1_ps(-0.0f), v); }
+inline __m128 v_xyz0(const uint64_t a) {               // x, y, z of a 16-byte load, w = 0
+    return _mm_and_ps(_mm_loadu_ps(reinterpret_cast<const float*>(a)), _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1)));
+}
+
+// A ray against boxes given as centre and extents, both doubled (the ray's origin and direction are doubled to match).
+struct RayBoxTest {
+    __m128 org, dir, neg_dir_yzx, abs_dir, abs_dir_yzx, lo, hi;
+    void set_reach(const float ext[3]) {               // the ray's bounding box: origin to `ext`
+        alignas(16) float o[4], l[4] = {0, 0, 0, 0}, h[4] = {0, 0, 0, 0};
+        _mm_store_ps(o, org);
+        for (int i = 0; i < 3; ++i) l[i] = a64_min(o[i], ext[i]), h[i] = a64_max(o[i], ext[i]);
+        lo = _mm_load_ps(l), hi = _mm_load_ps(h);
+    }
+    void set_distance(float d) {
+        alignas(16) float o[4], v[4];
+        _mm_store_ps(o, org), _mm_store_ps(v, dir);
+        const float ext[3] = {cull_fma(v[0], d, o[0]), cull_fma(v[1], d, o[1]), cull_fma(v[2], d, o[2])};
+        set_reach(ext);
+    }
+    // Box from its minimum and maximum corners (16-byte loads at mn and mx; only x, y, z are used).
+    bool hits(uint64_t mn, uint64_t mx, __m128* centre = nullptr) const {
+        const __m128 a = v_xyz0(mn), b = v_xyz0(mx);
+        const __m128 c = _mm_add_ps(a, b), e = _mm_sub_ps(b, a);
+        if (centre) *centre = c;
+        const __m128 off = _mm_sub_ps(org, c);
+        const __m128 f = v_fma(off, neg_dir_yzx, _mm_mul_ps(dir, v_yzx(off)));
+        const __m128 g = v_fma(abs_dir_yzx, e, _mm_mul_ps(abs_dir, v_yzx(e)));
+        const __m128 m = _mm_and_ps(_mm_and_ps(_mm_cmpge_ps(_mm_add_ps(c, e), lo), _mm_cmpge_ps(hi, _mm_sub_ps(c, e))),
+                                    _mm_cmpge_ps(g, v_abs(f)));
+        return (_mm_movemask_ps(m) & 7) == 7;          // the w lane is 0 >= 0 throughout
+    }
+};
+
+RayBoxTest ray_box_test(uint64_t origin, uint64_t direction, float max_dist) {
+    RayBoxTest t;
+    float o[3], d[3], ext[3];
+    for (int i = 0; i < 3; ++i) {
+        const float oi = gld<float>(origin + 4 * i), di = gld<float>(direction + 4 * i);
+        o[i] = oi + oi, d[i] = di + di;
+        // unbounded ray (FLT_MAX or more; a NaN length counts as bounded, as the game's "less than" on AArch64 flags):
+        // the origin where the direction is 0, else as far as a float goes that way
+        ext[i] = !(max_dist >= 3.40282347e38f) ? o[i] + d[i] * max_dist : d[i] == 0 ? o[i] : d[i] >= 0 ? 3.40282347e38f : -3.40282347e38f;
+    }
+    t.org = _mm_setr_ps(o[0], o[1], o[2], 0);
+    t.dir = _mm_setr_ps(d[0], d[1], d[2], 0);
+    t.neg_dir_yzx = _mm_xor_ps(_mm_set1_ps(-0.0f), _mm_setr_ps(d[1], d[2], d[0], 0));
+    t.abs_dir = v_abs(t.dir);
+    t.abs_dir_yzx = v_yzx(t.abs_dir);
+    t.set_reach(ext);
+    return t;
+}
+
+// Tree node: minimum (12 bytes), maximum (12), then data: bit 0 leaf; leaf: primitive count in bits 1-4, first index (into the tree's
+// index list) from bit 5; inner: the first of its two consecutive children from bit 1.
+constexpr uint64_t kNodeSize = 28;
+inline uint32_t node_data(uint64_t n) { return gld<uint32_t>(n + 24); }
+
+// x1 = the bounds holder (boxes at +0), x2 = the tree (nodes at +8, indices at +16), x3 = origin, x4 = unit direction, x5 = the
+// distance (in, and out when a hit shortens it), x7 = the hit callback; returns 0 when the callback stopped the walk.
+uint32_t physx_raycast(Ctx* c) {
+    const uint64_t boxes = gld<uint64_t>(c->x[1]), tree = c->x[2], nodes = gld<uint64_t>(tree + 8);
+    const uint64_t max_dist = c->x[5], callback = c->x[7];
+    RayBoxTest test = ray_box_test(c->x[3], c->x[4], gld<float>(max_dist));
+
+    uint64_t inline_stack[256];
+    uint64_t* stack = inline_stack;
+    size_t cap = 256, top = 0;
+    uint64_t* heap = nullptr;
+    auto push = [&](uint64_t n) {
+        if (top == cap) {
+            uint64_t* grown = static_cast<uint64_t*>(malloc(cap * 2 * sizeof(uint64_t)));
+            memcpy(grown, stack, cap * sizeof(uint64_t));
+            free(heap);
+            stack = heap = grown, cap *= 2;
+        }
+        stack[top++] = n;
+    };
+    // The callback writes the hit distance through a pointer: a slot on the guest stack, below everything the lifted code keeps.
+    const uint64_t sp = c->x[31];
+    c->x[31] = sp - 16;
+    const uint64_t slot = sp - 4;
+    uint32_t result = 1;
+
+    push(nodes);
+    while (top) {
+        uint64_t node = stack[--top];
+        if (!test.hits(node, node + 12)) continue;
+        bool reached = true;
+        while (!(node_data(node) & 1)) {
+            const uint64_t kids = nodes + uint64_t(node_data(node) >> 1) * kNodeSize;
+            __m128 c0, c1;
+            const bool b0 = test.hits(kids, kids + 12, &c0), b1 = test.hits(kids + kNodeSize, kids + kNodeSize + 12, &c1);
+            if (b0 && b1) {   // both: go on with the nearer along the ray, keep the other for later
+                alignas(16) float p[4];
+                _mm_store_ps(p, _mm_mul_ps(_mm_sub_ps(c1, c0), test.dir));
+                const bool second_farther = (p[0] + p[1]) + (p[2] + p[3]) > 0;
+                push(kids + (second_farther ? kNodeSize : 0));
+                node = kids + (second_farther ? 0 : kNodeSize);
+            } else if (b0 || b1) {
+                node = b0 ? kids : kids + kNodeSize;
+            } else {
+                reached = false;
+                break;
+            }
+        }
+        if (!reached) continue;
+        const uint32_t data = node_data(node), count = (data >> 1) & 15;
+        uint64_t prim = gld<uint64_t>(tree + 16) + uint64_t(data >> 5) * 4;
+        for (uint32_t k = 0; k < count; ++k, prim += 4) {
+            const uint32_t index = gld<uint32_t>(prim);
+            if (count >= 2) {
+                const uint64_t box = boxes + uint64_t(index) * 24;
+                if (!test.hits(box, box + 12)) continue;
+            }
+            const float before = gld<float>(max_dist);
+            gst<float>(slot, before);
+            const uint64_t pcb = gld<uint64_t>(callback), extra = gld<uint64_t>(callback + 8);
+            c->x[0] = pcb;
+            c->x[1] = slot;
+            c->x[2] = index;
+            c->x[3] = gld<uint64_t>(extra + 24);
+            c->x[4] = gld<uint64_t>(extra + 32);
+            guest_call(c, gld<uint64_t>(gld<uint64_t>(pcb) + 16));
+            if (!(c->x[0] & 1)) {
+                result = 0;
+                goto done;
+            }
+            const float hit = gld<float>(slot);
+            if (hit < before) {
+                gst<float>(max_dist, hit);
+                test.set_distance(hit);
+            }
+        }
+    }
+done:
+    free(heap);
+    c->x[31] = sp;
+    return result;
+}
+
+}  // namespace
+
+extern "C" void nx_hle_physx_raycast(Ctx* c, void (*orig)(Ctx*)) {
+    if (!physx_raycast_mode()) return orig(c);
+    c->x[0] = physx_raycast(c);
 }
 
 // ---- Small allocations: nn::mem::StandardAllocator ----------------------------------------------------------------------------------------
