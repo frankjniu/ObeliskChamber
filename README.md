@@ -14,34 +14,14 @@ software and draws with Vulkan. It is not an emulator.
 >
 > Not affiliated with or endorsed by Nintendo or Intelligent Systems.
 
-**Contents:** [Goldoire's port](#the-port-is-goldoires) · [What Obelisk Chamber adds](#what-obelisk-chamber-adds) ·
-[Get started](#get-started) · [Settings and upscalers](#settings-and-upscalers) · [Controls](#controls) ·
-[DLC and mods](#dlc-and-mods) · [Help](#help) · [Build and contribute](#build-and-contribute) · [Credits](#credits)
+> [!NOTE]
+> **Obelisk Chamber is built on [fefw-recomp](https://github.com/Goldoire/fefw-recomp) by Goldoire**, who made this port. About
+> 86% of the code here is still Goldoire's, and everything below is built on that work. Thank you, Goldoire.
+> More under [Credits](#the-original-fefw-recomp-by-goldoire).
 
-## The port is Goldoire's
-
-Obelisk Chamber is a continuation of **[fefw-recomp](https://github.com/Goldoire/fefw-recomp) by Goldoire**. Goldoire made this
-port: bringing Fortune's Weave's code through the recompiler, making it run natively on PC, and building the features you use every
-time you play. **About 94% of the code in this repository is Goldoire's**, and everything Obelisk Chamber adds is built on top of it.
-If you enjoy playing the game this way, most of the thanks belong to Goldoire.
-
-When publishing the last version (0.2.0), Goldoire wrote that the repository would be deleted and that anyone is free to continue the
-work. This repository does that: it was forked from a copy of the original at release 0.1.7 and later merged 0.2.0.
-
-**What Goldoire's fefw-recomp gives you** (with its contributors, named under [Credits](#credits)):
-
-- The game running natively on Windows, with no emulator in between; Linux and Steam Deck through Proton
-- 60 or 120 FPS modes, any output resolution, render scale and a temporal upscaler
-- DLSS, FSR 3 and XeSS upscaling, and DLSS or FSR 3 frame generation, with files you supply
-- Ultrawide (21:9, 32:9 or any wider shape): a wider view with the menus and HUD kept at 16:9 in the centre
-- Windowed, borderless or fullscreen
-- Keyboard, mouse (through the game's own mouse controls) or any controller, with matching button prompts
-- An in-game settings overlay (**F1**)
-- Every game language, DLC from your own dump, RomFS mods and code mods as DLLs
-- Movies, volume up to 200%, and the game's photos saved to an album folder
-- A launcher that sets everything up from your dump, with nothing else to install, and updates itself
-
-How much comes from where is measured under [Credits](#how-much-comes-from-where).
+**Contents:** [What Obelisk Chamber adds](#what-obelisk-chamber-adds) · [Get started](#get-started) ·
+[Settings and upscalers](#settings-and-upscalers) · [Controls](#controls) · [DLC and mods](#dlc-and-mods) · [Help](#help) ·
+[Build and contribute](#build-and-contribute) · [Credits](#credits)
 
 ## What Obelisk Chamber adds
 
@@ -430,34 +410,56 @@ Contributions are welcome: open a pull request against `master`, or an [issue](.
 This project stands on the work of others. Thank you.
 
 ### The original: fefw-recomp by Goldoire
-- **[fefw-recomp](https://github.com/Goldoire/fefw-recomp) by Goldoire**: the port itself, about 94% of what is here, and the
-  reason this project exists. See [The port is Goldoire's](#the-port-is-goldoires) and
-  [How much comes from where](#how-much-comes-from-where).
-- Its contributors: **Stellarznith** (DualSense haptic feedback, the F1 upscaler and frame generation status, translations),
-  **Aidan Kinzett** (the Linux package and starting the game through Steam's Proton or Wine, a clearer Set up error),
-  **Paulius (Kompas9)** (ultrawide fixes, torch shadows, storage-buffer reads, Vulkan layer handling), **ranbinrang-rgb** (code mods
-  as DLLs) and **Abubakar-ux** (the frame rate counter with frame generation), and everyone who filed issues and helped test it.
+
+**[fefw-recomp](https://github.com/Goldoire/fefw-recomp) by Goldoire** is the port itself and the reason this project exists.
+Goldoire brought Fortune's Weave's code through the recompiler, made it run natively on PC, and built the features players use
+every time they play. About 86% of the code in this repository is Goldoire's ([How much comes from where](#how-much-comes-from-where)).
+
+When publishing the last version (0.2.0), Goldoire wrote that the repository would be deleted and that anyone is free to continue the
+work. This repository does that: it was forked from a copy of the original at release 0.1.7 and later merged 0.2.0.
+
+What Goldoire's fefw-recomp gives players (with its contributors, named below):
+
+- The game running natively on Windows, with no emulator in between; Linux and Steam Deck through Proton
+- 60 or 120 FPS modes, any output resolution, render scale and a temporal upscaler
+- DLSS, FSR 3 and XeSS upscaling, and DLSS or FSR 3 frame generation, with files you supply
+- Ultrawide (21:9, 32:9 or any wider shape): a wider view with the menus and HUD kept at 16:9 in the centre
+- Windowed, borderless or fullscreen
+- Keyboard, mouse (through the game's own mouse controls) or any controller, with matching button prompts
+- An in-game settings overlay (**F1**)
+- Every game language, DLC from your own dump, RomFS mods and code mods as DLLs
+- Movies, volume up to 200%, and the game's photos saved to an album folder
+- A launcher that sets everything up from your dump, with nothing else to install, and updates itself
+
+Its contributors: **Stellarznith** (DualSense haptic feedback, the F1 upscaler and frame generation status, translations),
+**Aidan Kinzett** (the Linux package and starting the game through Steam's Proton or Wine, a clearer Set up error),
+**Paulius (Kompas9)** (ultrawide fixes, torch shadows, storage-buffer reads, Vulkan layer handling), **ranbinrang-rgb** (code mods
+as DLLs), **Abubakar-ux** (the frame rate counter with frame generation) and **rushodian-jpg** (video memory budget and priorities,
+texture memory gauges, reopening the sound device when it is lost, a write-watch fix), and everyone who filed issues and helped
+test it.
 
 ### How much comes from where
 
-Measured on 2026-11-17 (release 0.3.0) by the lines of the repository's own text files as `git blame`
-attributes them over the full history (third-party folders and lock files left out, 416,765 lines).
+Measured on 2026-12-05 (release 0.3.6) by the lines of the repository's own text files as `git blame` attributes them over
+the full history (third-party folders, licence texts and lock files left out, 443,493 lines). Each commit counts for the fork it came
+from, whoever brought it in.
 
 | | Lines | Share |
 |---|---|---|
-| The original fefw-recomp: Goldoire | 386,033 | 92.6% |
-| The original fefw-recomp: its contributors (Stellarznith, Aidan Kinzett, Paulius / Kompas9, ranbinrang-rgb, Abubakar-ux) | 6,110 | 1.5% |
-| [Kompas9's fork](https://github.com/Kompas9/fefw-recomp) (Paulius), changes brought in here | 413 | 0.1% |
-| [Stephen Jayakar's fork](https://github.com/stephenjayakar/fefw-recomp), changes brought in here (4,457 of them two lists of hot function addresses) | 9,765 | 2.3% |
-| Obelisk Chamber (this fork): its maintainer | 13,713 | 3.3% |
-| Obelisk Chamber (this fork): contributors (ranbinrang-rgb) | 731 | 0.2% |
+| The original fefw-recomp: Goldoire | 383,129 | 86.4% |
+| The original fefw-recomp: its contributors (Stellarznith, Aidan Kinzett, Paulius / Kompas9, rushodian-jpg, Abubakar-ux) | 5,924 | 1.3% |
+| [Kompas9's fork](https://github.com/Kompas9/fefw-recomp) (Paulius), changes brought in here | 407 | 0.1% |
+| [Stephen Jayakar's fork](https://github.com/stephenjayakar/fefw-recomp), changes brought in here (4,457 of them two lists of hot function addresses) | 9,697 | 2.2% |
+| Obelisk Chamber (this fork): its maintainer | 41,929 | 9.5% |
+| Obelisk Chamber (this fork): contributors and changes brought in with their authors' commits (ranbinrang-rgb, Mi-Kel, metrist38, thebrimmy) | 2,407 | 0.5% |
 
-So about **94.1% of the code is the original's, 0.1% comes from Kompas9's fork, 2.3% from Stephen Jayakar's fork and about 3.5%
-was added here**. By commits, not counting merges, the split is 84 from the original, 17 from Kompas9's fork, 64 from Stephen
-Jayakar's fork, 152 from this fork's maintainer and 8 from its contributors. Lines are a rough measure of
-work, and the original in turn builds on the projects named under [Credits](#credits) (its first commit holds their code too, so
-their share is inside the 94.1%). Techniques taken from other ports and mods (written here, not copied) count as this fork's lines;
-they are credited below.
+So about **87.7% of the code is the original's, 0.1% comes from Kompas9's fork, 2.2% from Stephen Jayakar's fork and about 10.0%
+was added here**. By commits, not counting merges, the split is 85 from the original, 17 from Kompas9's fork, 64 from Stephen
+Jayakar's fork, 559 from this fork's maintainer and 21 from its contributors. Lines are a rough measure of work: the original in
+turn builds on the projects named below (its first commit holds their code too, so their share is inside the 87.7%), and Goldoire's
+share shrinks a little each time a line is rewritten here, even when the rewrite is small. Techniques taken from other ports and mods
+(written here, not copied) count as this fork's lines; they are credited below. The previous count (2026-11-17, release 0.3.0) was
+94.1% original, 2.3% Stephen Jayakar's fork, 0.1% Kompas9's fork and 3.5% this fork.
 
 ### [Kompas9's fork](https://github.com/Kompas9/fefw-recomp) by Paulius (Kompas9)
 
@@ -550,6 +552,9 @@ The idea and its findings; our own code, written here.
   mod's sites are kept while it is switched off, hooks are checked against the lifted list, the Mods menu names mods that need
   Set up, and Set up warns about midhook sites where the condition flags are still live; and the same checks for a launcher run
   from a source checkout (Set up notices a mod's new sites and lifts them).
+- **Mi-Kel**: the mod installer keeps every file and folder a mod brings, with checks for clashing names (#301).
+- **thebrimmy**: notes on save slots, and routes shown by the game's own names in the Save list.
+- **metrist38**: shared-memory clock fixes brought in from the continued fefw-recomp with their commits.
 - The [Fortune's Weave decompilation project](https://code.vexcited.com/decompile/fefw): its function and class names helped find the
   game's menu code. No code from it is used.
 
