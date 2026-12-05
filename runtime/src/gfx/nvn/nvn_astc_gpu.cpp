@@ -181,6 +181,11 @@ struct State {
     // frame's queue. Desktop, Dec 5 2026, async on (compute family) at the default 8 ms: area 1's frames over 1.5x the median in the first
     // 5 s 140-160 -> 22-26, stand-ins on screen 1.5-2.0 -> 3.9-4.7 s on average.
     double async_load_ms = -1.0;
+    // [gfx] astc_gpu_load_frac (0: off): the load floor is at most this share of the present interval before the load, so it follows the
+    // frame rate: 8 ms is a whole frame at 120 fps but half of one at 60. Desktop, Dec 5 2026 (4K DLAA, 120 cap, 5 runs a side): load_ms
+    // 8 -> 0 took area 1's frames over 1.5x the median in its first 5 s from 150-164 to 15-29, with stand-ins on screen 1.6-2.0 -> 4.6-4.9 s.
+    double load_frac = 0.0;
+    double steady_ms = 0.0;           // the smoothed present interval when the current load window opened
     size_t async_ctx = kAsyncCtx;     // [gfx] astc_async_ctx: async passes in flight at most (1 to kAsyncCtxMax)
     // ---- render thread ----
     Scratch sc;
@@ -935,6 +940,7 @@ void init_locked() {
     {
         const double a = nxrt::config_get_double("gfx", "astc_async_load_ms", -1.0);
         s.async_load_ms = a < 0.0 ? -1.0 : std::min(a, 1000.0);
+        s.load_frac = std::clamp(nxrt::config_get_double("gfx", "astc_gpu_load_frac", 0.0), 0.0, 4.0);
         s.async_ctx = static_cast<size_t>(std::clamp<int64_t>(nxrt::config_get_int("gfx", "astc_async_ctx", static_cast<int64_t>(kAsyncCtx)), 1,
                                                               static_cast<int64_t>(kAsyncCtxMax)));
     }
@@ -1096,9 +1102,13 @@ void tick_present() {
     const uint64_t t = ft::now_ns();
     if (s.present_ns && now > s.budget_at) {
         const double dt = static_cast<double>(t - s.present_ns) * 1e-6 / static_cast<double>(now - s.budget_at);   // ms per present since the last look
+        const double before = s.frame_ms;
         s.frame_ms = std::clamp(0.7 * s.frame_ms + 0.3 * dt, 1.0, 1000.0);
         if (dt > kLoadFrameMs && (s.load_ms > 0.0 || (s.async == 1 && s.async_load_ms > 0.0)) && s.load_s > 0.0) {
-            if (t >= s.load_until_ns) ++s.n_load_windows;
+            if (t >= s.load_until_ns) {
+                ++s.n_load_windows;
+                s.steady_ms = before;       // the interval of play before the load (later long frames of the same load keep it)
+            }
             s.load_until_ns = t + static_cast<uint64_t>(s.load_s * 1e9);
         }
     }
@@ -1131,7 +1141,11 @@ double budget_now(bool async = false) {
     State& s = S();
     double b = s.budget_ms * s.frame_ms / (1000.0 / 30.0);
     if (s.load_until_ns && !s.q.empty() && s.present_ns < s.load_until_ns)   // [gfx] astc_gpu_load_ms, astc_async_load_ms on the async queue
-        return std::max(b, async && s.async_load_ms >= 0.0 ? s.async_load_ms : s.load_ms);
+    {
+        double fl = async && s.async_load_ms >= 0.0 ? s.async_load_ms : s.load_ms;
+        if (!async && s.load_frac > 0.0 && s.steady_ms > 0.0) fl = std::min(fl, s.load_frac * s.steady_ms);   // [gfx] astc_gpu_load_frac
+        return std::max(b, fl);
+    }
     if (const double mx = play_max_ms(); mx > 0.0 && paced_play(kPlayGracePresents)) {
         const double cap = resid_pressure_percent() >= 92 ? mx / 2.0 : mx;
         if (b > cap) {
