@@ -74,6 +74,7 @@ class Config(GameConfig):
         # PhysX's AABB tree walk for a ray (scene queries): native behind FEFW_HLE_PHYSX_RAYCAST=1 (unset / 0: the lifted original;
         # game-build/fefw/src/fefw_hle.cpp)
         0x7100525000: ('nx_hle_physx_raycast(c, NX_ORIG);', (0xd503237f, 0xfc190fe8, 0xa9017bfd, 0xa9026ffc)),
+        0x7100524940: ('nx_hle_physx_raycast_inflated(c, NX_ORIG);', (0xd503237f, 0xfc190fe8, 0xa9017bfd, 0xa9026ffc)),   # swept shapes
         # nnSdk's nn::mem::StandardAllocator: requests of 64 bytes or less from native slots behind FEFW_HLE_SMALL_ALLOC=1, the rest to
         # the lifted originals (game-build/fefw/src/fefw_hle.cpp). Allocate(size) is two instructions (alignment 16, then a branch to
         # Allocate(size, alignment)), so it needs no entry of its own.

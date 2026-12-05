@@ -39,6 +39,7 @@ void nx_hle_object_pass_a(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 void nx_hle_object_pass_b(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 void nx_hle_object_pass_c(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 void nx_hle_physx_raycast(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_physx_raycast_inflated(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 void nx_hle_sa_allocate_aligned(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 void nx_hle_sa_free(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 void nx_hle_sa_reallocate(Ctx *c, void (*orig)(Ctx *)) { orig(c); }

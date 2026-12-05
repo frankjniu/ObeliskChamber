@@ -815,7 +815,8 @@ extern "C" void nx_hle_object_pass_c(Ctx* c, void (*orig)(Ctx*)) {
 // turns it on (off by default). Checked against the lifted function on 25,000 random trees (up to 3,000 boxes, chains deep enough to
 // grow the stack, NaN and infinite coordinates and lengths, callbacks that stop the walk or shorten the ray, some onto a box's face),
 // in each of the three ways the game code is built: every callback's arguments, the result, the final distance and every byte the
-// walk can reach matched, and seven planted mistakes were each caught.
+// walk can reach matched, and seven planted mistakes were each caught. The inflated walk (swept shapes): 15,000 trees in each mode,
+// random inflations (zero, negative, NaN among them), the same checks, two more planted mistakes caught.
 // The traversal stack lives in host memory; the game's keeps 256 entries inline and grows on the guest heap past that, which only a
 // tree with more than 256 pending nodes reaches.
 namespace {
@@ -852,7 +853,7 @@ inline __m128 v_xyz0(const uint64_t a) {               // x, y, z of a 16-byte l
 
 // A ray against boxes given as centre and extents, both doubled (the ray's origin and direction are doubled to match).
 struct RayBoxTest {
-    __m128 org, dir, neg_dir_yzx, abs_dir, abs_dir_yzx, lo, hi;
+    __m128 org, dir, neg_dir_yzx, abs_dir, abs_dir_yzx, lo, hi, inflation = _mm_setzero_ps();   // inflation doubled, w = 0
     void set_reach(const float ext[3]) {               // the ray's bounding box: origin to `ext`
         alignas(16) float o[4], l[4] = {0, 0, 0, 0}, h[4] = {0, 0, 0, 0};
         _mm_store_ps(o, org);
@@ -865,10 +866,12 @@ struct RayBoxTest {
         const float ext[3] = {cull_fma(v[0], d, o[0]), cull_fma(v[1], d, o[1]), cull_fma(v[2], d, o[2])};
         set_reach(ext);
     }
-    // Box from its minimum and maximum corners (16-byte loads at mn and mx; only x, y, z are used).
+    // Box from its minimum and maximum corners (16-byte loads at mn and mx; only x, y, z are used); kInflate grows it by the
+    // inflation first (the walk for a swept shape).
+    template <bool kInflate>
     bool hits(uint64_t mn, uint64_t mx, __m128* centre = nullptr) const {
         const __m128 a = v_xyz0(mn), b = v_xyz0(mx);
-        const __m128 c = _mm_add_ps(a, b), e = _mm_sub_ps(b, a);
+        const __m128 c = _mm_add_ps(a, b), e = kInflate ? _mm_add_ps(inflation, _mm_sub_ps(b, a)) : _mm_sub_ps(b, a);
         if (centre) *centre = c;
         const __m128 off = _mm_sub_ps(org, c);
         const __m128 f = v_fma(off, neg_dir_yzx, _mm_mul_ps(dir, v_yzx(off)));
@@ -905,10 +908,15 @@ inline uint32_t node_data(uint64_t n) { return gld<uint32_t>(n + 24); }
 
 // x1 = the bounds holder (boxes at +0), x2 = the tree (nodes at +8, indices at +16), x3 = origin, x4 = unit direction, x5 = the
 // distance (in, and out when a hit shortens it), x7 = the hit callback; returns 0 when the callback stopped the walk.
+template <bool kInflate>
 uint32_t physx_raycast(Ctx* c) {
     const uint64_t boxes = gld<uint64_t>(c->x[1]), tree = c->x[2], nodes = gld<uint64_t>(tree + 8);
     const uint64_t max_dist = c->x[5], callback = c->x[7];
     RayBoxTest test = ray_box_test(c->x[3], c->x[4], gld<float>(max_dist));
+    if (kInflate) {   // x6: the inflation (x, y, z), doubled like the boxes
+        const float ix = gld<float>(c->x[6]), iy = gld<float>(c->x[6] + 4), iz = gld<float>(c->x[6] + 8);
+        test.inflation = _mm_setr_ps(ix + ix, iy + iy, iz + iz, 0);
+    }
 
     uint64_t inline_stack[256];
     uint64_t* stack = inline_stack;
@@ -937,12 +945,13 @@ uint32_t physx_raycast(Ctx* c) {
     push(nodes);
     while (top) {
         uint64_t node = stack[--top];
-        if (!test.hits(node, node + 12)) continue;
+        if (!test.hits<kInflate>(node, node + 12)) continue;
         bool reached = true;
         while (!(node_data(node) & 1)) {
             const uint64_t kids = nodes + uint64_t(node_data(node) >> 1) * kNodeSize;
             __m128 c0, c1;
-            const bool b0 = test.hits(kids, kids + 12, &c0), b1 = test.hits(kids + kNodeSize, kids + kNodeSize + 12, &c1);
+            const bool b0 = test.hits<kInflate>(kids, kids + 12, &c0);
+            const bool b1 = test.hits<kInflate>(kids + kNodeSize, kids + kNodeSize + 12, &c1);
             if (b0 && b1) {   // both: go on with the nearer along the ray, keep the other for later
                 alignas(16) float p[4];
                 _mm_store_ps(p, _mm_mul_ps(_mm_sub_ps(c1, c0), test.dir));
@@ -963,7 +972,7 @@ uint32_t physx_raycast(Ctx* c) {
             const uint32_t index = gld<uint32_t>(prim);
             if (count >= 2) {
                 const uint64_t box = boxes + uint64_t(index) * 24;
-                if (!test.hits(box, box + 12)) continue;
+                if (!test.hits<kInflate>(box, box + 12)) continue;
             }
             const float before = gld<float>(max_dist);
             gst<float>(slot, before);
@@ -994,7 +1003,12 @@ done:
 
 extern "C" void nx_hle_physx_raycast(Ctx* c, void (*orig)(Ctx*)) {
     if (!physx_raycast_mode()) return orig(c);
-    c->x[0] = physx_raycast(c);
+    c->x[0] = physx_raycast<false>(c);
+}
+// The same walk for a swept shape: every box grown by the inflation at x6 (PhysX's AABBTreeRaycast<true>).
+extern "C" void nx_hle_physx_raycast_inflated(Ctx* c, void (*orig)(Ctx*)) {
+    if (!physx_raycast_mode()) return orig(c);
+    c->x[0] = physx_raycast<true>(c);
 }
 
 // ---- Small allocations: nn::mem::StandardAllocator ----------------------------------------------------------------------------------------

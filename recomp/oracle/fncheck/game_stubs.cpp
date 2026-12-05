@@ -46,6 +46,9 @@ void nx_hle_object_pass_c(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 #ifndef FNC_REAL_nx_hle_physx_raycast
 void nx_hle_physx_raycast(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 #endif
+#ifndef FNC_REAL_nx_hle_physx_raycast_inflated
+void nx_hle_physx_raycast_inflated(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+#endif
 #ifndef FNC_REAL_nx_hle_sa_allocate_aligned
 void nx_hle_sa_allocate_aligned(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 #endif
