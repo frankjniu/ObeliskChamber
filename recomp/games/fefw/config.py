@@ -62,6 +62,10 @@ class Config(GameConfig):
         0x7101978d50: ('nx_hle_cull_screen_area(c, NX_ORIG);', (0xad400025, 0xad448c04, 0x4f859086, 0xad458801)),
         0x710196c9e0: ('nx_hle_cull_occlusion_box(c, NX_ORIG);', (0x3dc00020, 0x3dc00802, 0xaa0003e8, 0x6e20e441)),
         0x710196d100: ('nx_hle_cull_depth_tiles(c, NX_ORIG);', (0x39405028, 0x36000068, 0x2a1f03e0, 0xd65f03c0)),
+        # the two loops that run those tests over the scene's objects (the visibility job and range culling): native behind
+        # FEFW_HLE_CULL_LOOPS=1 (unset / 0: the lifted originals; game-build/fefw/src/fefw_hle.cpp)
+        0x710197ee60: ('nx_hle_cull_visibility_job(c, NX_ORIG);', (0xd503237f, 0xa9ba7bfd, 0xa9016ffc, 0xa90267fa)),
+        0x7100a83340: ('nx_hle_cull_range(c, NX_ORIG);', (0xd503237f, 0xd10203ff, 0xa9027bfd, 0xa9036ffc)),
         # nnSdk's nn::mem::StandardAllocator: requests of 64 bytes or less from native slots behind FEFW_HLE_SMALL_ALLOC=1, the rest to
         # the lifted originals (game-build/fefw/src/fefw_hle.cpp). Allocate(size) is two instructions (alignment 16, then a branch to
         # Allocate(size, alignment)), so it needs no entry of its own.

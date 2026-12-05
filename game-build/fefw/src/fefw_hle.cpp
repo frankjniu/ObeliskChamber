@@ -474,6 +474,197 @@ extern "C" int nx_hle_cull_screen_area_raw(uint64_t object, uint64_t box) { retu
 extern "C" int nx_hle_cull_occlusion_box_raw(uint64_t object, uint64_t box) { return cull_occlusion_box(object, box); }
 extern "C" int nx_hle_cull_depth_tiles_raw(uint64_t depth_object, uint64_t rect) { return cull_depth_tiles_call(depth_object, rect); }
 
+// ---- Culling loops (FEFW_HLE_CULL_LOOPS) --------------------------------------------------------------------------------------------------
+// The two loops that run the culling tests above over the scene's objects, written natively so their bookkeeping stays in host registers
+// instead of the lifted code's guest register file and stack frame (main-thread profile, Dec 1 2026: about 1.2 % of the main thread's
+// non-wait time in the loops themselves, besides the tests they call). Every test is still called through the object's own table, so
+// the lifted or native test runs as before; only the loop around it is ours. FEFW_HLE_CULL_LOOPS=1 turns it on (off by default).
+//  - Object visibility job (one batch of 64 objects per claim from a shared counter): for each object, run every enabled culler's test;
+//    an object that passes them all and has at least two parts is handed on to the part-selection routine (lifted) when it is large
+//    enough or flagged to skip the size check. Writes, per object, how many parts it handed on (0: none) into the job's result array.
+//  - Range culling: for each enabled culler, test every object of [first, end) not yet marked culled and mark the ones it rejects;
+//    stop early once a culler finds nothing left to pass. Returns how many objects were marked.
+// Calls go through the runtime's flat function table, as the lifted code's indirect calls do (recomp nxrecomp/cxx.h nx_call_indirect).
+// A call before the game has set up the culler type key it compares against, or with an object count too large for the result array,
+// goes to the lifted original instead.
+extern "C" uint32_t* nx_fn_flat;
+extern "C" uint64_t nx_fn_flat_n;
+extern "C" uintptr_t nx_fn_flat_host;
+
+namespace {
+
+using cu8 = const volatile uint8_t;
+template <class T> inline T gld(uint64_t a) { T v; memcpy(&v, reinterpret_cast<const void*>(a), sizeof v); return v; }
+template <class T> inline void gst(uint64_t a, T v) { memcpy(reinterpret_cast<void*>(a), &v, sizeof v); }
+
+constexpr uint64_t kCullTypeKey = 0x710223e038ull;      // the game's static culler type key (pointer) and, 16 bytes on, its init guard
+constexpr uint64_t kCullTypeGuard = 0x710223e048ull;
+constexpr uint64_t kCullPartsMin = 0x71021a7538ull;     // float: the half-extent below which an object skips part selection
+constexpr uint64_t kPickParts = 0x7101977f90ull;        // part selection (records, part count), lifted
+constexpr uint64_t kZeroFill = 0x7101a43dd0ull;         // the game's memset
+
+inline void guest_call(Ctx* c, uint64_t fn) {
+    c->x[8] = fn;
+    const uint64_t d = fn - 0x7100000000ull, i = d >> 2 | d << 62;   // a misaligned address lands out of range
+    if (i < __atomic_load_n(&nx_fn_flat_n, __ATOMIC_ACQUIRE)) {
+        if (const uint32_t off = nx_fn_flat[i]) {
+            reinterpret_cast<void (*)(Ctx*)>(nx_fn_flat_host + off)(c);
+            return;
+        }
+    }
+    call_indirect(c, fn);
+}
+// obj's virtual function at byte offset `slot` of its table, with x0 = obj and x1 = arg (other registers as they are); returns x0.
+inline uint64_t vcall(Ctx* c, uint64_t obj, uint64_t slot, uint64_t arg) {
+    c->x[0] = obj;
+    c->x[1] = arg;
+    guest_call(c, gld<uint64_t>(gld<uint64_t>(obj) + slot));
+    return c->x[0];
+}
+inline uint64_t vcall0(Ctx* c, uint64_t obj, uint64_t slot) {
+    c->x[0] = obj;
+    guest_call(c, gld<uint64_t>(gld<uint64_t>(obj) + slot));
+    return c->x[0];
+}
+
+int cull_loops_mode() {
+    static int mode = -1;
+    int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char* e = getenv("FEFW_HLE_CULL_LOOPS");
+        v = e && e[0] == '1' && !e[1] ? 1 : 0;
+        __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
+        if (v) fprintf(stderr, "fefw_hle: FEFW_HLE_CULL_LOOPS=1: native culling loops on\n");
+    }
+    return v;
+}
+inline bool cull_type_ready() { return __atomic_load_n(reinterpret_cast<cu8*>(kCullTypeGuard), __ATOMIC_ACQUIRE) & 1; }
+
+// A culler entry (24 bytes: descriptor, -, culler) is left out when its descriptor has the special type and the target's flag allows it.
+inline bool culler_left_out(uint64_t desc, uint64_t target) {
+    return gld<uint64_t>(desc + 8) == gld<uint64_t>(gld<uint64_t>(kCullTypeKey) + 8) && !(gld<uint8_t>(target + 104) & 1);
+}
+inline bool culler_on(uint64_t culler) { return gld<uint8_t>(culler + 8) == 1; }
+
+// One object of the visibility job: true when every enabled culler passes it. rec: the object's 32-byte record, flags in its first word
+// (1: tested, 2: the owner's pre-test passed, 4: visible).
+bool object_visible(Ctx* c, uint64_t scene, uint32_t index, uint64_t ctxp) {
+    const uint64_t target = gld<uint64_t>(ctxp);
+    if (!target || gld<uint8_t>(target + 32) != 1) return false;
+    const uint64_t owner_rec = gld<uint64_t>(scene + 16) + uint64_t(index) * 32;
+    gst<uint32_t>(owner_rec, gld<uint32_t>(owner_rec) | 1);
+    if (!(vcall(c, gld<uint64_t>(scene), 88, gld<uint32_t>(gld<uint64_t>(ctxp) + 36)) & 1)) return false;
+    gst<uint32_t>(owner_rec, gld<uint32_t>(owner_rec) | 2);
+    const uint64_t list = vcall0(c, gld<uint64_t>(scene), 112);
+    for (uint64_t e = gld<uint64_t>(list), end = gld<uint64_t>(list + 8); e != end; e += 24) {
+        const uint64_t culler = gld<uint64_t>(e + 16);
+        if (culler_left_out(gld<uint64_t>(e), gld<uint64_t>(ctxp)) || !culler_on(culler)) continue;
+        if (!(vcall(c, culler, 24, gld<uint64_t>(ctxp) + 48) & 1)) return false;
+    }
+    gst<uint32_t>(owner_rec, gld<uint32_t>(owner_rec) | 4);
+    return true;
+}
+
+// Large enough for part selection: the largest half-extent of its box (min at +48, max at +64), with the game's comparison order.
+bool object_large(uint64_t obj) {
+    float h[3];
+    for (int i = 0; i < 3; ++i) h[i] = (gld<float>(obj + 64 + 4 * i) - gld<float>(obj + 48 + 4 * i)) * 0.5f;
+    float m = h[0] < h[1] ? h[1] : h[0];
+    m = m < h[2] ? h[2] : m;
+    return !(m < gld<float>(kCullPartsMin));
+}
+
+void visibility_job(Ctx* c, uint64_t job, int32_t which, uint64_t n) {
+    const uint64_t alloc = gld<uint64_t>(gld<uint64_t>(job + 8) + 2112);
+    c->x[2] = 4;
+    const uint64_t out = vcall(c, alloc, 16, n * 4);
+    if (n) {
+        c->x[0] = out;
+        c->x[1] = 0;
+        c->x[2] = n * 4;
+        guest_call(c, kZeroFill);
+    }
+    const uint64_t slot = job + 48 + int64_t(which) * 16;
+    gst<uint64_t>(slot, out);
+    gst<uint64_t>(slot + 8, n);
+    for (;;) {
+        const int32_t first = int32_t(__atomic_fetch_add(reinterpret_cast<uint32_t*>(job + 20), 64u, __ATOMIC_SEQ_CST));
+        if (first >= int32_t(n)) return;
+        const int32_t stop = int32_t(uint32_t(first) + 64) < int32_t(n) ? int32_t(uint32_t(first) + 64) : int32_t(n);
+        for (int64_t i = first; int32_t(i) != stop; ++i) {
+            const uint64_t scene = gld<uint64_t>(job + 24), objs = gld<uint64_t>(job + 32);
+            const uint64_t rec = gld<uint64_t>(scene + 16) + uint64_t(uint32_t(i)) * 32;
+            const uint64_t keep = gld<uint64_t>(rec + 8);
+            gst<uint32_t>(rec, 0);
+            gst<uint64_t>(rec + 16, keep);
+            const uint64_t ctxp = objs + uint64_t(i) * 16;
+            c->x[2] = ctxp;
+            uint32_t parts = 0;
+            if (object_visible(c, gld<uint64_t>(job + 24), uint32_t(i), ctxp)) {
+                const uint64_t obj = gld<uint64_t>(ctxp);
+                const uint64_t count = (gld<uint64_t>(obj + 88) - gld<uint64_t>(obj + 80)) >> 5;
+                if (int32_t(count) >= 2) {
+                    const uint64_t recs = gld<uint64_t>(gld<uint64_t>(job + 24) + 16);
+                    if ((gld<uint8_t>(obj + 104) & 2) || object_large(obj)) {
+                        c->x[0] = recs + uint64_t(uint32_t(i)) * 32;
+                        c->x[1] = uint32_t(count);
+                        guest_call(c, kPickParts);
+                        parts = uint32_t(count);
+                    }
+                }
+            }
+            gst<uint32_t>(gld<uint64_t>(slot) + uint64_t(i) * 4, parts);
+        }
+    }
+}
+
+uint32_t cull_range(Ctx* c, uint64_t scene, uint32_t index, uint64_t ctxp, int32_t first, int32_t end) {
+    const uint64_t recs = gld<uint64_t>(scene + 16);
+    const uint64_t list = vcall0(c, gld<uint64_t>(scene), 112);
+    const uint64_t begin = gld<uint64_t>(list), stop = gld<uint64_t>(list + 8);
+    if (begin == stop || first >= end) return 0;
+    const uint64_t rec = recs + uint64_t(index) * 32;   // marks: bytes [rec+8, rec+16), one per object
+    uint32_t marked = 0;
+    for (uint64_t e = begin; e != stop; e += 24) {
+        const uint64_t culler = gld<uint64_t>(e + 16);
+        if (culler_left_out(gld<uint64_t>(e), gld<uint64_t>(ctxp))) continue;
+        bool passed_any = false;
+        for (int64_t i = first; int32_t(i) != end; ++i) {
+            const uint64_t marks = gld<uint64_t>(rec + 8);
+            if (marks != gld<uint64_t>(rec + 16) && gld<uint8_t>(marks + i) != 0) continue;
+            if (culler_on(culler) && !(vcall(c, culler, 24, gld<uint64_t>(gld<uint64_t>(ctxp) + 80) + uint64_t(i) * 32) & 1)) {
+                gst<uint8_t>(gld<uint64_t>(rec + 8) + i, 0xff);
+                ++marked;
+                continue;
+            }
+            passed_any = true;
+        }
+        if (!passed_any) break;
+    }
+    return marked;
+}
+
+}  // namespace
+
+// x0 = the job, w1 = which result slot.
+extern "C" void nx_hle_cull_visibility_job(Ctx* c, void (*orig)(Ctx*)) {
+    const uint64_t job = c->x[0], n = gld<uint64_t>(c->x[0] + 40);
+    if (!cull_loops_mode() || !cull_type_ready() || (n >> 62)) {
+        orig(c);
+        return;
+    }
+    visibility_job(c, job, int32_t(c->x[1]), n);
+}
+// x0 = the scene, w1 = its record index, x2 = the culling context, w3 / w4 = the object range; returns how many were marked.
+extern "C" void nx_hle_cull_range(Ctx* c, void (*orig)(Ctx*)) {
+    if (!cull_loops_mode() || !cull_type_ready()) {
+        orig(c);
+        return;
+    }
+    const uint32_t r = cull_range(c, c->x[0], uint32_t(c->x[1]), c->x[2], int32_t(c->x[3]), int32_t(c->x[4]));
+    c->x[0] = r;
+}
+
 // ---- Small allocations: nn::mem::StandardAllocator ----------------------------------------------------------------------------------------
 // The SDK's StandardAllocator::Allocate / Free / Reallocate / GetSizeOf, replaced in the sdk module itself (config.py inline_replace), so
 // every caller, the game's and the SDK's own, reaches this code at the cost of a direct call. FEFW_HLE_SMALL_ALLOC=1 turns it on (off by
