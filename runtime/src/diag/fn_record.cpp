@@ -10,7 +10,8 @@
 //     the thread's TLS blocks, and the pages reachable from the registers, from the function's seed slots and from those pages
 //     by following pointers into the heap, the alias views, the stacks and the SDK modules, [diag] fn_record_depth levels deep
 //     (default 4) and up to [diag] fn_record_pages pages a call (default 1024). Each pointer saves its own page and the one at
-//     +0x200, plus [diag] fn_record_below bytes below it (default 0; for code that indexes backwards from a pointer).
+//     +0x200; a pointer in a register or seed slot also [diag] fn_record_below bytes below it (default 0; for code that
+//     indexes backwards from an argument).
 // Seed slots ([diag] fn_record_seeds, written by `fncheck.py seeds` from an earlier recording's incomplete calls): lines
 // `<function> <address>` naming a module word (a global) whose value the function follows, so the object it points to at
 // the call is recorded although no register points into it.
@@ -220,7 +221,8 @@ int record(::Ctx* c, uint64_t addr, void* user) {
             if (p.add(a, kW)) { todo.emplace_back(a, depth); ++chased; }
         };
         for (uint64_t a = v & ~(kPage - 1); a <= ((v + span) & ~(kPage - 1)); a += kPage) take(a);   // the pointer's own pages first
-        for (uint64_t k = kPage; k <= r.below && k <= v; k += kPage) take(v - k);                     // [diag] fn_record_below
+        if (depth == 1)                        // [diag] fn_record_below: registers and seed slots only, so the page budget
+            for (uint64_t k = kPage; k <= r.below && k <= v; k += kPage) take(v - k);   // still reaches deeper objects
     };
     seed(c->tpidr, 1);
     seed(c->tpidrro, 1);
