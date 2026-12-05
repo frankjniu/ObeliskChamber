@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Unit tests of the test runner's own pieces that need no game: the A/B statistics and the route and reference screenshot checks.
+
+    python -I tools/test/test_testlib.py
+"""
+import os
+import random
+import shutil
+import struct
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from testlib import abstats, checks  # noqa: E402
+
+
+class FakeRec:
+    present = True
+    events = []
+    end = {}
+
+    def count(self, _):
+        return 0
+
+
+def ctx(tt, shots='', case_dir='', refs=None, exit_code=0):
+    return checks.Context({'exit': exit_code, 'shots': shots}, FakeRec(), case_dir, tt_result=tt, ref_dirs=refs)
+
+
+def write_thumb(path, w, h, rgb):
+    with open(path, 'wb') as f:
+        f.write(b'NXTHUMB1' + struct.pack('<II', w, h) + bytes(rgb) * (w * h))
+
+
+class Stats(unittest.TestCase):
+    def test_mann_whitney_exact(self):
+        # fully separated 5 + 5: the two most extreme of 252 splits
+        self.assertAlmostEqual(abstats.mann_whitney_p([1, 2, 3, 4, 5], [6, 7, 8, 9, 10]), 2 / 252)
+        # 3 + 3 can't go below 0.1
+        self.assertAlmostEqual(abstats.mann_whitney_p([1, 2, 3], [4, 5, 6]), 0.1)
+        self.assertEqual(abstats.mann_whitney_p([1, 2, 3], [1, 2, 3]), 1.0)
+        self.assertIsNone(abstats.mann_whitney_p([1], [2, 3]))
+
+    def test_mann_whitney_sampled_is_seeded(self):
+        rng = random.Random(5)
+        a = [100 + rng.gauss(0, 2) for _ in range(12)]
+        b = [101 + rng.gauss(0, 2) for _ in range(12)]
+        p1 = abstats.mann_whitney_p(a, b, max_exact=10)
+        self.assertEqual(p1, abstats.mann_whitney_p(a, b, max_exact=10))
+        self.assertTrue(0 < p1 <= 1)
+
+    def test_runs_needed(self):
+        # 2 % spread, 1 % change: 2 * (1.96 + 0.84)^2 * 4 = about 63 runs a side
+        self.assertEqual(abstats.runs_needed(2.0), 63)
+        self.assertEqual(abstats.runs_needed(0.1), 2)
+        self.assertIsNone(abstats.runs_needed(None))
+
+    def test_bootstrap_interval_holds_the_change(self):
+        a = [100, 101, 99, 100.5, 99.5]
+        b = [105, 106, 104, 105.5, 104.5]
+        lo, hi = abstats.bootstrap_ci_pct(a, b)
+        self.assertTrue(3 < lo <= 5 <= hi < 7, (lo, hi))
+
+    def test_compare_values_keeps_the_merge_rule_fields(self):
+        c = abstats.compare_values([100, 101, 102], [103, 104, 105], True)
+        self.assertTrue(c['apart'])
+        self.assertEqual(c['direction'], 'better')
+        for k in ('p', 'ci_pct', 'cv_pct', 'runs_1pct'):
+            self.assertIn(k, c)
+        self.assertIn('| p |', abstats.markdown([dict(c, scene='walk', metric='fps', label='mean fps')]))
+
+    def test_stats_summary(self):
+        rows = [dict(abstats.compare_values([100, 102, 98, 101, 99], [101, 103, 99, 102, 100], True), scene=s, metric='fps',
+                     label='mean fps') for s in ('still', 'walk')]
+        text = ' '.join(abstats.stats_summary(rows))
+        self.assertIn('runs a side', text)
+        self.assertIn('Too few for 1%', text)
+        self.assertEqual(abstats.stats_summary([]), ['Too few runs for the statistics (two a side at least).'])
+
+
+class Route(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.d)
+
+    def test_window_close_has_no_result(self):
+        ok, why = checks.c_route_complete(ctx({}), True)
+        self.assertFalse(ok)
+        self.assertIn('ended before the script', why)
+
+    def test_ended_early_is_not_a_pass(self):
+        tt = {'verdict': 'error', 'message': 'the process ended before the script finished', 'steps_total': 20, 'steps_done': 7}
+        ok, why = checks.c_route_complete(ctx(tt), True)
+        self.assertFalse(ok)
+        self.assertIn('step 7 of 20', why)
+
+    def test_timeout_with_frames_is_a_stuck_route(self):
+        tt = {'verdict': 'timeout', 'message': 'wall-clock timeout', 'steps_total': 20, 'steps_done': 4, 'frames': 50000, 'wall_s': 870}
+        ok, why = checks.c_route_complete(ctx(tt, exit_code=124), True)
+        self.assertFalse(ok)
+        self.assertIn('not a hang', why)
+        tt.update(frames=10)
+        self.assertIn('may be a hang', checks.c_route_complete(ctx(tt, exit_code=124), True)[1])
+
+    def test_pass_needs_its_screenshots(self):
+        tt = {'verdict': 'pass', 'message': '@pass at x.tt:40', 'steps_total': 40, 'steps_done': 39, 'shots': ['01_a.png']}
+        ok, why = checks.c_route_complete(ctx(tt, shots=self.d), True)
+        self.assertFalse(ok)
+        self.assertIn('01_a.png', why)
+        open(os.path.join(self.d, '01_a.png'), 'wb').close()
+        self.assertTrue(checks.c_route_complete(ctx(tt, shots=self.d), True)[0])
+        tt['missing_shots'] = ['02_b']
+        self.assertFalse(checks.c_route_complete(ctx(tt, shots=self.d), True)[0])
+
+    def test_trace_end_is_not_a_route_end(self):
+        tt = {'verdict': 'pass', 'message': 'the input trace ended', 'steps_total': 0, 'steps_done': 0}
+        self.assertFalse(checks.c_route_complete(ctx(tt), True)[0])
+
+
+class Refs(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.r1, self.r2, self.run, self.case = (os.path.join(self.d, x) for x in ('r1', 'r2', 'run', 'case'))
+        for p in (self.r1, self.r2, self.run, self.case):
+            os.makedirs(p)
+        write_thumb(os.path.join(self.r1, 'a.png.thumb'), 8, 4, (100, 100, 100))
+        write_thumb(os.path.join(self.r2, 'a.png.thumb'), 8, 4, (101, 100, 100))
+
+    def tearDown(self):
+        shutil.rmtree(self.d)
+
+    def check(self, refs):
+        return checks.c_shots_match_ref(ctx({}, shots=self.run, case_dir=self.case, refs=refs), True)
+
+    def test_no_refs_passes_and_says_so(self):
+        ok, why = self.check([])
+        self.assertTrue(ok)
+        self.assertIn('no reference', why)
+
+    def test_one_ref_is_not_enough(self):
+        self.assertFalse(self.check([self.r1])[0])
+
+    def test_same_picture_matches(self):
+        write_thumb(os.path.join(self.run, 'a.png.thumb'), 8, 4, (100, 101, 100))
+        ok, why = self.check([self.r1, self.r2])
+        self.assertTrue(ok, why)
+
+    def test_darker_picture_differs(self):
+        write_thumb(os.path.join(self.run, 'a.png.thumb'), 8, 4, (60, 60, 60))
+        ok, why = self.check([self.r1, self.r2])
+        self.assertFalse(ok)
+        self.assertIn('differ', why)
+
+    def test_missing_shot_fails(self):
+        write_thumb(os.path.join(self.run, 'b.png.thumb'), 8, 4, (100, 100, 100))
+        ok, why = self.check([self.r1, self.r2])
+        self.assertFalse(ok)
+        self.assertIn('missing', why)
+
+
+if __name__ == '__main__':
+    unittest.main()

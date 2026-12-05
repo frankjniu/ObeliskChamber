@@ -82,7 +82,8 @@ every case gets, a case's own win) and `cases`. A case:
 | `expect` | the checks (below); `"check": null` turns off a default one |
 
 Every case checks by default: a run record was written, no crash, no freeze, no error line that `tools\test\known_errors.txt` doesn't
-list; with a route also exit 0 and the script's verdict `pass`. More checks (tools/test/testlib/checks.py):
+list; with a route also exit 0 and the script's verdict `pass`, and for a route meant to pass, `route_complete` and `shots_match_ref`
+(below). More checks (tools/test/testlib/checks.py):
 
 | Check | Value |
 |---|---|
@@ -96,6 +97,12 @@ list; with a route also exit 0 and the script's verdict `pass`. More checks (too
 | `crash_report_contains` | texts the crash report must have |
 | `save_changes` | the save folder before against after: `added`, `changed`, `removed` (globs that must match), `unchanged` (globs nothing changed may match), `no_removed`, `none` |
 | `tt_verdict` | the script's verdict (`pass`, `fail`, `error`, `freeze`, `crash`) |
+| `route_complete` | the route reached its end: the script wrote `tt\result.json`, passed at its last step or an `@pass`, and every `@shot` file exists. A window closed by hand or a game that quit fails here even with exit 0. On a wall-clock timeout it names the step and says whether frames still came (a route stuck at a step, not a hang; the watchdog ends a hang with exit 5) |
+| `shots_match_ref` | the screenshots against this PC's two newest reference runs of the case (`work\tests\refs\<suite>\<case>\<time>\`), with tools/perf/shot_diff.py: a shot differs when it is further from them than twice their own run-to-run noise and over 1.0 of 255; a missing shot or another size fails too. Differences go to the case folder's `ref_diffs\` (side by side) and `ref_diff.txt`. No reference yet: passes and says so; one only: fails (the noise needs two) |
+
+**Reference screenshots.** `run <suite> --save-refs` keeps the thumbnails of each passing route case as a new reference run in
+`work\tests\refs\` (game pictures: on the PC only, never in the repository). Save two runs of master before relying on the check, and
+save new ones after a change meant to look different merges. Nothing deletes old reference runs; the check uses the newest two.
 
 ## A/B runs
 
@@ -103,7 +110,14 @@ list; with a route also exit 0 and the script's verdict `pass`. More checks (too
 A and B alternating in pairs (A B, B A, ...) so drift falls on both sides, up to `--runs` a side, on `perf_walk.tt` (scenes `still`,
 `walk`, `camera`) or `--route`. A run that did not pass is left out and named. The table compares the sides per scene (mean fps, 1% low,
 worst frame, render thread replay, frames over 50 ms) and per run (all loads, first frame, hitches, peak working set): a metric whose
-ranges are apart is a difference, overlapping ranges are noise.
+ranges are apart is a difference, overlapping ranges are noise. A run counts only when its route reached its end (`route_complete`):
+exit 0 alone also comes from a window closed by hand, and such a run is left out with the reason.
+
+Each row also has statistics, for reading: a two-sided Mann-Whitney `p` (exact over every split of the runs up to 252 splits, 5 + 5 runs;
+with 3 + 3 it can't go below 0.10), a seeded 95% bootstrap interval of the median difference, the spread (pooled standard deviation in
+percent of A's mean) and the runs a side it would take to see a 1% change at that spread (two-sided 0.05, power 0.8; normal
+approximation). The report's "Statistics" line says how many mean fps and 1% low rows have p under 0.05 against how many would by chance,
+and whether the batch had enough runs to see 1%. They don't change the verdict below, which stays the merge rule's.
 
 The verdict follows the merge rule (CLAUDE.md section 1) for one batch, judged on its numbers only (each scene's mean fps and 1% low,
 the run's load time and hitches; the rest is for reading). With that many comparisons one lands apart by chance now and then, so one
