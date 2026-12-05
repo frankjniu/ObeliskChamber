@@ -138,6 +138,8 @@ constexpr IniKey kIni[] = {
     {"fefw", "smooth_step", "auto", Norm::Text, false, "smooth time step", live_smooth},
     {"fefw", "frame_fixes", "1", Norm::Bool, false, "frame-rate fixes", live_frame_fixes},
     {"fefw", "clock_log", "10", Norm::Number, false, "game clock log"},
+    {"fefw", "camera_speed_pad", "1", Norm::Number, false, "camera speed (stick)", camera_live},
+    {"fefw", "camera_speed_mouse", "1", Norm::Number, false, "camera speed (mouse)", camera_live},
     {"dlss", "upscaler", "taau", Norm::Text, false, "upscaler", live_upscaler},
     {"dlss", "preset", "default", Norm::Text, false, "DLSS model"},
     {"nvn", "shading_rate", "off", Norm::Text, false, "scene shading rate"},
@@ -451,6 +453,42 @@ void refresh_monitors(Menu& m) {
     }
 }
 
+// A ObeliskChamber.ini factor as a percent slider (1 = 100%). The value is written, and applied to the running game (ini_put calls the key's
+// live function), when the slider is let go or stepped with left / right; while it is dragged only the slider moves, so a menu closed
+// mid-drag leaves the game and the file agreeing.
+void ini_percent_row(Menu& m, const IniKey& k, const char* id, const char* label, const char* help, int lo, int hi, int step) {
+    row(m, label, When::Live, help);
+    if (env_locked(k)) return;
+    static std::map<std::string, int> held;   // the slider's value while it is dragged
+    const std::string hid = id;
+    auto it = held.find(hid);
+    int pct = it != held.end() ? it->second : static_cast<int>(std::lround(std::atof(ini_now(k).c_str()) * 100.0));
+    if (pct <= 0) pct = 100;
+    pct = std::clamp(pct, lo, hi);
+    const bool commit = islider(m, id, &pct, lo, hi, step, "%d%%");
+    if (ImGui::IsItemActive() && !commit) held[hid] = pct;
+    else held.erase(hid);
+    if (commit) {
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "%g", pct / 100.0);
+        ini_put(m, k, buf);
+    }
+}
+
+// Display > Camera: the camera's turn speed on top of the game's own Camera Speed settings (ObeliskChamber_camera.cpp).
+void camera_group(Menu& m) {
+    section("Camera");
+    if (begin_rows("cam")) {
+        const IniKey& kp = *ini_key("fefw", "camera_speed_pad");
+        const IniKey& km = *ini_key("fefw", "camera_speed_mouse");
+        ini_percent_row(m, kp, "##camp", "Camera speed (stick)",
+                        "How fast the right stick turns the camera, on top of the game's own Camera Speed setting. 100% is the game's own.", 10, 300, 5);
+        ini_percent_row(m, km, "##camm", "Camera speed (mouse)",
+                        "How fast the mouse turns the camera, on top of the game's own Camera Speed (Mouse) setting. 100% is the game's own.", 10, 300, 5);
+        end_rows();
+    }
+}
+
 void display_page(UiHost& host, Menu& m, const play::LiveStatus& live) {
     play::DisplaySettings& d = m.edit.display;
     section("Window");
@@ -516,6 +554,8 @@ void display_page(UiHost& host, Menu& m, const play::LiveStatus& live) {
         }
         end_rows();
     }
+
+    camera_group(m);
 
     section("Frame rate counter");
     if (begin_rows("fps")) {
@@ -939,10 +979,23 @@ void hdr_group(UiHost& host, Menu& m) {
                         hs.display_hdr ? "yes" : "no");
 }
 
+constexpr const char* kAnisoNames[] = {"Game default", "2x", "4x", "8x", "16x"};
+constexpr int kAnisoValues[] = {0, 2, 4, 8, 16};
+
 void picture_group(UiHost& host, Menu& m) {
     extras::PictureSettings& c = m.edit.extras.picture;
     section("Picture");
     if (begin_rows("pic")) {
+        row(m, "Texture filtering", When::Live,
+            "Anisotropic filtering: sharper textures on floors and walls seen at a slant. Game default keeps what the game asks for; the others are a "
+            "minimum on every filtered texture. Higher costs a little GPU time.");
+        int aniso = -1;
+        for (int i = 0; i < 5; ++i)
+            if (kAnisoValues[i] == m.edit.display.anisotropy) aniso = i;
+        if (combo(m, "##af", &aniso, kAnisoNames, 5, "Other (set in controls.ini)")) {
+            m.edit.display.anisotropy = kAnisoValues[aniso];
+            apply(host, m);
+        }
         row(m, "Preset", When::Live, "Neutral is the game's own picture; Vivid adds a little contrast and colour.");
         int preset = c.neutral() ? 0 : -1;
         extras::PictureSettings vivid;

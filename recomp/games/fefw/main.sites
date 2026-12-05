@@ -172,6 +172,12 @@ inline 0x7101041c54
 inline 0x7101042680
 inline 0x7101042898
 inline 0x7101042c20
+# camera turn speed (runtime games/ObeliskChamber/ObeliskChamber_camera.cpp, [fefw] camera_speed_pad / camera_speed_mouse; the sites of this
+# project's Camera Speed 1.0 code mod): in the camera rotate speed function 0xd3f5a0, before `mov w0, #4` (about to read the stick setting), before
+# `mov w0, #5` (the mouse is in use, about to read the mouse setting), and before `ldr x19, [sp, #0x18]` (s0 = the multiplier, before the return)
+inline 0x7100d3f5b4
+inline 0x7100d3f6b8
+inline 0x7100d3f76c
 # frame-rate fixes (runtime games/ObeliskChamber/ObeliskChamber_frame.cpp, [fefw] frame_fixes): per-frame amounts made for 30 fps kept at
 # their real speed at 60 and 120 (site map after Fortune's Eden, TheSneakyBadger, GPL-3.0-or-later). Each inline site is the instruction after
 # the one that makes the game's value: after the movk of a per-frame constant (dt 1/30, PhysX step, cloth gravity, easing factors, UI

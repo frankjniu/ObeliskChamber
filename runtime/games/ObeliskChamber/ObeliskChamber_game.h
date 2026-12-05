@@ -96,6 +96,13 @@ uint64_t filecache_used_bytes();     // 0 before the game's set-up or when the b
 uint64_t filecache_budget_bytes();
 void crowd_remove();
 
+// ObeliskChamber_camera.cpp: [fefw] camera_speed_pad / camera_speed_mouse, the camera's turn speed on top of the game's own (1 = the game's
+// own: nothing hooked). Installed from play_install, removed from play_remove; camera_live reads both keys again and applies them at once.
+void camera_install(uint64_t base);
+void camera_set_speed(double pad, double mouse);
+void camera_live();
+void camera_remove();
+
 // ObeliskChamber_wide.cpp: outputs wider than 16:9 ([fefw] ultrawide; hooks after Kompas9's ultrawide patch). res_install calls wide_install with
 // the output it gives the game; nothing is installed unless that output is wider than 16:9.
 std::string wide_mode();                             // [fefw] ultrawide: "auto" or "off"

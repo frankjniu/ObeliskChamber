@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Fire Emblem: Fortune's Weave: the recomp's settings as a screen of the game's own ([fefw] native_options, default on). "Recomp Options"
 // under + > System (ObeliskChamber_sysmenu.cpp) opens a second copy of the game's Options screen whose rows and tabs are ours: Display, Graphics,
-// Frame Rate, Audio. No lifted-code site is needed: everything goes through the game's vtables.
+// Frame Rate, Audio (the tab bar has room for four). No lifted-code site is needed: everything goes through the game's vtables.
 //
 // The game's Options screen (main of update 131072; names after the community decompilation's, addresses are this build's):
 //   create                0x16a3f80(parent, 0, flag)  allocates the menu (0x440 bytes, class ProcConfigMenu, vtable 0x20ba658, 143 slots), sets its
@@ -128,7 +128,7 @@ void pass(::Ctx* c, uint64_t fn) {
 // ---- the rows ---------------------------------------------------------------------------------------------------------------------------
 // A row is a list of values: count(), the current one (get(), -1 when the setting holds something else), set(i) and name(i) (i = -1: what
 // the setting holds now). The value box is narrow: names are short, the help line says the rest.
-enum { kPageDisplay, kPageGraphics, kPageFrameRate, kPageAudio, kPages };
+enum { kPageDisplay, kPageGraphics, kPageFrameRate, kPageAudio, kPages };   // the game's tab bar fits four tabs
 constexpr const char* kTabNames[kPages] = {"Display", "Graphics", "Frame Rate", "Audio"};
 
 struct Row {
@@ -226,7 +226,32 @@ int filter_get() {
     return -1;
 }
 
+// Camera speed ([fefw] camera_speed_pad / camera_speed_mouse, ObeliskChamber_camera.cpp): 10% to 300% in steps of 5, 100% the game's own.
+// A value written by hand between the steps shows as the nearest step until one is chosen.
+constexpr int kCamLo = 10, kCamStep = 5, kCamCount = (300 - kCamLo) / kCamStep + 1;
+int cam_count() { return kCamCount; }
+int cam_index(const char* key) {
+    const double v = std::atof(ini("fefw", key, "1").c_str());
+    const int pct = v > 0.0 ? static_cast<int>(std::lround(v * 100.0)) : 100;
+    return std::clamp((pct - kCamLo + kCamStep / 2) / kCamStep, 0, kCamCount - 1);
+}
+void cam_write(const char* key, int i) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%g", (kCamLo + std::clamp(i, 0, kCamCount - 1) * kCamStep) / 100.0);
+    ini_write("fefw", key, buf);
+    camera_live();
+}
+void cam_name(int i, char* out, size_t n) { std::snprintf(out, n, "%d%%", kCamLo + std::clamp(i, 0, kCamCount - 1) * kCamStep); }
+
 // Graphics
+constexpr const char* kAnisoNames[] = {"Game default", "2x", "4x", "8x", "16x"};
+constexpr int kAnisoValues[] = {0, 2, 4, 8, 16};
+int aniso_get() {
+    const int a = settings().display.anisotropy;
+    for (int i = 0; i < 5; ++i)
+        if (kAnisoValues[i] == a) return i;
+    return -1;
+}
 constexpr const char* kWideNames[] = {"Auto", "Off"};
 constexpr const char* kWideVals[] = {"auto", "off"};
 constexpr const char* kRatioNames[] = {"Game default", "33%", "50%", "59%", "67%", "75%", "85%", "100%"};
@@ -424,26 +449,22 @@ const Row kRows[] = {
            [](int i) { edit([i](play::Settings& s) { s.display.width = kSizes[i][0], s.display.height = kSizes[i][1]; }); }, size_name),
     FN_ROW(kPageDisplay, "Keep 16:9", "On letterboxes the picture. Off stretches it to the window.", two,
            [] { return settings().display.keep_aspect ? 1 : 0; }, [](int i) { edit([i](play::Settings& s) { s.display.keep_aspect = i == 1; }); }, onoff),
+    FN_ROW(kPageDisplay, "Output Size", "What the game draws at, not the window. Ultrawide monitor: pick 21:9, 32:9 or Monitor. Applies on restart.",
+           output_count, output_get, output_set, output_name),
+    INI_ROW(kPageDisplay, "Ultrawide", "Auto widens the 3D view for a 21:9 or 32:9 Output Size; the UI stays centred. Off stretches. Applies on restart.", "fefw",
+            "ultrawide", "auto", kWideNames, kWideVals, nullptr),
     FN_ROW(kPageDisplay, "Filter", "How the game's output is scaled to the window. FSR 1 and NIS sharpen as they enlarge.", three, filter_get,
            [](int i) { edit([i](play::Settings& s) { s.extras.upscale.mode = kFilterModes[i]; }); },
            [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i >= 0 && i < 3 ? kFilterNames[i] : "Other"); }),
+    FN_ROW(kPageDisplay, "Camera Speed (Stick)", "How fast the right stick turns the camera, on top of the game's own Camera Speed. 100% is the game's own. Applies at once.",
+           cam_count, [] { return cam_index("camera_speed_pad"); }, [](int i) { cam_write("camera_speed_pad", i); }, cam_name),
+    FN_ROW(kPageDisplay, "Camera Speed (Mouse)", "How fast the mouse turns the camera, on top of the game's own Camera Speed (Mouse). 100% is the game's own. Applies at once.",
+           cam_count, [] { return cam_index("camera_speed_mouse"); }, [](int i) { cam_write("camera_speed_mouse", i); }, cam_name),
     // Graphics
     FN_ROW(kPageGraphics, "Graphics Preset", "Sets Render Scale, Shadow Resolution and Quality together. Medium is the console's picture. Applies at once.",
            preset_count, preset_get, preset_set, preset_name),
-    FN_ROW(kPageGraphics, "Output Size", "What the game draws at, not the window. Ultrawide monitor: pick 21:9, 32:9 or Monitor. Applies on restart.",
-           output_count, output_get, output_set, output_name),
-    INI_ROW(kPageGraphics, "Ultrawide", "Auto widens the 3D view for a 21:9 or 32:9 Output Size; the UI stays centred. Off stretches. Applies on restart.", "fefw",
-            "ultrawide", "auto", kWideNames, kWideVals, nullptr),
     INI_ROW(kPageGraphics, "Render Scale", "The 3D render size per side as a share of the output. Applies at once, with a short pause.", "fefw", "render_ratio", "0",
             kRatioNames, kRatioVals, scale_after),
-    INI_ROW(kPageGraphics, "Dynamic Resolution", "Lowers the 3D render size in 10% steps under the target frame rate. Needs an Output Size.", "nvn", "dynres", "0",
-            kOffOnNames, kOffOnVals, dynres_switch_after),
-    INI_ROW(kPageGraphics, "Dynamic Target", "The frame rate dynamic resolution works towards. Set it at or under the frame limit.", "nvn", "dynres_target", "0",
-            kTargetNames, kTargetVals, dynres_after),
-    INI_ROW(kPageGraphics, "Dynamic Lowest Scale", "Dynamic resolution never goes under this share of the render size.", "nvn", "dynres_min", "0.7",
-            kMinNames, kMinVals, dynres_after),
-    INI_ROW(kPageGraphics, "Dynamic Least Gain", "What a step down has to add to the frame rate to be kept. Off keeps every step.", "nvn", "dynres_gain", "3",
-            kGainNames, kGainVals, dynres_after),
     INI_ROW(kPageGraphics, "Shadow Resolution", "The shadow map's base size. Larger is sharper and costs GPU time. Applies with two short pauses.", "fefw", "shadow_size", "0",
             kShadowNames, kShadowVals, rebuild_after),
     INI_ROW(kPageGraphics, "Quality", "Docked: the docked shadows and effects always. Handheld: the lighter handheld ones, for frame rate. Applies with two short pauses.", "fefw", "quality", "console",
@@ -458,12 +479,16 @@ const Row kRows[] = {
             "scenery_detail", "full", kDetailNames, kDetailVals, nullptr),
     INI_ROW(kPageGraphics, "NPC Limit", "Townspeople a town shows. Fewer saves CPU and GPU time; more stops pop-in but costs both. Console is the game's own. Applies on restart.",
             "fefw", "npc_distance", "1", kNpcNames, kNpcVals, nullptr),
+    FN_ROW(kPageGraphics, "Texture Filtering", "Anisotropic filtering: sharper floors and walls at a slant. Game Default keeps the game's own. Applies at once.",
+           [] { return 5; }, aniso_get, [](int i) { edit([i](play::Settings& s) { s.display.anisotropy = kAnisoValues[i]; }); },
+           [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i >= 0 && i < 5 ? kAnisoNames[i] : "Other"); }),
+    INI_ROW(kPageGraphics, "Scene Shading Rate", "Shades 3D surfaces once per 2 or 4 pixels. Edges and the UI stay sharp.", "nvn", "shading_rate", "off",
+            kRateNames, kRateVals, rate_after),
+    // Upscaling (end of Graphics: the tab bar has no room for a fifth tab)
     INI_ROW(kPageGraphics, "Upscaler", "Applies at once. DLSS and XeSS only when the game started with them; otherwise TAAU until the next start.", "dlss",
             "upscaler", "taau", kUpscalerNames, kUpscalerVals, upscaler_after),
     INI_ROW(kPageGraphics, "DLSS Model", "K, J, L and M are the transformer models. E and F are older and lighter. Used with DLSS.", "dlss", "preset", "default",
             kPresetNames, kPresetVals, preset_after),
-    INI_ROW(kPageGraphics, "Scene Shading Rate", "Shades 3D surfaces once per 2 or 4 pixels. Edges and the UI stay sharp.", "nvn", "shading_rate", "off",
-            kRateNames, kRateVals, rate_after),
     INI_ROW(kPageGraphics, "FSR 3 Sharpening", "Used with the FSR 3 upscaler. Applies at once.", "dlss", "sharpness", "0", kSharpNames, kSharpVals, tuning_after),
     INI_ROW(kPageGraphics, "TAAU History", "Used with TAAU. Higher is smoother and slower to follow change. Applies at once.", "dlss", "history_weight", "12",
             kHistoryNames, kHistoryVals, tuning_after),
@@ -484,6 +509,14 @@ const Row kRows[] = {
            [] { return std::clamp(static_cast<int>(settings().extras.latency.mode), 0, 3); },
            [](int i) { edit([i](play::Settings& s) { s.extras.latency.mode = static_cast<extras::LatencyMode>(i); }); },
            [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", kLatencyNames[std::clamp(i, 0, 3)]); }),
+    INI_ROW(kPageFrameRate, "Dynamic Resolution", "Lowers the 3D render size in 10% steps under the target frame rate. Needs an Output Size.", "nvn", "dynres", "0",
+            kOffOnNames, kOffOnVals, dynres_switch_after),
+    INI_ROW(kPageFrameRate, "Dynamic Target", "The frame rate dynamic resolution works towards. Set it at or under the frame limit.", "nvn", "dynres_target", "0",
+            kTargetNames, kTargetVals, dynres_after),
+    INI_ROW(kPageFrameRate, "Dynamic Lowest Scale", "Dynamic resolution never goes under this share of the render size.", "nvn", "dynres_min", "0.7",
+            kMinNames, kMinVals, dynres_after),
+    INI_ROW(kPageFrameRate, "Dynamic Least Gain", "What a step down has to add to the frame rate to be kept. Off keeps every step.", "nvn", "dynres_gain", "3",
+            kGainNames, kGainVals, dynres_after),
     // Audio
     FN_ROW(kPageAudio, "Master Volume", "Everything the game plays. Above 100% is a boost with a limiter.", volume_count, volume_get, volume_set, volume_name),
     FN_ROW(kPageAudio, "Mute in Background", "Silent while the window is not in focus.", two, [] { return settings().audio.mute_unfocused ? 1 : 0; },
@@ -1151,6 +1184,9 @@ void reset_all() {
     if (output_get() != 0) ini_write("fefw", "output", kOutputChoices[0].value), ++changed;
     if (fg_get() != 0) ini_write("dlss", "frame_gen", kFgVals[0]), ++changed;
     if (rate_get() != 0) rate_set(0), ++changed;
+    for (const char* key : {"camera_speed_pad", "camera_speed_mouse"})
+        if (norm(ini("fefw", key, "1")) != "1") ini_write("fefw", key, "1"), ++changed;
+    camera_live();
     const play::Settings d;
     audio::set_master_volume(static_cast<float>(d.audio.volume));
     edit([&d](play::Settings& s) {
@@ -1158,6 +1194,7 @@ void reset_all() {
         s.display.monitor = d.display.monitor;
         s.display.width = d.display.width, s.display.height = d.display.height;
         s.display.keep_aspect = d.display.keep_aspect;
+        s.display.anisotropy = d.display.anisotropy;
         s.display.vsync = d.display.vsync;
         s.display.fps_cap = d.display.fps_cap;
         s.extras.upscale.mode = d.extras.upscale.mode;
@@ -1353,9 +1390,11 @@ void build_ours(::Ctx* c, uint64_t menu, int screen) {
     wr<int32_t>(menu + kMenuTab, list ? std::clamp(g_list.pages, 1, kListPages) - 1 : kPages - 1);   // the last tab's index
     wr<int32_t>(menu + kMenuCount, 0);                     // no entries of the game's table
     if (!list) {
-        int32_t zero = 0;                                  // one more cursor slot for the fourth tab
-        call(c, g_base + kVecAppend, {menu + kMenuCursorA, 1, ptr(&zero)});
-        call(c, g_base + kVecAppend, {menu + kMenuCursorB, 1, ptr(&zero)});
+        int32_t zero = 0;                                  // a cursor slot for each tab past the game's three
+        for (int t = 3; t < kPages; ++t) {
+            call(c, g_base + kVecAppend, {menu + kMenuCursorA, 1, ptr(&zero)});
+            call(c, g_base + kVecAppend, {menu + kMenuCursorB, 1, ptr(&zero)});
+        }
     }
     for (int i = 0; i < rows; ++i) {
         const uint64_t item = call(c, g_base + kAllocate, {heap, kItemBytes, 16, 0});
