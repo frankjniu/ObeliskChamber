@@ -917,16 +917,21 @@ uint32_t physx_raycast(Ctx* c) {
     auto push = [&](uint64_t n) {
         if (top == cap) {
             uint64_t* grown = static_cast<uint64_t*>(malloc(cap * 2 * sizeof(uint64_t)));
+            if (!grown) {
+                fprintf(stderr, "fefw_hle: PhysX raycast: out of memory for %zu pending tree nodes\n", cap * 2);
+                abort();
+            }
             memcpy(grown, stack, cap * sizeof(uint64_t));
             free(heap);
             stack = heap = grown, cap *= 2;
         }
         stack[top++] = n;
     };
-    // The callback writes the hit distance through a pointer: a slot on the guest stack, below everything the lifted code keeps.
-    const uint64_t sp = c->x[31];
-    c->x[31] = sp - 16;
-    const uint64_t slot = sp - 4;
+    // The callback writes the hit distance through a pointer: a host slot (guest addresses are host addresses). The guest stack
+    // pointer and x30 stay as the caller left them, so to the guest unwinder and backtraces the callback looks tail-called from the
+    // caller, with no frame of ours in between.
+    alignas(16) float slot_mem[4] = {};
+    const uint64_t slot = reinterpret_cast<uint64_t>(&slot_mem[0]);
     uint32_t result = 1;
 
     push(nodes);
@@ -982,7 +987,6 @@ uint32_t physx_raycast(Ctx* c) {
     }
 done:
     free(heap);
-    c->x[31] = sp;
     return result;
 }
 
