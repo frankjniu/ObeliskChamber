@@ -1097,7 +1097,7 @@ void tick_present() {
     if (s.present_ns && now > s.budget_at) {
         const double dt = static_cast<double>(t - s.present_ns) * 1e-6 / static_cast<double>(now - s.budget_at);   // ms per present since the last look
         s.frame_ms = std::clamp(0.7 * s.frame_ms + 0.3 * dt, 1.0, 1000.0);
-        if (dt > kLoadFrameMs && s.load_ms > 0.0 && s.load_s > 0.0) {
+        if (dt > kLoadFrameMs && (s.load_ms > 0.0 || (s.async == 1 && s.async_load_ms > 0.0)) && s.load_s > 0.0) {
             if (t >= s.load_until_ns) ++s.n_load_windows;
             s.load_until_ns = t + static_cast<uint64_t>(s.load_s * 1e9);
         }
