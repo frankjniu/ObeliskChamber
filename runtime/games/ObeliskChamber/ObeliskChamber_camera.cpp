@@ -138,6 +138,7 @@ void camera_remove() {
         id = 0;
     }
     g_base = 0;
+    g_checked = g_match = false;
 }
 
 }  // namespace nxrt::games::ObeliskChamber

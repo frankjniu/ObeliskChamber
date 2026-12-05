@@ -453,28 +453,22 @@ void refresh_monitors(Menu& m) {
     }
 }
 
-// A ObeliskChamber.ini factor as a percent slider (1 = 100%). The value moves the running game while it is dragged (`preview`) and is
-// written when it is let go or stepped with left / right (ini_put, which applies it again).
-void ini_percent_row(Menu& m, const IniKey& k, const char* id, const char* label, const char* help, int lo, int hi, int step,
-                     void (*preview)(double)) {
+// A ObeliskChamber.ini factor as a percent slider (1 = 100%). The value is written, and applied to the running game (ini_put calls the key's
+// live function), when the slider is let go or stepped with left / right; while it is dragged only the slider moves, so a menu closed
+// mid-drag leaves the game and the file agreeing.
+void ini_percent_row(Menu& m, const IniKey& k, const char* id, const char* label, const char* help, int lo, int hi, int step) {
     row(m, label, When::Live, help);
     if (env_locked(k)) return;
-    static std::map<std::string, int> held;   // the slider's value while it is dragged (the file is written only when it is let go)
+    static std::map<std::string, int> held;   // the slider's value while it is dragged
     const std::string hid = id;
     auto it = held.find(hid);
     int pct = it != held.end() ? it->second : static_cast<int>(std::lround(std::atof(ini_now(k).c_str()) * 100.0));
     if (pct <= 0) pct = 100;
     pct = std::clamp(pct, lo, hi);
-    const int before = pct;
     const bool commit = islider(m, id, &pct, lo, hi, step, "%d%%");
-    if (ImGui::IsItemActive()) {
-        held[hid] = pct;
-        if (pct != before && preview) preview(pct / 100.0);
-    } else {
-        held.erase(hid);
-    }
+    if (ImGui::IsItemActive() && !commit) held[hid] = pct;
+    else held.erase(hid);
     if (commit) {
-        held.erase(hid);
         char buf[32];
         std::snprintf(buf, sizeof buf, "%g", pct / 100.0);
         ini_put(m, k, buf);
@@ -488,11 +482,9 @@ void camera_group(Menu& m) {
         const IniKey& kp = *ini_key("fefw", "camera_speed_pad");
         const IniKey& km = *ini_key("fefw", "camera_speed_mouse");
         ini_percent_row(m, kp, "##camp", "Camera speed (stick)",
-                        "How fast the right stick turns the camera, on top of the game's own Camera Speed setting. 100% is the game's own.", 10, 300, 5,
-                        [](double v) { camera_set_speed(v, config_get_double("fefw", "camera_speed_mouse", 1.0)); });
+                        "How fast the right stick turns the camera, on top of the game's own Camera Speed setting. 100% is the game's own.", 10, 300, 5);
         ini_percent_row(m, km, "##camm", "Camera speed (mouse)",
-                        "How fast the mouse turns the camera, on top of the game's own Camera Speed (Mouse) setting. 100% is the game's own.", 10, 300, 5,
-                        [](double v) { camera_set_speed(config_get_double("fefw", "camera_speed_pad", 1.0), v); });
+                        "How fast the mouse turns the camera, on top of the game's own Camera Speed (Mouse) setting. 100% is the game's own.", 10, 300, 5);
         end_rows();
     }
 }
