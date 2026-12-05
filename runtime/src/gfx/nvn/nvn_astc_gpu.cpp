@@ -137,7 +137,8 @@ struct AsyncCtx {
     PreparedTexture meta;
     gfx::Buffer staged;               // the Work's upload buffer after its last pass: freed after the landing
 };
-constexpr size_t kAsyncCtx = 3;
+constexpr size_t kAsyncCtx = 3;     // [gfx] astc_async_ctx default
+constexpr size_t kAsyncCtxMax = 8;
 
 struct StoreItem {
     gfx::Buffer rb;
@@ -175,6 +176,12 @@ struct State {
     double budget_ms = 8.0;
     double load_ms = 8.0;             // [gfx] astc_gpu_load_ms: the least budget a present gets for a while after a load frame (0: none)
     double load_s = 3.0;              // [gfx] astc_gpu_load_s: how long that lasts
+    // [gfx] astc_async_load_ms: with async_compute on, the load floor for passes on the async queue (< 0: astc_gpu_load_ms). Those passes
+    // no longer take the frame's queue, so a larger floor shortens the stand-ins' time on screen without the slow frames it causes on the
+    // frame's queue. Desktop, Dec 5 2026, async on (compute family) at the default 8 ms: area 1's frames over 1.5x the median in the first
+    // 5 s 140-160 -> 22-26, stand-ins on screen 1.5-2.0 -> 3.9-4.7 s on average.
+    double async_load_ms = -1.0;
+    size_t async_ctx = kAsyncCtx;     // [gfx] astc_async_ctx: async passes in flight at most (1 to kAsyncCtxMax)
     // ---- render thread ----
     Scratch sc;
     uint64_t sc_gen = 0;              // bumped when the scratch buffer is made again
@@ -925,6 +932,12 @@ void init_locked() {
     s.budget_ms = std::clamp(nxrt::config_get_double("gfx", "astc_gpu_ms", 8.0), 0.5, 1000.0);
     s.load_ms = std::clamp(nxrt::config_get_double("gfx", "astc_gpu_load_ms", 8.0), 0.0, 1000.0);
     s.load_s = std::clamp(nxrt::config_get_double("gfx", "astc_gpu_load_s", 3.0), 0.0, 60.0);
+    {
+        const double a = nxrt::config_get_double("gfx", "astc_async_load_ms", -1.0);
+        s.async_load_ms = a < 0.0 ? -1.0 : std::min(a, 1000.0);
+        s.async_ctx = static_cast<size_t>(std::clamp<int64_t>(nxrt::config_get_int("gfx", "astc_async_ctx", static_cast<int64_t>(kAsyncCtx)), 1,
+                                                              static_cast<int64_t>(kAsyncCtxMax)));
+    }
     s.slow = std::clamp(nxrt::config_get_double("nvn", "astc_gpu_slow", 1.0), 1.0, 1000.0);
     s.is_auto = m == "auto";
     // 60 on an integrated GPU under Wine/Proton: the Steam Deck threshold of fefw-recomp #322 (metrist38), measured there (BC7 13 to 18 ms
@@ -1114,10 +1127,11 @@ double play_max_ms() {
 }
 constexpr uint64_t kPlayGracePresents = 180;   // the scene's load-in: the first 180 presents after a load are not capped
 
-double budget_now() {
+double budget_now(bool async = false) {
     State& s = S();
     double b = s.budget_ms * s.frame_ms / (1000.0 / 30.0);
-    if (s.load_until_ns && !s.q.empty() && s.present_ns < s.load_until_ns) return std::max(b, s.load_ms);   // [gfx] astc_gpu_load_ms
+    if (s.load_until_ns && !s.q.empty() && s.present_ns < s.load_until_ns)   // [gfx] astc_gpu_load_ms, astc_async_load_ms on the async queue
+        return std::max(b, async && s.async_load_ms >= 0.0 ? s.async_load_ms : s.load_ms);
     if (const double mx = play_max_ms(); mx > 0.0 && paced_play(kPlayGracePresents)) {
         const double cap = resid_pressure_percent() >= 92 ? mx / 2.0 : mx;
         if (b > cap) {
@@ -1448,7 +1462,11 @@ bool async_on() {
     }
     s.async_next = 0;
     s.async = 1;
-    NXLOG_I(kTag, "queued ASTC transcodes run on the async queue ([gfx] async_compute)");
+    if (s.async_load_ms >= 0.0)
+        NXLOG_I(kTag, "queued ASTC transcodes run on the async queue ([gfx] async_compute): at least %.1f ms a present after a load ([gfx] astc_async_load_ms), up to %zu "
+                      "passes in flight ([gfx] astc_async_ctx)", s.async_load_ms, s.async_ctx);
+    else
+        NXLOG_I(kTag, "queued ASTC transcodes run on the async queue ([gfx] async_compute): up to %zu passes in flight ([gfx] astc_async_ctx)", s.async_ctx);
     return true;
 }
 
@@ -1495,7 +1513,7 @@ void ctx_destroy(AsyncCtx& c) {
     c = AsyncCtx();
 }
 
-// A context whose last pass has landed and whose copy out of `out` the frame queue has run; made when there are fewer than kAsyncCtx.
+// A context whose last pass has landed and whose copy out of `out` the frame queue has run; made when there are fewer than [gfx] astc_async_ctx.
 AsyncCtx* ctx_free() {
     State& s = S();
     const uint64_t done = poll_completed();
@@ -1503,7 +1521,7 @@ AsyncCtx* ctx_free() {
         if (c.st == AsyncCtx::Landed && c.free_at <= done) c.st = AsyncCtx::Free;
         if (c.st == AsyncCtx::Free) return &c;
     }
-    if (s.actx.size() >= kAsyncCtx) return nullptr;
+    if (s.actx.size() >= s.async_ctx) return nullptr;
     s.actx.emplace_back();
     if (!ctx_make(s.actx.back())) {
         ctx_destroy(s.actx.back());
@@ -1528,7 +1546,7 @@ Pass run_work_async(Work& w, Frame& f) {
     j.srgb = w.j.srgb;
     uint64_t texels = 0, src_bytes = 0, out_bytes = 0;
     size_t end = w.next;
-    const double room = (s.cap_ms > 0.0 ? std::min(budget_now(), s.cap_ms) : budget_now()) - s.spent_ms;
+    const double room = (s.cap_ms > 0.0 ? std::min(budget_now(true), s.cap_ms) : budget_now(true)) - s.spent_ms;
     for (; end < w.j.rg.size(); ++end) {
         const Region& r = w.j.rg[end];
         const uint64_t n = static_cast<uint64_t>(r.w) * r.h * r.slices;
