@@ -15,3 +15,7 @@ ideas only, and never decompile their binaries.
 Return at most 10 findings, ranked by expected benefit for this project. For each: one line on the idea, the source link
 (a page you opened, not a search snippet) and its license if it is code, the evidence it gives (hardware, numbers, picture
 check), and what we would measure first. Say plainly when a source gives no numbers. Under 700 words.
+
+Label every claim in your report: SOURCE (a page or file you opened, with the link or path:line), GENERAL (no
+specific source) or INFERENCE (your reasoning). Quote numbers exactly as the source gives them, and list anything you
+could not check as UNVERIFIED instead of guessing.

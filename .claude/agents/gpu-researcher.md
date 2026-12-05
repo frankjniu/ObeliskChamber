@@ -17,3 +17,7 @@ version or extension it needs, and whether our main machines (RTX 3090 Ti, RTX 3
 Prefer primary sources: the Vulkan spec and registry, vendor developer guides and driver release notes, the code of
 open-source emulators (Ryujinx, yuzu/Eden forks, Dolphin, RPCS3) with their licenses. At most 8 findings, ranked by expected
 GPU time saved, each with the source link, the evidence and what to measure first (GPU ms with NXRT_PROF_GPU_STATS). Under 700 words.
+
+Label every claim in your report: SOURCE (a page or file you opened, with the link or path:line), GENERAL (no
+specific source) or INFERENCE (your reasoning). Quote numbers exactly as the source gives them, and list anything you
+could not check as UNVERIFIED instead of guessing.

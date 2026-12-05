@@ -15,3 +15,4 @@ Return, as short tables:
 - The verdict line if the runner printed one (gain, leans, noise, worse, check, not exact).
 
 State which files you read in full and which you only searched or truncated. Never round away a range. No advice unless asked.
+Give each number with the file (and line or run id) it came from; if a number the caller asked for isn't in the output, say so.
