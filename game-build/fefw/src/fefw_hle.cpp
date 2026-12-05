@@ -1021,7 +1021,7 @@ extern "C" void nx_hle_physx_raycast_inflated(Ctx* c, void (*orig)(Ctx*)) {
 }
 
 // ---- nn::g3d per-bone axes (FEFW_HLE_G3D_BONES) ------------------------------------------------------------------------------------------
-// An nnSdk g3d loop the main thread runs over every bone of a model each frame (about 1.1 % of its non-wait time in the profile of
+// A loop of nn::g3d (Nintendo's model library, linked into main, not the sdk module) that the main thread runs over every bone of a model each frame (about 1.1 % of its non-wait time in the profile of
 // Dec 1 2026): for each bone whose weight is not near zero it copies the bone's flags and words to the output, takes two of the bone's
 // axes, makes the third with a cross product and normalises them, and writes the 3 x 4 result. The game's build does the shuffles for
 // the cross products with table lookups, which are slow in lifted code; this is our own scalar C++ with the same operations in the same
@@ -1051,7 +1051,7 @@ int g3d_bones_mode() {
 void g3d_bone_axes(Ctx* c) {
     const uint64_t set = c->x[0];
     uint64_t bone = gld<uint64_t>(set), out = c->x[1];
-    for (uint32_t i = 0; i < gld<uint16_t>(set + 10); ++i, bone += 80, out += 96) {
+    for (uint32_t i = 0; i < gld<uint16_t>(set + 10); ++i, bone += 80, out += 96) {   // the count is read each time, as the original does
         if (fabsf(gld<float>(bone + 68)) < 0.001f) continue;
         const uint32_t flags = gld<uint32_t>(bone + 64);
         gst<uint32_t>(out, ((gld<uint32_t>(out) & ~0x0f800000u) | (flags & 0x0f800000u)) ^ 0x0f800000u);
