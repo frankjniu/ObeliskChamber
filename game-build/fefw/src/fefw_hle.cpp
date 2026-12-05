@@ -665,6 +665,144 @@ extern "C" void nx_hle_cull_range(Ctx* c, void (*orig)(Ctx*)) {
     c->x[0] = r;
 }
 
+// ---- World object passes (FEFW_HLE_OBJECT_PASSES) -----------------------------------------------------------------------------------------
+// Three per-frame passes over each world object (A: apply a pending state change, then update; B: second update; C: late update, then
+// refresh the object's cached flags), written natively. Each pass calls one table slot of each of the object's components, after first
+// deciding whether the object has anything to do: that decision walks up the parent chain, and the walk is where most of the passes' own
+// time goes (main-thread profile, Dec 1 2026: about 2.6 % of the main thread's non-wait time in the three passes themselves). The
+// components and the other game routines they call stay lifted and are called as before. FEFW_HLE_OBJECT_PASSES=1 turns it on (off by
+// default).
+namespace {
+
+// Object fields (byte offsets).
+constexpr uint64_t kObjManager = 0x8, kObjActive = 0x120, kObjEnabled = 0x121, kObjDirty = 0x122, kObjAllActive = 0x123,
+                   kObjLive = 0x124, kObjState = 0x12c, kObjWanted = 0x12d, kObjComponents = 0x248, kObjParent = 0x2e0;
+// Per pass: its own component list (used when the byte after it is set), the component's skip byte, and the table slot called.
+struct PassInfo { uint64_t list, use_list, skip, slot; };
+constexpr PassInfo kPassA = {0x260, 0x278, 0x11, 4 * 8}, kPassB = {0x280, 0x298, 0x12, 5 * 8}, kPassC = {0x2c0, 0x2d8, 0x14, 7 * 8};
+constexpr uint64_t kRemoveSlot = 9 * 8;                  // called on every component when the object is being removed
+constexpr int kStateRunning = 2, kStateRemoving = 3;     // states 1 and 3 stop the parent chain
+
+constexpr uint64_t kObjUpdateCommon = 0x7100a9da20ull;   // the object's own update, run before its components in passes A and B
+constexpr uint64_t kObjUpdateB = 0x7100a9e1e0ull;        // pass B's extra step
+constexpr uint64_t kObjQueueRemoval = 0x7100a9a4e0ull;   // (manager, object)
+constexpr uint64_t kRemovalLock = 0x71021a7560ull, kLock = 0x7101a41ed0ull, kUnlock = 0x7101a41ee0ull;
+
+int object_passes_mode() {
+    static int mode = -1;
+    int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char* e = getenv("FEFW_HLE_OBJECT_PASSES");
+        v = e && e[0] == '1' && !e[1] ? 1 : 0;
+        __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
+        if (v) fprintf(stderr, "fefw_hle: FEFW_HLE_OBJECT_PASSES=1: native world object passes on\n");
+    }
+    return v;
+}
+
+inline uint8_t obj_byte(uint64_t o, uint64_t off) { return gld<uint8_t>(o + off); }
+inline uint64_t obj_parent(uint64_t o) { return gld<uint64_t>(o + kObjParent); }
+
+// Every ancestor enabled, active and in a state that lets the chain through.
+bool ancestors_live(uint64_t o) {
+    for (uint64_t p = obj_parent(o); p; p = obj_parent(p))
+        if (obj_byte(p, kObjEnabled) != 1 || obj_byte(p, kObjActive) != 1 || (obj_byte(p, kObjState) & 0xfd) == 1) return false;
+    return true;
+}
+bool ancestors_active(uint64_t o) {
+    for (uint64_t p = obj_parent(o); p; p = obj_parent(p))
+        if (!(obj_byte(p, kObjActive) & 1)) return false;
+    return true;
+}
+uint8_t live_now(uint64_t o) {
+    return obj_byte(o, kObjEnabled) == 1 && (obj_byte(o, kObjActive) & 1) && ancestors_live(o);
+}
+// Whether a pass has anything to do: a change is pending, the object became active since the last pass C, it is not simply running,
+// or whether it is live differs from what pass C last recorded.
+bool pass_has_work(uint64_t o) {
+    if (obj_byte(o, kObjDirty) & 1) return true;
+    if (!(obj_byte(o, kObjAllActive) & 1) && (obj_byte(o, kObjActive) != 1 || !ancestors_active(o))) return false;
+    if (obj_byte(o, kObjState) != kStateRunning) return true;
+    return obj_byte(o, kObjLive) != live_now(o);
+}
+
+void call_obj(Ctx* c, uint64_t fn, uint64_t a0) {
+    c->x[0] = a0;
+    guest_call(c, fn);
+}
+// One table slot of each component of a list; the list's end is read once, before the first call.
+void each_component(Ctx* c, uint64_t list, uint64_t slot, uint64_t skip_off) {
+    const uint64_t end = gld<uint64_t>(list + 8);
+    for (uint64_t it = gld<uint64_t>(list); it != end; it += 8) {
+        const uint64_t comp = gld<uint64_t>(it);
+        if (skip_off && gld<uint8_t>(comp + skip_off)) continue;
+        vcall0(c, comp, slot);
+    }
+}
+void run_pass(Ctx* c, uint64_t o, const PassInfo& p) {
+    each_component(c, obj_byte(o, p.use_list) ? o + p.list : o + kObjComponents, p.slot, p.skip);
+}
+
+void object_pass_a(Ctx* c, uint64_t o) {
+    const uint8_t state = obj_byte(o, kObjState), wanted = obj_byte(o, kObjWanted);
+    if (state != wanted) {
+        const bool both_running = (state & 0xfe) == kStateRunning && (wanted & 0xfe) == kStateRunning;
+        if (!both_running) gst<uint8_t>(o + kObjDirty, 1);
+        gst<uint8_t>(o + kObjState, wanted);
+        if (wanted == kStateRemoving) {
+            call_obj(c, kObjUpdateCommon, o);
+            each_component(c, o + kObjComponents, kRemoveSlot, 0);
+            const uint64_t manager = gld<uint64_t>(o + kObjManager);
+            call_obj(c, kLock, kRemovalLock);
+            c->x[1] = o;
+            call_obj(c, kObjQueueRemoval, manager);
+            gst<uint8_t>(manager + 0x50, 1);
+            call_obj(c, kUnlock, kRemovalLock);
+            return;
+        }
+    }
+    if (!pass_has_work(o)) return;
+    call_obj(c, kObjUpdateCommon, o);
+    run_pass(c, o, kPassA);
+}
+
+void object_pass_b(Ctx* c, uint64_t o) {
+    if (!pass_has_work(o)) return;
+    call_obj(c, kObjUpdateB, o);
+    call_obj(c, kObjUpdateCommon, o);
+    run_pass(c, o, kPassB);
+}
+
+void object_pass_c(Ctx* c, uint64_t o) {
+    if (pass_has_work(o)) run_pass(c, o, kPassC);
+    uint8_t live = 0, all_active = 0;
+    if (obj_byte(o, kObjActive) == 1) {
+        all_active = ancestors_active(o);
+        gst<uint8_t>(o + kObjAllActive, all_active);
+        live = obj_byte(o, kObjEnabled) == 1 && (obj_byte(o, kObjState) & 0xfd) != 1 && ancestors_live(o);
+    } else {
+        gst<uint8_t>(o + kObjAllActive, 0);
+    }
+    gst<uint8_t>(o + kObjLive, live);
+    gst<uint8_t>(o + kObjDirty, 0);
+}
+
+}  // namespace
+
+// x0 = the object.
+extern "C" void nx_hle_object_pass_a(Ctx* c, void (*orig)(Ctx*)) {
+    if (!object_passes_mode()) return orig(c);
+    object_pass_a(c, c->x[0]);
+}
+extern "C" void nx_hle_object_pass_b(Ctx* c, void (*orig)(Ctx*)) {
+    if (!object_passes_mode()) return orig(c);
+    object_pass_b(c, c->x[0]);
+}
+extern "C" void nx_hle_object_pass_c(Ctx* c, void (*orig)(Ctx*)) {
+    if (!object_passes_mode()) return orig(c);
+    object_pass_c(c, c->x[0]);
+}
+
 // ---- Small allocations: nn::mem::StandardAllocator ----------------------------------------------------------------------------------------
 // The SDK's StandardAllocator::Allocate / Free / Reallocate / GetSizeOf, replaced in the sdk module itself (config.py inline_replace), so
 // every caller, the game's and the SDK's own, reaches this code at the cost of a direct call. FEFW_HLE_SMALL_ALLOC=1 turns it on (off by

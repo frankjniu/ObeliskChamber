@@ -126,6 +126,9 @@ extern "C" void nx_hle_cull_occlusion_box(Ctx *NX_NOESC c, void (*orig)(Ctx *));
 extern "C" void nx_hle_cull_depth_tiles(Ctx *NX_NOESC c, void (*orig)(Ctx *));
 extern "C" void nx_hle_cull_visibility_job(Ctx *NX_NOESC c, void (*orig)(Ctx *));   // FEFW_HLE_CULL_LOOPS: 0 lifted (default), 1 native
 extern "C" void nx_hle_cull_range(Ctx *NX_NOESC c, void (*orig)(Ctx *));
+extern "C" void nx_hle_object_pass_a(Ctx *NX_NOESC c, void (*orig)(Ctx *));         // FEFW_HLE_OBJECT_PASSES: 0 lifted (default), 1 native
+extern "C" void nx_hle_object_pass_b(Ctx *NX_NOESC c, void (*orig)(Ctx *));
+extern "C" void nx_hle_object_pass_c(Ctx *NX_NOESC c, void (*orig)(Ctx *));
 // nn::mem::StandardAllocator (sdk): requests of 64 bytes or less from native slots (FEFW_HLE_SMALL_ALLOC=1), the rest to the original
 extern "C" void nx_hle_sa_allocate_aligned(Ctx *NX_NOESC c, void (*orig)(Ctx *));
 extern "C" void nx_hle_sa_free(Ctx *NX_NOESC c, void (*orig)(Ctx *));

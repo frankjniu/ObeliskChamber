@@ -66,6 +66,11 @@ class Config(GameConfig):
         # FEFW_HLE_CULL_LOOPS=1 (unset / 0: the lifted originals; game-build/fefw/src/fefw_hle.cpp)
         0x710197ee60: ('nx_hle_cull_visibility_job(c, NX_ORIG);', (0xd503237f, 0xa9ba7bfd, 0xa9016ffc, 0xa90267fa)),
         0x7100a83340: ('nx_hle_cull_range(c, NX_ORIG);', (0xd503237f, 0xd10203ff, 0xa9027bfd, 0xa9036ffc)),
+        # the three per-frame passes over each world object: native behind FEFW_HLE_OBJECT_PASSES=1 (unset / 0: the lifted originals;
+        # game-build/fefw/src/fefw_hle.cpp)
+        0x7100a9d840: ('nx_hle_object_pass_a(c, NX_ORIG);', (0xd503237f, 0xa9bd7bfd, 0xf9000bf5, 0xa9024ff4)),
+        0x7100a9e0c0: ('nx_hle_object_pass_b(c, NX_ORIG);', (0xd503237f, 0xa9be7bfd, 0xa9014ff4, 0x910003fd)),
+        0x7100a9ea60: ('nx_hle_object_pass_c(c, NX_ORIG);', (0xd503237f, 0xa9bd7bfd, 0xf9000bf5, 0xa9024ff4)),
         # nnSdk's nn::mem::StandardAllocator: requests of 64 bytes or less from native slots behind FEFW_HLE_SMALL_ALLOC=1, the rest to
         # the lifted originals (game-build/fefw/src/fefw_hle.cpp). Allocate(size) is two instructions (alignment 16, then a branch to
         # Allocate(size, alignment)), so it needs no entry of its own.

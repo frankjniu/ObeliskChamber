@@ -34,6 +34,15 @@ void nx_hle_cull_visibility_job(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 #ifndef FNC_REAL_nx_hle_cull_range
 void nx_hle_cull_range(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 #endif
+#ifndef FNC_REAL_nx_hle_object_pass_a
+void nx_hle_object_pass_a(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+#endif
+#ifndef FNC_REAL_nx_hle_object_pass_b
+void nx_hle_object_pass_b(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+#endif
+#ifndef FNC_REAL_nx_hle_object_pass_c
+void nx_hle_object_pass_c(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+#endif
 #ifndef FNC_REAL_nx_hle_sa_allocate_aligned
 void nx_hle_sa_allocate_aligned(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 #endif
