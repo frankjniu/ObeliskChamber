@@ -672,6 +672,7 @@ struct Full {
         float to[4];           // and as we set them for a talk wrapper
     };
     std::vector<Region> regions;
+    std::vector<uint64_t> talk_wrappers;   // wrappers whose setup was a talk's: their frame reads no longer pass the callback test
     struct Value {             // a value the game owns that we change: the game's own and ours
         float game = 0, ours = 0;
         bool set = false;
@@ -752,7 +753,8 @@ void full_set_region(uint64_t att, uint64_t slot, uint64_t w, bool talk) {
     const uint64_t skel = rdv<uint64_t>(bone + 0x10), bd = rdv<uint64_t>(bone + 0x08);
     const uint64_t sd = guest_ptr(skel) ? rdv<uint64_t>(skel + 0x08) : 0;
     if (!guest_ptr(sd) || !guest_ptr(bd) || !mem::is_mapped(sd + 0x130, 16) || !mem::is_mapped(bd + 0x3c, 0x1c)) return skip("no skeleton data");
-    if (rdv<float>(bd + 0x44) != 0.0f || rdv<float>(bd + 0x50) != 0.0f) return skip("rotated or sheared root");
+    // editor rounding leaves some roots at a millionth of a degree: only a real rotation or shear is left alone
+    if (std::fabs(rdv<float>(bd + 0x44)) > 0.01f || std::fabs(rdv<float>(bd + 0x50)) > 0.01f) return skip("rotated or sheared root");
     const float bx = rdv<float>(sd + 0x130), bw = rdv<float>(sd + 0x138), rx = rdv<float>(bd + 0x3c), rsx = rdv<float>(bd + 0x48);
     if (!(std::fabs(rsx) > 1e-3f) || !(bw > 0.0f) || !std::isfinite(bx) || !std::isfinite(bw) || !std::isfinite(rx)) return skip("no bounds");
     const float e1 = (bx - rx) / rsx, e2 = (bx + bw - rx) / rsx;
@@ -799,7 +801,24 @@ void full_rtti_wrap(::Ctx* c) {
         if (guest_ptr(w) && mem::is_mapped(w, 0x580) && rdv<uint64_t>(w) == base + kWrapperVt) {
             const uint64_t cmd = rdv<uint64_t>(w + 8);
             const uint64_t cb = guest_ptr(cmd) ? rdv<uint64_t>(cmd + 0x78) : 0;
-            const bool talk = guest_ptr(cb) && rdv<uint64_t>(cb) == base + kTalkCallbackVt;
+            bool talk = guest_ptr(cb) && rdv<uint64_t>(cb) == base + kTalkCallbackVt;
+            {
+                // the talk test only holds during the setup (the build callback is gone by the first frame): the wrapper is remembered then,
+                // and forgotten when a setup of another kind of capture reuses its address
+                std::lock_guard<std::mutex> lk(F.mu);
+                auto& tw = F.talk_wrappers;
+                const auto at = std::find(tw.begin(), tw.end(), w);
+                if (setup) {
+                    if (talk && at == tw.end()) {
+                        if (tw.size() >= 64) tw.erase(tw.begin());
+                        tw.push_back(w);
+                    } else if (!talk && at != tw.end()) {
+                        tw.erase(at);
+                    }
+                } else if (at != tw.end()) {
+                    talk = true;
+                }
+            }
             full_set_region(att, setup ? c->x[24] : 0, w, talk);
         }
     }
@@ -829,15 +848,35 @@ void full_try_wrap() {
     NXLOG_I(kTag, "portrait_full: the talk capture's region is widened through 0x%llx (function table)", static_cast<unsigned long long>(kRegionGetRtti));
 }
 
+// [diag] portrait_log: a picture other than the talk Face that shows a capture texture wider than high (the text log's faces), once each
+void plog_other_pane(uint64_t pane) {
+    static std::vector<uint64_t> seen;
+    if (plog_left().load(std::memory_order_relaxed) <= 0 || !mem::is_mapped(pane, 0xe0)) return;
+    const uint64_t mat = rdv<uint64_t>(pane + 0xd8);
+    if (!guest_ptr(mat) || (rdv<uint32_t>(mat + 0x10) & 3) == 0) return;
+    const uint64_t blk = rdv<uint64_t>(mat + 0x18);
+    int tw = 0, th = 0;
+    if (!guest_ptr(blk) || !capture_size(rdv<uint64_t>(blk + 8), &tw, &th) || tw <= th + 2) return;
+    if (std::find(seen.begin(), seen.end(), pane) != seen.end() || seen.size() > 64 || !plog()) return;
+    seen.push_back(pane);
+    char name[25] = {}, pname[25] = {};
+    std::memcpy(name, reinterpret_cast<const char*>(pane + kPaneName), 24);
+    const uint64_t parent = rdv<uint64_t>(pane + kPaneParent);
+    if (parent && mem::is_mapped(parent, 0xd0)) std::memcpy(pname, reinterpret_cast<const char*>(parent + kPaneName), 24);
+    NXLOG_I(kTag, "portrait_log: picture '%s' (under '%s') %.0fx%.0f shows a %dx%d capture", name, pname,
+            static_cast<double>(rdv<float>(pane + kPaneSize)), static_cast<double>(rdv<float>(pane + kPaneSize + 4)), tw, th);
+}
+
 void hook_portrait_full(::Ctx* c, uint64_t, void*) {
     Full& F = fl();
     full_try_wrap();
     const uint64_t pane = c->x[19];
-    if (!pane || !mem::is_mapped(pane, 0x100) || !pane_named(pane, "Face")) return;
+    if (!pane || !mem::is_mapped(pane, 0x100)) return;
+    if (!pane_named(pane, "Face")) return plog_other_pane(pane);
     const float pw = rdv<float>(pane + kPaneSize), ph = rdv<float>(pane + kPaneSize + 4);
-    if (ph != 580.0f) return;
+    if (ph != 580.0f) return plog_other_pane(pane);
     const uint64_t parent = rdv<uint64_t>(pane + kPaneParent);
-    if (!parent || !mem::is_mapped(parent, 0xd0) || !pane_named(parent, "N_Face")) return;
+    if (!parent || !mem::is_mapped(parent, 0xd0) || !pane_named(parent, "N_Face")) return plog_other_pane(pane);
     const uint64_t mat = rdv<uint64_t>(pane + 0xd8);
     if (!guest_ptr(mat)) return;
     const uint32_t bits = rdv<uint32_t>(mat + 0x10);
