@@ -115,6 +115,13 @@ constexpr uint64_t kNvnPoolAt = 0x8;            // ... and the NVNmemoryPool it 
 constexpr uint64_t kUnit = 256;                 // the allocator's unit (0x5d8c0: size + 255 >> 8, the alignment >> 8)
 constexpr int64_t kOverflowStart = (1ll << 30) / kUnit;   // the room past the pool starts at 1 GiB (16 MiB past the pool's end)
 constexpr int64_t kOverflowMaxMb = 3072;        // up to 4 GiB of offsets in all
+// The UI's talk-portrait capture pool (issue #313): the third pool the UI's graphics memory (made by 0xca0ae0 on HeapUiSys) makes, 64 MiB,
+// flags 0xa1, of the same pool class (a NumberLineAllocator at +0x108 in 256-byte units). Each talk portrait's capture puts 4 textures in it
+// (2 full, 2 half size, RGBA8) and big layout textures share it. [fefw] portrait_full widens the capture to the whole ultrawide margin: at
+// 32:9 a large portrait's 33 MiB capture found no room (offset -1) and was drawn wrong, and wider outputs need up to 62 MiB for one. It gets
+// a room past its end too ([fefw] portrait_pool_overflow_mb): what fits in the pool stays where the game puts it.
+constexpr uint64_t kPortraitPoolSize = 0x4000000;
+constexpr int64_t kPortraitOverflowMaxMb = 1024;
 
 // An SDK function the hooks below stand in front of. Its address is looked up at the first call: the modules are not loaded at install.
 struct SdkFn {
@@ -142,6 +149,8 @@ void call_sdk(::Ctx* c, SdkFn& f) {
 
 // The room past one render-target pool, in the allocator's units: what the pool's allocator cannot place goes here (first fit).
 struct Room {
+    int64_t size = 0;                  // units
+    const char* name = "";             // for the logs
     std::map<int64_t, int64_t> free;   // start -> length
     std::map<int64_t, int64_t> used;   // start -> length
     int64_t in_use = 0;
@@ -150,6 +159,8 @@ struct Room {
 struct RtPool {
     bool installed = false;
     int64_t room_units = 0;            // [fefw] rt_pool_overflow_mb in units (0: off)
+    int64_t portrait_units = 0;        // [fefw] portrait_pool_overflow_mb in units (0: off)
+    std::atomic<bool> portrait_extended{false};
     std::atomic<bool> extended{false};
     std::mutex mu;
     std::map<uint64_t, Room> rooms;    // the pool's NumberLineAllocator (guest address) -> its room
@@ -199,12 +210,33 @@ void nla_add_range(::Ctx* c) {
     const uint64_t self = c->x[0];
     const int32_t first = static_cast<int32_t>(c->x[1]), count = static_cast<int32_t>(c->x[2]);
     call_sdk(c, g_add_range);
-    if (!p.room_units || first != 0 || count <= 0 || static_cast<uint64_t>(count) * kUnit != kRtPoolSize || self < kAllocatorAt) return;
+    if (first != 0 || count <= 0 || self < kAllocatorAt) return;
+    const uint64_t want = static_cast<uint64_t>(count) * kUnit;
+    const bool rt = want == kRtPoolSize && p.room_units, portrait = want == kPortraitPoolSize && p.portrait_units;
+    if (!rt && !portrait) return;
     const uint64_t guest_pool = self - kAllocatorAt + kNvnPoolAt;
     uint64_t size = 0;
     int flags = 0;
-    if (!mem::is_mapped(guest_pool, 16) || !nvn::memory_pool_info(reinterpret_cast<const void*>(guest_pool), &size, &flags) || size != kRtPoolSize ||
-        !(flags & kPoolCpuNoAccess)) {
+    const bool ok = mem::is_mapped(guest_pool, 16) && nvn::memory_pool_info(reinterpret_cast<const void*>(guest_pool), &size, &flags) && size == want &&
+                    (flags & kPoolCpuNoAccess);
+    if (portrait) {   // a 64 MiB allocator that is not a pool's the CPU cannot access (another use of the class) is left alone, quietly
+        if (!ok) return;
+        {
+            std::lock_guard<std::mutex> lk(p.mu);
+            Room& r = p.rooms[self];
+            r = Room();
+            r.size = p.portrait_units;
+            r.name = "portrait pool";
+            r.free.emplace(kOverflowStart, p.portrait_units);
+        }
+        if (!p.portrait_extended.exchange(true))
+            NXLOG_I(kTag, "portrait pool (64 MiB, flags 0x%x): what its allocator cannot place goes to offsets %llu to %llu MiB, with GPU memory of its own "
+                          "([fefw] portrait_pool_overflow_mb = %lld)",
+                    static_cast<unsigned>(flags), static_cast<unsigned long long>(kOverflowStart * kUnit >> 20),
+                    static_cast<unsigned long long>((kOverflowStart + p.portrait_units) * kUnit >> 20), static_cast<long long>(p.portrait_units * kUnit >> 20));
+        return;
+    }
+    if (!ok) {
         static std::atomic<bool> logged{false};
         if (!logged.exchange(true))
             NXLOG_W(kTag, "an allocator over 0x%llx bytes is not the render-target pool's (pool 0x%llx, size 0x%llx, flags 0x%x): no room past it",
@@ -216,6 +248,8 @@ void nla_add_range(::Ctx* c) {
         std::lock_guard<std::mutex> lk(p.mu);
         Room& r = p.rooms[self];
         r = Room();
+        r.size = p.room_units;
+        r.name = "render-target pool";
         r.free.emplace(kOverflowStart, p.room_units);
     }
     if (!p.extended.exchange(true))
@@ -238,19 +272,19 @@ void nla_allocate(::Ctx* c, SdkFn& f, bool aligned) {
     const int64_t at = room_take(it->second, count, align);
     if (at < 0 || !mem::is_mapped(out, 4)) {
         if (at >= 0) room_give(it->second, at);
-        static std::atomic<bool> logged{false};
-        if (!logged.exchange(true))
-            NXLOG_W(kTag, "render-target pool: %lld KiB do not fit in the pool or the room past it (%lld of %lld MiB in use): the game's allocator fails, "
+        static std::atomic<int> logged{0};
+        if (logged.fetch_add(1) < 2)
+            NXLOG_W(kTag, "%s: %lld KiB do not fit in the pool or the room past it (%lld of %lld MiB in use): the game's allocator fails, "
                           "as it did before",
-                    static_cast<long long>(count * kUnit >> 10), static_cast<long long>(it->second.in_use * kUnit >> 20),
-                    static_cast<long long>(p.room_units * kUnit >> 20));
+                    it->second.name, static_cast<long long>(count * kUnit >> 10), static_cast<long long>(it->second.in_use * kUnit >> 20),
+                    static_cast<long long>(it->second.size * kUnit >> 20));
         return;
     }
     const int32_t v = static_cast<int32_t>(at);
     std::memcpy(reinterpret_cast<void*>(out), &v, 4);
     c->x[0] = 1;
     if (p.placed++ < 24)
-        NXLOG_I(kTag, "render-target pool full: %lld KiB placed past it at offset 0x%llx (%lld MiB past the pool in use)", static_cast<long long>(count * kUnit >> 10),
+        NXLOG_I(kTag, "%s full: %lld KiB placed past it at offset 0x%llx (%lld MiB past the pool in use)", it->second.name, static_cast<long long>(count * kUnit >> 10),
                 static_cast<unsigned long long>(at * kUnit), static_cast<long long>(it->second.in_use * kUnit >> 20));
 }
 void nla_allocate3(::Ctx* c) { nla_allocate(c, g_alloc3, true); }
@@ -283,11 +317,13 @@ void rt_pool_install() {
     if (p.installed) return;
     p.installed = true;
     const int64_t mb = std::clamp<int64_t>(config_get_int("fefw", "rt_pool_overflow_mb", kOverflowMaxMb), 0, kOverflowMaxMb);
-    if (mb <= 0) {
-        NXLOG_I(kTag, "render-target pool: no room past it ([fefw] rt_pool_overflow_mb = 0)");
-        return;
-    }
+    // [fefw] portrait_pool_overflow_mb = 256 (0 = off): the room past the talk-portrait capture pool (above)
+    const int64_t pmb = std::clamp<int64_t>(config_get_int("fefw", "portrait_pool_overflow_mb", 256), 0, kPortraitOverflowMaxMb);
+    if (mb <= 0) NXLOG_I(kTag, "render-target pool: no room past it ([fefw] rt_pool_overflow_mb = 0)");
+    if (pmb <= 0) NXLOG_I(kTag, "portrait pool: no room past it ([fefw] portrait_pool_overflow_mb = 0)");
+    if (mb <= 0 && pmb <= 0) return;
     p.room_units = (mb << 20) / static_cast<int64_t>(kUnit);
+    p.portrait_units = (pmb << 20) / static_cast<int64_t>(kUnit);
     const std::pair<SdkFn*, HleFn> hooks[] = {{&g_add_range, nla_add_range}, {&g_alloc3, nla_allocate3}, {&g_alloc2, nla_allocate2},
                                               {&g_free, nla_free}, {&g_finalize, nla_finalize}};
     for (const auto& h : hooks) {
