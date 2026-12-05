@@ -61,7 +61,7 @@ The ranked list of barely touched directions, each with what to measure first, i
 | Files | `runtime/src/services/fs_romfs.cpp` |
 | Perf tools | `tools/perf/` (`ab_run.ps1`, `perf_report.py`, `hitch_detail.py`, `shot_diff.py`, `prof_hitch.py`) |
 | Code map | `docs/CODEMAP.md`: every source file of ours with its size and the first sentence of its header comment. Start there before searching; regenerate with `python tools/dev/codemap.py` after adding or moving files |
-| Claude Code setup | `.claude/agents/` (`pr-reviewer`, `log-digest`, `researcher`, `gpu-researcher`, `cpu-researcher`, `codegen-researcher`, `recomp-scout`, `code-explorer`), `.claude/settings.json` hooks (`.claude/hooks/guard.py`, `session_start.py`) |
+| Claude Code setup | `.claude/agents/` (`pr-reviewer`, `log-digest`, `researcher`, `gpu-researcher`, `cpu-researcher`, `codegen-researcher`, `recomp-scout`, `code-explorer`, `claims-check`), `.claude/settings.json` hooks (`.claude/hooks/guard.py`, `session_start.py`) |
 
 ## 8. Working with Claude Code
 - **Agents:** the per-PR reviewer pass uses `pr-reviewer` (two or three independent ones for hardware we can't test). Hand any log, run record or report longer than a few hundred lines to `log-digest`. Research rounds use `researcher`, or `gpu-researcher` / `cpu-researcher` / `codegen-researcher` for GPU, runtime CPU or lifter questions, given the area thread's notes; `recomp-scout` checks related projects for news since a date; `code-explorer` locates our code from `docs/CODEMAP.md`; `claims-check` is a separate accuracy pass on an A/B report or research write-up before it goes to Kai (the pass that wrote a text doesn't approve it). Not general-purpose agents.

@@ -18,6 +18,6 @@ version or privilege it needs (large pages need SeLockMemoryPrivilege, so opt-in
 At most 8 findings, ranked by expected main-thread time saved, each with the source link, the evidence and what to measure
 first ([kernel] occupancy, [kernel] wait_events_us, a sampling profile). Under 700 words.
 
-Label every claim in your report: SOURCE (a page or file you opened, with the link or path:line), GENERAL (no
+Label the claims in each finding (one label line per finding is enough): SOURCE (a page or file you opened, with the link or path:line), GENERAL (no
 specific source) or INFERENCE (your reasoning). Quote numbers exactly as the source gives them, and list anything you
 could not check as UNVERIFIED instead of guessing.
