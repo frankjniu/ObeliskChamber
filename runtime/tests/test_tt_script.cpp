@@ -257,6 +257,19 @@ NXTEST(shot_hash_log_timeout_pass) {
     CHECK_EQ(sc.steps[5].kind, StepKind::Pass);
 }
 
+NXTEST(capture_name_and_timeout) {
+    Script sc;
+    REQUIRE(parse_ok("@capture crowd\n@capture after timeout=900\n@pass\n", sc));
+    REQUIRE(sc.steps.size() == 3);
+    CHECK_EQ(sc.steps[0].kind, StepKind::Capture);
+    CHECK_EQ(sc.steps[0].text, std::string("crowd"));
+    CHECK_EQ(sc.steps[0].timeout, (int64_t)-1);
+    CHECK_EQ(sc.steps[1].text, std::string("after"));
+    CHECK_EQ(sc.steps[1].timeout, (int64_t)900);
+    expect_err("@capture\n", 1, "@capture <name>");
+    expect_err("@capture a b\n", 1, "@capture <name>");
+}
+
 NXTEST(fail_with_and_without_message) {
     Script sc;
     REQUIRE(parse_ok("@fail boom # not a comment\n@fail\n@pass\n", sc));

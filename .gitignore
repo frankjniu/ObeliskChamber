@@ -13,6 +13,7 @@ bc7_cache/
 *.nsz
 *.xcz
 *.keys
+*.rdc
 exefs/
 romfs/
 *.spv

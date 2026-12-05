@@ -152,6 +152,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `gauge.h` (158) Gauges for long-session monitoring (S34).
 - `gfx.h` (449) Vulkan 1.3 device layer of the graphics shell (S4b).
 - `gfx_tuning.h` (23) Display tuning that the NVN back end reads on the render thread (S10): texture filtering overrides.
+- `gpu_capture.h` (35) [gfx] renderdoc: one-frame GPU captures through RenderDoc's in-application API (src/gfx/gpu_capture.cpp).
 - `haptic.h` (105) Haptic feedback for the play-mode gamepads (S-haptic).
 - `hipc.h` (64) HIPC message encoding/decoding (the wire format of the Horizon IPC command buffer, thread-local region +0).
 - `hooks.h` (53) Site hooks: the runtime half of the lifter's site lists (recomp nxrecomp/program.py load_sites).
@@ -196,7 +197,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `tl_counts.h` (60) Per-thread call counters for the guest's hot paths (HLE thunks, SVCs).
 - `tt.h` (188) Test tooling of the runtime (S5): deterministic mode, frame boundary, per-frame state trace and hash, game-state probes, input record / replay, the scripted-run runner.
 - `tt_inputfile.h` (58) Input trace file (S5): the per-frame pad state of a run, recorded from a live session or written by a scripted run, replayed frame for frame.
-- `tt_script.h` (180) Scripted-run DSL (S5): text format, parser and step list.
+- `tt_script.h` (183) Scripted-run DSL (S5): text format, parser and step list.
 - `video_codec.h` (47) Host implementation of the Switch 2 SDK's hardware video decoders (nn::codec Vp9Decoder / Vp8Decoder, the decoder image pools) and of the sync objects their output is fenced wit...
 - `write_watch.h` (135) Page write tracking of guest memory (S38).
 
@@ -252,10 +253,11 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `fps_stats.h` (37) Frame-time statistics for the corner frame-rate counter (overlay.cpp).
 - `frame_limiter.cpp` (307) FrameLimiter: schedule on QueryPerformanceCounter;
 - `gfx_tuning.cpp` (11)
+- `gpu_capture.cpp` (171) [gfx] renderdoc: one-frame GPU captures through RenderDoc's in-application API (declarations in include/nxrt/gpu_capture.h).
 - `haptic.cpp` (831) Haptic feedback (declarations in include/nxrt/haptic.h).
 - `input.cpp` (157) Input event queue, raw mouse accumulator and gamepad info table (declarations in include/nxrt/input.h).
 - `menu_i18n.cpp` (186) The F1 menu's translation table (declarations in include/nxrt/menu_i18n.h).
-- `overlay.cpp` (1429) Dear ImGui overlay (declarations in include/nxrt/overlay.h).
+- `overlay.cpp` (1447) Dear ImGui overlay (declarations in include/nxrt/overlay.h).
 - `pad_diag.cpp` (139) Controller diagnostics for the log (declarations in pad_diag.h).
 - `pad_diag.h` (17) What the log says about controllers beyond the pads that were opened, for "no controller connected" reports.
 - `platform.cpp` (765) SDL3 platform layer (declarations in include/nxrt/platform.h): window, fullscreen, raw relative mouse, gamepad hot-plug, Vulkan surface, and the translation of SDL events into n...
@@ -265,7 +267,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `scene.cpp` (354) The test scene (declarations in include/nxrt/scene.h): a clear colour and two textured quads, the texture going through the block-linear tiling library of tools/tiling (tegra_ti...
 - `scene_runner.cpp` (176) The frame loop of the graphics shell (scene.h: run_scene).
 - `video_alloc_stats.h` (157) What the video memory allocator (VMA) holds against what it has handed out.
-- `vk_device.cpp` (2058) Vulkan device layer (declarations in include/nxrt/gfx.h): instance + validation, GPU choice, logical device, VMA, image-format checks, buffers, one-shot submits.
+- `vk_device.cpp` (2061) Vulkan device layer (declarations in include/nxrt/gfx.h): instance + validation, GPU choice, logical device, VMA, image-format checks, buffers, one-shot submits.
 - `vk_gauges.h` (47) Live-object gauges of the Vulkan layer (leak monitor, see nxrt/gauge.h).
 - `vk_layer_filter.cpp` (275) Overwolf installs Vulkan layers (VK_LAYER_OW_*, ow-graphics-vulkan.dll, ow-graphics-hook64.dll) in the registry.
 - `vk_layer_filter.h` (24) Process-local exclusion of Overwolf's Vulkan layers (see vk_layer_filter.cpp).
@@ -711,9 +713,9 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `tt_game.cpp` (217) The test tooling's side of the game boundary (docs/GAME_BOUNDARY.md): the guest memory helpers every probe uses, the generic script steps @peek and @poke, and the entry points t...
 - `tt_hid.cpp` (100) The adapter between the test tooling and the hid service's input source (S3c: include/nxrt/input_source.h, on the `services` branch).
 - `tt_inputfile.cpp` (276) Input trace file: text serialisation and recording logic.
-- `tt_internal.h` (120) Private header of the testtools implementation (tt_core.cpp, tt_game.cpp, tt_runner.cpp, tt_hid.cpp).
-- `tt_runner.cpp` (581) The scripted-run executor (S5): runs the steps of a parsed script (tt_script.h) one frame boundary at a time.
-- `tt_script.cpp` (960) Scripted-run DSL: parser, region table and GUID helpers.
+- `tt_internal.h` (121) Private header of the testtools implementation (tt_core.cpp, tt_game.cpp, tt_runner.cpp, tt_hid.cpp).
+- `tt_runner.cpp` (602) The scripted-run executor (S5): runs the steps of a parsed script (tt_script.h) one frame boundary at a time.
+- `tt_script.cpp` (970) Scripted-run DSL: parser, region table and GUID helpers.
 
 ## runtime/src/timestep
 
@@ -726,6 +728,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## tools/dev
 
 - `codemap.py` (87) Writes docs/CODEMAP.md: every source file of our own code with its size and the first sentence of its header comment, grouped by folder, so a session can find where to start rea...
+
+## tools/gpu
+
+- `rdc_report.py` (269) Turns a RenderDoc capture (.rdc, from [gfx] renderdoc) into a pass-by-pass report: what the frame does and where its GPU time goes.
 
 ## tools/nso
 

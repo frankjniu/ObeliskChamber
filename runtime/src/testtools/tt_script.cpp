@@ -684,6 +684,16 @@ bool parse_stmt(const std::string& body, const std::vector<std::string>& t, cons
         return true;
     }
 
+    if (kw == "@capture") {
+        Step s = make(StepKind::Capture);
+        std::vector<std::string> pos;
+        if (!take_timeout(t, 1, pos, &s.timeout, msg)) return false;
+        if (pos.size() != 1) return usage(msg, "@capture <name> [timeout=<n>]");
+        s.text = pos[0];
+        out.push_back(s);
+        return true;
+    }
+
     if (kw == "@hash") {
         Step s = make(StepKind::Hash);
         s.text = rest_after_first_word(body);

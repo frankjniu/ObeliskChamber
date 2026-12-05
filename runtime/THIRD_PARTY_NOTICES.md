@@ -279,6 +279,10 @@ Files: `third_party/nvidia_streamline/include/` (unmodified). Copyright (c) NVID
 
 `sl.interposer.dll`, `sl.common.dll` and `sl.dlss.dll` (NVIDIA-signed, from `bin/x64` of the Streamline SDK v2.14.16 release, https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16; MIT, `licenses/LICENSE.Streamline.MIT.txt`, third-party notices in `licenses/NOTICE.Streamline-3rd-party.md`) are not in this repository and this project does not distribute them. The game loads them at run time only, if you install them yourself. Copyright (c) NVIDIA CORPORATION.
 
+## RenderDoc in-application API header v1.36 (MIT)
+
+Files: `third_party/renderdoc/renderdoc_app.h` (unmodified; the licence text is at the top of the file). Copyright (c) 2019-2024 Baldur Karlsson. Source: https://github.com/baldurk/renderdoc, tag v1.36, `renderdoc/api/app/renderdoc_app.h`. Used by `src/gfx/gpu_capture.cpp` (`[gfx] renderdoc`, a developer aid, off by default); nothing from RenderDoc is linked or shipped: `renderdoc.dll` is loaded at run time from the developer's own RenderDoc install. `tools/gpu/rdc_report.py` uses RenderDoc's Python API from that install.
+
 ## RenHDrum 0.3.0 (MIT OR Apache-2.0)
 
 `renhdrum.dll` (built from the RenHDrum v0.3.0 source, https://github.com/trzz1214/RenHDrum/tree/v0.3.0; sha256
