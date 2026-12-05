@@ -1020,6 +1020,77 @@ extern "C" void nx_hle_physx_raycast_inflated(Ctx* c, void (*orig)(Ctx*)) {
     c->x[0] = physx_raycast<true>(c);
 }
 
+// ---- nn::g3d per-bone axes (FEFW_HLE_G3D_BONES) ------------------------------------------------------------------------------------------
+// An nnSdk g3d loop the main thread runs over every bone of a model each frame (about 1.1 % of its non-wait time in the profile of
+// Dec 1 2026): for each bone whose weight is not near zero it copies the bone's flags and words to the output, takes two of the bone's
+// axes, makes the third with a cross product and normalises them, and writes the 3 x 4 result. The game's build does the shuffles for
+// the cross products with table lookups, which are slow in lifted code; this is our own scalar C++ with the same operations in the same
+// order and precision (products and sums apart, fused where the game fuses them: cull_fma). Checked against the lifted function on
+// 20,000 random bone sets (up to 40 bones; NaN, infinities, zero and parallel axes, weights at the threshold) in each of the three ways
+// the game code is built: every byte written matched, except that where a result is NaN only its NaN bits may differ (x86 and AArch64
+// choose NaN bits differently; a NaN stays a NaN); six planted mistakes were each caught. Microbenchmark (g++ -O2 -mfma, 40 bones):
+// 118 ns a bone lifted, 6.5 ns native. FEFW_HLE_G3D_BONES=1 turns it on (off by default).
+namespace {
+
+int g3d_bones_mode() {
+    static int mode = -1;
+    int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char* e = getenv("FEFW_HLE_G3D_BONES");
+        v = e && e[0] == '1' && !e[1] ? 1 : 0;
+        __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
+        if (v) fprintf(stderr, "fefw_hle: FEFW_HLE_G3D_BONES=1: native g3d bone axes on\n");
+    }
+    return v;
+}
+
+// x0 = the model's bone set (count u16 at +10, bones of 80 bytes at [+0]), x1 = the output (96 bytes a bone).
+// Bone: +0 16 bytes and +16 16 bytes copied out, +32 and +48 two axes (x, y, z, w), +64 flags, +68 weight.
+// Output: +0 flags (bits 23-27 from the bone's, inverted), +16 the bone's first 16 bytes, +32 / +48 / +64 three rows
+// (third axis, second axis normalised, cross product normalised; w = 0), +80 the bone's second 16 bytes with w = 0.
+void g3d_bone_axes(Ctx* c) {
+    const uint64_t set = c->x[0];
+    uint64_t bone = gld<uint64_t>(set), out = c->x[1];
+    for (uint32_t i = 0; i < gld<uint16_t>(set + 10); ++i, bone += 80, out += 96) {
+        if (fabsf(gld<float>(bone + 68)) < 0.001f) continue;
+        const uint32_t flags = gld<uint32_t>(bone + 64);
+        gst<uint32_t>(out, ((gld<uint32_t>(out) & ~0x0f800000u) | (flags & 0x0f800000u)) ^ 0x0f800000u);
+        gst<uint64_t>(out + 24, gld<uint64_t>(bone + 8));
+        gst<uint64_t>(out + 16, gld<uint64_t>(bone));
+        gst<uint64_t>(out + 80, gld<uint64_t>(bone + 16));
+        gst<uint64_t>(out + 88, gld<uint64_t>(bone + 24));
+        float a[4], b[4];
+        for (int k = 0; k < 4; ++k) a[k] = gld<float>(bone + 32 + 4 * k), b[k] = gld<float>(bone + 48 + 4 * k);
+        const float bb[4] = {b[0] * b[0], b[1] * b[1], b[2] * b[2], b[3] * b[3]};
+        const float len2_b = (bb[2] + bb[0]) + (bb[3] + bb[1]);
+        if (len2_b == 0.0f) continue;
+        // a x b, and in w the rounding left over from a.w * b.w (the game computes all four lanes the same way)
+        const float x[4] = {cull_fma(-b[1], a[2], a[1] * b[2]), cull_fma(-b[2], a[0], a[2] * b[0]), cull_fma(-b[0], a[1], a[0] * b[1]),
+                            cull_fma(-b[3], a[3], a[3] * b[3])};
+        const float xx[4] = {x[0] * x[0], x[1] * x[1], x[2] * x[2], x[3] * x[3]};
+        const float len2_x = (xx[2] + xx[0]) + (xx[3] + xx[1]);
+        if (len2_x == 0.0f) continue;
+        const float inv_b = 1.0f / cull_sqrt(len2_b), inv_x = 1.0f / cull_sqrt(len2_x);
+        const float nb[3] = {b[0] * inv_b, b[1] * inv_b, b[2] * inv_b}, nx[3] = {x[0] * inv_x, x[1] * inv_x, x[2] * inv_x};
+        const float t[3] = {cull_fma(-nx[1], nb[2], nb[1] * nx[2]), cull_fma(-nx[2], nb[0], nb[2] * nx[0]),
+                            cull_fma(-nx[0], nb[1], nb[0] * nx[1])};
+        for (int r = 0; r < 3; ++r) {
+            gst<float>(out + 32 + 16 * r, t[r]);
+            gst<float>(out + 36 + 16 * r, nb[r]);
+            gst<float>(out + 40 + 16 * r, nx[r]);
+            gst<uint32_t>(out + 44 + 16 * r, 0);
+        }
+        gst<uint32_t>(out + 92, 0);
+    }
+}
+
+}  // namespace
+
+extern "C" void nx_hle_g3d_bone_axes(Ctx* c, void (*orig)(Ctx*)) {
+    if (!g3d_bones_mode()) return orig(c);
+    g3d_bone_axes(c);
+}
+
 // ---- Small allocations: nn::mem::StandardAllocator ----------------------------------------------------------------------------------------
 // The SDK's StandardAllocator::Allocate / Free / Reallocate / GetSizeOf, replaced in the sdk module itself (config.py inline_replace), so
 // every caller, the game's and the SDK's own, reaches this code at the cost of a direct call. FEFW_HLE_SMALL_ALLOC=1 turns it on (off by
