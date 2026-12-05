@@ -6,11 +6,7 @@ A native PC version of **Fire Emblem: Fortune's Weave** (Nintendo Switch 2), mad
 translated to C++ and compiled into a regular Windows program, which runs on a small runtime that stands in for the console's system
 software and draws with Vulkan. It is not an emulator.
 
-Obelisk Chamber is a continuation of **fefw-recomp by Goldoire**. It adds menus inside the game's own interface, save slots, a mod
-menu, more picture and performance options and a redesigned launcher. The program, settings and package files carry the new name
-(`ObeliskChamber.exe`, `ObeliskChamber.ini`, `ObeliskChamber-launcher.exe`); the runtime DLL is still `fefw_rt.dll` and the game's
-options still sit under `[fefw]`, so existing mods and settings keep working. A settings file from before the rename (`fefw.ini`) is
-copied to the new name the first time the game or the launcher starts.
+**Latest release: [0.3.6](docs/releases/0.3.6.md)** · [Download](../../releases) · [All release notes](docs/releases)
 
 > [!IMPORTANT]
 > **No game files are included or downloadable here.** This project contains only its own tools and runtime. To play, you need your
@@ -18,38 +14,23 @@ copied to the new name the first time the game or the launcher starts.
 >
 > Not affiliated with or endorsed by Nintendo or Intelligent Systems.
 
-## Where this comes from
+**Contents:** [Goldoire's port](#the-port-is-goldoires) · [What Obelisk Chamber adds](#what-obelisk-chamber-adds) ·
+[Get started](#get-started) · [Settings and upscalers](#settings-and-upscalers) · [Controls](#controls) ·
+[DLC and mods](#dlc-and-mods) · [Help](#help) · [Build and contribute](#build-and-contribute) · [Credits](#credits)
 
-Almost all of this project is the original **[fefw-recomp](https://github.com/Goldoire/fefw-recomp) by Goldoire** and its
-contributors. Goldoire wrote, when publishing the last version (0.2.0), that the repository would be deleted and that anyone is free
-to continue the work. This repository does that; it was forked from a copy of the original at release 0.1.7 and later merged 0.2.0.
+## The port is Goldoire's
 
-How much comes from where, measured on 2026-11-17 (release 0.3.0) by the lines of the repository's own text files as `git blame`
-attributes them over the full history (third-party folders and lock files left out, 416,765 lines).
+Obelisk Chamber is a continuation of **[fefw-recomp](https://github.com/Goldoire/fefw-recomp) by Goldoire**. Goldoire made this
+port: bringing Fortune's Weave's code through the recompiler, making it run natively on PC, and building the features you use every
+time you play. **About 94% of the code in this repository is Goldoire's**, and everything Obelisk Chamber adds is built on top of it.
+If you enjoy playing the game this way, most of the thanks belong to Goldoire.
 
-| | Lines | Share |
-|---|---|---|
-| The original fefw-recomp: Goldoire | 386,033 | 92.6% |
-| The original fefw-recomp: its contributors (Stellarznith, Aidan Kinzett, Paulius / Kompas9, ranbinrang-rgb, Abubakar-ux) | 6,110 | 1.5% |
-| [Kompas9's fork](https://github.com/Kompas9/fefw-recomp) (Paulius), changes brought in here | 413 | 0.1% |
-| [Stephen Jayakar's fork](https://github.com/stephenjayakar/fefw-recomp), changes brought in here (4,457 of them two lists of hot function addresses) | 9,765 | 2.3% |
-| Obelisk Chamber (this fork): its maintainer | 13,713 | 3.3% |
-| Obelisk Chamber (this fork): contributors (ranbinrang-rgb) | 731 | 0.2% |
+When publishing the last version (0.2.0), Goldoire wrote that the repository would be deleted and that anyone is free to continue the
+work. This repository does that: it was forked from a copy of the original at release 0.1.7 and later merged 0.2.0.
 
-So about **94.1% of the code is the original's, 0.1% comes from Kompas9's fork, 2.3% from Stephen Jayakar's fork and about 3.5%
-was added here**. By commits, not counting merges, the split is 84 from the original, 17 from Kompas9's fork, 64 from Stephen
-Jayakar's fork, 152 from this fork's maintainer and 8 from its contributors. Lines are a rough measure of
-work, and the original in turn builds on the projects named under [Credits](#credits) (its first commit holds their code too, so
-their share is inside the 94.1%). Techniques taken from other ports and mods (written here, not copied) count as this fork's lines;
-they are credited under [Credits](#credits).
+**What Goldoire's fefw-recomp gives you** (with its contributors, named under [Credits](#credits)):
 
-The maintainer's changes in this fork were written with Claude (Anthropic's AI model), directed and tested by the maintainer.
-
-## Features
-
-### From the original fefw-recomp
-
-- Runs natively on Windows, with no emulator in between; Linux and Steam Deck through Proton
+- The game running natively on Windows, with no emulator in between; Linux and Steam Deck through Proton
 - 60 or 120 FPS modes, any output resolution, render scale and a temporal upscaler
 - DLSS, FSR 3 and XeSS upscaling, and DLSS or FSR 3 frame generation, with files you supply
 - Ultrawide (21:9, 32:9 or any wider shape): a wider view with the menus and HUD kept at 16:9 in the centre
@@ -60,7 +41,63 @@ The maintainer's changes in this fork were written with Claude (Anthropic's AI m
 - Movies, volume up to 200%, and the game's photos saved to an album folder
 - A launcher that sets everything up from your dump, with nothing else to install, and updates itself
 
-### Added in Obelisk Chamber
+How much comes from where is measured under [Credits](#how-much-comes-from-where).
+
+## What Obelisk Chamber adds
+
+The program, settings and package files carry the new name (`ObeliskChamber.exe`, `ObeliskChamber.ini`,
+`ObeliskChamber-launcher.exe`); the runtime DLL is still `fefw_rt.dll` and the game's options still sit under `[fefw]`, so existing
+mods and settings keep working. A settings file from before the rename (`fefw.ini`) is copied to the new name the first time the game
+or the launcher starts.
+
+### Inside the game's own menus
+- **Recomp Options** under **+ > System**: Display, Graphics, Frame Rate and Audio tabs built from the game's own Settings widgets.
+  Most settings apply to the running game.
+- **Save slots**: several saves side by side, each its own playthrough, chosen from the title screen's own Continue, New Game and
+  Delete Save. Slots can carry a note (**Y** in the Save list), and the + menu has one-press **Save** and **Load** lists showing
+  chapter and play time.
+- **DLC / Mods** on the title screen: every mod listed on a RomFS tab and an ExeFS tab, switched on or off there.
+- **Quit Game** under **+ > System**, in the game's own yes / no dialog.
+
+### Plays at its real speed
+- **Frame-rate fixes** (`[fefw] frame_fixes`): at 60 and 120 fps, capes, hair, physics, camera shake, animation eases, map markers,
+  menu timers and dialogue typing keep their real speed instead of running 2x or 4x fast.
+- **Battle-map units walk at the right speed** even when the frame rate falls below its target (`[fefw] real_step`).
+- **Faster loading and fewer hitches**: textures stream in behind quick stand-ins, shaders are kept in memory and built ahead,
+  and the render thread's Vulkan calls run on a worker (much of it from Stephen Jayakar's fork, see [Credits](#credits)).
+
+### Picture
+- **Graphics presets** (Low / Medium / High / Ultra) in the launcher, the F1 menu and Recomp Options, including the game's own
+  reflections, ambient occlusion, crowd and scenery detail.
+- **The game's own HDR picture** (`[hdr] mode = native`): its 10-bit frames go to an HDR display unchanged; optionally its own tone
+  curve stretched to your display's peak.
+- **More of ultrawide**: talk portraits widened to show their whole art, full-screen pictures and framed panels that keep their
+  shape, and the world map's dots and routes staying on the map.
+- **DLSS writes straight into the game's output**, a DLSS model choice that applies live, and dynamic resolution that lowers the
+  render size only where it gains frame rate.
+- A **Handheld** quality choice beside Docked, stereo or 5.1 sound, and fixes for **Intel GPUs** and for **Steam Deck** and
+  other integrated GPUs.
+
+### Modding
+- Emulator-style **code patches** (`.ips`, IPS32, `.pchtxt`, including code caves) are built into the game at Set up.
+- **DLL mods** can add hook sites of their own, give the game functions to call, edit data files as they load, and show list
+  screens and panels in the game's style. The mod interface (version 6) is shared with EmblemWeave, so a mod's panel works in both.
+- The launcher's mod installer keeps every file a mod brings, and offers a mod's optional variants.
+
+### Launcher
+- Redesigned after the game's own menus, with keyboard and controller navigation as in the game, and an option to draw it with the
+  game's menu art read from your dump (nothing is copied).
+
+### Measured and documented
+- **Every setting is documented**: a [settings guide](docs/SETTINGS_GUIDE.md) for players and a full
+  [reference](runtime/docs/CONFIG.md) of every key.
+- **The release runtime is built with profile-guided optimisation and ThinLTO**, from a profile recorded on real play. Building it
+  yourself adds tuning for your own CPU ([docs/PGO.md](docs/PGO.md)).
+- Changes are measured before they ship: scripted routes, an A/B runner and reports ([docs/PERF_ROUTES.md](docs/PERF_ROUTES.md)),
+  plus a CI build and runtime tests on every change.
+
+<details>
+<summary><b>The full list of changes since the original</b></summary>
 
 Release by release: [docs/releases](docs/releases) (0.3.0 onwards; earlier notes are on the [Releases](../../releases) page).
 
@@ -125,6 +162,8 @@ Release by release: [docs/releases](docs/releases) (0.3.0 onwards; earlier notes
 - Repeatable performance runs: scripted routes, an A/B runner and a report ([docs/PERF_ROUTES.md](docs/PERF_ROUTES.md))
 - A CI build of the runtime on every change, and a runtime test suite that passes in full
 
+</details>
+
 > [!NOTE]
 > This fork was made for personal use, and its releases are play-tests: they have had one person's testing on one PC, and updates
 > come when the maintainer wants something for their own play. The redesigned launcher is new and has had little testing.
@@ -133,7 +172,11 @@ Release by release: [docs/releases](docs/releases) (0.3.0 onwards; earlier notes
 > option: profile-guided optimisation, ThinLTO and tuning for your own CPU are available there. See
 > [docs/BUILDING.md](docs/BUILDING.md) and [docs/PGO.md](docs/PGO.md).
 
-## Requirements
+The maintainer's changes in this fork were written with Claude (Anthropic's AI model), directed and tested by the maintainer.
+
+## Get started
+
+### Requirements
 
 - Windows 10 or 11, 64-bit
 - A 64-bit CPU with SSE4.2 and POPCNT: an Intel Core i3 / i5 / i7 (2008) or newer, or an AMD FX (2011) / Ryzen or newer. Setup builds the game for your processor: CPUs with FMA3 (Intel Haswell 2013, AMD Piledriver 2012 and newer) get the faster build, older ones such as Sandy Bridge, Ivy Bridge and Xeon E5 v1 / v2 a compatible build that plays the same, a little slower. Older processors (Core 2, AMD Phenom) are not supported; Setup and `ObeliskChamber.exe` say so instead of crashing
@@ -144,7 +187,7 @@ Release by release: [docs/releases](docs/releases) (0.3.0 onwards; earlier notes
   - a dump folder with `base\` and `updates\<version>\`
   - a [`.nup`](https://github.com/a55uka/nup) package
 
-## Getting started
+### Install and play
 
 1. Download `ObeliskChamber-<version>-win64.zip` from the [Releases](../../releases) page and extract it to its own folder.
 2. Run `ObeliskChamber-launcher.exe`.
@@ -161,7 +204,13 @@ game runs through Proton: Play needs Steam with a Proton installed, [umu-launche
 press **Add to Steam** on the Play page and start it from Steam (also in the Steam Deck's Game Mode). After an update, run Set up in
 the launcher (Desktop Mode on a Deck) before playing from Steam.
 
-### Settings
+### Updating to a new release
+
+Extract the new zip to a new folder, copy your `save\` folder (and `mods\`, if you use mods) into it, and run **Set up** again.
+
+## Settings and upscalers
+
+### Where the settings are
 
 The launcher's **Settings** page covers resolution, frame rate, upscaling, window mode, sound and controls. Press **F1** in game for
 the overlay, or open **+ > System > Recomp Options**. [docs/SETTINGS_GUIDE.md](docs/SETTINGS_GUIDE.md) lists the settings worth
@@ -221,6 +270,8 @@ release. Put it in `upscalers\xess` next to `ObeliskChamber-launcher.exe` (creat
 [Microsoft Visual C++ 2015-2022 Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe). Then choose **Intel XeSS** as the
 Upscaler in **Settings** and restart the game. If the file or the runtime is missing, `ObeliskChamber.log` says so and the game uses TAAU.
 
+## Controls
+
 ### Keyboard and controller
 
 Any controller works, and so does the keyboard, with no setup. The button prompts in the game follow the one you used last: press a
@@ -246,6 +297,9 @@ the runtime's own keys. **F1 > Controls** lists the keys as they are now. To lea
 bottom of the F1 menu (click it twice), **Quit Game** under **+ > System**, or close the window (**Alt+F4**): each saves the settings
 and ends the game normally.
 
+<details>
+<summary><b>Changing keys</b></summary>
+
 To change a key, close the game and edit `[bindings.all]` in `controls.ini` in the run folder (the game creates it on its first
 start). Each line is `key = action`:
 
@@ -262,6 +316,7 @@ Left side: a key name (`Return`, `Space`, `Left Shift`, `Up`, `Keypad 8` ...). R
 switch a key off. An older `controls.ini` gets the keys above added at the next start (only keys you have not bound yourself; the
 old file is kept as `controls.ini.bak`). To go back to the default keys, delete the `[bindings.*]` sections. Controller options (stick dead zones,
 button mapping, prompts) are under **Settings** and **F1 > Controls**.
+</details>
 
 ### Mouse
 
@@ -284,6 +339,8 @@ mouse controls automatic, always or off, and the mouse speed before the game's o
 
 On battle maps, hold **Y** (keyboard **F**) to move the cursor faster with the stick or keys.
 
+## DLC and mods
+
 ### DLC
 
 DLC is used when you dump it from your own copy, like the game. Put each add-on in `dlc\<title id>\romfs` of your dump folder (next
@@ -292,9 +349,13 @@ page lists the DLC it found.
 
 ### Mods
 
+#### RomFS mods
+
 RomFS mods go in the `mods\` folder next to the launcher (**Play** > **Open mods folder**), in the layout emulators use:
 `mods\<mod name>\romfs\...`. Files in a mod replace the game's files at the same path. If two mods change the same file, the mod
 whose name sorts last wins, so you can name them `01-...` and `02-...`. Rename a mod to start with `-` or `_` to turn it off.
+
+#### Code patches (exefs)
 
 Code mods (exefs patches) go in `mods\<mod name>\exefs\` or a folder inside it: an `.ips` / `.ips32` file named after main's
 build ID (`DB93B0125F4850601D61C3EDDE012F8EB2ECFE77.ips`) or a `.pchtxt` with that `@nsobid`. Because the game code is compiled ahead of
@@ -308,6 +369,8 @@ after main's code or rodata (a "code cave", up to the next 4 KiB page): Set up t
 Removing a mod that only adds hook sites (`.sites`) builds the game again; switching it off (in the Mods menu, or with a `-` or `_`
 at the start of its folder name) does not: the build keeps its sites.
 
+#### DLL mods
+
 Code mods made for this port can also be DLLs in the mod's `exefs\` folder (`mods\<mod name>\exefs\<mod>.dll`), so one mod folder can
 carry an emulator's patches and this port's DLL side by side. They load when the game starts and can hook the game at the sites it was
 built with. A DLL mod that needs hook sites of its own lists them in a `.sites` file beside it (see
@@ -318,15 +381,15 @@ of the game's menus needs, and from version 3 a mod can change the game's data f
 for example), so two mods that add to the same file no longer overwrite each other. From version 4 a mod can show a list screen in the game's own style, with a value per row that left and right change. A DLL runs with the same rights as the game: only install mods you trust. `[fs] dll_mods = false` in `ObeliskChamber.ini` turns them
 off. Writing one: [runtime/include/nxrt/mod_api.h](runtime/include/nxrt/mod_api.h).
 
+#### Switching mods on and off
+
 Mods can be switched on and off in the game: the title screen's DLC entry reads **DLC / Mods** and lists every mod folder on a RomFS
 tab and an ExeFS tab. The switch is the file `mod.ini` in the mod's folder (`romfs = on` / `off`, `exefs = on` / `off`; no file means
 on), which you can also edit by hand. RomFS files and DLLs follow it at the next start, exefs patches at the next **Set up**.
 
-### Updating to a new release
+## Help
 
-Extract the new zip to a new folder, copy your `save\` folder (and `mods\`, if you use mods) into it, and run **Set up** again.
-
-## Troubleshooting
+### Troubleshooting
 
 - **"These game files are a different version"**: only update 131072 is supported. Check that you dumped the update, not only the
   base game.
@@ -338,16 +401,18 @@ Extract the new zip to a new folder, copy your `save\` folder (and `mods\`, if y
   over the Intel defaults.
 - **A short black flash, blocky clouds or slow texture pop-in after loading** in an older build: update; 0.3.0 fixes these.
 
-## Reporting problems
+### Reporting problems
 
 Open an [issue](../../issues) with `ObeliskChamber.log`, your GPU, driver and Windows version, and the release you used. Please do not attach
 game files or anything made from them.
 
-## Building from source
+## Build and contribute
+
+### Building from source
 
 See [docs/BUILDING.md](docs/BUILDING.md).
 
-## Contributing
+### Contributing
 
 Contributions are welcome: open a pull request against `master`, or an [issue](../../issues) first for anything large.
 
@@ -364,15 +429,37 @@ Contributions are welcome: open a pull request against `master`, or an [issue](.
 
 This project stands on the work of others. Thank you.
 
-**The original**
-- **[fefw-recomp](https://github.com/Goldoire/fefw-recomp) by Goldoire**: the port itself, about 94% of what is here. See
-  [Where this comes from](#where-this-comes-from).
+### The original: fefw-recomp by Goldoire
+- **[fefw-recomp](https://github.com/Goldoire/fefw-recomp) by Goldoire**: the port itself, about 94% of what is here, and the
+  reason this project exists. See [The port is Goldoire's](#the-port-is-goldoires) and
+  [How much comes from where](#how-much-comes-from-where).
 - Its contributors: **Stellarznith** (DualSense haptic feedback, the F1 upscaler and frame generation status, translations),
   **Aidan Kinzett** (the Linux package and starting the game through Steam's Proton or Wine, a clearer Set up error),
   **Paulius (Kompas9)** (ultrawide fixes, torch shadows, storage-buffer reads, Vulkan layer handling), **ranbinrang-rgb** (code mods
   as DLLs) and **Abubakar-ux** (the frame rate counter with frame generation), and everyone who filed issues and helped test it.
 
-**[Kompas9's fork](https://github.com/Kompas9/fefw-recomp) by Paulius (Kompas9)**
+### How much comes from where
+
+Measured on 2026-11-17 (release 0.3.0) by the lines of the repository's own text files as `git blame`
+attributes them over the full history (third-party folders and lock files left out, 416,765 lines).
+
+| | Lines | Share |
+|---|---|---|
+| The original fefw-recomp: Goldoire | 386,033 | 92.6% |
+| The original fefw-recomp: its contributors (Stellarznith, Aidan Kinzett, Paulius / Kompas9, ranbinrang-rgb, Abubakar-ux) | 6,110 | 1.5% |
+| [Kompas9's fork](https://github.com/Kompas9/fefw-recomp) (Paulius), changes brought in here | 413 | 0.1% |
+| [Stephen Jayakar's fork](https://github.com/stephenjayakar/fefw-recomp), changes brought in here (4,457 of them two lists of hot function addresses) | 9,765 | 2.3% |
+| Obelisk Chamber (this fork): its maintainer | 13,713 | 3.3% |
+| Obelisk Chamber (this fork): contributors (ranbinrang-rgb) | 731 | 0.2% |
+
+So about **94.1% of the code is the original's, 0.1% comes from Kompas9's fork, 2.3% from Stephen Jayakar's fork and about 3.5%
+was added here**. By commits, not counting merges, the split is 84 from the original, 17 from Kompas9's fork, 64 from Stephen
+Jayakar's fork, 152 from this fork's maintainer and 8 from its contributors. Lines are a rough measure of
+work, and the original in turn builds on the projects named under [Credits](#credits) (its first commit holds their code too, so
+their share is inside the 94.1%). Techniques taken from other ports and mods (written here, not copied) count as this fork's lines;
+they are credited below.
+
+### [Kompas9's fork](https://github.com/Kompas9/fefw-recomp) by Paulius (Kompas9)
 
 After the original's last release, Paulius kept improving it in a fork of their own. These changes were brought in here with their
 commits, so the history shows them as the author:
@@ -387,10 +474,13 @@ commits, so the history shows them as the author:
 - astc-encoder 5.7.1, and much quieter logs: no unknown-NVN-function list, Streamline plugin notes, libvpx line or RGB565 texture
   warnings at every start.
 
-**[Stephen Jayakar's fork](https://github.com/stephenjayakar/fefw-recomp) by Stephen Jayakar**
+### [Stephen Jayakar's fork](https://github.com/stephenjayakar/fefw-recomp) by Stephen Jayakar
 
 Stephen Jayakar measured and fixed the original's hitches and slow frames in a performance fork of his own (GPL-3.0). His changes
 are brought in here with his commits, so the history shows him as the author, and each commit names the commit it came from:
+<details>
+<summary>What was brought in from his fork</summary>
+
 - An import freeze finds its pages from the heap's page table instead of VirtualQuery, which held the write tracker's lock for up
   to 85 ms: the 140 to 500 ms gameplay hitches next to a memory pool import (`[memory] freeze_table`).
 - The same for the commit check of a pool slab.
@@ -429,7 +519,12 @@ are brought in here with his commits, so the history shows him as the author, an
 - Long submissions handed to the GPU in parts at render pass boundaries, so the GPU starts on a frame while the render thread
   still records the rest (`[nvn] split_submit_ms`, off by default), with the GPU's busy time per frame in `[prof] gpu_stats`.
 
-**Techniques from other ports and mods** (the idea and its findings; our own code, written here)
+</details>
+
+### Techniques from other ports and mods
+
+The idea and its findings; our own code, written here.
+
 - The continued [fefw-recomp](https://github.com/metrist38/fefw-recomp) (metrist38) and its contributor **moistman7**: the Intel
   test matrix that found the two settings losing the GPU (`[gfx] intel_compat`), spin waits on CPUs with 8 or more cores
   (`[kernel] wait_spin`), the lifted code at `/O2`, DLSS retried after a failed frame, wide one-edge pictures kept at 16:9 on
@@ -447,7 +542,7 @@ are brought in here with his commits, so the history shows him as the author, an
   F8 and the menu's Mods tab, `add_panel`, `panel_visible`, the `NxModUi` widgets). Ported from that pull request (GPL-3.0, as here)
   with the same interface, so a mod's panel works in both runtimes.
 
-**This fork**
+### This fork
 - **[xinthefreefallxai](https://github.com/xinthefreefallxai)**: maintainer. Chose what to build, directed the work, tested every
   change on real hardware and made the releases.
 - **Claude** (Anthropic's AI model): wrote the maintainer's code changes under that direction.
@@ -458,7 +553,7 @@ are brought in here with his commits, so the history shows him as the author, an
 - The [Fortune's Weave decompilation project](https://code.vexcited.com/decompile/fefw): its function and class names helped find the
   game's menu code. No code from it is used.
 
-**What the original was built on, and what both use**
+### What the original was built on, and what both use
 - [nxrecomp](https://github.com/drakolordx7/nxrecomp) by drakolordx7: the recompiler this is built on.
 - [pokopia-recomp](https://github.com/drakolordx7/pokopia-recomp) (drakolordx7) and [featureJosh/pokopia-recomp](https://github.com/featureJosh/pokopia-recomp)
   (featureJosh): the runtime, tools and launcher this project started from (GPL-3.0).
