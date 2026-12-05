@@ -20,9 +20,11 @@ for play.
 
    Pick the upscaler for the question. DLSS and frame generation go through NVIDIA's Streamline and NGX, which RenderDoc may not capture.
    If a DLSS capture fails or replays wrong, use TAAU or DLSS off.
-3. Press **F12** (`[gfx] renderdoc_key`) in game. The next presented frame is written as `capture_frame<N>.rdc`. In a test script or a
-   route, `@capture <name>` takes one at that point as `<name>_frame<N>.rdc`. It waits until RenderDoc has written it, and fails the run
-   if RenderDoc isn't loaded. The run record gets a `capture` event with the path.
+3. Press **F12** (`[gfx] renderdoc_key`) in game. The next presented frame is written as `capture_frame<N>.rdc`. The hotkey is
+   handled by the overlay, so a headless run has none; with a debugger attached, Windows uses F12 to break in, so pick another key
+   there. A press while the last capture is still being written is ignored (the log says so). In a test script or a
+   route, `@capture <name>` takes one at that point as `<name>_frame<N>.rdc`. It waits until RenderDoc has written every frame of it
+   (`[gfx] renderdoc_frames`), and fails the run if RenderDoc isn't loaded or its Vulkan layer isn't registered (a portable copy). The run record gets a `capture` event with the path.
 
 RenderDoc's layer hides the Vulkan extensions it doesn't support, so a capture run can take a different path from normal play where one is
 missing. The device lines in the log show what was enabled. The log's `gpu_capture` lines say whether RenderDoc loaded and where captures
@@ -39,7 +41,7 @@ set RDC_REPORT_CAPTURE=C:\ObeliskChamber-src\work\captures\crowd_frame1234.rdc
 "C:\Program Files\RenderDoc\qrenderdoc.exe" --python tools\gpu\rdc_report.py
 ```
 
-That runs the script with RenderDoc's own Python. Close the UI when the script has printed its line. A plain Python whose version matches
+That runs the script with RenderDoc's own Python. Neither way has been run on a PC yet: the first desktop capture checks both. Close the UI when the script has printed its line. A plain Python whose version matches
 the install's `pymodules\renderdoc.pyd` also works:
 `python tools\gpu\rdc_report.py --renderdoc "C:\Program Files\RenderDoc" <capture>`.
 

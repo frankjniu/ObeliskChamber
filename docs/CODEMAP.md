@@ -152,7 +152,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `gauge.h` (158) Gauges for long-session monitoring (S34).
 - `gfx.h` (449) Vulkan 1.3 device layer of the graphics shell (S4b).
 - `gfx_tuning.h` (23) Display tuning that the NVN back end reads on the render thread (S10): texture filtering overrides.
-- `gpu_capture.h` (28) [gfx] renderdoc: one-frame GPU captures through RenderDoc's in-application API (src/gfx/gpu_capture.cpp).
+- `gpu_capture.h` (35) [gfx] renderdoc: one-frame GPU captures through RenderDoc's in-application API (src/gfx/gpu_capture.cpp).
 - `haptic.h` (105) Haptic feedback for the play-mode gamepads (S-haptic).
 - `hipc.h` (64) HIPC message encoding/decoding (the wire format of the Horizon IPC command buffer, thread-local region +0).
 - `hooks.h` (53) Site hooks: the runtime half of the lifter's site lists (recomp nxrecomp/program.py load_sites).
@@ -253,7 +253,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `fps_stats.h` (37) Frame-time statistics for the corner frame-rate counter (overlay.cpp).
 - `frame_limiter.cpp` (307) FrameLimiter: schedule on QueryPerformanceCounter;
 - `gfx_tuning.cpp` (11)
-- `gpu_capture.cpp` (154) [gfx] renderdoc: one-frame GPU captures through RenderDoc's in-application API (declarations in include/nxrt/gpu_capture.h).
+- `gpu_capture.cpp` (171) [gfx] renderdoc: one-frame GPU captures through RenderDoc's in-application API (declarations in include/nxrt/gpu_capture.h).
 - `haptic.cpp` (831) Haptic feedback (declarations in include/nxrt/haptic.h).
 - `input.cpp` (157) Input event queue, raw mouse accumulator and gamepad info table (declarations in include/nxrt/input.h).
 - `menu_i18n.cpp` (186) The F1 menu's translation table (declarations in include/nxrt/menu_i18n.h).
@@ -267,7 +267,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `scene.cpp` (354) The test scene (declarations in include/nxrt/scene.h): a clear colour and two textured quads, the texture going through the block-linear tiling library of tools/tiling (tegra_ti...
 - `scene_runner.cpp` (176) The frame loop of the graphics shell (scene.h: run_scene).
 - `video_alloc_stats.h` (157) What the video memory allocator (VMA) holds against what it has handed out.
-- `vk_device.cpp` (2060) Vulkan device layer (declarations in include/nxrt/gfx.h): instance + validation, GPU choice, logical device, VMA, image-format checks, buffers, one-shot submits.
+- `vk_device.cpp` (2061) Vulkan device layer (declarations in include/nxrt/gfx.h): instance + validation, GPU choice, logical device, VMA, image-format checks, buffers, one-shot submits.
 - `vk_gauges.h` (47) Live-object gauges of the Vulkan layer (leak monitor, see nxrt/gauge.h).
 - `vk_layer_filter.cpp` (275) Overwolf installs Vulkan layers (VK_LAYER_OW_*, ow-graphics-vulkan.dll, ow-graphics-hook64.dll) in the registry.
 - `vk_layer_filter.h` (24) Process-local exclusion of Overwolf's Vulkan layers (see vk_layer_filter.cpp).
@@ -731,7 +731,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## tools/gpu
 
-- `rdc_report.py` (266) Turns a RenderDoc capture (.rdc, from [gfx] renderdoc) into a pass-by-pass report: what the frame does and where its GPU time goes.
+- `rdc_report.py` (269) Turns a RenderDoc capture (.rdc, from [gfx] renderdoc) into a pass-by-pass report: what the frame does and where its GPU time goes.
 
 ## tools/nso
 

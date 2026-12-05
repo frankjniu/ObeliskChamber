@@ -33,7 +33,7 @@ import os
 import re
 import sys
 
-PASS_RE = re.compile(r'^p(\d{3}) ')
+PASS_RE = re.compile(r'^p(\d{3,}) ')
 FS_RE = re.compile(r'^fs ([0-9a-f]{8})')
 CS_RE = re.compile(r'^cs ([0-9a-f]{8})')
 
@@ -92,7 +92,8 @@ def open_capture(rd, path):
     res = cap.OpenFile(path, '', None)
     if not succeeded(rd, res):
         raise RuntimeError('could not open %s: %s' % (path, res))
-    if not cap.LocalReplaySupport():
+    sup = cap.LocalReplaySupport()
+    if (sup != rd.ReplaySupport.Supported) if hasattr(rd, 'ReplaySupport') else not sup:
         raise RuntimeError('this PC cannot replay %s (the capture needs its GPU vendor or extensions)' % path)
     res, controller = cap.OpenCapture(rd.ReplayOptions(), None)
     if controller is None:
@@ -122,13 +123,15 @@ def walk(rd, controller, times):
             fmt = t.format.Name()
         except Exception:
             fmt = str(t.format)
-        tex[int(t.resourceId)] = '%dx%d %s' % (t.width, t.height, fmt)
+        tex[t.resourceId] = '%dx%d %s' % (t.width, t.height, fmt)
     rows = []
 
+    null = rd.ResourceId.Null() if hasattr(rd, 'ResourceId') else None
+
     def target_of(a):
-        outs = [tex.get(int(o), '') for o in getattr(a, 'outputs', []) if int(o) != 0]
+        outs = [tex.get(o, '') for o in getattr(a, 'outputs', []) if o != null]
         d = getattr(a, 'depthOut', None)
-        depth = tex.get(int(d), '') if d is not None and int(d) != 0 else ''
+        depth = tex.get(d, '') if d is not None and d != null else ''
         return ' + '.join([x for x in outs if x]), depth
 
     def visit(a, path):
@@ -238,14 +241,14 @@ def write_report(out, capture, rows, timed):
 
 
 def main(argv):
-    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap = argparse.ArgumentParser(prog='rdc_report', description=__doc__.split('\n')[0])
     ap.add_argument('capture', nargs='?', default=os.environ.get('RDC_REPORT_CAPTURE', ''))
     ap.add_argument('--out', default=os.environ.get('RDC_REPORT_OUT', ''))
     ap.add_argument('--renderdoc', default=os.environ.get('RDC_REPORT_RENDERDOC', ''), help='RenderDoc install folder (plain Python only)')
     ap.add_argument('--no-timing', action='store_true', default=os.environ.get('RDC_REPORT_NO_TIMING', '') == '1')
     a = ap.parse_args(argv)
     if not a.capture:
-        ap.error('no capture: give its path, or set RDC_REPORT_CAPTURE')
+        raise RuntimeError('no capture: give its path, or set RDC_REPORT_CAPTURE')
     rd = load_renderdoc(a.renderdoc)
     cap, controller = open_capture(rd, a.capture)
     try:

@@ -18,8 +18,15 @@ void preinit();
 bool active();
 
 // Captures the next [gfx] renderdoc_frames presented frames to <renderdoc_dir>/<name>_frame<N>.rdc (RenderDoc adds the frame number).
-// An empty name means "capture". False, with the reason, when RenderDoc is not active. Any thread.
+// An empty name means "capture". False, with the reason, when RenderDoc is not active or the last capture is not written yet. Any thread.
 bool trigger(const std::string& name, std::string* why_not);
+
+// After vkEnumerateInstanceLayerProperties: whether RenderDoc's Vulkan layer (VK_LAYER_RENDERDOC_Capture) is there. Without it nothing
+// would be captured (a portable RenderDoc with no registered layer): warns and turns captures off.
+void layer_check(bool present);
+
+// Frames in each capture ([gfx] renderdoc_frames).
+uint32_t frames();
 
 // Captures written so far (RenderDoc's count; 0 when not active), and the path of the newest one (empty when none).
 uint32_t captures_written();

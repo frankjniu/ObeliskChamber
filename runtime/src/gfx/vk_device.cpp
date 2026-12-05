@@ -664,6 +664,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
         return false;
     };
 
+    nxrt::gpu_capture::layer_check(has_layer("VK_LAYER_RENDERDOC_Capture"));   // [gfx] renderdoc: no layer, no captures
     std::vector<const char*> inst_layers, inst_exts;
     if (want_validation) {
         if (has_layer(kValidationLayer)) {

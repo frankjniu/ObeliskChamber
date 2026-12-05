@@ -31,6 +31,7 @@ struct State {
     RENDERDOC_API_1_6_0* api = nullptr;
     std::string dir;                      // absolute, UTF-8
     uint32_t frames = 1;
+    uint32_t expected = 0;                // RenderDoc's capture count once the last requested capture is written
 };
 
 std::filesystem::path from_u8(const std::string& s) { return std::filesystem::u8path(s); }   // as services/fs_volume.cpp
@@ -119,6 +120,16 @@ void preinit() { std::call_once(S().once, init_once); }
 
 bool active() { return S().api != nullptr; }
 
+uint32_t frames() { return S().frames; }
+
+void layer_check(bool present) {
+    State& s = S();
+    if (!s.api || present) return;
+    NXLOG_W(kTag, "RenderDoc loaded but its Vulkan layer (VK_LAYER_RENDERDOC_Capture) is not registered (a portable copy?): "
+                  "install RenderDoc, or start the game from RenderDoc's UI; no captures");
+    s.api = nullptr;
+}
+
 bool trigger(const std::string& name, std::string* why_not) {
     State& s = S();
     if (!s.api) {
@@ -129,6 +140,12 @@ bool trigger(const std::string& name, std::string* why_not) {
     for (char& c : base)
         if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
     std::lock_guard<std::mutex> lk(s.mu);
+    // RenderDoc reads the path template when it writes a capture (on the presenting thread): never change it while one is pending
+    if (s.api->GetNumCaptures() < s.expected) {
+        if (why_not) *why_not = "the last capture is still being taken";
+        return false;
+    }
+    s.expected = s.api->GetNumCaptures() + s.frames;
     s.api->SetCaptureFilePathTemplate(to_u8(from_u8(s.dir) / base).c_str());
     if (s.frames > 1) s.api->TriggerMultiFrameCapture(s.frames);
     else s.api->TriggerCapture();

@@ -532,7 +532,7 @@ void Runner::frame(uint64_t k, const GameState& s, bool valid, ::Ctx* c) {
                     std::string why;
                     if (!gpu_capture::trigger(st.text, &why)) { fail(st, "@capture " + st.text + ": " + why); return; }
                 }
-                if (gpu_capture::captures_written() > capture_before_) {
+                if (gpu_capture::captures_written() >= capture_before_ + gpu_capture::frames()) {   // every frame of it written
                     const std::string path = gpu_capture::last_capture_path();
                     NXLOG_I("tt", "@capture %s written: %s", st.text.c_str(), path.c_str());
                     if (runlog_on()) runlog_event("capture", "\"name\":" + runlog_str(st.text) + ",\"path\":" + runlog_str(path));
