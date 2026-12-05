@@ -24,6 +24,7 @@
 #include <thread>
 
 #include "nxrt/config.h"
+#include "nxrt/frame_limiter.h"
 #include "nxrt/ftrace.h"
 #include "nxrt/gauge.h"
 #include "nxrt/host_device.h"
@@ -185,7 +186,12 @@ struct State {
     // frame rate: 8 ms is a whole frame at 120 fps but half of one at 60. Desktop, Dec 5 2026 (4K DLAA, 120 cap, 5 runs a side): load_ms
     // 8 -> 0 took area 1's frames over 1.5x the median in its first 5 s from 150-164 to 15-29, with stand-ins on screen 1.6-2.0 -> 4.6-4.9 s.
     double load_frac = 0.0;
-    double steady_ms = 0.0;           // the smoothed present interval when the current load window opened
+    double steady_ms = 0.0;           // play_ms when the current load window opened
+    // astc_gpu_load_frac only: the present interval of play, tracked every present (astc_gpu_work), leaving out loading frames (unpaced
+    // or over kLoadFrameMs). frame_ms moves only while transcodes are queued, so it is stale at a load.
+    double play_ms = 0.0;
+    uint32_t play_at = 0;
+    uint64_t play_ns = 0;
     size_t async_ctx = kAsyncCtx;     // [gfx] astc_async_ctx: async passes in flight at most (1 to kAsyncCtxMax)
     // ---- render thread ----
     Scratch sc;
@@ -940,7 +946,8 @@ void init_locked() {
     {
         const double a = nxrt::config_get_double("gfx", "astc_async_load_ms", -1.0);
         s.async_load_ms = a < 0.0 ? -1.0 : std::min(a, 1000.0);
-        s.load_frac = std::clamp(nxrt::config_get_double("gfx", "astc_gpu_load_frac", 0.0), 0.0, 4.0);
+        s.load_frac = std::clamp(nxrt::config_get_double("gfx", "astc_gpu_load_frac", 0.0), 0.0, 1.0);
+        if (s.load_frac > 0.0) NXLOG_I(kTag, "the load floor is at most %.2f of the present interval of play ([gfx] astc_gpu_load_frac)", s.load_frac);
         s.async_ctx = static_cast<size_t>(std::clamp<int64_t>(nxrt::config_get_int("gfx", "astc_async_ctx", static_cast<int64_t>(kAsyncCtx)), 1,
                                                               static_cast<int64_t>(kAsyncCtxMax)));
     }
@@ -1107,7 +1114,9 @@ void tick_present() {
         if (dt > kLoadFrameMs && (s.load_ms > 0.0 || (s.async == 1 && s.async_load_ms > 0.0)) && s.load_s > 0.0) {
             if (t >= s.load_until_ns) {
                 ++s.n_load_windows;
-                s.steady_ms = before;       // the interval of play before the load (later long frames of the same load keep it)
+                s.steady_ms = s.play_ms > 0.0 ? s.play_ms : before;   // the interval of play before the load (later long frames of the same load keep it)
+                if (s.load_frac > 0.0)
+                    NXLOG_I(kTag, "load window: floor %.2f ms (play interval %.2f ms, [gfx] astc_gpu_load_frac)", std::min(s.load_ms, s.load_frac * s.steady_ms), s.steady_ms);
             }
             s.load_until_ns = t + static_cast<uint64_t>(s.load_s * 1e9);
         }
@@ -1860,7 +1869,24 @@ bool astc_gpu_skip_entries() {
     return s.cache != 1 && !s.upgrade && s.speed.load(std::memory_order_relaxed) != 2;
 }
 
-bool astc_gpu_work() { return S().work.load(std::memory_order_relaxed) != 0; }
+// [gfx] astc_gpu_load_frac: the present interval of play (render thread, every submission; once a present does the work)
+static void note_play_interval(State& s) {
+    const uint32_t now = presents_now();
+    if (now == s.play_at) return;
+    const uint64_t t = ft::now_ns();
+    if (s.play_ns && now > s.play_at && !nxrt::frame_limiter_unpaced()) {
+        const double dt = static_cast<double>(t - s.play_ns) * 1e-6 / static_cast<double>(now - s.play_at);
+        if (dt <= kLoadFrameMs) s.play_ms = s.play_ms > 0.0 ? 0.9 * s.play_ms + 0.1 * dt : dt;
+    }
+    s.play_at = now;
+    s.play_ns = t;
+}
+
+bool astc_gpu_work() {
+    State& s = S();
+    if (s.load_frac > 0.0) note_play_interval(s);
+    return s.work.load(std::memory_order_relaxed) != 0;
+}
 
 void astc_gpu_pending_textures(std::unordered_set<const Texture*>& out) {
     State& s = S();
