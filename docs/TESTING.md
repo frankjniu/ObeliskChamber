@@ -139,20 +139,34 @@ stops early on `worse` (it cannot merge; more runs only cost time), and with `--
 Two builds: `build-cache <release folder> --name <name>` copies the folder's exe and DLLs to `work\builds\<name>\` (never rebuilding
 the run folder), and `--exe-a build:<name>` / `--exe-b build:<name>` run them.
 
-**Build every test build like a release: with PGO and ThinLTO** (Kai, Dec 5). That holds for both sides of a two-build A/B and for any
-build a suite or an overnight job runs. A plain build is not what players run (the runtime's profile alone takes about 10% off the render
-thread), so it can show a gain or a loss the release won't have. In the build folder of the test (a worktree or its own folder, never the
-run folder), from docs/PGO.md:
+**Build every test build with PGO and ThinLTO** (Kai, Dec 5), for both sides of a two-build A/B and for any build a suite or an
+overnight job runs. A plain build is not what the release runs: the release runtime has its profile and ThinLTO (the profile alone takes
+about 10% off the render thread, docs/PERF_STATE.md), so a plain build can show a gain or a loss the release won't have. The lifted game
+code gets its profile and ThinLTO too. Players' game code has neither (Set up builds it with Zig), so a change that only shows with the
+game profile is worth saying so in the report. Build it in a worktree or with `-BuildDir`, never in the run folder or over the folder
+`machine.json` runs as its default exe. In one **command prompt** (cmd: in PowerShell `set` makes no environment variable, and the build
+comes out plain without a warning), from docs/PGO.md:
 
-- the runtime as the release DLL: `set NX_RT_FLAGS=-fprofile-instr-use=C:\pgo\rt.profdata -flto=thin`, then
-  `pwsh game-build\scripts\build_fefw.ps1 -Target fefw_rt -BuildDir build\rtdll -CMakeArgs "-DFEFW_RT_DLL=ON -DNXRT_DAV1D_ASM=ON"`;
-- the lifted game code with its profile and ThinLTO: `set NX_EXTRA_FLAGS=-fprofile-instr-use=C:\pgo\fefw.profdata -flto=thin`, then
-  `recomp\scripts\build_game.cmd fefw` and `build_fefw.ps1`.
+```
+set NX_RT_FLAGS=-fprofile-instr-use=C:\pgo\rt.profdata -flto=thin
+set NX_EXTRA_FLAGS=-fprofile-instr-use=C:\pgo\fefw.profdata -flto=thin
+set NX_LTO_JOBS=8
+recomp\scripts\build_game.cmd fefw
+pwsh -File game-build\scripts\build_fefw.ps1 -BuildDir <its own folder>
+```
 
-Never `-march=native` (`/clang:-march=native`) or another instruction-set flag in a test build: the release has none. Never an
-instrumented build (`-fprofile-instr-generate`) for timing. Both sides use the same profile files: name them, and each side's commit, in
-the report. A side whose source changed since the profile was recorded loses profile data only in the functions that changed; say so when
-that is a large part of the change. Afterwards set `NX_RT_FLAGS=` and `NX_EXTRA_FLAGS=` again: they apply to every later build.
+- The test exe links the runtime statically, so `NX_RT_FLAGS` must be set for this `build_fefw.ps1` run; the release DLL (`-Target
+  fefw_rt`) is a different build and isn't used by it. Check the configure output for `fefw: runtime profile ... (id ...)` and
+  `fefw: ThinLTO link`.
+- No `-march=native` (`/clang:-march=native`) or other instruction-set flag beyond the `-mfma` the build already adds, and never an
+  instrumented build (`-fprofile-instr-generate`) for timing.
+- Both sides use the same profile files: name them, and each side's commit, in the report. A side whose runtime changed since the
+  profile loses profile data in the changed functions; a lifter or `main.sites` change changes most lifted functions and so loses most of
+  the game profile: say so when it applies.
+- A new `fefw.profdata` written over the old file doesn't recompile the game code by itself (only the runtime hashes its profile): give
+  a new profile a new file name.
+- `build-cache` copies the exe and DLLs only; copy `ObeliskChamber.sites` and `fonts\` from the build folder too.
+- Afterwards set `NX_RT_FLAGS=` and `NX_EXTRA_FLAGS=` again: they apply to every later build in that prompt.
 
 ## The run record (what the game writes for tests)
 
