@@ -324,7 +324,17 @@ pub fn start(app: &AppHandle, exe: &Path, game_dir: &Path, launcher_dir: &Path, 
         let mut other_fatal = fatal_text.filter(|_| !cpu_fatal).map(|t| fatal_message(&t)).filter(|m| !m.is_empty());
         // a crash report that starts with the cause the game found beforehand (an incomplete dump, #64)
         if other_fatal.is_none() && files.iter().any(|f| f.fresh && f.name == "ObeliskChamber_crash.txt") {
-            other_fatal = likely_cause(&std::fs::read_to_string(dir.join("ObeliskChamber_crash.txt")).unwrap_or_default());
+            let report = std::fs::read_to_string(dir.join("ObeliskChamber_crash.txt")).unwrap_or_default();
+            other_fatal = likely_cause(&report);
+            // a crash inside a code mod's DLL (the report's "  in <module>+0x" line), by this run's code-mod results
+            if other_fatal.is_none() {
+                let since = started.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0).saturating_sub(2);
+                if let Some((folder, dll)) = crate::mods::last_run(&dir).filter(|r| r.at >= since).and_then(|r| crate::mods::crashed_in(&report, &r)) {
+                    other_fatal = Some(format!(
+                        "The game stopped inside the code mod {folder} ({dll}). Switch its exefs part off on the Mods page and play again; if the game then runs, the mod may not work with this version."
+                    ));
+                }
+            }
         }
         let message = match (&wait_err, code) {
             (Some(e), _) => format!("Lost track of ObeliskChamber.exe: {e}"),

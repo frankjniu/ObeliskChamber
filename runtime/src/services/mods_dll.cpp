@@ -7,6 +7,7 @@
 #define _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <cwctype>
 #include <cstdlib>
@@ -55,6 +56,19 @@ struct Mod {
     std::string dir;             // the mod's folder, UTF-8
     std::vector<uint32_t> hooks; // added during nxmod_init, removed if the mod declines
     bool declined = false;       // nxmod_early returned nonzero: nxmod_init is not called
+    size_t status = 0;           // its entry in State::status
+    uint32_t bad_hooks = 0;      // hooks it added at a site this build was not lifted with (check_hook)
+};
+
+// What became of one code mod DLL, for <exe>_mods.json (write_status): the launcher's Mods page shows it after play.
+struct DllStatus {
+    std::string mod;             // the mod's folder name, as installed_mods() names it
+    std::string dll;             // the DLL's file name
+    const char* state = "";      // load_error, not_code_mod, declined_early, loaded, declined_init, started
+    unsigned long error = 0;     // load_error: Windows' error code
+    int code = 0;                // declined_early / declined_init: what nxmod_early / nxmod_init returned
+    size_t hooks = 0;            // started: hooks it holds
+    uint32_t bad_hooks = 0;      // hooks at sites this build lacks (they never run)
 };
 struct FrameFn {
     NxModFrameFn fn;
@@ -107,6 +121,9 @@ struct State {
     std::vector<std::string> notices;   // shown on screen at start (notice())
     bool loaded = false;
     bool started = false;        // nxmod_init has run (first frame boundary)
+    std::vector<DllStatus> status;                            // one per DLL found, in load order
+    std::vector<std::pair<std::string, int>> missing_sites;   // mods whose hook sites this build lacks: (mod, count)
+    bool dll_mods = true;        // [fs] dll_mods
 };
 State& st() {
     static State s;
@@ -204,7 +221,8 @@ bool site_ok(const char* kind, uint64_t addr) {
 
 void check_hook(const char* api_fn, const char* kind, uint64_t addr) {
     if (site_ok(kind, addr)) return;
-    const Mod* m = st().in_init;
+    Mod* m = st().in_init;
+    if (m) ++m->bad_hooks;
     NXLOG_W(kTag, "%s: %s(0x%llx): this build has no %s site there, the hook will never run (a mod lists its sites in "
                   "exefs/*.sites; Set up builds them in)", m ? m->name.c_str() : "a code mod", api_fn,
             static_cast<unsigned long long>(addr), kind);
@@ -427,6 +445,67 @@ void withdraw(Mod* m) {
         if (f.owner == m) f.fn = nullptr;
 }
 
+// ---- <exe>_mods.json: what became of each code mod, for the launcher ----------------------------------------------------------------
+// Written next to ObeliskChamber.exe (as <exe>_crash.txt is) when the DLLs are loaded and again once they have started, so a run that
+// stops in between still leaves the first. The launcher's Mods page reads it after play ([fs] mod_status = false: not written).
+std::string json_str(const std::string& t) {
+    std::string out = "\"";
+    for (const unsigned char ch : t) {
+        if (ch == '"' || ch == '\\') { out += '\\'; out += static_cast<char>(ch); }
+        else if (ch < 0x20) { char b[8]; std::snprintf(b, sizeof b, "\\u%04x", ch); out += b; }
+        else out += static_cast<char>(ch);
+    }
+    return out + "\"";
+}
+
+void write_status(const char* phase) {
+    static const bool on = config_get_bool("fs", "mod_status", true);
+    if (!on) return;
+    wchar_t exe[MAX_PATH * 2];
+    const DWORD n = GetModuleFileNameW(nullptr, exe, static_cast<DWORD>(std::size(exe)));
+    if (n == 0 || n >= std::size(exe)) return;
+    std::filesystem::path file(exe);
+    file.replace_extension();
+    file += L"_mods.json";
+    std::string j;
+    {
+        std::lock_guard<std::mutex> lk(st().mu);
+        if (st().status.empty() && st().missing_sites.empty() && st().dll_mods) {   // no code mods: nothing to say, no older run's file
+            std::error_code ec;
+            std::filesystem::remove(file, ec);
+            return;
+        }
+        j = "{\n  \"version\": 1,\n  \"phase\": " + json_str(phase) + ",\n  \"dll_mods\": " + (st().dll_mods ? "true" : "false") +
+            ",\n  \"dlls\": [";
+        for (size_t i = 0; i < st().status.size(); ++i) {
+            const DllStatus& d = st().status[i];
+            j += (i ? ",\n    " : "\n    ");
+            j += "{\"mod\": " + json_str(d.mod) + ", \"dll\": " + json_str(d.dll) + ", \"state\": " + json_str(d.state) +
+                 ", \"error\": " + std::to_string(d.error) + ", \"code\": " + std::to_string(d.code) +
+                 ", \"hooks\": " + std::to_string(d.hooks) + ", \"bad_hooks\": " + std::to_string(d.bad_hooks) + "}";
+        }
+        j += st().status.empty() ? "],\n  \"missing_sites\": [" : "\n  ],\n  \"missing_sites\": [";
+        for (size_t i = 0; i < st().missing_sites.size(); ++i)
+            j += std::string(i ? ", " : "") + "{\"mod\": " + json_str(st().missing_sites[i].first) +
+                 ", \"count\": " + std::to_string(st().missing_sites[i].second) + "}";
+        j += "]\n}\n";
+    }
+    std::filesystem::path tmp = file;
+    tmp += L".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) return;
+        f.write(j.data(), static_cast<std::streamsize>(j.size()));
+        if (!f) return;
+    }
+    if (!MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        std::error_code ec;
+        std::filesystem::remove(tmp, ec);
+    }
+}
+
+DllStatus& status_of(const Mod* m) { return st().status[m->status]; }   // under st().mu
+
 // nxmod_init of every loaded mod, in load order: at the first frame boundary, once the game's modules are mapped and relocated
 void start_all() {
     std::vector<Mod*> mods;
@@ -439,6 +518,14 @@ void start_all() {
         st().in_init = m;
         const int rc = m->init(&m->api, m->dir.c_str());
         st().in_init = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(st().mu);
+            DllStatus& d = status_of(m);
+            d.state = rc != 0 ? "declined_init" : "started";
+            d.code = rc;
+            d.hooks = rc != 0 ? 0 : m->hooks.size();
+            d.bad_hooks = m->bad_hooks;
+        }
         if (rc != 0) {
             withdraw(m);
             NXLOG_W(kTag, "%s: declined to start (nxmod_init returned %d); its hooks are removed", m->name.c_str(), rc);
@@ -454,6 +541,7 @@ void start_all() {
         }
         NXLOG_I(kTag, "%s: code mod started (%zu hooks)", m->name.c_str(), m->hooks.size());
     }
+    write_status("started");
 }
 
 // the game's frame boundary (GamePlay::frame_update, also play mode's own hook): never "handled", the game's function runs as usual
@@ -479,16 +567,31 @@ std::string u8(const std::filesystem::path& p) {
 
 void load_one(const std::string& mod, const std::filesystem::path& mod_dir, const std::filesystem::path& file, uint64_t base) {
     const std::string name = mod + "/" + u8(file.filename());
+    size_t rec = 0;
+    {
+        std::lock_guard<std::mutex> lk(st().mu);
+        rec = st().status.size();
+        st().status.push_back({mod, u8(file.filename())});
+    }
+    const auto set_state = [rec](const char* state, unsigned long error = 0, int code = 0) {
+        std::lock_guard<std::mutex> lk(st().mu);
+        st().status[rec].state = state;
+        st().status[rec].error = error;
+        st().status[rec].code = code;
+    };
     // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR needs a full path (a relative one fails with ERROR_INVALID_PARAMETER): [fs] mods may be relative
     std::error_code ec;
     const std::filesystem::path full = std::filesystem::absolute(file, ec);
     HMODULE dll = LoadLibraryExW((ec ? file : full).wstring().c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (!dll) {
-        NXLOG_E(kTag, "%s: cannot be loaded (Windows error %lu)", name.c_str(), static_cast<unsigned long>(GetLastError()));
+        const unsigned long err = GetLastError();
+        set_state("load_error", err);
+        NXLOG_E(kTag, "%s: cannot be loaded (Windows error %lu)", name.c_str(), err);
         return;
     }
     const auto init = reinterpret_cast<NxModInitFn>(GetProcAddress(dll, "nxmod_init"));
     if (!init) {
+        set_state("not_code_mod");
         NXLOG_W(kTag, "%s: no nxmod_init export, not a code mod: unloaded", name.c_str());
         FreeLibrary(dll);
         return;
@@ -526,6 +629,8 @@ void load_one(const std::string& mod, const std::filesystem::path& mod_dir, cons
     m->api.get_interface = &nxrt::nxmod::get_interface;   // version 6 (nxrt/mod_interfaces.h)
     m->init = init;
     m->dir = u8(mod_dir);
+    m->status = rec;
+    set_state("loaded");
     {
         std::lock_guard<std::mutex> lk(st().mu);
         st().mods.push_back(m);
@@ -536,7 +641,12 @@ void load_one(const std::string& mod, const std::filesystem::path& mod_dir, cons
         st().in_init = m;
         const int rc = early(&m->api, m->dir.c_str());
         st().in_init = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(st().mu);
+            st().status[rec].bad_hooks = m->bad_hooks;
+        }
         if (rc != 0) {
+            set_state("declined_early", 0, rc);
             m->declined = true;
             withdraw(m);
             NXLOG_W(kTag, "%s: declined at load (nxmod_early returned %d): not started", name.c_str(), rc);
@@ -661,9 +771,15 @@ void load_dll_mods(uint64_t base, uint64_t frame_update) {
                 mod.name.c_str(), missing);
         std::lock_guard<std::mutex> lk(st().mu);
         st().notices.push_back(mod.name + ": run Set up (its hook sites are not in this build)");
+        st().missing_sites.emplace_back(mod.name, missing);
     }
     if (!config_get_bool("fs", "dll_mods", true)) {
         NXLOG_I(kTag, "code mods (exefs/*.dll) are off ([fs] dll_mods = false)");
+        {
+            std::lock_guard<std::mutex> lk(st().mu);
+            st().dll_mods = false;
+        }
+        write_status("loaded");
         return;
     }
     namespace stdfs = std::filesystem;
@@ -680,6 +796,7 @@ void load_dll_mods(uint64_t base, uint64_t frame_update) {
         std::sort(dlls.begin(), dlls.end());
         for (const stdfs::path& p : dlls) load_one(mod.name, stdfs::u8path(mod.exefs).parent_path(), p, base);
     }
+    write_status("loaded");
     std::lock_guard<std::mutex> lk(st().mu);
     if (st().mods.empty()) return;
     if (frame_update) st().frame_hook = hook_add_entry(base + frame_update, &frame_hook);

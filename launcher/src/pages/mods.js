@@ -71,6 +71,35 @@ export async function render(el, ctx) {
     return chips.join('');
   }
 
+  // Why Windows would not load a DLL (its error code, from the runtime's ObeliskChamber_mods.json)
+  function loadReason(code) {
+    if (code === 126) return t('mods.err126');
+    if (code === 127) return t('mods.err127');
+    if (code === 193) return t('mods.err193');
+    return t('mods.errOther', { code });
+  }
+
+  // What this mod's code did the last time the game ran: one line per DLL, plus hook sites this build lacks. Results for a DLL changed
+  // since are left out (they may no longer hold), as are those of a mod that is off now.
+  function runLines(m) {
+    const run = snap.last_run;
+    if (!run || m.off_by_name || !m.exefs_on) return '';
+    const line = (warn, ic, text) => `<p class="mod-run ${warn ? 'warn' : 'dim'}">${icon(ic)}<span>${esc(text)}</span></p>`;
+    const out = [];
+    for (const d of run.dlls.filter((x) => x.mod === m.folder && !x.changed)) {
+      const p = (key, vars = {}) => t(key, { dll: d.dll, ...vars });
+      if (d.state === 'started') out.push(line(false, 'circle-check', p(d.hooks === 1 ? 'mods.runStartedOne' : 'mods.runStarted', { count: d.hooks })));
+      else if (d.state === 'loaded') out.push(line(true, 'circle-alert', p(run.phase === 'started' ? 'mods.runNotStarted' : 'mods.runNotReached')));
+      else if (d.state === 'load_error') out.push(line(true, 'circle-x', p('mods.runLoadError', { reason: loadReason(d.error) })));
+      else if (d.state === 'not_code_mod') out.push(line(false, 'info', p('mods.runNotCodeMod')));
+      else if (d.state === 'declined_early' || d.state === 'declined_init') out.push(line(true, 'circle-alert', p('mods.runDeclined', { code: d.code })));
+      if (d.bad_hooks) out.push(line(true, 'hammer', p('mods.runBadHooks', { count: d.bad_hooks })));
+    }
+    const miss = run.missing_sites.find((x) => x.mod === m.folder);
+    if (miss && !needsBuild(m)) out.push(line(true, 'hammer', t('mods.runMissingSites', { count: miss.count })));
+    return out.join('');
+  }
+
   function modCard(m, rank, tops) {
     const top = m.top_level;
     const used = !m.off_by_name && ((m.has_romfs && m.romfs_on) || (m.has_exefs && m.exefs_on));
@@ -91,6 +120,7 @@ export async function render(el, ctx) {
             <div class="chips">${partsChips(m)}</div>
             <div class="faint mod-meta">${meta}</div>
             ${m.description ? `<p class="dim mod-desc">${esc(m.description)}</p>` : ''}
+            ${runLines(m)}
           </div>
         </div>
         <div class="row wrap">
