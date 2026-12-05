@@ -139,6 +139,21 @@ stops early on `worse` (it cannot merge; more runs only cost time), and with `--
 Two builds: `build-cache <release folder> --name <name>` copies the folder's exe and DLLs to `work\builds\<name>\` (never rebuilding
 the run folder), and `--exe-a build:<name>` / `--exe-b build:<name>` run them.
 
+**Build every test build like a release: with PGO and ThinLTO** (Kai, Dec 5). That holds for both sides of a two-build A/B and for any
+build a suite or an overnight job runs. A plain build is not what players run (the runtime's profile alone takes about 10% off the render
+thread), so it can show a gain or a loss the release won't have. In the build folder of the test (a worktree or its own folder, never the
+run folder), from docs/PGO.md:
+
+- the runtime as the release DLL: `set NX_RT_FLAGS=-fprofile-instr-use=C:\pgo\rt.profdata -flto=thin`, then
+  `pwsh game-build\scripts\build_fefw.ps1 -Target fefw_rt -BuildDir build\rtdll -CMakeArgs "-DFEFW_RT_DLL=ON -DNXRT_DAV1D_ASM=ON"`;
+- the lifted game code with its profile and ThinLTO: `set NX_EXTRA_FLAGS=-fprofile-instr-use=C:\pgo\fefw.profdata -flto=thin`, then
+  `recomp\scripts\build_game.cmd fefw` and `build_fefw.ps1`.
+
+Never `-march=native` (`/clang:-march=native`) or another instruction-set flag in a test build: the release has none. Never an
+instrumented build (`-fprofile-instr-generate`) for timing. Both sides use the same profile files: name them, and each side's commit, in
+the report. A side whose source changed since the profile was recorded loses profile data only in the functions that changed; say so when
+that is a large part of the change. Afterwards set `NX_RT_FLAGS=` and `NX_EXTRA_FLAGS=` again: they apply to every later build.
+
 ## The run record (what the game writes for tests)
 
 `[diag] run_events = <path>` makes the game write one JSON line per event, read by the runner and by any script
