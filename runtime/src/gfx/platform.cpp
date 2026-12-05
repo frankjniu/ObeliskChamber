@@ -599,11 +599,12 @@ bool move_to_display(int number) {
     if (number < 1 || number > static_cast<int>(ids.size())) return false;
     const SDL_DisplayID id = ids[static_cast<size_t>(number - 1)];
     if (SDL_GetDisplayForWindow(g_window) == id) return true;
-    // [display] move_refocus (A/B, off): a player lost all input (keyboard, F1, mouse) after moving the window to a second monitor from F1.
+    // [display] move_refocus (on by default): a player lost all input (keyboard, F1, mouse) after moving the window to a second monitor from F1.
     // The move leaves fullscreen, moves and goes back, and nothing asks for the focus again, so the window can end up on the new display
     // without the input focus (and, in relative mouse mode, with the cursor confined to where the window was). On: relative mouse mode is
     // left before the move and taken up again after it, and the window is raised (SDL_RaiseWindow: foreground and input focus).
-    static const bool refocus = config_get_bool("display", "move_refocus", false);
+    // Off brings back the old move.
+    static const bool refocus = config_get_bool("display", "move_refocus", true);
     const bool had_focus = focused();
     const bool rel = relative_mouse();
     if (refocus && rel) SDL_SetWindowRelativeMouseMode(g_window, false);
