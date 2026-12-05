@@ -1,0 +1,22 @@
+# fncheck: whole-function tests of the lifter
+
+Runs real calls of guest functions twice, as lifted code (`runner.cpp`) and under Unicorn (`uc_replay.py`), from the same recorded entry state, and compares registers, flags and every writable page at the return. The single-instruction oracle (`../difftest`) and the end-to-end programs (`../e2e`) test code we write; fncheck tests the lifter on the game's own functions and data.
+
+## Self-test (no game data)
+
+`python fncheck.py selftest` builds the `../e2e` test programs, records the first calls of each of their functions under Unicorn, lifts each program, builds a runner and checks every call. Exit code 0 = no difference. On Linux (clang 18) 865 calls of 10 programs were equal; three planted lifter bugs (from `../difftest/mutation.py`) gave 84 differences.
+
+## A game's functions
+
+1. **Sites.** A function is recorded only where the build has an entry hook on it. List the functions in a mod's `exefs/<name>.sites` (`entryhook <address>` lines and `@nsobid <build ID>`, see `game-build/release/fefw_build.py`) in a test install and run Set up, which lifts main with those sites.
+2. **Record.** Run the game with `[diag] fn_record` = a file of the same addresses (and `fn_record_calls`, `fn_record_dir`; `runtime/docs/CONFIG_DEV.md`). The folder gets `base.fnc` (main's pages at the first recorded call) and one file per call.
+3. **Runner.** `cmake -S recomp/oracle/fncheck -B <dir> -G Ninja -DCMAKE_TOOLCHAIN_FILE=recomp/cmake/clang-cl.cmake -DFNC_MODULE_LIB=<build>/fefw_main.lib` and build `fncheck_runner`.
+4. **Check.** `python fncheck.py check --base <dir>/base.fnc --cases <dir> --runner <runner exe>`. The report gives per function the calls that were equal, differ, incomplete (a page the recording lacks), leave the module (an SDK call, an SVC) or trap, then each difference.
+
+Recorded files, site lists, runners linked with a game's module and reports are game data: keep them under `work\` on the PC that made them, never in the repository.
+
+## Rules of the comparison
+
+- Judged only when both sides return. A status that differs between the sides is a difference.
+- Registers the ABI leaves undefined after a return are not compared when the lifter relies on that (`NXRECOMP_OPT`: `tregs` = x8 to x17, `flags` = NZCV), as in `../e2e`. FPSR is not compared (not modelled, `docs/GAPS.md`).
+- Unicorn runs the `max` CPU model, as `../e2e` does.

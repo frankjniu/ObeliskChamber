@@ -8,7 +8,7 @@ Keys for logging, profiling, measuring, debugging and testing the runtime. Playe
 - [Profiling and GPU timing](#profiling-and-gpu-timing) (18)
 - [Measurement switches](#measurement-switches) (10)
 - [Frame traces, dumps and picture debugging](#frame-traces-dumps-and-picture-debugging) (53)
-- [Test aids and fault injection](#test-aids-and-fault-injection) (26)
+- [Test aids and fault injection](#test-aids-and-fault-injection) (29)
 - [Bring-up and console emulation internals](#bring-up-and-console-emulation-internals) (10)
 - [Not used by Fortune's Weave](#not-used-by-fortunes-weave) (17)
 - [Test tooling keys (`[test]`)](#test-tooling-keys-test-work-area-s5)
@@ -188,6 +188,9 @@ Make a run fail, slow down or behave like other hardware on purpose, and drive t
 | `boot` | `headless_width` | `1280` | `NXRT_BOOT_HEADLESS_WIDTH` | `game-build/fefw/src/fefw_main.cpp` | Width of the offscreen picture with `[boot] gfx = headless` (tests). |
 | `boot` | `max_seconds` | `0` | `NXRT_BOOT_MAX_SECONDS` | `game-build/src/mpr_main.cpp` | After this many seconds the process logs a state summary and ends with exit code 124, even if the game is still running. `0`: no limit. `--max-seconds` sets it. |
 | `boot` | `press` | empty | `NXRT_BOOT_PRESS` | `game-build/src/mpr_main.cpp` | Scripted button presses for player 1, a comma list such as `A@12,A@20:500,PLUS@30,A#1500`. `NAME@seconds` counts from start, `NAME#frame` counts presented frames of the NVN back end, and `:ms` sets the hold (default 300). Names: A, B, X, Y, PLUS, MINUS, UP, DOWN, LEFT, RIGHT, L, R, ZL, ZR. |
+| `diag` | `fn_record` | empty | `NXRT_DIAG_FN_RECORD` | `src/diag/fn_record.cpp` | Test aid for the lifter's whole-function tests (`recomp/oracle/fncheck`): a file of guest function addresses (hex, one per line) or a comma list. The first `fn_record_calls` calls of each are saved at entry (registers and the memory the call may touch) for replay under Unicorn and as lifted code. A function needs an `entryhook` site in the build. The files are game data: keep them on the PC. Empty: off. |
+| `diag` | `fn_record_calls` | `50` | `NXRT_DIAG_FN_RECORD_CALLS` | `src/diag/fn_record.cpp` | With `fn_record`: calls saved per function. |
+| `diag` | `fn_record_dir` | `fncheck_record` | `NXRT_DIAG_FN_RECORD_DIR` | `src/diag/fn_record.cpp` | With `fn_record`: the folder the files go to (`base.fnc` once, then one file per call). |
 | `diag` | `fail_small_pool_import` | `false` | `NXRT_DIAG_FAIL_SMALL_POOL_IMPORT` | `src/gfx/nvn/nvn_gpu_pool.cpp` | Test aid: one small memory pool import fails on purpose, to check the error path. |
 | `diag` | `fail_small_vk_allocation` | `false` | `NXRT_DIAG_FAIL_SMALL_VK_ALLOCATION` | `src/gfx/vk_device.cpp` | Test aid: one small Vulkan memory allocation fails on purpose, to check the error path. |
 | `dlss` | `frame_gen_test_refresh_hz` | `0` | `NXRT_DLSS_FRAME_GEN_TEST_REFRESH_HZ` | `src/gfx/nvn/nvn_present.cpp` | Test aid, not a user setting: the display refresh rate the vsync rule of frame generation assumes (`frame_gen_pacing`); the display itself is unchanged. `0`: the real one. |

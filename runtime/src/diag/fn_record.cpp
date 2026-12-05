@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Call recorder for the lifter's whole-function tests (recomp/oracle/fncheck, [diag] fn_record; off by default, test runs only).
+// For each listed guest function the first [diag] fn_record_calls calls are saved at entry, in fncheck's file format
+// (recomp/oracle/fncheck/fncase.py): every register, and the memory the call may touch:
+//   * base.fnc, once: every readable page of the main module as it is at the first recorded call (code, read-only data, data);
+//   * per call: the main module's writable pages that differ from base.fnc, the stack from 64 KiB below SP to 16 KiB above it,
+//     the thread's TLS blocks, and the pages reachable from the registers and from those pages by following pointers into the
+//     heap, the alias views, the stacks and the SDK modules, up to 3 levels deep and 256 pages a call.
+// fncheck replays each call under Unicorn and as lifted code and compares the results. A call that touches a page the
+// recording lacks is reported there as incomplete (no verdict), so the pointer search only has to be good, not perfect.
+//
+// [diag] fn_record = a file of guest addresses (hex, one per line, # comments) or a comma list. A function is recorded only
+// when the build has an entry hook site on it (`entryhook <addr>`, from main.sites or a mod's exefs/*.sites).
+// [diag] fn_record_dir = where the files go (default fncheck_record, next to the working directory).
+// Recorded memory is game data: the files stay on the PC that made them.
+#include <windows.h>
+
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "nxrt/config.h"
+#include "nxrt/hooks.h"
+#include "nxrt/log.h"
+#include "nxrt/memory.h"
+#include "nxrt/module.h"
+
+namespace nxrt {
+namespace {
+
+constexpr uint64_t kPage = 0x1000;
+constexpr uint64_t kStackBelow = 0x10000, kStackAbove = 0x4000;   // fncheck.py STACK_BELOW / STACK_ABOVE
+constexpr int kDepth = 3;
+constexpr size_t kMaxChased = 256;
+constexpr uint32_t kW = 1, kX = 2;                                  // fncase.py region flags
+
+struct Recorder {
+    std::mutex mu;
+    std::string dir;
+    int64_t calls = 50;
+    std::unordered_map<uint64_t, std::atomic<int64_t>*> seen;      // function -> calls recorded (filled before the hooks go live)
+    bool base_done = false;
+    uint64_t main_base = 0, main_size = 0;
+    std::map<uint64_t, std::vector<uint8_t>> base_rw;                // writable pages of main at base time, for the diff
+    uint64_t files = 0, failures = 0;
+};
+Recorder* g_rec = nullptr;
+
+// Copies one page if this process can read it (a guard page, a reserved or unmapped one: false).
+bool read_page(uint64_t addr, uint8_t* out) {
+    SIZE_T n = 0;
+    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(addr), out, kPage, &n) && n == kPage;
+}
+
+uint32_t page_flags(uint64_t addr) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!VirtualQuery(reinterpret_cast<const void*>(addr), &mbi, sizeof mbi) || mbi.State != MEM_COMMIT) return 0;
+    const DWORD p = mbi.Protect & 0xff;
+    uint32_t f = 0;
+    if (p == PAGE_READWRITE || p == PAGE_WRITECOPY || p == PAGE_EXECUTE_READWRITE || p == PAGE_EXECUTE_WRITECOPY) f |= kW;
+    if (p == PAGE_EXECUTE_READ || p == PAGE_EXECUTE_READWRITE || p == PAGE_EXECUTE || p == PAGE_EXECUTE_WRITECOPY) f |= kX;
+    return f;
+}
+
+// A value worth following: inside a guest range whose pages are not already in base.fnc.
+bool chase_target(uint64_t v) {
+    using namespace mem;
+    return (v >= kHeapBase && v < kHeapBase + kHeapMax) || (v >= kAliasBase && v < kAliasBase + kAliasSize) ||
+           (v >= kStackBase && v < kStackBase + kStackSize) || (v >= kKernelBase && v < kKernelBase + kKernelSize) ||
+           (v >= kSdkBase && v < kHeapBase);
+}
+
+struct Pages {
+    std::map<uint64_t, std::pair<std::vector<uint8_t>, uint32_t>> m;   // address -> bytes, flags
+    bool add(uint64_t a, uint32_t flags) {
+        a &= ~(kPage - 1);
+        if (m.count(a)) return true;
+        std::vector<uint8_t> b(kPage);
+        if (!read_page(a, b.data())) return false;
+        m.emplace(a, std::make_pair(std::move(b), flags));
+        return true;
+    }
+};
+
+std::string dec(uint64_t v) { char b[24]; std::snprintf(b, sizeof b, "%llu", static_cast<unsigned long long>(v)); return b; }
+
+// fncase.py write(): magic, version, header length, JSON header, padding to 16, the regions' bytes (runs of pages with equal flags)
+bool write_file(const std::string& path, const std::string& head_fields, const Pages& p) {
+    struct Run { uint64_t addr; uint32_t flags; std::vector<const std::vector<uint8_t>*> pages; };
+    std::vector<Run> runs;
+    for (const auto& [a, bf] : p.m) {
+        if (!runs.empty() && runs.back().addr + runs.back().pages.size() * kPage == a && runs.back().flags == bf.second)
+            runs.back().pages.push_back(&bf.first);
+        else
+            runs.push_back({a, bf.second, {&bf.first}});
+    }
+    std::string h = "{" + head_fields + ",\"regions\":[";
+    for (size_t i = 0; i < runs.size(); ++i)
+        h += (i ? ",[" : "[") + dec(runs[i].addr) + "," + dec(runs[i].pages.size() * kPage) + "," + dec(runs[i].flags) + "]";
+    h += "]}";
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    const uint32_t ver = 1, len = static_cast<uint32_t>(h.size());
+    std::fwrite("NXFC", 1, 4, f);
+    std::fwrite(&ver, 4, 1, f);
+    std::fwrite(&len, 4, 1, f);
+    std::fwrite(h.data(), 1, h.size(), f);
+    static const char zero[16] = {};
+    std::fwrite(zero, 1, (16 - (12 + h.size()) % 16) % 16, f);
+    for (const Run& r : runs)
+        for (const auto* pg : r.pages) std::fwrite(pg->data(), 1, kPage, f);
+    return std::fclose(f) == 0;
+}
+
+void take_base(Recorder& r) {
+    r.base_done = true;
+    Module* m = module_at(mem::kMainBase);
+    if (!m) { NXLOG_W("fncheck", "fn_record: no main module at 0x%llx", static_cast<unsigned long long>(mem::kMainBase)); return; }
+    r.main_base = m->base();
+    r.main_size = m->size();
+    Pages p;
+    for (uint64_t a = r.main_base; a < r.main_base + r.main_size; a += kPage) {
+        const uint32_t fl = page_flags(a);
+        if (!p.add(a, fl)) continue;
+        if (fl & kW) r.base_rw[a] = p.m[a].first;
+    }
+    const std::string path = r.dir + "\\base.fnc";
+    if (write_file(path, "\"kind\":\"base\",\"note\":\"main module pages at the first recorded call\"", p)) ++r.files;
+    else ++r.failures;
+    NXLOG_I("fncheck", "fn_record: base %s: %zu pages of main (%zu writable)", path.c_str(), p.m.size(), r.base_rw.size());
+}
+
+int record(::Ctx* c, uint64_t addr, void* user) {
+    auto* n = static_cast<std::atomic<int64_t>*>(user);
+    Recorder& r = *g_rec;
+    if (n->load(std::memory_order_relaxed) >= r.calls) return 0;
+    std::lock_guard<std::mutex> lk(r.mu);
+    const int64_t k = n->load(std::memory_order_relaxed);
+    if (k >= r.calls) return 0;
+    n->store(k + 1, std::memory_order_relaxed);
+    if (!r.base_done) take_base(r);
+
+    Pages p;
+    std::vector<uint8_t> cur(kPage);
+    for (const auto& [a, b] : r.base_rw)       // main's writable pages that changed since base.fnc
+        if (read_page(a, cur.data()) && std::memcmp(cur.data(), b.data(), kPage) != 0) p.m.emplace(a, std::make_pair(cur, kW));
+    const uint64_t sp = c->x[31];
+    for (uint64_t a = (sp - kStackBelow) & ~(kPage - 1); a < sp + kStackAbove; a += kPage) p.add(a, kW);
+    std::deque<std::pair<uint64_t, int>> todo;
+    auto seed = [&](uint64_t v, int depth) {
+        if (!chase_target(v) || p.m.size() >= kMaxChased + 64) return;
+        for (uint64_t a : {v & ~(kPage - 1), (v + 0x200) & ~(kPage - 1)})
+            if (!p.m.count(a) && p.add(a, kW)) todo.emplace_back(a, depth);
+    };
+    seed(c->tpidr, 1);
+    seed(c->tpidrro, 1);
+    for (int i = 0; i < 32; ++i) seed(c->x[i], 1);
+    size_t chased = 0;
+    while (!todo.empty() && chased < kMaxChased) {
+        auto [a, depth] = todo.front();
+        todo.pop_front();
+        ++chased;
+        if (depth >= kDepth) continue;
+        const auto& b = p.m[a].first;
+        for (size_t o = 0; o < kPage; o += 8) {
+            uint64_t v;
+            std::memcpy(&v, b.data() + o, 8);
+            seed(v, depth + 1);
+        }
+    }
+    // the header: fncase.py's 'case' keys
+    std::ostringstream h;
+    h << "\"kind\":\"case\",\"fn\":" << addr << ",\"regs\":{\"x\":[";
+    for (int i = 0; i < 31; ++i) h << (i ? "," : "") << c->x[i];
+    h << "],\"sp\":" << sp << ",\"v\":[";
+    for (int i = 0; i < 32; ++i) {
+        char v[40];
+        std::snprintf(v, sizeof v, "\"%016llx%016llx\"", static_cast<unsigned long long>(c->v[i].d[1]), static_cast<unsigned long long>(c->v[i].d[0]));
+        h << (i ? "," : "") << v;
+    }
+    h << "],\"nzcv\":" << ((c->N << 3) | (c->Z << 2) | (c->C << 1) | c->V) << ",\"fpcr\":" << c->fpcr << ",\"fpsr\":" << c->fpsr
+      << ",\"tpidr\":" << c->tpidr << ",\"tpidrro\":" << c->tpidrro << "},\"note\":\"call " << (k + 1) << ", thread "
+      << GetCurrentThreadId() << ", " << p.m.size() << " pages, " << (todo.empty() ? "pointer search complete" : "pointer search capped")
+      << "\"";
+    char name[64];
+    std::snprintf(name, sizeof name, "\\%llx_%03lld.fnc", static_cast<unsigned long long>(addr), static_cast<long long>(k));
+    if (write_file(r.dir + name, h.str(), p)) ++r.files;
+    else if (r.failures++ == 0) NXLOG_W("fncheck", "fn_record: cannot write %s%s", r.dir.c_str(), name);
+    return 0;   // the function runs as usual
+}
+
+std::vector<uint64_t> parse_list(const std::string& v) {
+    std::string text = v;
+    if (v.find(',') == std::string::npos) {
+        std::ifstream f(v);
+        if (f) { std::stringstream ss; ss << f.rdbuf(); text = ss.str(); }
+    }
+    std::vector<uint64_t> out;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        line = line.substr(0, line.find('#'));
+        for (size_t i = 0; i < line.size();) {
+            size_t j = line.find_first_of(", \t\r", i);
+            if (j == std::string::npos) j = line.size();
+            if (j > i) {
+                const uint64_t a = std::strtoull(line.substr(i, j - i).c_str(), nullptr, 16);
+                if (a) out.push_back(a);
+            }
+            i = j + 1;
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+void fn_record_install() {
+    const std::string list = config_get_str("diag", "fn_record", "");
+    if (list.empty()) return;
+    auto* r = new Recorder();
+    r->dir = config_get_str("diag", "fn_record_dir", "fncheck_record");
+    r->calls = config_get_int("diag", "fn_record_calls", 50);
+    CreateDirectoryA(r->dir.c_str(), nullptr);
+    const std::vector<uint64_t> fns = parse_list(list);
+    for (uint64_t a : fns) r->seen.emplace(a, new std::atomic<int64_t>(0));
+    g_rec = r;
+    for (auto& [a, n] : r->seen) hook_add_entry(a, record, n);
+    NXLOG_I("fncheck", "fn_record: %zu functions, up to %lld calls each, into %s (a function needs an entryhook site in this build)",
+            r->seen.size(), static_cast<long long>(r->calls), r->dir.c_str());
+}
+
+}  // namespace nxrt
