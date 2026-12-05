@@ -634,7 +634,8 @@ bool guest_ptr(uint64_t v) { return v >= 0x10000 && (v & 7) == 0 && mem::is_mapp
 //            corners are set per call: widened for a talk wrapper (its build callback at [[wrapper + 8] + 0x78], the copy 0x1032980 makes
 //            of the talk parameters, has the vtable 0x214e580 that the talk code 0x1806bc0 gives it), as the game made them for any other
 //            wrapper (the save-slot captures, 0x113a900). Only the setup call of a talk wrapper makes a new edit.
-//   picture  the Face pane (under N_Face, 580x580) gets size N + 580 and its left edge N further left once its texture map 0 holds a capture
+//   picture  the Face pane (under N_Face, 580x580; and the text log's 340x340 faces: any square picture showing a capture wider than
+//            high, with a mask on map 1 and map 0 shown whole) gets size N + 580 and its left edge N further left once its texture map 0 holds a capture
 //            texture (TextureInfo vtable 0x203f6b0) that much wider than high, so it never stretches an unwidened capture. All its maps
 //            share one 0..1 texcoord quad, so the other maps (1: the face mask, 2: a pattern tiled 3x) get their texture SRT changed to
 //            keep their size and place on the old 580 square: scale.x * s and translate.x + scale.x * (1 - s) / 2 with s = (580 + N) / 580
@@ -813,10 +814,11 @@ void full_rtti_wrap(::Ctx* c) {
                 auto& tw = F.talk_wrappers;
                 const auto at = std::find(tw.begin(), tw.end(), w);
                 if (setup) {
-                    if (talk && at == tw.end()) {
+                    if (talk) {   // to the back: the list drops its oldest, and a live wrapper is the newest one
+                        if (at != tw.end()) tw.erase(at);
                         if (tw.size() >= 64) tw.erase(tw.begin());
                         tw.push_back(w);
-                    } else if (!talk && at != tw.end()) {
+                    } else if (at != tw.end()) {
                         tw.erase(at);
                     }
                 } else if (at != tw.end()) {
@@ -867,20 +869,28 @@ void hook_portrait_full(::Ctx* c, uint64_t, void*) {
     const unsigned nmap = bits & 3, nsrt = (bits >> 2) & 3;
     const uint64_t blk = rdv<uint64_t>(mat + 0x18);
     if (nmap == 0 || !blk || !mem::is_mapped(blk, 16 * nmap + 20 * nsrt)) return;
-    // widen by what the capture got (its shape: each portrait's N is its own art's), for a capture wider than high by up to N
+    // widen by what the capture got (its shape: each portrait's N is its own art's), for a capture wider than high by up to N. The picture
+    // must look like the talk Face: a mask on map 1, and map 0 (the capture) shown whole and unrotated (its SRT at most a V flip).
     int tw = 0, th = 0;
-    const bool have = capture_size(rdv<uint64_t>(blk + 8), &tw, &th);
+    const uint64_t parent = rdv<uint64_t>(pane + kPaneParent);
+    const bool talk_face = pane_named(pane, "Face") && parent && mem::is_mapped(parent, 0xd0) && pane_named(parent, "N_Face");   // as in 0.3.5
+    const bool have = nmap >= 2 && capture_size(rdv<uint64_t>(blk + 8), &tw, &th) && tw - th >= 3 &&
+                      (talk_face || nsrt == 0 ||
+                       (rdv<float>(blk + 16 * nmap) == 0.0f && rdv<float>(blk + 16 * nmap + 8) == 0.0f && rdv<float>(blk + 16 * nmap + 12) == 1.0f));
+    if (!have && pw == ph) return;   // most pictures: nothing of ours, and nothing to put back (before the lock)
     const float wide_w = have ? ph * static_cast<float>(tw) / static_cast<float>(th) : ph;
-    const bool want = have && wide_w > ph * 1.004f && wide_w <= ph * (1.0f + F.n / 580.0f) * 1.01f;
+    const bool want = have && wide_w <= ph * (1.0f + F.n / 580.0f) * 1.01f;
     std::lock_guard<std::mutex> lk(F.mu);
     auto it = std::find_if(F.panes.begin(), F.panes.end(), [&](const Full::Pane& e) { return e.pane == pane; });
+    if (it != F.panes.end() && it->base != ph) {
+        if (pw != ph) return;   // a size the game set: left alone
+        *it = Full::Pane{pane, {}, {}, 0.0f, ph};   // another picture at this address: a fresh entry
+    }
     if (it == F.panes.end()) {
         if (!want || pw != ph) return;
         if (F.panes.size() >= 64) F.panes.erase(F.panes.begin());   // the oldest
         F.panes.push_back(Full::Pane{pane, {}, {}, 0.0f, ph});
         it = F.panes.end() - 1;
-    } else if (it->base != ph) {
-        return;   // another pane at this address, or the game resized it: left alone
     }
     Full::Pane& P = *it;
     if (pw != ph && pw != P.wide) return;   // a size the game set: not ours
@@ -907,7 +917,7 @@ void hook_portrait_full(::Ctx* c, uint64_t, void*) {
         NXLOG_I(kTag, "portrait_log: picture 0x%llx %.0f -> %.0f (texture %dx%d)", static_cast<unsigned long long>(pane), static_cast<double>(pw),
                 static_cast<double>(want ? wide_w : ph), tw, th);
     if (want && pw != wide_w && F.logged_pane.fetch_add(1) < 6)
-        NXLOG_I(kTag, "portrait_full: talk picture 0x%llx %.0f -> %.0f wide (%.0f added on the left) for a %dx%d capture; maps 1..%u kept on the "
+        NXLOG_I(kTag, "portrait_full: picture 0x%llx %.0f -> %.0f wide (%.0f added on the left) for a %dx%d capture; maps 1..%u kept on the "
                       "square", static_cast<unsigned long long>(pane), static_cast<double>(ph), static_cast<double>(wide_w), static_cast<double>(nw), tw, th,
                 nsrt > 1 ? nsrt - 1 : 0);
 }
