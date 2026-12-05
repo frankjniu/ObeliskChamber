@@ -17,6 +17,7 @@ import datetime
 import fnmatch
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -124,14 +125,48 @@ def one_launch(cfg, case, case_dir, exe, run_tag):
         env['NXRT_NVN_SPIRV_SALT'] = '{run}_' + stamp()
         env['NXRT_NVN_PIPELINE_CACHE'] = os.path.join(case_dir, 'pipeline_cache.bin')
     env.update(case.get('env', {}))
+    ref_dirs = ref_runs(case) if case.get('suite') else []
     crash_p, freeze_p = report_paths(exe)
     t_crash, t_freeze = mtime(crash_p), mtime(freeze_p)
     res = launch.run(cfg, exe, ini, case_dir, env, timeout_s, run_tag)
     ctx = checks.Context(res, runrecord.RunRecord(res['events']), case_dir,
                          crash_text=take_report(crash_p, t_crash, case_dir), freeze_text=take_report(freeze_p, t_freeze, case_dir),
                          save_diff=sandbox.diff(before, sandbox.snapshot(save_dir)),
-                         tt_result=read_json(os.path.join(res['tt'], 'result.json')))
+                         tt_result=read_json(os.path.join(res['tt'], 'result.json')), ref_dirs=ref_dirs)
     return ctx, res
+
+
+def ref_folder(case):
+    """work/tests/refs/<suite>/<case>: this PC's reference screenshot runs of a case, one folder per saved run. Game pictures: they
+    stay on the PC (work/ is git-ignored), never in the repository."""
+    suite = re.sub(r'[^A-Za-z0-9_.-]', '_', os.path.basename(str(case.get('suite') or 'none')))   # never a path out of refs/
+    return os.path.join(machine.WORK, 'refs', suite, re.sub(r'[^A-Za-z0-9_.-]', '_', case['name']))
+
+
+def ref_runs(case):
+    d = ref_folder(case)
+    if not os.path.isdir(d):
+        return []
+    return [os.path.join(d, x) for x in sorted(os.listdir(d)) if os.path.isdir(os.path.join(d, x))]
+
+
+def save_refs(case, shot_dir):
+    """Copies a passing run's screenshot thumbnails into a new reference run of the case (the newest two are compared against).
+    Returns the folder, or '' when the run had no thumbnails."""
+    if not os.path.isdir(shot_dir):
+        return ''
+    thumbs = [f for f in os.listdir(shot_dir) if f.endswith('.png.thumb')]
+    if not thumbs:
+        return ''
+    base = os.path.join(ref_folder(case), stamp())
+    dst, k = base, 1
+    while os.path.exists(dst):             # two saves in one second
+        k += 1
+        dst = '%s_%d' % (base, k)
+    os.makedirs(dst)
+    for f in thumbs:
+        shutil.copy2(os.path.join(shot_dir, f), os.path.join(dst, f))
+    return dst
 
 
 def case_expect(cfg, case):
@@ -140,6 +175,11 @@ def case_expect(cfg, case):
         exp['exit'] = 0
         exp['tt_verdict'] = 'pass'
     exp.update(case.get('expect', {}))
+    if case.get('route') and exp.get('tt_verdict') == 'pass':
+        # a route meant to pass must also reach its end with every screenshot, and look like this PC's reference pictures when it
+        # has some; "route_complete": null or "shots_match_ref": null in a case turns them off
+        exp.setdefault('route_complete', True)
+        exp.setdefault('shots_match_ref', True)
     # this PC's own limits (machine.json "budgets": {"perf": {...}, "perf/walk_000": {...}}): frame rates differ by PC
     own = {}
     for key in (case.get('suite', ''), '%s/%s' % (case.get('suite', ''), case['name'])):
@@ -198,13 +238,22 @@ def cmd_run(cfg, a):
             for i in range(tries):
                 case_dir = os.path.join(out, case['name'] if i == 0 else '%s_rerun%d' % (case['name'], i))
                 ctx, res = one_launch(cfg, case, case_dir, exe, '%s_%s_%d' % (suite['name'], case['name'], i))
-                got = checks.run_all(ctx, case_expect(cfg, case))
+                expect = case_expect(cfg, case)
+                if a.save_refs:
+                    # saving references: this run becomes one, so it isn't judged against the old ones (a second reference
+                    # could never be saved otherwise, nor new ones after a change meant to look different)
+                    expect.pop('shots_match_ref', None)
+                got = checks.run_all(ctx, expect)
                 passed = all(ok for _, ok, _ in got)
                 runs.append({'checks': got, 'exit': res['exit'], 'seconds': res['seconds'], 'dir': case_dir})
                 for name, ok, detail in got:
                     print('   %s %s: %s' % ('ok ' if ok else 'BAD', name, detail), flush=True)
                 if passed:
                     status = 'pass' if i == 0 else 'flaky'
+                    if a.save_refs and case.get('route'):
+                        saved = save_refs(case, res['shots'])
+                        print('   reference screenshots %s' % ('saved to ' + saved if saved else 'not saved: no thumbnails'),
+                              flush=True)
                     break
             notes = []
             if ctx.rec.present:
@@ -279,8 +328,17 @@ def cmd_ab(cfg, a):
             label = '%02d_%s%s' % (n, names[side], '_warmup' if warm else '')
             case = dict(base, env=sides[side][1])
             ctx, res = one_launch(cfg, case, os.path.join(out, label), sides[side][2], label)
-            used = (not warm) and res['exit'] == 0 and ctx.rec.present and not ctx.crash_text
-            why = 'warm-up' if warm else ('' if used else 'exit %s' % res['exit'])
+            # a run counts only when its route ran to the end: exit 0 alone also comes from a window closed by hand
+            done, done_why = checks.c_route_complete(ctx, True) if a.route else (True, '')
+            used = (not warm) and res['exit'] == 0 and ctx.rec.present and not ctx.crash_text and done
+            if warm:
+                why = 'warm-up'
+            elif used:
+                why = ''
+            elif res['exit'] == 0 and ctx.rec.present and not ctx.crash_text:
+                why = done_why
+            else:
+                why = 'exit %s%s' % (res['exit'], '' if done else ': ' + done_why)
             runs.append({'n': n, 'side': names[side], 'exit': res['exit'], 'used': used, 'why': why, 'dir': os.path.join(out, label)})
             print('%s: exit %s%s' % (label, res['exit'], '' if used else ' (left out: %s)' % why), flush=True)
             if used:
@@ -296,8 +354,9 @@ def cmd_ab(cfg, a):
     shot_text, differ = shot_compare(shots[0], shots[1], names, out)
     word, reasons = abstats.verdict(rows, differ)
     head['stopped'] = stopped
-    path = report.write_ab(out, head, abstats.markdown(rows, tuple(names)), word, reasons, runs, shot_text)
-    print('\n%s\nverdict: %s. %s' % (path, word, ' '.join(reasons)))
+    stats = abstats.stats_summary(rows)
+    path = report.write_ab(out, head, abstats.markdown(rows, tuple(names)), word, reasons, runs, shot_text, stats)
+    print('\n%s\nverdict: %s. %s\n%s' % (path, word, ' '.join(reasons), ' '.join(stats)))
     return 0 if recs[0] and recs[1] else 1
 
 
@@ -366,6 +425,8 @@ def main(argv=None):
     r.add_argument('--exe', default='', help='an exe path or build:<name> (default: machine.json exe)')
     r.add_argument('--out', default='')
     r.add_argument('--no-preflight', action='store_true')
+    r.add_argument('--save-refs', action='store_true',
+                   help='keep the screenshots of each passing route case as a reference run on this PC (work/tests/refs)')
     b = sub.add_parser('ab', help='A against B on a route, alternating, with early stopping on a clear loss')
     b.add_argument('--a', default='', help='side A environment: NAME=value;NAME=value (empty: the ini as it is)')
     b.add_argument('--b', default='')

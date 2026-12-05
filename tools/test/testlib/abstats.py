@@ -3,7 +3,14 @@
 
 Each side is a list of runrecord.RunRecord, one per run that passed. A metric is "apart" when the two sides' ranges (min..max) do not
 overlap, which is the bar the merge rule uses; overlapping ranges are noise however far the medians are.
+
+Next to that, each row carries statistics for reading (they don't change the verdict, which stays the merge rule's): a two-sided
+Mann-Whitney test (p: how often a split of the same runs into two sides differs as much by chance), a 95% bootstrap interval of the
+median difference in percent, the runs' spread (coefficient of variation) and how many runs a side it would take to see a 1% change.
 """
+import itertools
+import math
+import random
 import statistics
 
 # metric: (label, higher is better)
@@ -25,8 +32,73 @@ def _side_values(records, get):
     return out
 
 
+def _u(a, b):
+    """Mann-Whitney U of a against b: pairs where a's value is higher, ties counted as a half"""
+    return sum(1.0 if x > y else 0.5 if x == y else 0.0 for x in a for y in b)
+
+
+def mann_whitney_p(a, b, max_exact=20000, samples=20000):
+    """Two-sided p of the Mann-Whitney test: the share of the splits of all runs into sides of these sizes whose U is at least as far
+    from its middle as the real one. Every split when there are at most max_exact (up to 8 + 8 runs: 12,870), otherwise a seeded random sample.
+    None with fewer than two runs a side. With 3 + 3 runs the smallest p possible is 0.10, with 5 + 5 0.008: few runs can't show much."""
+    if len(a) < 2 or len(b) < 2:
+        return None
+    pool = list(a) + list(b)
+    na, n = len(a), len(a) + len(b)
+    mid = na * len(b) / 2.0
+    real = abs(_u(a, b) - mid) - 1e-9
+
+    def far(idx):
+        s = set(idx)
+        return abs(_u([pool[i] for i in idx], [pool[i] for i in range(n) if i not in s]) - mid) >= real
+
+    if math.comb(n, na) <= max_exact:
+        splits = list(itertools.combinations(range(n), na))
+        return sum(1 for idx in splits if far(idx)) / len(splits)
+    rng = random.Random(1234)
+    hits = sum(1 for _ in range(samples) if far(rng.sample(range(n), na)))
+    return (hits + 1) / (samples + 1)
+
+
+def bootstrap_ci_pct(a, b, reps=2000, seed=1234):
+    """95% interval of (median B - median A) / median A in percent, from resampling each side's runs (seeded: the same runs give the
+    same interval). None with fewer than two runs a side or a zero median."""
+    if len(a) < 2 or len(b) < 2 or not statistics.median(a):
+        return None
+    rng = random.Random(seed)
+    out = []
+    for _ in range(reps):
+        ma = statistics.median(rng.choices(a, k=len(a)))
+        mb = statistics.median(rng.choices(b, k=len(b)))
+        if ma:
+            out.append((mb - ma) / ma * 100.0)
+    if not out:
+        return None
+    out.sort()
+    return out[int(0.025 * (len(out) - 1))], out[int(0.975 * (len(out) - 1))]
+
+
+def cv_pct(a, b):
+    """The runs' spread: the pooled standard deviation of both sides in percent of A's mean (None with fewer than two runs a side)"""
+    if len(a) < 2 or len(b) < 2 or not statistics.mean(a):
+        return None
+    var = ((len(a) - 1) * statistics.variance(a) + (len(b) - 1) * statistics.variance(b)) / (len(a) + len(b) - 2)
+    return math.sqrt(var) / abs(statistics.mean(a)) * 100.0
+
+
+def runs_needed(cv, effect_pct=1.0, alpha=0.05, power=0.8):
+    """Runs a side to see a change of effect_pct with this spread (two-sided test at alpha, with this power; the normal
+    approximation, 2 (z_a + z_b)^2 cv^2 / effect^2). None without a spread; at least 2."""
+    if cv is None:
+        return None
+    nd = statistics.NormalDist()
+    z = nd.inv_cdf(1 - alpha / 2) + nd.inv_cdf(power)
+    return max(2, math.ceil(2 * z * z * cv * cv / (effect_pct * effect_pct)))
+
+
 def compare_values(a, b, higher_is_better):
-    """{'a': (median, lo, hi, n), 'b': ..., 'delta_pct', 'apart', 'direction': 'better'|'worse'|'same'} for B against A"""
+    """{'a': (median, lo, hi, n), 'b': ..., 'delta_pct', 'apart', 'direction': 'better'|'worse'|'same', 'p', 'ci_pct', 'cv_pct',
+    'runs_1pct'} for B against A"""
     if not a or not b:
         return None
     ma, mb = statistics.median(a), statistics.median(b)
@@ -36,8 +108,10 @@ def compare_values(a, b, higher_is_better):
         direction = 'same'
     else:
         direction = 'better' if (mb > ma) == higher_is_better else 'worse'
+    cv = cv_pct(a, b)
     return {'a': (ma, min(a), max(a), len(a)), 'b': (mb, min(b), max(b), len(b)), 'delta_pct': delta, 'apart': apart,
-            'direction': direction}
+            'direction': direction, 'p': mann_whitney_p(a, b), 'ci_pct': bootstrap_ci_pct(a, b), 'cv_pct': cv,
+            'runs_1pct': runs_needed(cv)}
 
 
 def compare(recs_a, recs_b):
@@ -138,11 +212,45 @@ def should_stop(rows, pairs, min_pairs=3, stop_on_gain=False):
     return False, ''
 
 
+def _stats_cells(r):
+    p, ci, cv, n = r.get('p'), r.get('ci_pct'), r.get('cv_pct'), r.get('runs_1pct')
+    return ('-' if p is None else '%.3f' % p, '-' if ci is None else '%+.1f to %+.1f%%' % ci,
+            '-' if cv is None else '%.1f%%' % cv, '-' if n is None else str(n))
+
+
+def stats_summary(rows):
+    """Lines on what the statistics say about the batch, for the report: they inform, the verdict stays the merge rule's."""
+    out = []
+    fps = [r for r in rows if r['metric'] in PRIMARY and r.get('p') is not None]
+    if not fps:
+        return ['Too few runs for the statistics (two a side at least).']
+    n = min(min(r['a'][3], r['b'][3]) for r in fps)
+    low = [r for r in fps if r['p'] < 0.05]
+    na, nb = min(r['a'][3] for r in fps), min(r['b'][3] for r in fps)
+    p_min = 2.0 / math.comb(na + nb, na)    # two-sided, sides fully apart
+    line = 'Mann-Whitney p < 0.05 in %d of %d mean fps / 1%% low rows%s.' % (
+        len(low), len(fps), (': ' + ', '.join('%s %s (p %.3f, %+.1f%%)' % (r['scene'], r['label'], r['p'], r['delta_pct'])
+                                              for r in low)) if low else '')
+    if p_min >= 0.05:
+        line += ' With %d + %d runs p can\'t go below %.2f, so no row can get there: more runs are needed for a test.' % (na, nb, p_min)
+    else:
+        line += ' With %d metrics tested, up to about %.1f would land there by chance alone.' % (len(fps), 0.05 * len(fps))
+    out.append(line)
+    need = [r['runs_1pct'] for r in fps if r['metric'] == 'fps' and r.get('runs_1pct')]
+    if need:
+        worst = max(need)
+        span = '%d' % worst if min(need) == worst else '%d to %d (by scene)' % (min(need), worst)
+        out.append('To see a 1%% change in mean fps with this batch\'s spread takes %s runs a side; it has %d.%s' % (
+            span, n, ' Too few for 1%: a "noise" verdict here does not rule out a 1% change.' if worst > n else ''))
+    return out
+
+
 def markdown(rows, names=('A', 'B')):
-    out = ['| scene | metric | %s median (range) | %s median (range) | B vs A | |' % names, '|---|---|---|---|---|---|']
+    out = ['| scene | metric | %s median (range) | %s median (range) | B vs A | | p | 95%% interval | spread | runs for 1%% |' % names,
+           '|---|---|---|---|---|---|---|---|---|---|']
     for r in rows:
         a, b = r['a'], r['b']
         mark = ('**apart, %s**' % r['direction']) if r['apart'] else 'overlap'
-        out.append('| %s | %s | %.2f (%.2f-%.2f, n=%d) | %.2f (%.2f-%.2f, n=%d) | %+.1f%% | %s |' % (
-            r['scene'], r['label'], a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], r['delta_pct'], mark))
+        out.append('| %s | %s | %.2f (%.2f-%.2f, n=%d) | %.2f (%.2f-%.2f, n=%d) | %+.1f%% | %s | %s | %s | %s | %s |' % (
+            (r['scene'], r['label'], a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], r['delta_pct'], mark) + _stats_cells(r)))
     return '\n'.join(out)
