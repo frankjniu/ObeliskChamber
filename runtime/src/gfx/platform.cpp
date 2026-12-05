@@ -596,35 +596,33 @@ int window_display() {
 bool move_to_display(int number) {
     if (!g_window) return false;
     const std::vector<SDL_DisplayID> ids = display_ids();
-    if (number < 1 || number > static_cast<int>(ids.size())) return false;
-    const SDL_DisplayID id = ids[static_cast<size_t>(number - 1)];
-    if (SDL_GetDisplayForWindow(g_window) == id) return true;
-    // [display] move_refocus (on by default): a player lost all input (keyboard, F1, mouse) after moving the window to a second monitor from F1.
-    // The move leaves fullscreen, moves and goes back, and nothing asks for the focus again, so the window can end up on the new display
-    // without the input focus (and, in relative mouse mode, with the cursor confined to where the window was). On: relative mouse mode is
-    // left before the move and taken up again after it, and the window is raised (SDL_RaiseWindow: foreground and input focus).
-    // Off brings back the old move.
-    static const bool refocus = config_get_bool("display", "move_refocus", true);
-    const bool had_focus = focused();
-    const bool rel = relative_mouse();
-    if (refocus && rel) SDL_SetWindowRelativeMouseMode(g_window, false);
-    const FullscreenMode mode = fullscreen_mode();
-    if (mode != FullscreenMode::Windowed && !set_fullscreen(FullscreenMode::Windowed)) {
-        if (refocus && rel) SDL_SetWindowRelativeMouseMode(g_window, true);
+    if (number < 1 || number > static_cast<int>(ids.size())) {
+        NXLOG_W(kTag, "move_to_display(%d): no such display (%d connected); the window stays where it is", number, static_cast<int>(ids.size()));
         return false;
     }
+    const SDL_DisplayID id = ids[static_cast<size_t>(number - 1)];
+    if (SDL_GetDisplayForWindow(g_window) == id) return true;
+    // [display] move_refocus (on by default): a player lost all input (keyboard, F1, mouse) after moving the window to a second monitor from
+    // F1 > Display. The move leaves fullscreen, moves and goes back, and nothing asked for the focus again, so the window could end up on the
+    // new display without the input focus. On: a window that had the focus before the move is raised after it (SDL_RaiseWindow: foreground
+    // and input focus). A window without the focus (a start-up move while the player is in another program) is not raised, so it doesn't
+    // take the focus from that program. Off brings back the old move.
+    static const bool refocus = config_get_bool("display", "move_refocus", true);
+    const bool had_focus = focused();
+    const FullscreenMode mode = fullscreen_mode();
+    if (mode != FullscreenMode::Windowed && !set_fullscreen(FullscreenMode::Windowed)) return false;
     const bool ok = SDL_SetWindowPosition(g_window, SDL_WINDOWPOS_CENTERED_DISPLAY(id), SDL_WINDOWPOS_CENTERED_DISPLAY(id));
     if (!ok) NXLOG_W(kTag, "move_to_display(%d) failed: %s", number, SDL_GetError());
     SDL_SyncWindow(g_window);
     if (mode != FullscreenMode::Windowed) set_fullscreen(mode);
-    if (refocus) {
+    const bool raise = refocus && had_focus;
+    if (raise) {
         if (!SDL_RaiseWindow(g_window)) NXLOG_W(kTag, "move_to_display(%d): raise failed: %s", number, SDL_GetError());
         SDL_SyncWindow(g_window);
-        if (rel) SDL_SetWindowRelativeMouseMode(g_window, true);
     }
-    NXLOG_I(kTag, "move_to_display(%d): on display %d, mode %d, input focus %d -> %d, keyboard focus %s, relative mouse %d, refocus %d", number,
-            window_display(), static_cast<int>(fullscreen_mode()), had_focus ? 1 : 0, focused() ? 1 : 0,
-            SDL_GetKeyboardFocus() == g_window ? "this window" : (SDL_GetKeyboardFocus() ? "another window" : "none"), rel ? 1 : 0, refocus ? 1 : 0);
+    NXLOG_I(kTag, "move_to_display(%d): on display %d, mode %d, input focus %d -> %d, keyboard focus %s, raised %d", number, window_display(),
+            static_cast<int>(fullscreen_mode()), had_focus ? 1 : 0, focused() ? 1 : 0,
+            SDL_GetKeyboardFocus() == g_window ? "this window" : (SDL_GetKeyboardFocus() ? "another window" : "none"), raise ? 1 : 0);
     return ok;
 }
 
