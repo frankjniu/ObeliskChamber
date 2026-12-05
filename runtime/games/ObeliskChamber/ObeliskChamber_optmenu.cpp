@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Fire Emblem: Fortune's Weave: the recomp's settings as a screen of the game's own ([fefw] native_options, default on). "Recomp Options"
 // under + > System (ObeliskChamber_sysmenu.cpp) opens a second copy of the game's Options screen whose rows and tabs are ours: Display, Graphics,
-// Upscaling, Frame Rate, Audio. No lifted-code site is needed: everything goes through the game's vtables.
+// Frame Rate, Audio (the tab bar has room for four). No lifted-code site is needed: everything goes through the game's vtables.
 //
 // The game's Options screen (main of update 131072; names after the community decompilation's, addresses are this build's):
 //   create                0x16a3f80(parent, 0, flag)  allocates the menu (0x440 bytes, class ProcConfigMenu, vtable 0x20ba658, 143 slots), sets its
@@ -11,7 +11,7 @@
 //   slot 129  0x16a5840   keeps the items whose entry's first byte is the tab's page (page = tab index when the order vector +0x2a0 is empty)
 //   slot 84   0x16a4620   OnInit: the tab bar ("L_PageTab") gets its labels from a std::function (page -> std::string) through
 //                         PageTab::SetupText 0x171aec0(tab, weak part, function, input layer = slot 24, 4, 5); the game's function reads a
-//                         table of three message ids, so a fourth and fifth tab need ours
+//                         table of three message ids, so a fourth tab needs ours
 //   slot 88   0x16a4710   the help line: "L_InfoTxt/T_Txt" of the menu's layout (+0x350) = the message of the current item's (+0x150) entry
 //   slot 114  0x16a48e0   minus: "reset the game's options?"            slot 142  0x16a5940  key help (adds Reset and ItemChange)
 //   a choice row          class ListMenuItem, 0x90 bytes, vtable 0x20bb2a8 (71 slots): +0x50 = 1, +0x51 = 1, +0x52 = 1, +0x58 = its entry,
@@ -21,7 +21,7 @@
 //   text                  0x1594ed0(layout, pane, utf8) sets a text box to a plain string (0x1594de0 is the same by message id)
 //
 // So: slot 128 of the game's menu vtable points at a thunk. Opened from our entry, it gives the new menu a vtable of ours (a copy with slots
-// 84, 88, 114 and 142 replaced), two more tabs, and one ListMenuItem per row below with a vtable of ours (a copy with slots 2, 39, 40 and 70
+// 84, 88, 114 and 142 replaced), a fourth tab, and one ListMenuItem per row below with a vtable of ours (a copy with slots 2, 39, 40 and 70
 // replaced), so labels, values and help are plain strings and the values are the recomp's. Opened by the game, the thunk runs the game's.
 // Every row is a choice row: numbers step through fixed values.
 #include <algorithm>
@@ -128,8 +128,8 @@ void pass(::Ctx* c, uint64_t fn) {
 // ---- the rows ---------------------------------------------------------------------------------------------------------------------------
 // A row is a list of values: count(), the current one (get(), -1 when the setting holds something else), set(i) and name(i) (i = -1: what
 // the setting holds now). The value box is narrow: names are short, the help line says the rest.
-enum { kPageDisplay, kPageGraphics, kPageUpscaling, kPageFrameRate, kPageAudio, kPages };
-constexpr const char* kTabNames[kPages] = {"Display", "Graphics", "Upscaling", "Frame Rate", "Audio"};
+enum { kPageDisplay, kPageGraphics, kPageFrameRate, kPageAudio, kPages };   // the game's tab bar fits four tabs
+constexpr const char* kTabNames[kPages] = {"Display", "Graphics", "Frame Rate", "Audio"};
 
 struct Row {
     int page;
@@ -484,15 +484,15 @@ const Row kRows[] = {
            [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i >= 0 && i < 5 ? kAnisoNames[i] : "Other"); }),
     INI_ROW(kPageGraphics, "Scene Shading Rate", "Shades 3D surfaces once per 2 or 4 pixels. Edges and the UI stay sharp.", "nvn", "shading_rate", "off",
             kRateNames, kRateVals, rate_after),
-    // Upscaling
-    INI_ROW(kPageUpscaling, "Upscaler", "Applies at once. DLSS and XeSS only when the game started with them; otherwise TAAU until the next start.", "dlss",
+    // Upscaling (end of Graphics: the tab bar has no room for a fifth tab)
+    INI_ROW(kPageGraphics, "Upscaler", "Applies at once. DLSS and XeSS only when the game started with them; otherwise TAAU until the next start.", "dlss",
             "upscaler", "taau", kUpscalerNames, kUpscalerVals, upscaler_after),
-    INI_ROW(kPageUpscaling, "DLSS Model", "K, J, L and M are the transformer models. E and F are older and lighter. Used with DLSS.", "dlss", "preset", "default",
+    INI_ROW(kPageGraphics, "DLSS Model", "K, J, L and M are the transformer models. E and F are older and lighter. Used with DLSS.", "dlss", "preset", "default",
             kPresetNames, kPresetVals, preset_after),
-    INI_ROW(kPageUpscaling, "FSR 3 Sharpening", "Used with the FSR 3 upscaler. Applies at once.", "dlss", "sharpness", "0", kSharpNames, kSharpVals, tuning_after),
-    INI_ROW(kPageUpscaling, "TAAU History", "Used with TAAU. Higher is smoother and slower to follow change. Applies at once.", "dlss", "history_weight", "12",
+    INI_ROW(kPageGraphics, "FSR 3 Sharpening", "Used with the FSR 3 upscaler. Applies at once.", "dlss", "sharpness", "0", kSharpNames, kSharpVals, tuning_after),
+    INI_ROW(kPageGraphics, "TAAU History", "Used with TAAU. Higher is smoother and slower to follow change. Applies at once.", "dlss", "history_weight", "12",
             kHistoryNames, kHistoryVals, tuning_after),
-    FN_ROW(kPageUpscaling, "Frame Generation", "One generated frame per rendered frame. Keep vsync and low latency off. Applies on restart.", three, fg_get,
+    FN_ROW(kPageGraphics, "Frame Generation", "One generated frame per rendered frame. Keep vsync and low latency off. Applies on restart.", three, fg_get,
            [](int i) { ini_write("dlss", "frame_gen", kFgVals[i]); }, fg_name),
     // Frame rate
     FN_ROW(kPageFrameRate, "Gameplay Frame Rate", "30 is the game's own. 120 needs a frame limit of 120 or more. Applies at once.", three, rate_get, rate_set,
@@ -1372,7 +1372,7 @@ void menu_keyhelp(::Ctx* c) {
     c->x[0] = ret;
 }
 
-// The menu the game's create call just made becomes ours: our vtable, five tabs, our rows.
+// The menu the game's create call just made becomes ours: our vtable, four tabs, our rows.
 void build_ours(::Ctx* c, uint64_t menu, int screen) {
     uint64_t heap_var = 0, heap = 0;
     if (!rd(g_base + kHeapGot, &heap_var) || !rd(heap_var, &heap) || !heap) return;
