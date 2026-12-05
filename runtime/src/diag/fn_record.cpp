@@ -11,7 +11,8 @@
 //     by following pointers into the heap, the alias views, the stacks and the SDK modules, [diag] fn_record_depth levels deep
 //     (default 4) and up to [diag] fn_record_pages pages a call (default 1024). Each pointer saves its own page and the one at
 //     +0x200; a pointer in a register or seed slot also [diag] fn_record_below bytes below it (default 0; for code that
-//     indexes backwards from an argument).
+//     indexes backwards from an argument). [diag] fn_record_ms (default 100) caps the time a call spends here before the
+//     search stops (the game thread waits meanwhile); each case's note gives that time.
 // Seed slots ([diag] fn_record_seeds, written by `fncheck.py seeds` from an earlier recording's incomplete calls): lines
 // `<function> <address>` naming a module word (a global) whose value the function follows, so the object it points to at
 // the call is recorded although no register points into it.
@@ -193,28 +194,27 @@ int record(::Ctx* c, uint64_t addr, void* user) {
     const int64_t k = n->load(std::memory_order_relaxed);
     if (k >= r.calls) return 0;
     n->store(k + 1, std::memory_order_relaxed);
+    const auto t0 = std::chrono::steady_clock::now();   // the note's time: the whole stall after the lock, but the file write
     if (!r.base_done) take_base(r);
 
     Pages p;
     std::vector<uint8_t> cur(kPage);
-    for (const auto& [a, b] : r.base_rw)       // module pages that changed since base.fnc (module data stays committed and
-        if (std::memcmp(reinterpret_cast<const void*>(a), b.data(), kPage) != 0 && read_page(a, cur.data()))   // readable: a
-            p.m.emplace(a, std::make_pair(cur, kW));                                                            // plain compare)
+    for (const auto& [a, b] : r.base_rw)       // module pages that changed since base.fnc (ReadProcessMemory: the SDK can make
+        if (read_page(a, cur.data()) && std::memcmp(cur.data(), b.data(), kPage) != 0)   // static data no-access, svc_memory.cpp)
+            p.m.emplace(a, std::make_pair(cur, kW));
     const uint64_t sp = c->x[31];
     for (uint64_t a = (sp - kStackBelow) & ~(kPage - 1); a < sp + kStackAbove; a += kPage) p.add(a, kW);
     std::deque<std::pair<uint64_t, int>> todo;
     size_t chased = 0;                         // pages the pointer search added: the cap counts these alone
     std::unordered_set<uint64_t> tried;        // pages probed in this call, saved or not: each is queried once (a pointer-dense
                                                // page names the same unreadable pages hundreds of times)
-    const auto t0 = std::chrono::steady_clock::now();
     bool out_of_time = false;                  // [diag] fn_record_ms: the call's game thread waits while the search runs
     auto seed = [&](uint64_t v, int depth, uint64_t span = 0x200) {
         if (!chase_target(v) || out_of_time) return;
         auto take = [&](uint64_t a) {          // with the page's own flags: an SDK code page must stay executable for Unicorn
             a &= ~(kPage - 1);
             if (chased >= r.max_pages || !tried.insert(a).second || p.m.count(a)) return;
-            if ((tried.size() & 63) == 0 &&
-                std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(r.max_ms)) { out_of_time = true; return; }
+            if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(r.max_ms)) { out_of_time = true; return; }
             uint32_t fl;
             if (!page_info(a, &fl)) return;    // unreadable: no ReadProcessMemory
             if (fl & kX) { p.add(a, fl); return; }     // code: saved, not searched for pointers, not counted
