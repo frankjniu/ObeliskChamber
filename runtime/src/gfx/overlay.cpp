@@ -27,6 +27,7 @@
 #include <imgui_impl_vulkan.h>
 
 #include "nxrt/config.h"
+#include "nxrt/gpu_capture.h"
 #include "nxrt/input_source.h"
 #include "nxrt/log.h"
 #include "nxrt/menu_i18n.h"
@@ -285,6 +286,7 @@ struct Overlay::Impl {
     std::atomic<bool> visible{false};
     std::mutex mu;                    // guards the ImGui context: events arrive on the game's main thread, drawing happens on the presenting thread
     int toggle_sc = SDL_SCANCODE_F1;
+    int capture_sc = SDL_SCANCODE_UNKNOWN; // [gfx] renderdoc_key: a RenderDoc capture of the next frame, only while [gfx] renderdoc is active
     int mods_sc = SDL_SCANCODE_F8;        // [gfx] mods_key: shows the Mods window (the code mods' panels) instead of the menu
     std::atomic<bool> mods_mode{false};   // the overlay shows the Mods window, not the menu
     bool restore_relative = false;
@@ -555,6 +557,15 @@ std::unique_ptr<Overlay> Overlay::create(const Context& ctx, std::string* error)
         else if (const SDL_Scancode sc = SDL_GetScancodeFromName(mk.c_str()); sc != SDL_SCANCODE_UNKNOWN) s.mods_sc = sc;
         else NXLOG_W(kTag, "unknown [gfx] mods_key '%s': using F8", mk.c_str());
         if (s.mods_sc == s.toggle_sc) s.mods_sc = SDL_SCANCODE_UNKNOWN;   // the menu's key wins
+    }
+    if (gpu_capture::active()) {   // [gfx] renderdoc_key: read only when [gfx] renderdoc loaded RenderDoc, so play never loses the key
+        const std::string ck = config_get_str("gfx", "renderdoc_key", "F12");
+        if (const SDL_Scancode sc = SDL_GetScancodeFromName(ck.c_str()); sc != SDL_SCANCODE_UNKNOWN) s.capture_sc = sc;
+        else NXLOG_W(kTag, "unknown [gfx] renderdoc_key '%s': no capture hotkey (test scripts can still use @capture)", ck.c_str());
+        if (s.capture_sc == s.toggle_sc || s.capture_sc == s.mods_sc) {
+            NXLOG_W(kTag, "[gfx] renderdoc_key '%s' is the menu or Mods key: no capture hotkey", ck.c_str());
+            s.capture_sc = SDL_SCANCODE_UNKNOWN;
+        }
     }
     {   // [gfx] overlay_pad: Switch buttons joined by '+' (after the player's mapping), "none" = no chord
         std::string chord = config_get_str("gfx", "overlay_pad", "minus+plus");
@@ -1106,6 +1117,13 @@ uint64_t Overlay::set_menu_pad(uint64_t b, int lx, int ly, int rx, int ry) {
 bool Overlay::handle_event(const input::Event& e) {
     Impl& s = *impl_;
     using input::EventType;
+    if (s.capture_sc != SDL_SCANCODE_UNKNOWN && (e.type == EventType::KeyDown || e.type == EventType::KeyUp) && e.u.key.scancode == s.capture_sc) {
+        if (e.type == EventType::KeyDown && !(e.flags & input::kFlagRepeat)) {
+            std::string why;
+            if (!gpu_capture::trigger("", &why)) NXLOG_W(kTag, "capture key: %s", why.c_str());
+        }
+        return true;   // like the menu's key, the capture key never reaches the game
+    }
     if ((e.type == EventType::KeyDown || e.type == EventType::KeyUp) && e.u.key.scancode == s.toggle_sc) {
         if (e.type == EventType::KeyDown && !(e.flags & input::kFlagRepeat)) {
             const bool to_menu = s.visible && s.mods_mode.load();   // the Mods window is up: switch to the menu

@@ -29,6 +29,7 @@
 #include "nxrt/gauge.h"
 #include "nxrt/memguard.h"
 #include "nxrt/gfx.h"
+#include "nxrt/gpu_capture.h"
 #include "nxrt/log.h"
 #include "nxrt/platform.h"
 #include "nxrt/memory.h"
@@ -633,6 +634,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     const bool headless = desc.headless >= 0 ? desc.headless != 0 : config_get_bool("gfx", "headless", false);
     std::string gpu_want = !desc.gpu.empty() ? desc.gpu : config_get_str("gfx", "gpu", "");
 
+    nxrt::gpu_capture::preinit();       // [gfx] renderdoc: renderdoc.dll must be in the process before the loader makes the instance
     disable_overwolf_vulkan_layers();   // Overwolf's installed Vulkan layers collide with the driver hooks Streamline and NGX install
     set_nvidia_shader_cache_size();     // [gfx] nv_shader_cache_gb: before the driver is loaded
     // DLSS / DLAA: Streamline must see the instance, device and swapchain calls, so the loader functions come from sl.interposer.dll

@@ -48,6 +48,8 @@
 //                                     deterministic mode); frames keep being delivered meanwhile
 //   @warp <world> <area>              warp to the area (practice-mod sequence, done by the runner); then waits until that area is current
 //   @shot <name>                      save a screenshot <shot_dir>/<name>.png at this frame (does not block)
+//   @capture <name> [timeout=<n>]    a RenderDoc capture of the next frame(s) to <[gfx] renderdoc_dir>/<name>_frame<N>.rdc ([gfx] renderdoc
+//                                     must be on); blocks until RenderDoc has written it (the script's timeout), and fails the run when it can't
 //   @hash [<label>]                   write a labelled hash line into the trace and the result file (does not block)
 //   @log <text...>                    write the rest of the line to the log
 //   @assert <field> <op> <value>      fail the run now if false. fields: area world frame igt health px py pz vx vy vz speed state tod prog (tod: the in-game time of day, hours; prog: the game's progress counter).
@@ -127,6 +129,7 @@ enum class StepKind : uint8_t {
     WaitAt,      // x = milliseconds of host time since the script's first frame (or the last @origin)
     WaitLoaded,  // x = quiet ms after the load (default 2000), timeout = host ms (-1 = 180000)
     Origin,      // @at counts from here
+    Capture,     // text = name: a RenderDoc capture ([gfx] renderdoc), blocks until written; timeout
 };
 
 enum class AssertField : uint8_t { Area, World, Frame, Igt, Health, PosX, PosY, PosZ, VelX, VelY, VelZ, Speed, State, Tod, Prog, Watch, Events };

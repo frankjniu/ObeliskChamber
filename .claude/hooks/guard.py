@@ -5,14 +5,15 @@ Blocks (exit 2, reason on stderr, which Claude sees):
   or the current branch); deleting remote branches. Quoted text and comments are ignored; git aliases are not followed
 - git commit --amend when HEAD is already on a remote branch (never amend pushed commits)
 - git add -f / --force (ignored files here are game files and generated output)
-- git commit with staged game data: console file types, romfs/exefs/game folders, extracted guest code, files over 25 MB
+- git commit with staged game data: console file types, GPU captures (.rdc), romfs/exefs/game folders, extracted guest code, files over 25 MB
 - -march=native added to release build files (game-build/release, make-release scripts, game-build/fefw/CMakeLists.txt)
 Anything it cannot parse is allowed: the guard never stops work because of its own error.
 """
 import json, os, re, subprocess, sys
 
 GAME_EXT = {".nso", ".nro", ".npdm", ".nca", ".nsp", ".xci", ".nsz", ".xcz", ".keys", ".spv", ".bntx", ".bfres",
-            ".bfsar", ".bfstm", ".bwav", ".bars", ".msbt", ".sarc", ".szs", ".zs", ".pack", ".byml", ".bgyml"}
+            ".bfsar", ".bfstm", ".bwav", ".bars", ".msbt", ".sarc", ".szs", ".zs", ".pack", ".byml", ".bgyml",
+            ".rdc"}
 GAME_PATH = re.compile(r"(^|/)(romfs|exefs|game)/|recomp/tests/(guest|cull)_fns\.inc$", re.I)
 RELEASE_FILES = re.compile(r"(^|/)(game-build/release/|game-build/scripts/make-release|game-build/fefw/CMakeLists\.txt$)", re.I)
 MAX_BYTES = 25 * 1024 * 1024

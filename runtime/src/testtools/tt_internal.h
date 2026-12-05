@@ -61,6 +61,7 @@ private:
     size_t idx_ = 0;
     bool started_ = false, done_ = false, warped_ = false, has_keys_ = false;
     uint64_t shot_frame_ = 0;   // frame of the last @shot: @pass / @fail wait a few frames so the capture is taken before the run ends
+    uint32_t capture_before_ = 0;   // @capture: RenderDoc's capture count when the step started
     int64_t remaining_ = 0;
     uint64_t start_frame_ = 0;
     uint64_t start_ms_ = 0;

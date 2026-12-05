@@ -16,6 +16,7 @@
 
 #include "nxrt/config.h"
 #include "nxrt/gauge.h"
+#include "nxrt/gpu_capture.h"
 #include "nxrt/diag.h"
 #include "nxrt/ftrace.h"
 #include "nxrt/log.h"
@@ -524,6 +525,26 @@ void Runner::frame(uint64_t k, const GameState& s, bool valid, ::Ctx* c) {
                 shot_frame_ = k;
                 advance();
                 continue;
+            }
+            case StepKind::Capture: {   // [gfx] renderdoc: the capture is written at the end of a later present, on the presenting thread
+                if (first) {
+                    capture_before_ = gpu_capture::captures_written();
+                    std::string why;
+                    if (!gpu_capture::trigger(st.text, &why)) { fail(st, "@capture " + st.text + ": " + why); return; }
+                }
+                if (gpu_capture::captures_written() > capture_before_) {
+                    const std::string path = gpu_capture::last_capture_path();
+                    NXLOG_I("tt", "@capture %s written: %s", st.text.c_str(), path.c_str());
+                    if (runlog_on()) runlog_event("capture", "\"name\":" + runlog_str(st.text) + ",\"path\":" + runlog_str(path));
+                    advance();
+                    continue;
+                }
+                const int64_t to = timeout_of();
+                if (to > 0 && static_cast<int64_t>(k - start_frame_) >= to) {
+                    fail(st, "@capture " + st.text + ": RenderDoc wrote no capture within " + std::to_string(to) + " frames");
+                    return;
+                }
+                return;
             }
             case StepKind::Hash: add_checkpoint(st.text.empty() ? "hash" + std::to_string(idx_) : st.text); advance(); continue;
             case StepKind::Log:
