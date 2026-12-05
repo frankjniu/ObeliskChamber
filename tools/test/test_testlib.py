@@ -253,6 +253,24 @@ class RouteTiming(unittest.TestCase):
             shutil.rmtree(d)
 
 
+class NoMods(unittest.TestCase):
+    def test_every_launch_gets_an_empty_mod_folder(self):
+        import testrun
+        d = tempfile.mkdtemp()
+        try:
+            env = {'NXRT_X': '1'}
+            testrun.no_mods({'name': 'c'}, env, d)
+            self.assertEqual(env['NXRT_FS_MODS'], os.path.join(d, 'no_mods'))
+            self.assertEqual(os.listdir(env['NXRT_FS_MODS']), [])
+            for case in ({'name': 'c', 'env': {'NXRT_FS_MODS': 'mods'}}, {'name': 'c', 'ini': {'fs.mods': 'mods'}}):
+                with self.assertRaises(ValueError):
+                    testrun.no_mods(case, {}, d)
+            with self.assertRaises(ValueError):
+                testrun.parse_env('NXRT_GFX_X=1;nxrt_fs_mods=C:\\mods')
+        finally:
+            shutil.rmtree(d)
+
+
 class Warmup(unittest.TestCase):
     def test_warmup_launches_once_and_keeps_the_save_slot(self):
         import testrun

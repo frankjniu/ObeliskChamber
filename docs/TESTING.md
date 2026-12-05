@@ -43,6 +43,12 @@ space, the GPU driver is the one the last run of the suite used), then a sandbox
 case's ini edits, and a copy of the test saves with `[fs] save_dir` pointing at it. The PC's real ini and saves are never touched, and no
 run leaves a setting behind for the next (`[fefw] save_slot` is set per case, never left on 004).
 
+**Tests never load mods** (Kai, Dec 5): the test saves need none, and a mod changes what is measured. Every launch (and every
+`tools/perf/ab_run.ps1` run) points `[fs] mods` at an empty folder of its own, so the run folder's `mods\` (RomFS, exefs and DLL code
+mods) is never read; the environment wins over the base ini. A case or A/B side that sets `NXRT_FS_MODS` or `fs.mods` is refused. A
+game folder whose `ObeliskChamber.exe` was built by Set up with exefs mods installed has them compiled in: don't test that exe (test
+builds come from the developer build, which applies none).
+
 The game is started with the case's environment (`NXRT_<SECTION>_<KEY>`), its own log, run record, screenshot and script output folders
 inside the case folder, the mouse kept off the menus, screenshot thumbnails on and the display kept awake. A run still going at the
 case's `timeout_s` is stopped. A crash or freeze report the game wrote next to its exe during the run is copied into the case folder.
