@@ -190,7 +190,14 @@ the launcher (Desktop Mode on a Deck) before playing from Steam.
 
 ### Updating to a new release
 
-Extract the new zip to a new folder, copy your `save\` folder (and `mods\`, if you use mods) into it, and run **Set up** again.
+The launcher checks for new releases when it starts (**About > Check when the launcher starts**). When one is out, an
+**Update to ...** entry appears in its menu: press it, and the launcher downloads the release, checks it against GitHub's
+checksum, and installs it over the old files (putting the old ones back if anything fails); then press **Restart launcher**. Your saves,
+settings, mods and shader cache are kept. It also tells you whether **Set up** has to run again (only when the new release changes
+the game build). This works the same with the Linux package.
+
+To update by hand instead, extract the new zip to a new folder, copy your `save\` folder (and `mods\`, if you use mods) into it,
+and run **Set up** again.
 
 ## Settings and upscalers
 
