@@ -56,6 +56,12 @@ class Config(GameConfig):
         # cull_verify.log; game-build/fefw/src/fefw_hle.cpp)
         0x71019786c0: ('nx_hle_cull_view_box(c, NX_ORIG);', (0xad400420, 0xb940f408, 0x34000288, 0x3dc00402)),
         0x7101980580: ('nx_hle_cull_cylinder_box(c, NX_ORIG);', (0x3942c008, 0x36000608, 0x3dc01c07, 0xad400021)),
+        # three more culling leaves of main (on-screen area of a box, a box against the coarse depth tiles, and that tile test): native
+        # versions behind FEFW_HLE_CULL_SCREEN (unset / 0: the lifted originals, 1: native, 2: both, compared into cull_verify.log;
+        # game-build/fefw/src/fefw_hle.cpp)
+        0x7101978d50: ('nx_hle_cull_screen_area(c, NX_ORIG);', (0xad400025, 0xad448c04, 0x4f859086, 0xad458801)),
+        0x710196c9e0: ('nx_hle_cull_occlusion_box(c, NX_ORIG);', (0x3dc00020, 0x3dc00802, 0xaa0003e8, 0x6e20e441)),
+        0x710196d100: ('nx_hle_cull_depth_tiles(c, NX_ORIG);', (0x39405028, 0x36000068, 0x2a1f03e0, 0xd65f03c0)),
         # nnSdk's nn::mem::StandardAllocator: requests of 64 bytes or less from native slots behind FEFW_HLE_SMALL_ALLOC=1, the rest to
         # the lifted originals (game-build/fefw/src/fefw_hle.cpp). Allocate(size) is two instructions (alignment 16, then a branch to
         # Allocate(size, alignment)), so it needs no entry of its own.

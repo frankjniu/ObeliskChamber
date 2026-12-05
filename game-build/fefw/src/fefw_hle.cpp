@@ -219,7 +219,7 @@ int cull_mode() {
 
 // FEFW_HLE_CULL=2: the lifted function has run and left its answer in w0; `mine` is the native one for the same arguments.
 void cull_verify(const char* name, int which, int mine, uint64_t vol, uint64_t box, const Ctx* c) {
-    static uint64_t calls[2], differ[2];
+    static uint64_t calls[5], differ[5];
     const uint64_t n = __atomic_add_fetch(&calls[which], 1, __ATOMIC_RELAXED);
     const int theirs = static_cast<int>(static_cast<uint32_t>(c->x[0]));
     uint64_t d = __atomic_load_n(&differ[which], __ATOMIC_RELAXED);
@@ -238,6 +238,195 @@ void cull_verify(const char* name, int which, int mine, uint64_t vol, uint64_t b
     }
     if (count_line) fprintf(f, "%s: %llu calls compared, %llu differ\n", name, static_cast<unsigned long long>(n), static_cast<unsigned long long>(d));
     fclose(f);
+}
+
+
+// ---- Screen-space culling tests: on-screen area and the coarse depth (occlusion) test ---------------------------------------------------
+// Three more leaf functions of main from the same culling work (profile of 2026-12-01, desktop: about 1.8 % of the main thread's busy
+// time and 1.8 % of the workers'): "does this box cover enough of the screen", "is this box hidden behind the coarse depth tiles" and the
+// tile test the second one calls. Like the tests above they read their arguments, write nothing a caller reads (the occlusion test fills
+// a small block on its own stack for the tile test) and return 0 or 1 in w0. Our own C++ for what they compute, with the operations in
+// the original's order and precision: separate products and sums, a fused one where the original has FMLA (cull_fma), single-precision
+// division, and AArch64's FMAX / FMIN, CMGE and FCVTZS rules for NaN, zeros and out-of-range values. Checked with
+// recomp/tests/hle_cull_test.cpp against the lifted functions.
+//
+// FEFW_HLE_CULL_SCREEN (environment): unset or 0 = the lifted originals (default), 1 = the native tests, 2 = both, compared (the lifted
+// answer is returned; differences go to cull_verify.log as for FEFW_HLE_CULL).
+
+// AArch64 FMAX / FMIN: a NaN operand gives NaN, and +0 is above -0. Which NaN does not matter here: these values only reach comparisons,
+// FCVTZS and a stored depth that is only compared.
+inline float a64_max(float a, float b) {
+    if (a != a || b != b) return __builtin_nanf("");
+    if (a == 0.0f && b == 0.0f) return signbit(a) ? b : a;
+    return a > b ? a : b;
+}
+inline float a64_min(float a, float b) {
+    if (a != a || b != b) return __builtin_nanf("");
+    if (a == 0.0f && b == 0.0f) return signbit(a) ? a : b;
+    return a < b ? a : b;
+}
+// FCVTZS to 32 bits: toward zero, saturating, NaN to 0.
+inline int32_t a64_cvtzs(float x) {
+    const double v = static_cast<double>(x);
+    if (v != v) return 0;
+    if (v >= 2147483647.0) return INT32_MAX;
+    if (v <= -2147483648.0) return INT32_MIN;
+    return static_cast<int32_t>(v);
+}
+
+// A box corner through a 4x4 matrix of four columns (m[4 * column + row]): ((c0 * x + c1 * y) + c2 * z) + c3 per row, the first product
+// on its own and the next two fused (FMLA), as the originals do. `w_fma`: the fourth column is added with a fused multiply by 1.0
+// (the occlusion test) instead of a plain sum (the area test); both round once, so they give the same value.
+struct Clip { float x, y, z, w; };
+inline float clip_row(const cf32* m, int r, float x, float y, float z) {
+    return m[12 + r] + cull_fma(m[8 + r], z, cull_fma(m[4 + r], y, m[r] * x));
+}
+inline Clip clip_corner(const cf32* m, float x, float y, float z) {
+    return {clip_row(m, 0, x, y, z), clip_row(m, 1, x, y, z), clip_row(m, 2, x, y, z), clip_row(m, 3, x, y, z)};
+}
+
+// On-screen area. Object: a view-projection matrix at +0x90 (four columns of four floats), the screen width at +0xd0 and height at +0xd4
+// (int), the smallest area in pixels at +0xd8 (int). Box: minimum at +0, maximum at +0x10. The eight corners are projected (x / w,
+// y / w, where 1 / w is one division and x, y are multiplied by it), their extent taken from limits of -FLT_MAX / +FLT_MAX, and the area
+// (width / 2 * extent x) * (height / 2 * extent y) compared with the limit: 1 when it is not smaller (a NaN gives 0).
+int cull_screen_area(uint64_t o, uint64_t box) {
+    const CullBox b = cull_box(box);
+    const cf32* m = reinterpret_cast<const cf32*>(o + 0x90);
+    float lo_x = 3.40282347e38f, lo_y = 3.40282347e38f, hi_x = -3.40282347e38f, hi_y = -3.40282347e38f;
+    for (int i = 0; i < 8; ++i) {
+        const float x = (i & 1) ? b.mx[0] : b.mn[0], y = (i & 2) ? b.mx[1] : b.mn[1], z = (i & 4) ? b.mx[2] : b.mn[2];
+        const float w = clip_row(m, 3, x, y, z);
+        const float inv = 1.0f / w;
+        const float sx = clip_row(m, 0, x, y, z) * inv, sy = clip_row(m, 1, x, y, z) * inv;
+        lo_x = a64_min(lo_x, sx), lo_y = a64_min(lo_y, sy);
+        hi_x = a64_max(hi_x, sx), hi_y = a64_max(hi_y, sy);
+    }
+    const float half_w = static_cast<float>(*reinterpret_cast<const ci32*>(o + 0xd0)) * 0.5f;
+    const float half_h = static_cast<float>(*reinterpret_cast<const ci32*>(o + 0xd4)) * 0.5f;
+    const float area = (half_w * (hi_x - lo_x)) * (half_h * (hi_y - lo_y));
+    return area >= static_cast<float>(*reinterpret_cast<const ci32*>(o + 0xd8)) ? 1 : 0;
+}
+
+// Coarse depth tiles. Object: tile data at +0 (pointer), the width in tiles of four pixels at +0x18 and the height in rows at +0x1c
+// (int). Each tile is 0x30 bytes and starts with four floats, one per pixel column; a row of tiles is width * 0x30 bytes. A screen
+// rectangle (-1..1, y up) becomes pixel columns and rows (y flipped), clamped to the buffer. Returns 1 when every pixel the rectangle
+// covers has a tile value above `depth` (CMGE false, so NaN counts as above): hidden. 0 as soon as one does not, or when `skip` is set.
+// Full tiles first, then the partial tile column on the left and the one on the right, as the original walks them.
+inline bool tile_any_ge(const cf32* t, float depth, uint32_t keep) {   // keep: bit i set = pixel column i is tested
+    for (int i = 0; i < 4; ++i) if (((keep >> i) & 1) && depth >= t[i]) return true;
+    return false;
+}
+int cull_depth_tiles(uint64_t hiz, float min_x, float max_x, float min_y, float max_y, float depth, bool skip) {
+    if (skip) return 0;
+    const int32_t wt = *reinterpret_cast<const ci32*>(hiz + 0x18), ht = *reinterpret_cast<const ci32*>(hiz + 0x1c);
+    const uint32_t px_w = static_cast<uint32_t>(wt) << 2;
+    const float half_w = static_cast<float>(static_cast<int32_t>(px_w)) * 0.5f, half_h = static_cast<float>(ht) * 0.5f;
+    const int32_t lim_x = static_cast<int32_t>(px_w - 1u), lim_y = static_cast<int32_t>(static_cast<uint32_t>(ht) - 1u);
+    auto clampi = [](int32_t v, int32_t hi) { v = v > 0 ? v : 0; return v < hi ? v : hi; };
+    const int32_t x0 = clampi(a64_cvtzs(cull_fma(half_w, min_x, half_w)), lim_x);
+    const int32_t x1 = clampi(a64_cvtzs(cull_fma(half_w, max_x, half_w)), lim_x);
+    const int32_t y0 = clampi(a64_cvtzs(cull_fma(-half_h, max_y, half_h)), lim_y);
+    const int32_t y1 = clampi(a64_cvtzs(cull_fma(-half_h, min_y, half_h)), lim_y);
+    // First and last full tile column: (x0 + 3) / 4 (rounded toward zero) at most width - 1, and (x1 - 3) / 4 (rounded down) at least 0.
+    const int32_t a = static_cast<int32_t>(static_cast<uint32_t>(x0) + 3u);
+    const int32_t c0_raw = static_cast<int32_t>(static_cast<int64_t>(x0) + 3 < 0 ? static_cast<uint32_t>(x0) + 6u : static_cast<uint32_t>(a)) >> 2;
+    const int32_t wm1 = static_cast<int32_t>(static_cast<uint32_t>(wt) - 1u);
+    const int32_t c0 = wm1 < c0_raw ? wm1 : c0_raw;
+    const int32_t xr = static_cast<int32_t>(static_cast<uint32_t>(x1) - 3u);
+    const int32_t pre = static_cast<int64_t>(x1) - 3 < 0 ? x1 : xr;
+    const int32_t c1_shift = pre >> 2;
+    const int32_t c1 = pre < 0 ? 0 : c1_shift;
+    const uint8_t* data = *reinterpret_cast<const uint8_t* const*>(hiz);
+    const int64_t stride = static_cast<int64_t>(wt) * 0x30;
+    const uint8_t* row0 = data + stride * static_cast<int64_t>(y0);
+    if (!(y1 < y0) && c0 <= c1) {
+        const uint8_t* row = row0 + static_cast<int64_t>(c0) * 0x30;
+        const uint32_t cols = static_cast<uint32_t>(c1) - static_cast<uint32_t>(c0) + 1u;
+        int64_t y = y0;
+        do {
+            const uint8_t* t = row;
+            uint32_t n = cols;
+            do {
+                if (tile_any_ge(reinterpret_cast<const cf32*>(t), depth, 0xf)) return 0;
+                t += 0x30;
+            } while (--n != 0);
+            ++y;
+            row += stride;
+        } while (static_cast<uint32_t>(y) != static_cast<uint32_t>(y1) + 1u);
+    }
+    // Left partial column: the pixels of tile c0 - 1 from x0 % 4 on.
+    const uint32_t neg = 0u - static_cast<uint32_t>(x0);
+    const uint32_t r0 = static_cast<int32_t>(neg) < 0 ? (static_cast<uint32_t>(x0) & 3u) : 0u - (neg & 3u);
+    if (r0 != 0 && !(y1 < y0)) {
+        const uint32_t keep = (~0u << (r0 & 31)) & 0xfu;            // pixel columns r0..3
+        const uint8_t* t = row0 + static_cast<int64_t>(c0) * 0x30 - 0x30;
+        uint32_t n = static_cast<uint32_t>(y1) - static_cast<uint32_t>(y0) + 1u;
+        do {
+            if (tile_any_ge(reinterpret_cast<const cf32*>(t), depth, keep)) return 0;
+            t += stride;
+        } while (--n != 0);
+    }
+    // Right partial column: the pixels of tile c1 + 1 below the remainder (x1 - 3) - 4 * ((x1 - 3) / 4), unless it is 0. (When x1 < 3
+    // the remainder is x1 - 3 itself, and the shift by its low five bits keeps every pixel of the tile.)
+    const uint32_t rem = static_cast<uint32_t>(xr) - (static_cast<uint32_t>(c1_shift) << 2);
+    if (rem == 0) return 1;
+    if (y1 < y0) return 1;
+    const uint32_t keep = ~(~0u << (rem & 31)) & 0xfu;
+    const uint8_t* t = row0 + static_cast<uint64_t>(static_cast<uint32_t>(c1)) * 0x30 + 0x30;
+    uint32_t n = static_cast<uint32_t>(y1) - static_cast<uint32_t>(y0);
+    for (;;) {
+        const bool more = n != 0;
+        --n;
+        if (tile_any_ge(reinterpret_cast<const cf32*>(t), depth, keep)) return 0;
+        t += stride;
+        if (!more) return 1;
+    }
+}
+// The tile test as the game calls it: x1 points at {min x, max x, min y, max y, depth, skip byte}.
+int cull_depth_tiles_call(uint64_t hiz, uint64_t r) {
+    const cf32* f = reinterpret_cast<const cf32*>(r);
+    return cull_depth_tiles(hiz, f[0], f[1], f[2], f[3], f[4], *reinterpret_cast<const uint8_t*>(r + 0x14) & 1);
+}
+
+// Occlusion test of a box. Object: the coarse depth object's address at +0x10, the eye position at +0x20, a view-projection matrix at
+// +0xb0 (four columns), the near limit at +0xf0. An eye inside the box (x, y, z; a NaN counts as outside) or a corner with w below the
+// near limit means visible (1). Otherwise the corners are projected (x, y, z each times 1 / w), and the box is hidden (0) when the tile
+// test finds every covered pixel's tile value above the box's nearest projected depth (the largest z).
+int cull_occlusion_box(uint64_t o, uint64_t box) {
+    const CullBox b = cull_box(box);
+    const cf32* eye = reinterpret_cast<const cf32*>(o + 0x20);
+    bool outside = false;
+    for (int i = 0; i < 3; ++i) outside |= !(eye[i] >= b.mn[i]) || !(b.mx[i] >= eye[i]);
+    if (!outside) return 1;
+    const cf32* m = reinterpret_cast<const cf32*>(o + 0xb0);
+    const float near_w = *reinterpret_cast<const cf32*>(o + 0xf0);
+    Clip c[8];
+    bool behind = false;
+    for (int i = 0; i < 8; ++i) {
+        c[i] = clip_corner(m, (i & 1) ? b.mx[0] : b.mn[0], (i & 2) ? b.mx[1] : b.mn[1], (i & 4) ? b.mx[2] : b.mn[2]);
+        behind |= c[i].w < near_w;
+    }
+    if (behind) return 1;
+    float lo_x = 3.40282347e38f, lo_y = 3.40282347e38f, hi_x = -3.40282347e38f, hi_y = -3.40282347e38f, hi_z = -3.40282347e38f;
+    for (int i = 0; i < 8; ++i) {
+        const float inv = 1.0f / c[i].w;
+        const float x = c[i].x * inv, y = c[i].y * inv, z = c[i].z * inv;
+        lo_x = a64_min(lo_x, x), lo_y = a64_min(lo_y, y);
+        hi_x = a64_max(hi_x, x), hi_y = a64_max(hi_y, y), hi_z = a64_max(hi_z, z);
+    }
+    const uint64_t hiz = *reinterpret_cast<const uint64_t*>(o + 0x10);
+    return cull_depth_tiles(hiz, lo_x, hi_x, lo_y, hi_y, hi_z, false) ^ 1;
+}
+
+int cull_screen_mode() {
+    static int mode = -1;
+    int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char* e = getenv("FEFW_HLE_CULL_SCREEN");
+        v = e && e[0] >= '0' && e[0] <= '2' && !e[1] ? e[0] - '0' : 0;
+        __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
+    }
+    return v;
 }
 
 }  // namespace
@@ -274,9 +463,40 @@ extern "C" void nx_hle_cull_cylinder_box(Ctx* c, void (*orig)(Ctx*)) {
     c->x[0] = static_cast<uint32_t>(r);
 }
 
-// For the test program (recomp/tests): the two tests by their arguments.
+// FEFW_HLE_CULL_SCREEN: x0 = the object, x1 = the box (the tile test: x0 = the depth object, x1 = the rectangle block).
+template <int (*Native)(uint64_t, uint64_t)>
+void cull_screen_call(Ctx* c, void (*orig)(Ctx*), const char* name, int which) {
+    const int mode = cull_screen_mode();
+    if (mode == 0) {
+        orig(c);
+        return;
+    }
+    const uint64_t obj = c->x[0], arg = c->x[1];
+    const int r = Native(obj, arg);
+    if (mode == 2) {
+        orig(c);
+        cull_verify(name, which, r, obj, arg, c);
+        return;
+    }
+    c->x[0] = static_cast<uint32_t>(r);
+}
+
+extern "C" void nx_hle_cull_screen_area(Ctx* c, void (*orig)(Ctx*)) {
+    cull_screen_call<cull_screen_area>(c, orig, "screen area / box", 2);
+}
+extern "C" void nx_hle_cull_occlusion_box(Ctx* c, void (*orig)(Ctx*)) {
+    cull_screen_call<cull_occlusion_box>(c, orig, "occlusion / box", 3);
+}
+extern "C" void nx_hle_cull_depth_tiles(Ctx* c, void (*orig)(Ctx*)) {
+    cull_screen_call<cull_depth_tiles_call>(c, orig, "depth tiles / rectangle", 4);
+}
+
+// For the test program (recomp/tests): the tests by their arguments.
 extern "C" int nx_hle_cull_view_box_raw(uint64_t volume, uint64_t box) { return cull_view_box(volume, box); }
 extern "C" int nx_hle_cull_cylinder_box_raw(uint64_t volume, uint64_t box) { return cull_cylinder_box(volume, box); }
+extern "C" int nx_hle_cull_screen_area_raw(uint64_t object, uint64_t box) { return cull_screen_area(object, box); }
+extern "C" int nx_hle_cull_occlusion_box_raw(uint64_t object, uint64_t box) { return cull_occlusion_box(object, box); }
+extern "C" int nx_hle_cull_depth_tiles_raw(uint64_t depth_object, uint64_t rect) { return cull_depth_tiles_call(depth_object, rect); }
 
 // ---- Small allocations: nn::mem::StandardAllocator ----------------------------------------------------------------------------------------
 // The SDK's StandardAllocator::Allocate / Free / Reallocate / GetSizeOf, replaced in the sdk module itself (config.py inline_replace), so

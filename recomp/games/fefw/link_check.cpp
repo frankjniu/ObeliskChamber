@@ -30,6 +30,9 @@ void nx_catch_call(Ctx *, void (*)(Ctx *, uint64_t)) { std::abort(); }
 void nx_hle_zstd_multiframe(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 void nx_hle_cull_view_box(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 void nx_hle_cull_cylinder_box(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_cull_screen_area(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_cull_occlusion_box(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_cull_depth_tiles(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 void nx_hle_sa_allocate_aligned(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 void nx_hle_sa_free(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 void nx_hle_sa_reallocate(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
