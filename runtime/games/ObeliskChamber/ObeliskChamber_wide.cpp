@@ -668,7 +668,6 @@ struct Full {
         uint64_t att;
         float from[4];         // the corners' x as the game made them
         float to[4];           // and as we set them for a talk wrapper
-        float scale;           // the capture's pixel scale the cap was worked out for
     };
     std::vector<Region> regions;
     struct Value {             // a value the game owns that we change: the game's own and ours
@@ -713,26 +712,17 @@ void full_set_region(uint64_t att, uint64_t slot, uint64_t w, bool talk) {
     if (rdv<uint64_t>(att + 0x50) != 8 || !guest_ptr(d)) return;
     float x[4];
     for (int i = 0; i < 4; ++i) x[i] = rdv<float>(d + 8 * i);
-    // the pixel scale the setup sizes the texture with (read after this call); 1 (the most it can be) when it cannot be read
-    float s = mem::is_mapped(w + 0x360, 4) ? rdv<float>(w + 0x360) : 0.0f;
-    if (!(s > 0.01f && s <= 1.0f)) s = 1.0f;
     std::lock_guard<std::mutex> lk(F.mu);
     auto it = std::find_if(F.regions.begin(), F.regions.end(), [&](const Full::Region& e) { return e.att == att; });
     if (it != F.regions.end()) {
         const bool is_to = std::memcmp(x, it->to, sizeof x) == 0, is_from = std::memcmp(x, it->from, sizeof x) == 0;
-        if ((is_to || is_from) && talk && guest_ptr(slot) && it->scale != s) {
-            // a talk setup at another scale: the cap is worked out again from the game's corners
-            std::memcpy(x, it->from, sizeof x);
-            for (int i = 0; i < 4; ++i) wrv<float>(d + 8 * i, x[i]);
-            it->att = 0;
-        } else if (is_to || is_from) {
+        if (is_to || is_from) {
             const float* want = talk ? it->to : it->from;
             if (std::memcmp(x, want, sizeof x) != 0)
                 for (int i = 0; i < 4; ++i) wrv<float>(d + 8 * i, want[i]);
             return;
-        } else {
-            it->att = 0;   // another attachment at this address: forget the old one
         }
+        it->att = 0;   // another attachment at this address: forget the old one
     }
     if (!talk || !guest_ptr(slot)) return;
     const uint64_t bone = rdv<uint64_t>(slot + 0x10);
@@ -750,6 +740,9 @@ void full_set_region(uint64_t att, uint64_t slot, uint64_t w, bool talk) {
     const float width = (hi - lo) * std::fabs(a);   // world units
     if (!(width > 1.0f)) return;
     const float height = (yhi - ylo) * std::fabs(rdv<float>(bone + kBoneA + 16));   // d
+    // the pixel scale the setup sizes the texture with (read after this call); 1 (the most it can be) when it cannot be read
+    float s = mem::is_mapped(w + 0x360, 4) ? rdv<float>(w + 0x360) : 0.0f;
+    if (!(s > 0.01f && s <= 1.0f)) s = 1.0f;
     int n = static_cast<int>(F.n);
     const auto bytes = [&](int k) {
         return capture_bytes(static_cast<int64_t>((width + k * width / 580.0f) * s), static_cast<int64_t>(height * s));
@@ -764,7 +757,7 @@ void full_set_region(uint64_t att, uint64_t slot, uint64_t w, bool talk) {
                 static_cast<long long>(F.budget >> 20));
     if (n <= 0) return;   // as the game made it: the picture stays 580 (its texture is square)
     const float dl = static_cast<float>(n) * width / 580.0f / std::fabs(a);   // bone-local units
-    Full::Region r{att, {}, {}, s};
+    Full::Region r{att, {}, {}};
     for (int i = 0; i < 4; ++i) {
         r.from[i] = x[i];
         r.to[i] = x[i];
@@ -781,6 +774,7 @@ void full_set_region(uint64_t att, uint64_t slot, uint64_t w, bool talk) {
         F.regions.push_back(r);
     }
     if (F.logged_capture.fetch_add(1) < 6) {
+        const float s = mem::is_mapped(w + 0x360, 4) ? rdv<float>(w + 0x360) : 0.0f;
         NXLOG_I(kTag, "portrait_full: talk capture 0x%llx: region 0x%llx %.1f units wide + %.1f on the left, texture about %d px wide at scale %.4f "
                       "(was %d)", static_cast<unsigned long long>(w), static_cast<unsigned long long>(att), static_cast<double>(width),
                 static_cast<double>(dl * std::fabs(a)), static_cast<int>((width + dl * std::fabs(a)) * s), static_cast<double>(s),
