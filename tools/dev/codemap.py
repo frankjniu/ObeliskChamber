@@ -36,7 +36,7 @@ def summary(path):
                 text.append(s.split('"""')[0].split("'''")[0])
                 break
         elif s.startswith(("//", "#", "/*", "*", "<#")) and not s.startswith(("#include", "#pragma", "#define", "#if", "#!", "#endif")):
-            s = s.lstrip("/#*<").strip()
+            s = s.lstrip("/#*<!").strip()
         elif not s:
             if text:
                 break
@@ -75,7 +75,7 @@ def main():
         out.append("## " + d)
         out.append("")
         for name, n, s in sorted(groups[d]):
-            out.append("- `%s` (%d) %s" % (name, n, s.replace("|", "/")))
+            out.append(("- `%s` (%d) %s" % (name, n, s.replace("|", "/"))).rstrip())
         out.append("")
     dst = os.path.join(repo, "docs", "CODEMAP.md")
     with open(dst, "w", encoding="utf-8", newline="\n") as f:

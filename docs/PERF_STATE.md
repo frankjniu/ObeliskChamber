@@ -85,7 +85,7 @@ Ranked by how much the evidence points at them. Each comes with what to measure 
 5. **Frame structure: overlapping frames.** The game waits on the GPU fence, and our replay runs later.
    - *Measured on the laptop (Nov 29, section 2):* 0.3–0.5 ms a frame where the CPU is the limit, so little to win there. The desktop at 4K is not measured yet: check it before building anything.
    - *Then:* let the wait return early and wait for real only before the game reuses something the GPU still reads (another port uses hooks like this; idea only).
-6. **The idle GPU in the shadow pass.** SMs are about 95% idle there. Async compute chains are planned (section 4), but nothing has looked at the pass itself.
+6. **The idle GPU in the shadow pass.** SMs are about 95% idle there. Async compute chains are planned (CLAUDE.md section 4), but nothing has looked at the pass itself.
    - *Look at:* raster-bound causes (tiny triangles, depth-only bandwidth, many small draws). A variant shader or state change could fix them, or the pass could be merged with other work.
 7. **Memory traffic and the TLB.** Lifted code is large, and the heap working set is about 4–7 GB.
    - *Measure:* iTLB and dTLB miss rates and front-end stalls (VTune or uProf) on the main thread.

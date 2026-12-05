@@ -26,12 +26,12 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## game-build/scripts
 
 - `build_fefw.ps1` (42) Configure + build ObeliskChamber.exe into game-build\fefw\build\<config> (runtime sources are compiled in;
-- `make-release-linux.sh` (168) 
+- `make-release-linux.sh` (168)
 - `make-release.ps1` (238) Packs the player zip: no game code or data in it.
 
 ## launcher
 
-- `vite.config.js` (15) 
+- `vite.config.js` (15)
 
 ## launcher/icon
 
@@ -40,35 +40,35 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## launcher/src
 
 - `gameart.js` (349) The launcher drawn with the game's own menu art, read from the player's own game files when the launcher starts (Settings, Launcher, "Use the game's assets").
-- `i18n.js` (98) 
-- `main.js` (167) 
+- `i18n.js` (98)
+- `main.js` (167)
 - `menu.js` (388) Game-menu behaviour for the launcher: a cursor that follows the focus, the arrow keys and a controller to move it, confirm and back, tabs on Q / E (L / R on a pad), the help box...
-- `rusttext.js` (145) 
-- `update.js` (29) 
-- `util.js` (44) 
+- `rusttext.js` (145)
+- `update.js` (29)
+- `util.js` (44)
 
 ## launcher/src-tauri
 
-- `build.rs` (3) 
+- `build.rs` (3)
 
 ## launcher/src-tauri/src
 
-- `cpu.rs` (167) ! The CPU features the compiled game needs, and which build of the game code Set up makes for this processor.
-- `dump.rs` (241) ! Checks the player's own decrypted dump.
-- `ini.rs` (248) ! A careful line editor for the runtime's ini files (ObeliskChamber.ini, controls.ini).
-- `locale.rs` (112) ! Language packs: plain data files next to the launcher, `<launcher folder>/locales/<code>.json`.
-- `main.rs` (1008) ! Launcher for the fefw recomp (ObeliskChamber.exe).
-- `mod_browse.rs` (872) ! The Mods page's Browse tab: mods from GameBanana's public apiv11 for Fire Emblem: Fortune's Weave (game 26274), and optionally a ! curated JSON list (the launcher's `mods_regi...
-- `mod_install.rs` (1567) ! Installing a mod from an archive (.zip, .7z) or a folder into mods/, for the Mods page.
-- `mods.rs` (651) ! The launcher's Mods page: the installed mods as the game finds them, their parts, their RomFS clashes, and the changes a player ! makes to them (switch a part on or off, chang...
-- `nup.rs` (267) ! Reads a `.nup` package (https://github.com/a55uka/nup, format 1) and unpacks it into the folder layout the rest ! of the launcher expects: `<out>/base/{exefs,romfs}`, `<out>/u...
-- `pipelines.rs` (403) ! The pipeline build before play (S1). `ObeliskChamber.exe --build-pipelines` builds every pipeline the player's own earlier sessions ! recorded (pipeline_keys.bin in the run fo...
-- `play.rs` (446) ! Starts ObeliskChamber.exe in the run folder, watches it, and reports how it ended.
-- `prepare.rs` (267) ! `ObeliskChamber-launcher.exe --prepare --game <dump folder or .nup>`: Set up without a window, for RecompLauncher ! (recomplauncher.json at the top of the release;
-- `settings.rs` (298) ! Reads and edits the runtime's ini files in the run folder: ObeliskChamber.ini (every key: runtime/docs/CONFIG.md) and controls.ini (the ! play-mode file the game writes on its...
-- `setup.rs` (1326) ! First-run setup from a source checkout.
-- `steam.rs` (512) ! Linux: adds ObeliskChamber.exe to Steam as a non-Steam game (userdata/<account>/config/shortcuts.vdf), so it can be started from Steam and ! from the Steam Deck's Game Mode.
-- `update.rs` (589) ! Updates of the release package from inside the launcher: asks GitHub for the latest release, downloads its package for this ! platform (the -win64.zip, or the -linux-x64.tar.g...
+- `cpu.rs` (167) The CPU features the compiled game needs, and which build of the game code Set up makes for this processor.
+- `dump.rs` (241) Checks the player's own decrypted dump. Read-only: nothing here writes to the dump.
+- `ini.rs` (248) A careful line editor for the runtime's ini files (ObeliskChamber.ini, controls.ini).
+- `locale.rs` (112) Language packs: plain data files next to the launcher, `<launcher folder>/locales/<code>.json`.
+- `main.rs` (1008) Launcher for the fefw recomp (ObeliskChamber.exe).
+- `mod_browse.rs` (872) The Mods page's Browse tab: mods from GameBanana's public apiv11 for Fire Emblem: Fortune's Weave (game 26274), and optionally a curated JSON list (the launcher's `mods_registry...
+- `mod_install.rs` (1567) Installing a mod from an archive (.zip, .7z) or a folder into mods/, for the Mods page.
+- `mods.rs` (651) The launcher's Mods page: the installed mods as the game finds them, their parts, their RomFS clashes, and the changes a player makes to them (switch a part on or off, change wh...
+- `nup.rs` (267) Reads a `.nup` package (https://github.com/a55uka/nup, format 1) and unpacks it into the folder layout the rest of the launcher expects: `<out>/base/{exefs,romfs}`, `<out>/updat...
+- `pipelines.rs` (403) The pipeline build before play (S1). `ObeliskChamber.exe --build-pipelines` builds every pipeline the player's own earlier sessions recorded (pipeline_keys.bin in the run folder...
+- `play.rs` (446) Starts ObeliskChamber.exe in the run folder, watches it, and reports how it ended.
+- `prepare.rs` (267) `ObeliskChamber-launcher.exe --prepare --game <dump folder or .nup>`: Set up without a window, for RecompLauncher (recomplauncher.json at the top of the release;
+- `settings.rs` (298) Reads and edits the runtime's ini files in the run folder: ObeliskChamber.ini (every key: runtime/docs/CONFIG.md) and controls.ini (the play-mode file the game writes on its fir...
+- `setup.rs` (1326) First-run setup from a source checkout. The repository ships no game code: every step runs one of the repository's own scripts on the player's PC, against the player's own dump,...
+- `steam.rs` (512) Linux: adds ObeliskChamber.exe to Steam as a non-Steam game (userdata/<account>/config/shortcuts.vdf), so it can be started from Steam and from the Steam Deck's Game Mode.
+- `update.rs` (589) Updates of the release package from inside the launcher: asks GitHub for the latest release, downloads its package for this platform (the -win64.zip, or the -linux-x64.tar.gz) w...
 
 ## launcher/src/locales
 
@@ -77,11 +77,11 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## launcher/src/pages
 
-- `about.js` (153) 
-- `mods.js` (676) 
-- `play.js` (133) 
-- `settings.js` (617) 
-- `setup.js` (254) 
+- `about.js` (153)
+- `mods.js` (676)
+- `play.js` (133)
+- `settings.js` (617)
+- `setup.js` (254)
 
 ## recomp/include/nxrecomp
 
@@ -97,7 +97,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## recomp/nxrecomp
 
-- `__init__.py` (0) 
+- `__init__.py` (0)
 - `__main__.py` (65) python -m nxrecomp <command> ...   (see README.md) lift   <input> <outdir> [--game NAME] [--kind nso/nx_elf/static_elf] [--base 0x..] [--name N] [--jobs J] [--shards S] [--patch...
 - `config.py` (82) The per-game configuration seam. Everything game-specific that the generic lifter must not know lives in a `GameConfig` subclass under recomp/games/<name>/config.py (and is sele...
 - `eh.py` (455) Unwind data of a module: .eh_frame CIEs and FDEs, the CFA programs run to rows, and the C++ LSDA (call sites, landing pads, action and type tables).
@@ -208,18 +208,18 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `abi_glue.cpp` (100) The runtime-provided half of the generated-code ABI (recomp/include/nxrecomp/ctx.h, ABI version 2, section "runtime-provided"): call_indirect, host_import, guest_trap, guest_uni...
 - `boot_gpu.cpp` (18) [boot] gpu_thread: the wait every graphics entry point takes first (nxrt/boot_gpu.h).
-- `build_info.cpp` (16) 
+- `build_info.cpp` (16)
 - `dispatch.cpp` (418) Function table + HLE thunks. Pattern from smo-recomp runtime/core/hostrt.c (open-addressing hash, hostfn thunks) and SuperMarioWonderRecomp runtime/src/loader.cpp (thunks, loggi...
 - `hooks.cpp` (251) Site hooks (hooks.h): nx_site_inline / nx_site_midhook / nx_hook_entry, the runtime half of the lifter's site lists.
 - `nxmodule.cpp` (299) Registry of lifted modules (nxmodule.h) and import resolution for host_import(c, import_id).
 - `pgo.cpp` (32) Profile-guided builds (docs/PGO.md). See nxrt/pgo.h.
-- `runtime.cpp` (140) 
+- `runtime.cpp` (140)
 - `switch2.cpp` (276) Switch 2 platform pieces that replace guest SDK code (game::Platform::Switch2 only).
 
 ## runtime/src/diag
 
 - `boot_timeline.cpp` (65) Start-up timeline (M4, nxrt/boot_timeline.h).
-- `config.cpp` (535) 
+- `config.cpp` (535)
 - `cpu_info.cpp` (304) The host processor: what it is and how busy the game keeps it (nxrt/cpu_info.h).
 - `crash.cpp` (585) Crash handler (declared in nxrt/diag.h): an unhandled-exception filter that writes the "HOST EXCEPTION" report, plus a vectored handler that catches stack overflow on a fresh he...
 - `fault_watch.cpp` (218) [diag] fault_watch: where the process' page faults land and which code takes them (declared in nxrt/gauge.h).
@@ -227,8 +227,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `gauge.cpp` (1029) Gauges and the soak sampler (declared in nxrt/gauge.h).
 - `gpu_diag.cpp` (271) GPU failure diagnostics (declared in nxrt/diag.h), from metrist38's fefw-recomp #100: - the first unexpected Vulkan result, and apart from it the first VK_ERROR_DEVICE_LOST, so ...
 - `ini_merge.cpp` (226) Writing a player's ini back without losing what they wrote (nxrt/config.h ini_merge;
-- `log.cpp` (407) 
-- `memguard.cpp` (289) 
+- `log.cpp` (407)
+- `memguard.cpp` (289)
 - `registry.cpp` (130) Thread registry and recent-file ring (declared in nxrt/diag.h).
 - `runlog.cpp` (739) Run record for tests (include/nxrt/runlog.h, docs/TESTING.md): the event file, the in-memory ring of the last events, the exit summary, machine telemetry, hitch stack captures a...
 - `sampler.cpp` (286) In-process sampling profiler (S34), for machines where no profiler can run without administrator rights.
@@ -248,10 +248,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## runtime/src/gfx
 
-- `fps_stats.cpp` (69) 
+- `fps_stats.cpp` (69)
 - `fps_stats.h` (37) Frame-time statistics for the corner frame-rate counter (overlay.cpp).
 - `frame_limiter.cpp` (307) FrameLimiter: schedule on QueryPerformanceCounter;
-- `gfx_tuning.cpp` (11) 
+- `gfx_tuning.cpp` (11)
 - `haptic.cpp` (831) Haptic feedback (declarations in include/nxrt/haptic.h).
 - `input.cpp` (157) Input event queue, raw mouse accumulator and gamepad info table (declarations in include/nxrt/input.h).
 - `menu_i18n.cpp` (186) The F1 menu's translation table (declarations in include/nxrt/menu_i18n.h).
@@ -260,7 +260,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `pad_diag.h` (17) What the log says about controllers beyond the pads that were opened, for "no controller connected" reports.
 - `platform.cpp` (765) SDL3 platform layer (declarations in include/nxrt/platform.h): window, fullscreen, raw relative mouse, gamepad hot-plug, Vulkan surface, and the translation of SDL events into n...
 - `present_log.cpp` (203) [gfx] present_log (D1): see present_log.h.
-- `present_log.h` (39) 
+- `present_log.h` (39)
 - `render_status.cpp` (126) The live render state (render_status.h). One mutex around the struct, because there is more than one writer: the DLSS evaluation publishes from the render thread (src/gfx/nvn/ap...
 - `scene.cpp` (354) The test scene (declarations in include/nxrt/scene.h): a clear colour and two textured quads, the texture going through the block-linear tiling library of tools/tiling (tegra_ti...
 - `scene_runner.cpp` (176) The frame loop of the graphics shell (scene.h: run_scene).
@@ -289,7 +289,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `hdr_capture.h` (50) HDR capture decoder (hdr_capture.h): turns a read-back frame (HDR10 PQ, scRGB half floats or 8-bit sRGB) into scene-linear floats, 8-bit previews (SDR and false colour) and brig...
 - `hdr_math.cpp` (142) HDR and colour math (hdr_math.cpp): the arithmetic behind hdr_math.h.
 - `hdr_math.h` (68) HDR and colour math (hdr_math.h): pure functions with no state.
-- `hdr_nvn.cpp` (108) 
+- `hdr_nvn.cpp` (108)
 - `hdr_nvn.h` (34) What the NVN back end asks of the HDR scene pipeline (S14).
 - `hdr_tonemap_patch.cpp` (422) HDR patch of the tone-map fragment shader (hdr_tonemap_patch.h).
 - `hdr_tonemap_patch.h` (44) HDR patch of the game's tone-map fragment shader (S14).
@@ -330,18 +330,18 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `api_texture_builder.cpp` (397) NVNtextureBuilder and NVNtextureView: plain data in the guest objects (family texture_builder).
 - `api_vertex.cpp` (72) NVNvertexAttribState and NVNvertexStreamState: plain data in the guest object.
 - `nvn_a2b_off.cpp` (86) The a2b API (tools/textures/include/astc2bc7.h) without the transcoder: built instead of astc2bc7 when NXRT_ASTC2BC7 is off (cmake/gfx.cmake).
-- `nvn_abi.cpp` (45) 
+- `nvn_abi.cpp` (45)
 - `nvn_abi.h` (232) Typed entry points for the NVN back end (S4d).
 - `nvn_astc_alpha.cpp` (347) ASTC alpha scan for [gfx] astc_bc = bc1 (nvn_texdata.h): can any texel of a raw ASTC storage decode to an alpha other than 255? parts the scan needs are kept (block mode, colour...
 - `nvn_astc_gpu.cpp` (1974) GPU ASTC transcode. See nvn_astc_gpu.h for the design.
 - `nvn_astc_gpu.h` (139) [gfx] astc_gpu: ASTC textures the GPU cannot sample are decoded and encoded on the GPU instead of by the CPU transcoder (#122, #128, #133: a new area kept six to eight cores bus...
 - `nvn_bc1.cpp` (89) BC1 encoding for [gfx] astc_bc = bc1 (nvn_texdata.h): opaque ASTC textures are stored as BC1 (4 bits a texel) instead of BC7 (8 bits).
 - `nvn_checkpoints.cpp` (348) [gfx] gpu_checkpoints (default off): NVIDIA's diagnostic checkpoints (VK_NV_device_diagnostic_checkpoints) for device losses.
-- `nvn_checkpoints.h` (20) 
+- `nvn_checkpoints.h` (20)
 - `nvn_cmd.h` (274) Recorded commands (S4d). A command buffer appends records to a CmdList;
 - `nvn_cmd_handles.cpp` (225) NVNcommandHandle table and the command-memory lifetime rule.
 - `nvn_cmdq.cpp` (787) Deferred Vulkan command recording on a worker thread: [nvn] replay_threads (nvn_cmdq.h).
-- `nvn_cmdq.h` (47) 
+- `nvn_cmdq.h` (47)
 - `nvn_core.h` (365) Host objects of the NVN back end (S4d). Design (see docs/S4d.md): * The game allocates every NVN object.
 - `nvn_decoded.h` (204) The "plain data" NVN objects: builders, state objects, samplers and texture views.
 - `nvn_enums.cpp` (399) NVN enum values -> Vulkan enum values (S4d).
@@ -370,7 +370,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_present_pass.cpp` (251) Present pass (declarations in nvn_present_pass.h): one graphics pipeline with dynamic rendering, a linear and a nearest sampler, and a ring of descriptor sets.
 - `nvn_present_pass.h` (56) Present pass of the NVN-on-Vulkan back end: draws a game's window texture (a VkImageView in SHADER_READ_ONLY_OPTIMAL) onto a destination image (the swapchain image or the headle...
 - `nvn_prewarm.cpp` (1279) Pipeline prewarm (S10). A graphics pipeline is created the first time a draw needs its combination of shaders and baked state, and on the real GPU that costs from a few to a few...
-- `nvn_register.cpp` (32) 
+- `nvn_register.cpp` (32)
 - `nvn_replay.cpp` (6772) The command list interpreter of the NVN back end (render thread).
 - `nvn_residency.cpp` (237) Texture residency: the pool feedback marks (nvn_residency.h).
 - `nvn_residency.h` (79) Texture residency ([gfx] residency, #133, #116, #123, #137): which textures the shaders still sample, and the video memory of the ones they stopped sampling given back while thi...
@@ -378,7 +378,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_shaders.h` (419) NVN shader stages -> the SPIR-V translated offline (SuperMarioWonderRecomp docs/nvn/TRANSLATOR.md, "Runtime side").
 - `nvn_spirv_patch.cpp` (1737) SPIR-V rewrites (declarations in nvn_spirv_patch.h).
 - `nvn_spirv_patch.h` (145) SPIR-V rewrites the back end applies to the translated shaders when it builds a pipeline (render thread).
-- `nvn_subgroup.h` (55) 
+- `nvn_subgroup.h` (55)
 - `nvn_tess_gen.h` (320) Pass-through tessellation control shader for NVN programs that have an evaluation shader only.
 - `nvn_tex_edit.cpp` (288) Texture pixel edit hook (nxrt/tex_edit.h): storage of the hooks, the edited data kept in memory, the background rebuild after a change.
 - `nvn_tex_override.cpp` (62) Texture content override hook (nxrt/tex_override.h): storage of the hook, the call from the upload path, the re-upload request.
@@ -392,7 +392,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_texture_registry.cpp` (373) Registry of initialized textures by storage range (see nvn_core.h).
 - `nvn_texup.cpp` (206) Background upgrade pool of the BC7 disk cache.
 - `nvn_texup.h` (46) Background upgrade of the ASTC -> BC7 disk cache ([gfx] astc_quality = high;
-- `texture_upload_readiness.h` (9) 
+- `texture_upload_readiness.h` (9)
 
 ## runtime/src/gfx/play
 
@@ -425,14 +425,14 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `play_ui_fastboot.cpp` (31) The F1 page's start-up and menu tweaks (S46, play_fastboot.h): a group at the end of the Extras tab.
 - `play_vpad.cpp` (295) Play mode, TEST ONLY: the virtual SDL gamepad behind "vpad ..." test steps (see play_vpad.h for the command list).
 - `play_vpad.h` (24) Play mode, TEST ONLY: an in-process SDL virtual gamepad that the test scripts drive with text commands ("vpad attach ps5", "vpad button south 1", "vpad axis lx -0.5", ...).
-- `prompt_resolve.cpp` (195) 
+- `prompt_resolve.cpp` (195)
 - `prompt_resolve.h` (89) Button prompts (S17): which icon of the prompt pack stands in for each of the game's own button icons.
 - `prompts.cpp` (274) Button prompts (S17): see prompts.h. Pack file layout (scripts/build_prompt_pack.py), little endian: 24-byte header (magic "MPIP", version 1, count, width, height, reserved), `c...
 - `prompts.h` (60) Button prompts (S17): replaces the pixels of the game's button icon textures with Xbox, PlayStation or keyboard and mouse icons.
 
 ## runtime/src/ipc
 
-- `hipc.cpp` (259) 
+- `hipc.cpp` (259)
 - `ipc.cpp` (594) Service registry, sessions and domains, request routing (CMIF, TIPC, control messages, Release) and the reply writer.
 - `sm.cpp` (45) The service manager "sm:": CMIF commands 0 RegisterClient, 1 GetServiceHandle, 2 RegisterService, 3 UnregisterService, 4 DetachClient.
 - `stub.cpp` (34) Stub services: every command is logged and answered with kernel::kStubService (see include/nxrt/ipc.h).
@@ -721,7 +721,11 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## tools/ci
 
-- `check_exports.py` (172) 
+- `check_exports.py` (172)
+
+## tools/dev
+
+- `codemap.py` (87) Writes docs/CODEMAP.md: every source file of our own code with its size and the first sentence of its header comment, grouped by folder, so a session can find where to start rea...
 
 ## tools/nso
 
@@ -742,12 +746,12 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## tools/shaders
 
 - `inspect_subgroups.py` (64) Count subgroup-dependent modules in a translated shader cache.
-- `lighting_edit.py` (562) 
-- `redux_or_edit.py` (167) 
+- `lighting_edit.py` (562)
+- `redux_or_edit.py` (167)
 
 ## tools/shaders/ampere
 
-- `extract_corpus.py` (555) 
+- `extract_corpus.py` (555)
 
 ## tools/shaders/ampere/decoder
 
@@ -776,12 +780,12 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## tools/shaders/ampere/oracle
 
-- `sass_oracle.py` (159) 
+- `sass_oracle.py` (159)
 
 ## tools/shaders/ampere/probe
 
-- `gen_tables.py` (46) 
-- `sass_probe.py` (87) 
+- `gen_tables.py` (46)
+- `sass_probe.py` (87)
 
 ## tools/shaders/harness
 
@@ -794,16 +798,16 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## tools/shaders/oracle
 
-- `run_oracle.py` (542) 
+- `run_oracle.py` (542)
 
 ## tools/shaders/scripts
 
-- `apply_patch.py` (120) 
-- `build_corpus.py` (357) 
-- `check_mufu_trig.py` (87) 
-- `corpus_to_mxs.py` (110) 
-- `dksh_to_corpus.py` (110) 
-- `make_code_corpus.py` (83) 
+- `apply_patch.py` (120)
+- `build_corpus.py` (357)
+- `check_mufu_trig.py` (87)
+- `corpus_to_mxs.py` (110)
+- `dksh_to_corpus.py` (110)
+- `make_code_corpus.py` (83)
 - `setup_ryujinx.ps1` (16) Stage the three Ryujinx projects the translator needs into tools\shaders\third_party\ryubing (git-ignored).
 
 ## tools/shaders/smo
@@ -852,15 +856,15 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `bc7dec.cpp` (169) bc7dec - independent BC7 decoder for the ASTC->BC7 oracle.
 - `build.ps1` (26) Builds bc7dec.exe (independent BC7 decoder) with clang-cl + Ninja into tools\textures\build\oracle\.
 - `metrics.py` (221) Quality metrics for the ASTC->BC7 oracle: decode a BC7 DDS with bc7dec, compare to a reference RGBA PNG.
-- `run_oracle.py` (573) 
+- `run_oracle.py` (573)
 - `test_bc7dec.py` (152) Test for bc7dec.exe: builds DDS files with known BC7 mode-6 solid-colour blocks and checks the decode.
 
 ## tools/textures/scripts
 
 - `build.ps1` (15) Configure + build astc2bc7 (library and CLI) with CMake + Ninja + clang-cl, in the environment of runtime\scripts\env.cmd.
 - `fetch_third_party.ps1` (20) Fetch the pinned third-party sources into tools\textures\third_party (git-ignored).
-- `make_astc_corpus.py` (285) 
-- `port_bc7e.py` (190) 
+- `make_astc_corpus.py` (285)
+- `port_bc7e.py` (190)
 
 ## tools/textures/src
 
@@ -879,7 +883,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## tools/tiling/oracle
 
-- `run_oracle.py` (58) 
+- `run_oracle.py` (58)
 
 ## tools/tiling/ref/RyuTilingRef
 
@@ -889,7 +893,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `build.ps1` (18) Build tegra_tiling (library, tegra_tile CLI, tiling_test) with CMake + Ninja + clang-cl into tools\tiling\build\release.
 - `setup_ryujinx.ps1` (17) Stages the Ryujinx projects that the tiling reference needs into tools\tiling\third_party\ryubing (git-ignored).
-- `verify_layout.py` (177) 
+- `verify_layout.py` (177)
 
 ## tools/tiling/src
 
