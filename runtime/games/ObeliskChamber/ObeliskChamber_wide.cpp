@@ -642,11 +642,7 @@ bool guest_ptr(uint64_t v) { return v >= 0x10000 && (v & 7) == 0 && mem::is_mapp
 //            its left column. The SRTs are kept as the game's values plus ours: when the game writes its own (an animation) they are
 //            taken again, never compounded. The left edge is moved in the model-view the picture draws with, every frame.
 // N is capped at the margin [fefw] ultrawide leaves on the left (960 * (k - 1) layout pixels); at 16:9 or with ultrawide off nothing is
-// hooked. It is also capped per capture (issue #313): the 4 textures of a capture (2 full size, 2 half, RGBA8) go into a 64 MiB pool the
-// UI owns (made by 0xca0ae0, flags 0xa1, a NumberLineAllocator) that other captures and big layout textures share. At 5120x1440 (N 960)
-// the larger portraits (1565.6 of 346 skeletons' Render regions measured 1444..1672 units) made a 33 MiB capture that found no room and
-// came out wrong. So each capture gets the largest N whose textures stay within [fefw] portrait_full_mb (30 MiB: under the 32.3 MiB the
-// widest captures that did fit took), and the picture widens by what its capture got (the texture's shape).
+// hooked.
 constexpr uint64_t kRegionGetRtti = 0x1b450;       // the region attachment's getRTTI (vtable 0x1f8e3b8 + 0x10)
 constexpr uint64_t kSetupRttiRet = 0x1945218;      // its return address in the setup 0x19434a0 (x0 = the attachment, x19 = the wrapper, x24 = the slot)
 constexpr uint64_t kFrameRttiRet = 0x194ad40;      // ... and in the per-frame corner read 0x194acc0 (x19 = the wrapper + 0x550)
@@ -657,8 +653,7 @@ constexpr uint64_t kRegionOffsets = 0x60;          // the region's 4 corners (x,
 constexpr uint64_t kBoneA = 0x78;                  // bone world transform a, b, worldX, c, d (0x17250 .. 0x17280)
 
 struct Full {
-    float n = 0.0f;            // layout pixels added on the left (at most)
-    int64_t budget = 0;        // [fefw] portrait_full_mb in bytes: a capture's textures stay within it (0: no cap)
+    float n = 0.0f;            // layout pixels added on the left
     GuestFn rtti_orig = nullptr;
     bool wrapped = false;
     std::atomic<bool> tried{false};   // the wrap was attempted (full_try_wrap)
@@ -684,24 +679,13 @@ struct Full {
     struct Pane {
         uint64_t pane;
         Value sx[3], ux[3];    // maps 1, 2: SRT scale.x, translate.x
-        float wide = 0.0f;     // the width we gave the pane (0: none yet)
     };
     std::vector<Pane> panes;
-    std::atomic<int> logged_capture{0}, logged_pane{0}, logged_cap{0};
+    std::atomic<int> logged_capture{0}, logged_pane{0};
 };
 Full& fl() {
     static Full f;
     return f;
-}
-
-// The bytes a capture's 4 textures take in its pool (2 of w x h, 2 of w/2 x h/2, RGBA8, 1 level), in the back end's block-linear layout:
-// rows of 4w bytes rounded to 64, h rounded to 128 rows, each texture on 8 KiB.
-int64_t capture_bytes(int64_t w, int64_t h) {
-    const auto one = [](int64_t tw, int64_t th) {
-        const int64_t row = (4 * tw + 63) / 64 * 64, rows = (th + 127) / 128 * 128;
-        return (row * rows + 8191) / 8192 * 8192;
-    };
-    return 2 * one(w, h) + 2 * one(w / 2, h / 2);
 }
 
 // Sets the region's corners for a read by wrapper w: widened (the left ones moved D units further left along the bone's x axis) for a talk
@@ -729,34 +713,14 @@ void full_set_region(uint64_t att, uint64_t slot, uint64_t w, bool talk) {
     if (!guest_ptr(bone)) return;
     const float a = rdv<float>(bone + kBoneA), b = rdv<float>(bone + kBoneA + 4), cc = rdv<float>(bone + kBoneA + 12);
     if (!(std::fabs(a) > 1e-3f) || std::fabs(b) > 1e-3f * std::fabs(a) || std::fabs(cc) > 1e-3f * std::fabs(a)) return;   // rotated: left alone
-    float y[4];
-    for (int i = 0; i < 4; ++i) y[i] = rdv<float>(d + 8 * i + 4);
-    float lo = x[0], hi = x[0], ylo = y[0], yhi = y[0];
+    float lo = x[0], hi = x[0];
     for (float v : x) lo = std::min(lo, v), hi = std::max(hi, v);
-    for (float v : y) ylo = std::min(ylo, v), yhi = std::max(yhi, v);
     int nlo = 0, nhi = 0;
     for (float v : x) nlo += v == lo, nhi += v == hi;
     if (nlo != 2 || nhi != 2) return;   // not an axis-aligned quad
     const float width = (hi - lo) * std::fabs(a);   // world units
     if (!(width > 1.0f)) return;
-    const float height = (yhi - ylo) * std::fabs(rdv<float>(bone + kBoneA + 16));   // d
-    // the pixel scale the setup sizes the texture with (read after this call); 1 (the most it can be) when it cannot be read
-    float s = mem::is_mapped(w + 0x360, 4) ? rdv<float>(w + 0x360) : 0.0f;
-    if (!(s > 0.01f && s <= 1.0f)) s = 1.0f;
-    int n = static_cast<int>(F.n);
-    const auto bytes = [&](int k) {
-        return capture_bytes(static_cast<int64_t>((width + k * width / 580.0f) * s), static_cast<int64_t>(height * s));
-    };
-    if (F.budget > 0)
-        while (n > 0 && bytes(n) > F.budget) --n;
-    if (n < static_cast<int>(F.n) && F.logged_cap.fetch_add(1) < 6)
-        NXLOG_I(kTag, "portrait_full: talk capture 0x%llx: %.1f x %.1f units at scale %.4f: %d layout pixels added, not %.0f (%.1f MiB; the whole %.0f "
-                      "would take %.1f of [fefw] portrait_full_mb = %lld)",
-                static_cast<unsigned long long>(w), static_cast<double>(width), static_cast<double>(height), static_cast<double>(s), n,
-                static_cast<double>(F.n), bytes(n) / 1048576.0, static_cast<double>(F.n), bytes(static_cast<int>(F.n)) / 1048576.0,
-                static_cast<long long>(F.budget >> 20));
-    if (n <= 0) return;   // as the game made it: the picture stays 580 (its texture is square)
-    const float dl = static_cast<float>(n) * width / 580.0f / std::fabs(a);   // bone-local units
+    const float dl = F.n * width / 580.0f / std::fabs(a);   // bone-local units
     Full::Region r{att, {}, {}};
     for (int i = 0; i < 4; ++i) {
         r.from[i] = x[i];
@@ -828,7 +792,8 @@ void hook_portrait_full(::Ctx* c, uint64_t, void*) {
     const uint64_t pane = c->x[19];
     if (!pane || !mem::is_mapped(pane, 0x100) || !pane_named(pane, "Face")) return;
     const float pw = rdv<float>(pane + kPaneSize), ph = rdv<float>(pane + kPaneSize + 4);
-    if (ph != 580.0f) return;
+    const float wide_w = 580.0f + F.n;
+    if (ph != 580.0f || (pw != 580.0f && pw != wide_w)) return;
     const uint64_t parent = rdv<uint64_t>(pane + kPaneParent);
     if (!parent || !mem::is_mapped(parent, 0xd0) || !pane_named(parent, "N_Face")) return;
     const uint64_t mat = rdv<uint64_t>(pane + 0xd8);
@@ -837,26 +802,22 @@ void hook_portrait_full(::Ctx* c, uint64_t, void*) {
     const unsigned nmap = bits & 3, nsrt = (bits >> 2) & 3;
     const uint64_t blk = rdv<uint64_t>(mat + 0x18);
     if (nmap == 0 || !blk || !mem::is_mapped(blk, 16 * nmap + 20 * nsrt)) return;
-    // widen by what the capture got (its shape: each capture's N is capped by its size), for a capture wider than high by up to N
+    // widen only for a capture texture that is wide enough for the wider pane (within 1 %)
     int tw = 0, th = 0;
-    const bool have = capture_size(rdv<uint64_t>(blk + 8), &tw, &th);
-    const float wide_w = have ? 580.0f * static_cast<float>(tw) / static_cast<float>(th) : 580.0f;
-    const bool want = have && wide_w > 580.0f * 1.01f && wide_w <= (580.0f + F.n) * 1.01f;
+    const float s = wide_w / 580.0f;
+    const bool want = capture_size(rdv<uint64_t>(blk + 8), &tw, &th) && std::fabs(static_cast<float>(tw) / th - s) < 0.01f * s;
     std::lock_guard<std::mutex> lk(F.mu);
     auto it = std::find_if(F.panes.begin(), F.panes.end(), [&](const Full::Pane& e) { return e.pane == pane; });
     if (it == F.panes.end()) {
-        if (!want || pw != 580.0f) return;
+        if (!want) return;
         if (F.panes.size() >= 64) F.panes.erase(F.panes.begin());   // the oldest; one talk layout is live at a time
-        F.panes.push_back(Full::Pane{pane, {}, {}, 0.0f});
+        F.panes.push_back(Full::Pane{pane, {}, {}});
         it = F.panes.end() - 1;
     }
     Full::Pane& P = *it;
-    if (pw != 580.0f && pw != P.wide) return;   // a size the game set: not ours
-    const float s = wide_w / 580.0f, nw = wide_w - 580.0f;
     // the left edge moves N to the left whatever the pane's horizontal base (bits 0-1: 0 centre, 1 left, 2 right)
     const int hpos = rdv<uint8_t>(pane + kPaneBase) & 3;
-    const float shift = want ? -nw * (hpos == 1 ? 1.0f : hpos == 0 ? 0.5f : 0.0f) : 0.0f;
-    P.wide = want ? wide_w : 0.0f;
+    const float shift = want ? -F.n * (hpos == 1 ? 1.0f : hpos == 0 ? 0.5f : 0.0f) : 0.0f;
     wrv<float>(pane + kPaneSize, want ? wide_w : 580.0f);
     // the shift goes into this frame's model-view (the hook runs after LoadMtx put the pane's global matrix there), every frame, as the
     // backdrop hook does: a translation written into the pane is not picked up (its global matrix is only rebuilt when the game marks it)
@@ -873,7 +834,7 @@ void hook_portrait_full(::Ctx* c, uint64_t, void*) {
     }
     if (want && pw != wide_w && F.logged_pane.fetch_add(1) < 6)
         NXLOG_I(kTag, "portrait_full: talk Face pane 0x%llx 580 -> %.0f wide (%.0f added on the left) for a %dx%d capture; maps 1..%u kept on the "
-                      "580 square", static_cast<unsigned long long>(pane), static_cast<double>(wide_w), static_cast<double>(nw), tw, th,
+                      "580 square", static_cast<unsigned long long>(pane), static_cast<double>(wide_w), static_cast<double>(F.n), tw, th,
                 nsrt > 1 ? nsrt - 1 : 0);
 }
 }  // namespace
@@ -978,8 +939,6 @@ void portrait_install(uint64_t base) {
             // the function table is filled when main is loaded, after this runs: the getRTTI wrap is made by the picture hook's first call
             ws().base = base;
             fl().n = static_cast<float>(n);
-            // [fefw] portrait_full_mb = 30 (0 = no cap): the most a talk capture's textures take in the UI's 64 MiB capture pool
-            fl().budget = static_cast<int64_t>(std::clamp<long long>(config_get_int("fefw", "portrait_full_mb", 30), 0, 64)) << 20;
             fl().hook = hook_add_inline(base + kPictureCalc, &hook_portrait_full);
             NXLOG_I(kTag, "[fefw] portrait_full = %s: talk portraits show %d layout pixels more on the left (capped at the %d of the ultrawide margin)",
                     mode.c_str(), n, cap);
