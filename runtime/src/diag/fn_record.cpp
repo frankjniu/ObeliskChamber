@@ -3,11 +3,14 @@
 // For each listed guest function the first [diag] fn_record_calls calls are saved at entry, in fncheck's file format
 // (recomp/oracle/fncheck/fncase.py): every register, and the memory the call may touch:
 //   * base.fnc, once: every readable page of the main module as it is at the first recorded call (code, read-only data, data),
-//     and the data pages of the other modules (sdk, subsdk*, rtld; not their code, so a call into them still counts as leaving);
+//     and the data pages of the other modules (sdk, subsdk*, rtld), with the module list (name, base, size) in its header;
+//   * modules.fnc, once: the other modules' code pages (fncheck.py check --modules follows calls into them; without it such a
+//     call counts as leaving);
 //   * per call: the modules' writable pages that differ from base.fnc, the stack from 64 KiB below SP to 16 KiB above it,
 //     the thread's TLS blocks, and the pages reachable from the registers, from the function's seed slots and from those pages
 //     by following pointers into the heap, the alias views, the stacks and the SDK modules, [diag] fn_record_depth levels deep
-//     (default 4) and up to [diag] fn_record_pages pages a call (default 1024).
+//     (default 4) and up to [diag] fn_record_pages pages a call (default 1024). Each pointer saves its own page and the one at
+//     +0x200, plus [diag] fn_record_below bytes below it (default 0; for code that indexes backwards from a pointer).
 // Seed slots ([diag] fn_record_seeds, written by `fncheck.py seeds` from an earlier recording's incomplete calls): lines
 // `<function> <address>` naming a module word (a global) whose value the function follows, so the object it points to at
 // the call is recorded although no register points into it.
@@ -60,6 +63,7 @@ struct Recorder {
     std::unordered_map<uint64_t, std::vector<uint64_t>> seeds;       // function -> module words to follow ([diag] fn_record_seeds)
     int depth = 4;
     size_t max_pages = 1024;
+    uint64_t below = 0;                                              // bytes below each pointer also saved ([diag] fn_record_below)
     uint64_t files = 0, failures = 0;
     uint64_t rec = 0;                                                // this run's id, in base.fnc and every case
 };
@@ -137,20 +141,28 @@ void take_base(Recorder& r) {
     if (!m) { NXLOG_W("fncheck", "fn_record: no main module at 0x%llx", static_cast<unsigned long long>(mem::kMainBase)); return; }
     r.main_base = m->base();
     r.main_size = m->size();
-    Pages p;
+    Pages p, code;
     size_t main_pages = 0;
+    std::string mods;                          // "modules": [[name, base, size], ...] in load order (import resolution, fncheck.py)
     for (Module* mod : modules()) {
         const bool is_main = mod == m;
+        mods += std::string(mods.empty() ? "" : ",") + "[\"" + mod->name() + "\"," + dec(mod->base()) + "," + dec(mod->size()) + "]";
         for (uint64_t a = mod->base(); a < mod->base() + mod->size(); a += kPage) {
             const uint32_t fl = page_flags(a);
-            if (!is_main && (fl & kX)) continue;     // other modules' code stays out: Unicorn reports a call there as leaving
+            if (!is_main && (fl & kX)) {             // other modules' code goes to modules.fnc: a check that uses it follows imports
+                code.add(a, fl);
+                continue;
+            }
             if (!p.add(a, fl)) continue;
             main_pages += is_main ? 1 : 0;
             if (fl & kW) r.base_rw[a] = p.m[a].first;
         }
     }
     const std::string path = r.dir + "\\base.fnc";
-    if (!write_file(path, "\"kind\":\"base\",\"rec\":" + dec(r.rec) +
+    const std::string code_path = r.dir + "\\modules.fnc";
+    if (!write_file(code_path, "\"kind\":\"modules\",\"rec\":" + dec(r.rec) + ",\"note\":\"the code pages of the modules other than main\"", code))
+        NXLOG_W("fncheck", "fn_record: cannot write %s (imports cannot be followed)", code_path.c_str());
+    if (!write_file(path, "\"kind\":\"base\",\"rec\":" + dec(r.rec) + ",\"modules\":[" + mods + "]" +
                               ",\"note\":\"main's pages and the other modules' data pages at the first recorded call\"", p)) {
         NXLOG_W("fncheck", "fn_record: cannot write %s: the calls recorded in this run cannot be checked", path.c_str());
         return;
@@ -180,7 +192,8 @@ int record(::Ctx* c, uint64_t addr, void* user) {
     size_t chased = 0;                         // pages the pointer search added: the cap counts these alone
     auto seed = [&](uint64_t v, int depth, uint64_t span = 0x200) {
         if (!chase_target(v)) return;
-        for (uint64_t a = v & ~(kPage - 1); a <= ((v + span) & ~(kPage - 1)) && chased < r.max_pages; a += kPage)
+        const uint64_t lo = v >= r.below ? v - r.below : 0;    // [diag] fn_record_below
+        for (uint64_t a = lo & ~(kPage - 1); a <= ((v + span) & ~(kPage - 1)) && chased < r.max_pages; a += kPage)
             if (!p.m.count(a) && p.add(a, kW)) { todo.emplace_back(a, depth); ++chased; }
     };
     seed(c->tpidr, 1);
@@ -260,6 +273,7 @@ void fn_record_install() {
     r->calls = config_get_int("diag", "fn_record_calls", 50);
     r->depth = static_cast<int>(config_get_int("diag", "fn_record_depth", 4));
     r->max_pages = static_cast<size_t>(config_get_int("diag", "fn_record_pages", 1024));
+    r->below = static_cast<uint64_t>(config_get_int("diag", "fn_record_below", 0));
     const std::string seeds = config_get_str("diag", "fn_record_seeds", "");
     if (!seeds.empty()) {
         std::ifstream f(seeds);

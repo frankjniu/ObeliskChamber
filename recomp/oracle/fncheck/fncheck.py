@@ -105,7 +105,10 @@ def run_lifted(runner, base, case, work, timeout=20):
     try:
         runs = pack_input(base, case, inp)
         try:
-            r = subprocess.run([runner, inp, out, str(timeout)], capture_output=True, text=True, timeout=timeout + 10)
+            env = dict(os.environ)
+            if base[0].get('modules'):          # the runner resolves imports in the recording's load order, as link_imports does
+                env['FNC_MODULE_ORDER'] = ','.join(m[0] for m in base[0]['modules'])
+            r = subprocess.run([runner, inp, out, str(timeout)], capture_output=True, text=True, timeout=timeout + 10, env=env)
             code, err = r.returncode, (r.stderr or '').strip()
         except subprocess.TimeoutExpired:
             code, err = 21, 'timeout'
@@ -118,6 +121,106 @@ def run_lifted(runner, base, case, work, timeout=20):
         for p in (inp, out):
             if os.path.exists(p):
                 os.remove(p)
+
+
+# ---- imports: calls into the other modules (sdk, subsdk*, rtld) ----------------------------------------------------------
+
+DT_NULL, DT_HASH, DT_STRTAB, DT_SYMTAB, DT_JMPREL, DT_PLTRELSZ = 0, 4, 5, 6, 23, 2
+R_AARCH64_JUMP_SLOT = 1026
+
+
+def _rd(mem, addr, n):
+    out = b''
+    while n:
+        page = mem.pages.get(addr & ~(PAGE - 1))
+        if page is None:
+            raise KeyError(addr)
+        o = addr & (PAGE - 1)
+        k = min(n, PAGE - o)
+        out += page[o:o + k]
+        addr, n = addr + k, n - k
+    return out
+
+
+def _wr64(mem, addr, value):
+    a = addr & ~(PAGE - 1)
+    page = bytearray(mem.pages[a])
+    struct.pack_into('<Q', page, addr - a, value)
+    mem.pages[a] = bytes(page)
+
+
+def _dynamic(mem, base):
+    """The dynamic section of the module image at `base` (Horizon layout: u32 at +4 = offset of MOD0, MOD0 +4 = offset of
+    _DYNAMIC from MOD0). Returns {tag: value}, the values made absolute where they are addresses."""
+    mod0 = base + struct.unpack('<I', _rd(mem, base + 4, 4))[0]
+    if _rd(mem, mod0, 4) != b'MOD0':
+        raise ValueError('no MOD0 at %#x' % mod0)
+    p = mod0 + struct.unpack('<i', _rd(mem, mod0 + 4, 4))[0]
+    dyn = {}
+    while True:
+        tag, val = struct.unpack('<qQ', _rd(mem, p, 16))
+        if tag == DT_NULL:
+            return dyn
+        dyn.setdefault(tag, val)
+        p += 16
+
+
+def link_imports(mem, modules):
+    """Bind every module's PLT slots (R_AARCH64_JUMP_SLOT) to the first module, in load order, that defines the symbol, as
+    runner.cpp's host_import does, so that both sides run the same code for an import. `modules`: the base header's
+    [[name, base, size]]. Changes `mem` in place; returns (slots bound, slots left: no definition, or unreadable)."""
+    syms, exports = {}, {}
+    for name, base, size in modules:
+        try:
+            d = _dynamic(mem, base)
+            symtab, strtab = base + d[DT_SYMTAB], base + d[DT_STRTAB]
+            n = struct.unpack('<I', _rd(mem, base + d[DT_HASH] + 4, 4))[0] if DT_HASH in d else (strtab - symtab) // 24
+        except (KeyError, ValueError):
+            continue
+        tab = []
+        for i in range(n):
+            st_name, info, _, shndx, value, _ = struct.unpack('<IBBHQQ', _rd(mem, symtab + 24 * i, 24))
+            end = strtab + st_name
+            sname = b''
+            while True:
+                chunk = _rd(mem, end, min(64, PAGE - (end & (PAGE - 1))))
+                z = chunk.find(b'\0')
+                if z >= 0:
+                    sname += chunk[:z]
+                    break
+                sname += chunk
+                end += len(chunk)
+            tab.append(sname)
+            if shndx and (info >> 4) in (1, 2) and sname and sname not in exports:   # defined, global or weak
+                exports[sname] = base + value
+        syms[base] = (d, tab)
+    bound = left = 0
+    for name, base, size in modules:
+        if base not in syms:
+            continue
+        d, tab = syms[base]
+        if DT_JMPREL not in d:
+            continue
+        rel = base + d[DT_JMPREL]
+        for i in range(d.get(DT_PLTRELSZ, 0) // 24):
+            off, info, _ = struct.unpack('<QQq', _rd(mem, rel + 24 * i, 24))
+            target = exports.get(tab[info >> 32]) if (info & 0xffffffff) == R_AARCH64_JUMP_SLOT and (info >> 32) < len(tab) else None
+            if target is None or (base + off) & ~(PAGE - 1) not in mem.pages:
+                left += 1
+                continue
+            _wr64(mem, base + off, target)
+            bound += 1
+    return bound, left
+
+
+def load_base(path, modules_path=''):
+    """base.fnc, with modules.fnc's code laid in and the imports bound when modules_path is given."""
+    hdr, mem = fncase.read(path)
+    if modules_path:
+        mem = mem.overlay(fncase.read(modules_path)[1])
+        bound, left = link_imports(mem, hdr.get('modules', []))
+        print('imports: %d PLT slots bound, %d left unbound' % (bound, left))
+    return hdr, mem
 
 
 # ---- comparison ---------------------------------------------------------------------------------------------------------
@@ -194,7 +297,7 @@ def report(results, out=sys.stdout):
 
 
 def cmd_check(a):
-    base = fncase.read(a.base)
+    base = load_base(a.base, a.modules)
     paths = sorted(glob.glob(os.path.join(a.cases, '**', '*.fnc'), recursive=True))
     # the recorder writes base.fnc into the same folder as the cases: keep only files of kind 'case'
     paths = [p for p in paths if os.path.abspath(p) != os.path.abspath(a.base) and fncase.read_header(p).get('kind') == 'case']
@@ -233,7 +336,7 @@ def module_words(mem, pages):
 
 def cmd_seeds(a):
     import bisect
-    base = fncase.read(a.base)
+    base = load_base(a.base, a.modules)
     bh, bm = base
     paths = sorted(glob.glob(os.path.join(a.cases, '**', '*.fnc'), recursive=True))
     paths = [p for p in paths if os.path.abspath(p) != os.path.abspath(a.base) and fncase.read_header(p).get('kind') == 'case']
@@ -429,6 +532,8 @@ def main():
     c.add_argument('--cases', required=True)
     c.add_argument('--runner', required=True)
     c.add_argument('--work', default='')
+    c.add_argument('--modules', default='', help="the recording's modules.fnc: follow calls into the other modules (the runner "
+                   'must be built with them, FNC_EXTRA_MODULES)')
     c.add_argument('--filter', default='')
     c.add_argument('--jobs', type=int, default=max(2, (os.cpu_count() or 8) // 2))
     c.add_argument('--steps', type=int, default=uc_replay.DEFAULT_STEPS)
@@ -436,6 +541,7 @@ def main():
     d.add_argument('--base', required=True)
     d.add_argument('--cases', required=True)
     d.add_argument('--out', required=True)
+    d.add_argument('--modules', default='')
     d.add_argument('--jobs', type=int, default=max(2, (os.cpu_count() or 8) // 2))
     d.add_argument('--steps', type=int, default=uc_replay.DEFAULT_STEPS)
     s = sp.add_parser('show')
