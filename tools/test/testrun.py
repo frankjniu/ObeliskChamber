@@ -63,7 +63,8 @@ def load_suite(name, seen=None):
                 case[k] = v
         case.setdefault('suite', s.get('name', name))
         cases.append(case)
-    return {'name': s.get('name', name), 'description': s.get('description', ''), 'cases': cases}
+    return {'name': s.get('name', name), 'description': s.get('description', ''), 'cases': cases,
+            'warmup_route': s.get('warmup_route', '')}
 
 
 def report_paths(exe):
@@ -221,7 +222,14 @@ def cmd_run(cfg, a):
     results = []
     with launch.KeepAwake():
         if a.warmup:
-            warmup(cfg, suite, cases, out, exe)
+            to_run = [c for c in cases if not skip_reason(cfg, c, vendor)]
+            ok = True
+            if not a.no_preflight:
+                ok, notes, _ = preflight.check(cfg, out, history.last_driver(hist, cfg['name'], suite['name']))
+                if not ok:
+                    print('== warm-up not run: %s' % '; '.join(notes), flush=True)
+            if ok:
+                warmup(cfg, suite, to_run, out, exe)
         for case in cases:
             print('== %s' % case['name'], flush=True)
             why = skip_reason(cfg, case, vendor)
@@ -239,6 +247,14 @@ def cmd_run(cfg, a):
                     continue
             runs, status = [], 'fail'
             tries = 1 + int(case.get('reruns', 0))
+            if case.get('route') and 'route_waits_for_load' in case_expect(cfg, case):
+                try:
+                    lint = routelint.lint_file(machine.find_route(cfg, case['route']))
+                except OSError:
+                    lint = []
+                if lint:
+                    tries = 1        # the route file fails the timing check on every try: a rerun only costs time
+                    print('   route timing: %s' % '; '.join('line %d %s' % x for x in lint[:2]), flush=True)
             for i in range(tries):
                 case_dir = os.path.join(out, case['name'] if i == 0 else '%s_rerun%d' % (case['name'], i))
                 ctx, res = one_launch(cfg, case, case_dir, exe, '%s_%s_%d' % (suite['name'], case['name'], i))
@@ -287,7 +303,7 @@ def warmup(cfg, suite, cases, out, exe):
         return
     # the save only: a case's own env and ini may be a fault on purpose (a crash, a freeze), which a warm-up must not have
     case = {k: v for k, v in first.items() if k in ('save_slot', 'saves', 'suite')}
-    case.update(name='_warmup', route=suite.get('warmup_route', WARMUP_ROUTE), timeout_s=420)
+    case.update(name='_warmup', route=suite.get('warmup_route') or WARMUP_ROUTE, timeout_s=420)
     print('== warm-up boot (left out of the results)', flush=True)
     try:
         ctx, res = one_launch(cfg, case, os.path.join(out, '_warmup'), exe, '%s__warmup' % suite['name'])

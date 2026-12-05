@@ -211,13 +211,30 @@ class RouteTiming(unittest.TestCase):
         text = '@at 10500\npress A\n@at 34876\nstick left 0 1\n@at 40000\nstick left 0 0\n'
         issues = routelint.lint_text(text)
         self.assertEqual([n for n, _ in issues], [4])
-        self.assertIn('before any @loaded', issues[0][1])
+        self.assertIn('before any wait for the area', issues[0][1])
 
     def test_at_after_loaded_needs_origin(self):
         text = '@loaded 2000 draws=100\n@at 50000\nstick left 1 0\n'
         self.assertEqual([n for n, _ in routelint.lint_text(text)], [2])
         fixed = '@loaded 2000 draws=100\n@origin\n@at 5000\nstick left 1 0\n'
         self.assertEqual(routelint.lint_text(fixed), [])
+
+    def test_aliases_dpad_bom_and_state_waits(self):
+        self.assertEqual(len(routelint.lint_text('stick l 0 1\n')), 1)
+        self.assertEqual(len(routelint.lint_text('@at 30000\npress LEFT\n')), 1)
+        self.assertEqual(routelint.lint_text('@area town\nstick left 0 1\n'), [])
+        self.assertEqual(routelint.lint_text('@until events:load >= 2\n@sleep 500\nstick r 1 0\n'), [])
+        # an @at after a wait that times nothing that moves is fine (boot_title.tt)
+        self.assertEqual(routelint.lint_text('@until events:first_frame >= 1\n@at 12000\n@shot 01\n'), [])
+        self.assertEqual([n for n, _ in routelint.lint_text('@loaded 500\n@frame 900\nhold UP\n')], [2])
+        d = tempfile.mkdtemp()
+        try:
+            p = os.path.join(d, 'bom.tt')
+            with open(p, 'wb') as f:
+                f.write('\ufeff@loaded 500\nstick left 0 1\n'.encode('utf-8'))
+            self.assertEqual(routelint.lint_file(p), [])
+        finally:
+            shutil.rmtree(d)
 
     def test_releasing_the_stick_and_comments_are_fine(self):
         self.assertEqual(routelint.lint_text('# stick left 0 1\nstick left 0 0\n@loaded 500\nstick left -1 0 # walk\n'), [])
@@ -245,12 +262,15 @@ class Warmup(unittest.TestCase):
         try:
             cases = [{'name': 'x', 'suite': 'faults'}, {'name': 'c', 'suite': 'smoke', 'route': 'perf_walk.tt', 'save_slot': '003',
                                                         'expect': {'exit': 4}, 'env': {'NXRT_TEST_CRASH_KIND': 'heap'}}]
-            testrun.warmup({}, {'name': 'smoke'}, cases, tempfile.gettempdir(), 'exe')
+            testrun.warmup({}, {'name': 'smoke', 'warmup_route': ''}, cases, tempfile.gettempdir(), 'exe')
             self.assertEqual(len(seen), 1)
             self.assertEqual(seen[0]['save_slot'], '003')
             self.assertEqual(seen[0]['route'], testrun.WARMUP_ROUTE)
             self.assertNotIn('expect', seen[0])
             self.assertNotIn('env', seen[0])
+            seen.clear()
+            testrun.warmup({}, {'name': 'smoke', 'warmup_route': 'boot_title.tt'}, cases, tempfile.gettempdir(), 'exe')
+            self.assertEqual(seen[0]['route'], 'boot_title.tt')
             seen.clear()
             testrun.warmup({}, {'name': 'x'}, cases[:1], tempfile.gettempdir(), 'exe')
             self.assertEqual(seen, [])
