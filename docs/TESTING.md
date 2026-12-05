@@ -101,7 +101,8 @@ list; with a route also exit 0 and the script's verdict `pass`, and for a route 
 | `shots_match_ref` | the screenshots against this PC's two newest reference runs of the case (`work\tests\refs\<suite>\<case>\<time>\`), with tools/perf/shot_diff.py: a shot differs when it is further from them than twice their own run-to-run noise and over 1.0 of 255; a missing shot or another size fails too. Differences go to the case folder's `ref_diffs\` (side by side) and `ref_diff.txt`. No reference yet: passes and says so; one only: fails (the noise needs two) |
 
 **Reference screenshots.** `run <suite> --save-refs` keeps the thumbnails of each passing route case as a new reference run in
-`work\tests\refs\` (game pictures: on the PC only, never in the repository). Save two runs of master before relying on the check, and
+`work\tests\refs\` (game pictures: on the PC only, never in the repository); a run with `--save-refs` isn't judged against the old
+references. Save two runs of master before relying on the check, and
 save new ones after a change meant to look different merges. Nothing deletes old reference runs; the check uses the newest two.
 
 ## A/B runs
@@ -113,8 +114,8 @@ worst frame, render thread replay, frames over 50 ms) and per run (all loads, fi
 ranges are apart is a difference, overlapping ranges are noise. A run counts only when its route reached its end (`route_complete`):
 exit 0 alone also comes from a window closed by hand, and such a run is left out with the reason.
 
-Each row also has statistics, for reading: a two-sided Mann-Whitney `p` (exact over every split of the runs up to 252 splits, 5 + 5 runs;
-with 3 + 3 it can't go below 0.10), a seeded 95% bootstrap interval of the median difference, the spread (pooled standard deviation in
+Each row also has statistics, for reading: a two-sided Mann-Whitney `p` (exact over every split of the runs up to 8 + 8 runs, sampled with a fixed seed
+above; with 3 + 3 it can't go below 0.10, with 5 + 5 not below 0.008), a seeded 95% bootstrap interval of the median difference, the spread (pooled standard deviation in
 percent of A's mean) and the runs a side it would take to see a 1% change at that spread (two-sided 0.05, power 0.8; normal
 approximation). The report's "Statistics" line says how many mean fps and 1% low rows have p under 0.05 against how many would by chance,
 and whether the batch had enough runs to see 1%. They don't change the verdict below, which stays the merge rule's.

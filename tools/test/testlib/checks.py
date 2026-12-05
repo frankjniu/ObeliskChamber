@@ -290,6 +290,8 @@ def c_shots_match_ref(ctx, _):
     runs for the noise; with none saved yet it passes and says so. The references are game pictures: they live in work\\tests\\refs
     on the PC, never in the repository."""
     refs = [d for d in ctx.ref_dirs if _thumb_names(d)]
+    if not refs and not ctx.tt.get('shots') and not _thumb_names(ctx.result.get('shots', '')):
+        return True, 'the run took no screenshots: nothing to compare'
     if not refs:
         return True, 'no reference screenshots for this case on this PC yet (save some with run --save-refs): not compared'
     if len(refs) < 2:
@@ -306,21 +308,30 @@ def c_shots_match_ref(ctx, _):
         return False, 'shot_diff.py did not run: %r' % e
     with open(os.path.join(ctx.case_dir, 'ref_diff.txt'), 'w', encoding='utf-8') as f:
         f.write(text)
-    differ, sizes = [], []
-    for ln in text.splitlines():
-        parts = ln.split()
-        if parts and ln.rstrip().endswith('DIFFERS'):
-            differ.append(parts[0])
-        elif parts and ln.rstrip().endswith('sizes differ'):
-            sizes.append(parts[0])
+    # one row per shot both have, ending with its verdict; anything but "same within noise" fails (DIFFERS, sizes differ, and
+    # "no noise run" when the two references can't be compared with each other: other sizes, a broken thumbnail)
+    lines = text.splitlines()
+    common = sorted(want & have)
+    other = {}
+    for name in common:
+        row = next((ln.rstrip() for ln in lines if ln.startswith(name + ' ')), '')
+        verdict = next((v for v in ('same within noise', 'DIFFERS', 'sizes differ', 'no noise run') if row.endswith(v)), 'not compared')
+        if verdict != 'same within noise':
+            other.setdefault(verdict, []).append(name)
     bad = []
-    if differ:
-        bad.append('%d shot(s) differ from the reference beyond its noise: %s (side by side in %s)' % (len(differ), differ[:5], out))
-    if sizes:
-        bad.append('size differs from the reference: %s' % sizes[:5])
+    if other.get('DIFFERS'):
+        bad.append('%d shot(s) differ from the reference beyond its noise: %s (side by side in %s)' % (
+            len(other['DIFFERS']), other['DIFFERS'][:5], out))
+    if other.get('sizes differ'):
+        bad.append('size differs from the reference: %s' % other['sizes differ'][:5])
+    if other.get('no noise run'):
+        bad.append('the two reference runs can\'t be compared with each other (other sizes or a broken thumbnail), so there is no '
+                   'noise figure: save new references: %s' % other['no noise run'][:5])
+    if other.get('not compared'):
+        bad.append('shot_diff.py gave no verdict for %s (ref_diff.txt)' % other['not compared'][:5])
     if missing:
         bad.append('missing against the reference: %s' % missing[:5])
-    compared = len(want & have)
+    compared = len(common)
     if not compared:
         bad.append('no screenshot in common with the reference')
     return not bad, '; '.join(bad) if bad else '%d shot(s) match the reference within its noise (ref_diff.txt)' % compared

@@ -77,6 +77,8 @@ class Stats(unittest.TestCase):
         self.assertIn('runs a side', text)
         self.assertIn('Too few for 1%', text)
         self.assertEqual(abstats.stats_summary([]), ['Too few runs for the statistics (two a side at least).'])
+        few = [dict(abstats.compare_values([100, 101, 99], [110, 111, 109], True), scene='walk', metric='fps', label='mean fps')]
+        self.assertIn("can't go below 0.10", abstats.stats_summary(few)[0])
 
 
 class Route(unittest.TestCase):
@@ -115,6 +117,13 @@ class Route(unittest.TestCase):
         tt['missing_shots'] = ['02_b']
         self.assertFalse(checks.c_route_complete(ctx(tt, shots=self.d), True)[0])
 
+    def test_window_closed_by_hand_is_not_a_route_end(self):
+        # quit_now("window closed") ends the run as a pass with exit 0: only the message tells it apart
+        tt = {'verdict': 'pass', 'message': 'window closed', 'steps_total': 30, 'steps_done': 12}
+        ok, why = checks.c_route_complete(ctx(tt), True)
+        self.assertFalse(ok)
+        self.assertIn('without finishing', why)
+
     def test_trace_end_is_not_a_route_end(self):
         tt = {'verdict': 'pass', 'message': 'the input trace ended', 'steps_total': 0, 'steps_done': 0}
         self.assertFalse(checks.c_route_complete(ctx(tt), True)[0])
@@ -136,6 +145,7 @@ class Refs(unittest.TestCase):
         return checks.c_shots_match_ref(ctx({}, shots=self.run, case_dir=self.case, refs=refs), True)
 
     def test_no_refs_passes_and_says_so(self):
+        write_thumb(os.path.join(self.run, 'a.png.thumb'), 8, 4, (100, 100, 100))
         ok, why = self.check([])
         self.assertTrue(ok)
         self.assertIn('no reference', why)
@@ -153,6 +163,34 @@ class Refs(unittest.TestCase):
         ok, why = self.check([self.r1, self.r2])
         self.assertFalse(ok)
         self.assertIn('differ', why)
+
+    def test_refs_of_other_sizes_give_no_noise_and_fail(self):
+        write_thumb(os.path.join(self.r1, 'a.png.thumb'), 16, 8, (100, 100, 100))
+        write_thumb(os.path.join(self.run, 'a.png.thumb'), 8, 4, (0, 0, 0))
+        ok, why = self.check([self.r1, self.r2])
+        self.assertFalse(ok)
+        self.assertIn('no noise figure', why)
+
+    def test_no_screenshots_at_all(self):
+        ok, why = self.check([])
+        self.assertTrue(ok)
+        self.assertIn('no screenshots', why)
+
+    def test_saving_refs_skips_the_ref_check_and_never_merges_two_saves(self):
+        import testrun
+        work = testrun.machine.WORK
+        testrun.machine.WORK = self.d
+        try:
+            case = {'name': 'c1', 'suite': 'smoke', 'route': 'x.tt'}
+            exp = testrun.case_expect({'budgets': {}}, case)
+            self.assertIn('shots_match_ref', exp)
+            write_thumb(os.path.join(self.run, 'a.png.thumb'), 8, 4, (100, 100, 100))
+            d1, d2 = testrun.save_refs(case, self.run), testrun.save_refs(case, self.run)
+            self.assertNotEqual(d1, d2)
+            self.assertEqual(testrun.ref_runs(case), sorted([d1, d2]))
+            self.assertTrue(testrun.ref_folder(dict(case, suite='C:\\x\\y.json')).startswith(os.path.join(self.d, 'refs')))
+        finally:
+            testrun.machine.WORK = work
 
     def test_missing_shot_fails(self):
         write_thumb(os.path.join(self.run, 'b.png.thumb'), 8, 4, (100, 100, 100))

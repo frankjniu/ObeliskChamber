@@ -39,7 +39,7 @@ def _u(a, b):
 
 def mann_whitney_p(a, b, max_exact=20000, samples=20000):
     """Two-sided p of the Mann-Whitney test: the share of the splits of all runs into sides of these sizes whose U is at least as far
-    from its middle as the real one. Every split when there are at most max_exact (5 + 5 runs: 252), otherwise a seeded random sample.
+    from its middle as the real one. Every split when there are at most max_exact (up to 8 + 8 runs: 12,870), otherwise a seeded random sample.
     None with fewer than two runs a side. With 3 + 3 runs the smallest p possible is 0.10, with 5 + 5 0.008: few runs can't show much."""
     if len(a) < 2 or len(b) < 2:
         return None
@@ -226,10 +226,16 @@ def stats_summary(rows):
         return ['Too few runs for the statistics (two a side at least).']
     n = min(min(r['a'][3], r['b'][3]) for r in fps)
     low = [r for r in fps if r['p'] < 0.05]
-    out.append('Mann-Whitney p < 0.05 in %d of %d mean fps / 1%% low rows%s. With %d metrics tested, about %.1f would land there by '
-               'chance alone.' % (len(low), len(fps), (': ' + ', '.join('%s %s (p %.3f, %+.1f%%)' % (r['scene'], r['label'], r['p'],
-                                                                                                  r['delta_pct']) for r in low))
-                                  if low else '', len(fps), 0.05 * len(fps)))
+    na, nb = min(r['a'][3] for r in fps), min(r['b'][3] for r in fps)
+    p_min = 2.0 / math.comb(na + nb, na)    # two-sided, sides fully apart
+    line = 'Mann-Whitney p < 0.05 in %d of %d mean fps / 1%% low rows%s.' % (
+        len(low), len(fps), (': ' + ', '.join('%s %s (p %.3f, %+.1f%%)' % (r['scene'], r['label'], r['p'], r['delta_pct'])
+                                              for r in low)) if low else '')
+    if p_min >= 0.05:
+        line += ' With %d + %d runs p can\'t go below %.2f, so no row can get there: more runs are needed for a test.' % (na, nb, p_min)
+    else:
+        line += ' With %d metrics tested, up to about %.1f would land there by chance alone.' % (len(fps), 0.05 * len(fps))
+    out.append(line)
     need = [r['runs_1pct'] for r in fps if r['metric'] == 'fps' and r.get('runs_1pct')]
     if need:
         worst = max(need)

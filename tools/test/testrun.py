@@ -17,6 +17,7 @@ import datetime
 import fnmatch
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -138,7 +139,8 @@ def one_launch(cfg, case, case_dir, exe, run_tag):
 def ref_folder(case):
     """work/tests/refs/<suite>/<case>: this PC's reference screenshot runs of a case, one folder per saved run. Game pictures: they
     stay on the PC (work/ is git-ignored), never in the repository."""
-    return os.path.join(machine.WORK, 'refs', case.get('suite') or 'none', case['name'])
+    suite = re.sub(r'[^A-Za-z0-9_.-]', '_', os.path.basename(str(case.get('suite') or 'none')))   # never a path out of refs/
+    return os.path.join(machine.WORK, 'refs', suite, re.sub(r'[^A-Za-z0-9_.-]', '_', case['name']))
 
 
 def ref_runs(case):
@@ -156,8 +158,12 @@ def save_refs(case, shot_dir):
     thumbs = [f for f in os.listdir(shot_dir) if f.endswith('.png.thumb')]
     if not thumbs:
         return ''
-    dst = os.path.join(ref_folder(case), stamp())
-    os.makedirs(dst, exist_ok=True)
+    base = os.path.join(ref_folder(case), stamp())
+    dst, k = base, 1
+    while os.path.exists(dst):             # two saves in one second
+        k += 1
+        dst = '%s_%d' % (base, k)
+    os.makedirs(dst)
     for f in thumbs:
         shutil.copy2(os.path.join(shot_dir, f), os.path.join(dst, f))
     return dst
@@ -232,7 +238,12 @@ def cmd_run(cfg, a):
             for i in range(tries):
                 case_dir = os.path.join(out, case['name'] if i == 0 else '%s_rerun%d' % (case['name'], i))
                 ctx, res = one_launch(cfg, case, case_dir, exe, '%s_%s_%d' % (suite['name'], case['name'], i))
-                got = checks.run_all(ctx, case_expect(cfg, case))
+                expect = case_expect(cfg, case)
+                if a.save_refs:
+                    # saving references: this run becomes one, so it isn't judged against the old ones (a second reference
+                    # could never be saved otherwise, nor new ones after a change meant to look different)
+                    expect.pop('shots_match_ref', None)
+                got = checks.run_all(ctx, expect)
                 passed = all(ok for _, ok, _ in got)
                 runs.append({'checks': got, 'exit': res['exit'], 'seconds': res['seconds'], 'dir': case_dir})
                 for name, ok, detail in got:
