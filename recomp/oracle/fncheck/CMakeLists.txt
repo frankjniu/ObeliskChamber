@@ -10,9 +10,16 @@ project(nx_fncheck C CXX)
 set(CMAKE_CXX_STANDARD 20)
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/NxRecomp.cmake")
 if(FNC_MODULE_LIB)
-  add_executable(fncheck_runner runner.cpp game_stubs.cpp)
-  target_include_directories(fncheck_runner PRIVATE "${NXRECOMP_ROOT}/include")
-  target_link_libraries(fncheck_runner PRIVATE "${FNC_MODULE_LIB}")
+  # Native HLE bodies under test (optional): -DFNC_REAL_HLE=<nx_hle_* names whose real definitions to link>, with
+  # -DFNC_HLE_SOURCES=<the .cpp files defining them, e.g. game-build/fefw/src/fefw_hle.cpp>, and where those need them
+  # -DFNC_HLE_INCLUDES=<include dirs> -DFNC_HLE_LIBS=<libraries> (fefw_hle.cpp as a whole also needs zstd and the sdk module).
+  # Unlisted names keep game_stubs.cpp's stub, which runs the lifted original.
+  add_executable(fncheck_runner runner.cpp game_stubs.cpp ${FNC_HLE_SOURCES})
+  target_include_directories(fncheck_runner PRIVATE "${NXRECOMP_ROOT}/include" ${FNC_HLE_INCLUDES})
+  target_link_libraries(fncheck_runner PRIVATE "${FNC_MODULE_LIB}" ${FNC_HLE_LIBS})
+  foreach(n ${FNC_REAL_HLE})
+    target_compile_definitions(fncheck_runner PRIVATE FNC_REAL_${n})
+  endforeach()
   if(MSVC)
     target_compile_options(fncheck_runner PRIVATE /w /EHsc -mcx16)
   else()
