@@ -461,12 +461,12 @@ from, whoever brought it in.
 | The original fefw-recomp: its contributors (Stellarznith, Aidan Kinzett, Paulius / Kompas9, rushodian-jpg, Abubakar-ux) | 5,924 | 1.3% |
 | [Kompas9's fork](https://github.com/Kompas9/fefw-recomp) (Paulius), changes brought in here | 407 | 0.1% |
 | [Stephen Jayakar's fork](https://github.com/stephenjayakar/fefw-recomp), changes brought in here (4,457 of them two lists of hot function addresses) | 9,697 | 2.2% |
-| Obelisk Chamber (this fork): its maintainer | 41,929 | 9.5% |
-| Obelisk Chamber (this fork): contributors and changes brought in with their authors' commits (ranbinrang-rgb, Mi-Kel, metrist38, thebrimmy) | 2,407 | 0.5% |
+| Obelisk Chamber (this fork): its maintainer | 42,212 | 9.5% |
+| Obelisk Chamber (this fork): contributors and changes brought in with their authors' commits (ranbinrang-rgb, Mi-Kel, metrist38) | 2,124 | 0.5% |
 
 So about **87.7% of the code is the original's, 0.1% comes from Kompas9's fork, 2.2% from Stephen Jayakar's fork and about 10.0%
 was added here**. By commits, not counting merges, the split is 85 from the original, 17 from Kompas9's fork, 64 from Stephen
-Jayakar's fork, 559 from this fork's maintainer and 21 from its contributors. Lines are a rough measure of work: the original in
+Jayakar's fork, 561 from this fork's maintainer and 19 from its contributors. Lines are a rough measure of work: the original in
 turn builds on the projects named below (its first commit holds their code too, so their share is inside the 87.7%), and Goldoire's
 share shrinks a little each time a line is rewritten here, even when the rewrite is small. Techniques taken from other ports and mods
 (written here, not copied) count as this fork's lines; they are credited below. The previous count (2026-11-17, release 0.3.0) was
@@ -564,7 +564,6 @@ The idea and its findings; our own code, written here.
   Set up, and Set up warns about midhook sites where the condition flags are still live; and the same checks for a launcher run
   from a source checkout (Set up notices a mod's new sites and lifts them).
 - **Mi-Kel**: the mod installer keeps every file and folder a mod brings, with checks for clashing names (#301).
-- **thebrimmy**: notes on save slots, and routes shown by the game's own names in the Save list.
 - **metrist38**: shared-memory clock fixes brought in from the continued fefw-recomp with their commits.
 - The [Fortune's Weave decompilation project](https://code.vexcited.com/decompile/fefw): its function and class names helped find the
   game's menu code. No code from it is used.
