@@ -53,6 +53,9 @@ def write_ab(out_dir, head, rows_md, word, reasons, runs, shots, stats=None):
              '- route `%s`, save slot %s' % (head.get('route'), head.get('save_slot')), '']
     if head.get('stopped'):
         lines += ['Stopped early: ' + head['stopped'], '']
+    if head.get('route_notes'):
+        lines += ['**Route timing:** this route can lose a walk on a slow boot (`testrun.py lint`): ' + '; '.join(head['route_notes']),
+                  '']
     lines += ['**Verdict for this batch: %s.** %s' % (word, ' '.join(reasons)), '',
               'One batch is not enough to merge on a lean (CLAUDE.md section 6): run a second batch or the other machine.', '']
     if stats:

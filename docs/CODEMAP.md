@@ -827,8 +827,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## tools/test
 
 - `run_suite.ps1` (20) Runs tools/test/testrun.py with the repository's Python (tools\.venv when it exists, else py -3 / python), passing every argument on.
-- `test_testlib.py` (203) Unit tests of the test runner's own pieces that need no game: the A/B statistics and the route and reference screenshot checks.
-- `testrun.py` (467) One command for the game's test suites, A/B runs and the overnight queue (docs/TESTING.md).
+- `test_testlib.py` (262) Unit tests of the test runner's own pieces that need no game: the A/B statistics and the route and reference screenshot checks.
+- `testrun.py` (514) One command for the game's test suites, A/B runs and the overnight queue (docs/TESTING.md).
 
 ## tools/test/routes
 
@@ -839,13 +839,13 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `__init__.py` (2) The test runner's parts (docs/TESTING.md).
 - `abstats.py` (256) A against B from run records: per-scene medians and ranges, the merge rule's verdict (CLAUDE.md section 1), and early stopping.
 - `builds.py` (77) A cache of built game folders by commit, so an A/B of two builds never rebuilds the release or run folder (Kai, Dec 2).
-- `checks.py` (378) The checks a case can ask for (its "expect" block, docs/TESTING.md).
+- `checks.py` (393) The checks a case can ask for (its "expect" block, docs/TESTING.md).
 - `history.py` (83) work/tests/history.jsonl: one line per case run, so a run can be read against the last good run of the same case on the same PC.
 - `launch.py` (82) Starts the game for one run and waits for it, with everything a run needs set through the environment.
 - `machine.py` (74) The PC's own settings for test runs: work/tests/machine.json (not in the repo;
 - `preflight.py` (95) The check before each run: refuse to start a run whose numbers would be doubtful, instead of finding out hours later.
 - `queue.py` (67) An overnight queue: work/tests/queue/*.json, run in name order, each moved to done/ (or failed/) with its report's folder noted.
-- `report.py` (70) The report of one suite run or A/B: report.md to read, summary.json for tools, both in the run's output folder.
+- `report.py` (73) The report of one suite run or A/B: report.md to read, summary.json for tools, both in the run's output folder.
 - `runrecord.py` (86) Reads a run record (runtime/include/nxrt/runlog.h): the JSON-lines file of one run.
 - `sandbox.py` (91) One run's own copy of everything the game may change: the ini and the save folder.
 

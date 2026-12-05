@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from testlib import abstats, checks  # noqa: E402
+from testlib import abstats, checks, routelint  # noqa: E402
 
 
 class FakeRec:
@@ -197,6 +197,65 @@ class Refs(unittest.TestCase):
         ok, why = self.check([self.r1, self.r2])
         self.assertFalse(ok)
         self.assertIn('missing', why)
+
+
+class RouteTiming(unittest.TestCase):
+    def test_repo_routes_are_fine(self):
+        here = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'routes')
+        for f in sorted(os.listdir(here)):
+            if f.endswith('.tt'):
+                self.assertEqual(routelint.lint_file(os.path.join(here, f)), [], f)
+
+    def test_walk_timed_from_launch(self):
+        # the shape of a route whose first walk was lost on a cold first boot (desktop, Dec 5)
+        text = '@at 10500\npress A\n@at 34876\nstick left 0 1\n@at 40000\nstick left 0 0\n'
+        issues = routelint.lint_text(text)
+        self.assertEqual([n for n, _ in issues], [4])
+        self.assertIn('before any @loaded', issues[0][1])
+
+    def test_at_after_loaded_needs_origin(self):
+        text = '@loaded 2000 draws=100\n@at 50000\nstick left 1 0\n'
+        self.assertEqual([n for n, _ in routelint.lint_text(text)], [2])
+        fixed = '@loaded 2000 draws=100\n@origin\n@at 5000\nstick left 1 0\n'
+        self.assertEqual(routelint.lint_text(fixed), [])
+
+    def test_releasing_the_stick_and_comments_are_fine(self):
+        self.assertEqual(routelint.lint_text('# stick left 0 1\nstick left 0 0\n@loaded 500\nstick left -1 0 # walk\n'), [])
+
+    def test_check_reads_the_route_of_the_run(self):
+        d = tempfile.mkdtemp()
+        try:
+            p = os.path.join(d, 'r.tt')
+            with open(p, 'w') as f:
+                f.write('@at 30000\nstick left 0 1\n')
+            ok, why = checks.c_route_waits_for_load(ctx({'script': p}), True)
+            self.assertFalse(ok)
+            self.assertIn('line 2', why)
+            self.assertFalse(checks.c_route_waits_for_load(ctx({}), True)[0])
+        finally:
+            shutil.rmtree(d)
+
+
+class Warmup(unittest.TestCase):
+    def test_warmup_launches_once_and_keeps_the_save_slot(self):
+        import testrun
+        seen = []
+        real = testrun.one_launch
+        testrun.one_launch = lambda cfg, case, case_dir, exe, tag: (seen.append(case), (None, {'exit': 0, 'seconds': 1}))[1]
+        try:
+            cases = [{'name': 'x', 'suite': 'faults'}, {'name': 'c', 'suite': 'smoke', 'route': 'perf_walk.tt', 'save_slot': '003',
+                                                        'expect': {'exit': 4}, 'env': {'NXRT_TEST_CRASH_KIND': 'heap'}}]
+            testrun.warmup({}, {'name': 'smoke'}, cases, tempfile.gettempdir(), 'exe')
+            self.assertEqual(len(seen), 1)
+            self.assertEqual(seen[0]['save_slot'], '003')
+            self.assertEqual(seen[0]['route'], testrun.WARMUP_ROUTE)
+            self.assertNotIn('expect', seen[0])
+            self.assertNotIn('env', seen[0])
+            seen.clear()
+            testrun.warmup({}, {'name': 'x'}, cases[:1], tempfile.gettempdir(), 'exe')
+            self.assertEqual(seen, [])
+        finally:
+            testrun.one_launch = real
 
 
 if __name__ == '__main__':

@@ -24,7 +24,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves the script's folder out of the path
 
-from testlib import abstats, builds, checks, history, launch, machine, preflight, queue, report, runrecord, sandbox  # noqa: E402
+from testlib import abstats, builds, checks, history, launch, machine, preflight, queue, report, routelint, runrecord, sandbox  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUITES = os.path.join(HERE, 'suites')
@@ -129,6 +129,7 @@ def one_launch(cfg, case, case_dir, exe, run_tag):
     crash_p, freeze_p = report_paths(exe)
     t_crash, t_freeze = mtime(crash_p), mtime(freeze_p)
     res = launch.run(cfg, exe, ini, case_dir, env, timeout_s, run_tag)
+    res['route'] = env.get('NXRT_TEST_SCRIPT', '')
     ctx = checks.Context(res, runrecord.RunRecord(res['events']), case_dir,
                          crash_text=take_report(crash_p, t_crash, case_dir), freeze_text=take_report(freeze_p, t_freeze, case_dir),
                          save_diff=sandbox.diff(before, sandbox.snapshot(save_dir)),
@@ -180,6 +181,7 @@ def case_expect(cfg, case):
         # has some; "route_complete": null or "shots_match_ref": null in a case turns them off
         exp.setdefault('route_complete', True)
         exp.setdefault('shots_match_ref', True)
+        exp.setdefault('route_waits_for_load', True)
     # this PC's own limits (machine.json "budgets": {"perf": {...}, "perf/walk_000": {...}}): frame rates differ by PC
     own = {}
     for key in (case.get('suite', ''), '%s/%s' % (case.get('suite', ''), case['name'])):
@@ -218,6 +220,8 @@ def cmd_run(cfg, a):
             'build': builds.build_name(exe), 'preflight': []}
     results = []
     with launch.KeepAwake():
+        if a.warmup:
+            warmup(cfg, suite, cases, out, exe)
         for case in cases:
             print('== %s' % case['name'], flush=True)
             why = skip_reason(cfg, case, vendor)
@@ -270,6 +274,28 @@ def cmd_run(cfg, a):
     return 1 if bad else 0
 
 
+WARMUP_ROUTE = 'smoke_continue.tt'
+
+
+def warmup(cfg, suite, cases, out, exe):
+    """One launch before the suite's cases, left out of the results: the first boot after a build (or after Windows dropped the game
+    files from its cache) reads cold files, boots seconds later and can load an area in more parts, which shifts a route's timing
+    (Kai, Dec 5: the first run of a session lost its first walk). Continues the first route case's save with smoke_continue.tt
+    (or the suite's "warmup_route"), so the area's files are read too."""
+    first = next((c for c in cases if c.get('route')), None)
+    if not first:
+        return
+    # the save only: a case's own env and ini may be a fault on purpose (a crash, a freeze), which a warm-up must not have
+    case = {k: v for k, v in first.items() if k in ('save_slot', 'saves', 'suite')}
+    case.update(name='_warmup', route=suite.get('warmup_route', WARMUP_ROUTE), timeout_s=420)
+    print('== warm-up boot (left out of the results)', flush=True)
+    try:
+        ctx, res = one_launch(cfg, case, os.path.join(out, '_warmup'), exe, '%s__warmup' % suite['name'])
+        print('   exit %s, %.0f s' % (res['exit'], res['seconds'] or 0), flush=True)
+    except (OSError, ValueError) as e:      # a warm-up that can't run must not stop the suite: its cases say what is wrong
+        print('   warm-up did not run: %s' % e, flush=True)
+
+
 def shot_compare(dirs_a, dirs_b, names, out):
     """tools/perf/shot_diff.py over the sides' screenshot folders: (its text, names of the shots that differ)"""
     if not dirs_a or not dirs_b:
@@ -312,6 +338,10 @@ def cmd_ab(cfg, a):
     runs, stopped, n = [], '', 0
     head = {'names': names, 'a': a.a, 'b': a.b, 'exe_a': exe_a, 'exe_b': exe_b, 'route': a.route, 'save_slot': a.save_slot,
             'machine': cfg['name'], 'time': now().strftime('%Y-%m-%d %H:%M %Z')}
+    lint = routelint.lint_file(machine.find_route(cfg, a.route)) if a.route else []
+    head['route_notes'] = ['line %d %s' % (ln, why) for ln, why in lint]
+    for note in head['route_notes']:
+        print('route timing: %s' % note, flush=True)
     order = []
     for i in range(a.runs):                     # A B, B A, A B ...: drift over the session falls on both sides
         order += [0, 1] if i % 2 == 0 else [1, 0]
@@ -358,6 +388,19 @@ def cmd_ab(cfg, a):
     path = report.write_ab(out, head, abstats.markdown(rows, tuple(names)), word, reasons, runs, shot_text, stats)
     print('\n%s\nverdict: %s. %s\n%s' % (path, word, ' '.join(reasons), ' '.join(stats)))
     return 0 if recs[0] and recs[1] else 1
+
+
+def cmd_lint(cfg, a):
+    """Route timing that only works on a warm boot (routelint.py): exit 1 when there is some."""
+    bad = 0
+    for name in a.routes:
+        path = machine.find_route(cfg, name)
+        issues = routelint.lint_file(path)
+        print('%s: %s' % (path, 'fine' if not issues else '%d problem(s)' % len(issues)))
+        for n, why in issues:
+            print('   line %d %s' % (n, why))
+        bad += bool(issues)
+    return 1 if bad else 0
 
 
 def cmd_queue(cfg, a):
@@ -425,6 +468,8 @@ def main(argv=None):
     r.add_argument('--exe', default='', help='an exe path or build:<name> (default: machine.json exe)')
     r.add_argument('--out', default='')
     r.add_argument('--no-preflight', action='store_true')
+    r.add_argument('--warmup', type=int, default=1, choices=(0, 1),
+                   help='1 (default): one launch before the cases, left out of the results, so the first case does not boot cold')
     r.add_argument('--save-refs', action='store_true',
                    help='keep the screenshots of each passing route case as a reference run on this PC (work/tests/refs)')
     b = sub.add_parser('ab', help='A against B on a route, alternating, with early stopping on a clear loss')
@@ -447,6 +492,8 @@ def main(argv=None):
     q.add_argument('qcmd', choices=['add', 'run', 'list'])
     q.add_argument('rest', nargs=argparse.REMAINDER, help='for add: the testrun.py arguments of the job')
     sub.add_parser('preflight', help='is this PC ready for a run, and is machine.json right')
+    lr = sub.add_parser('lint', help='routes whose timing only works on a warm boot (moves before @loaded, @at timed from launch)')
+    lr.add_argument('routes', nargs='+')
     li = sub.add_parser('list', help='the suites (and with -v their cases)')
     li.add_argument('-v', '--verbose', action='store_true')
     bc = sub.add_parser('build-cache', help='copy a release folder into work/builds/<name>, or list the cached builds')
@@ -454,7 +501,7 @@ def main(argv=None):
     bc.add_argument('--name', default='')
     a = ap.parse_args(argv)
     cfg = machine.load(a.machine)
-    fn = {'run': cmd_run, 'ab': cmd_ab, 'queue': cmd_queue, 'preflight': cmd_preflight, 'list': cmd_list,
+    fn = {'run': cmd_run, 'ab': cmd_ab, 'queue': cmd_queue, 'preflight': cmd_preflight, 'list': cmd_list, 'lint': cmd_lint,
           'build-cache': cmd_build_cache}[a.cmd]
     try:
         return fn(cfg, a)

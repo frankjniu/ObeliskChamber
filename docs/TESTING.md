@@ -12,6 +12,7 @@ pwsh -File tools\test\run_suite.ps1 ab --exe-a build:master --exe-b build:pr300 
 pwsh -File tools\test\run_suite.ps1 build-cache game-build\fefw\build\release --name pr300
 pwsh -File tools\test\run_suite.ps1 queue add run nightly     then, before leaving: queue run
 pwsh -File tools\test\run_suite.ps1 list -v                   the suites and their cases
+pwsh -File tools\test\run_suite.ps1 lint my_route.tt          does a route's timing hold on a slow (cold) boot
 ```
 
 `run_suite.ps1` only finds Python (`tools\.venv` first) and runs `python -I tools\test\testrun.py` with the same arguments. Exit code: 0
@@ -29,6 +30,12 @@ everything passed (a flaky case counts as passed and is marked), 1 something fai
 3. `run_suite.ps1 preflight` says whether everything is found and the PC is quiet enough to measure.
 
 ## What a run does
+
+Before the first case, one warm-up launch (`--warmup 0` turns it off) continues the first route case's save with `smoke_continue.tt`
+(or the suite's `warmup_route`) and is left out of the results. The first boot after a build, or after Windows dropped the game files
+from its cache, reads cold files: on the desktop (Dec 5) such a boot took 10.3 s to its first frame against 5.9 s, and Continue loaded
+in two parts with a 6 s loading screen between them, so a route timed from the launch walked on the loading screen. The warm-up takes
+that boot.
 
 For each case: the preflight check (the game is not already running, other processes keep the CPU and GPU under 20%, there is disk
 space, the GPU driver is the one the last run of the suite used), then a sandbox in the case's folder: a copy of the base ini with the
@@ -97,6 +104,7 @@ list; with a route also exit 0 and the script's verdict `pass`, and for a route 
 | `crash_report_contains` | texts the crash report must have |
 | `save_changes` | the save folder before against after: `added`, `changed`, `removed` (globs that must match), `unchanged` (globs nothing changed may match), `no_removed`, `none` |
 | `tt_verdict` | the script's verdict (`pass`, `fail`, `error`, `freeze`, `crash`) |
+| `route_waits_for_load` | the route's timing holds on a slow boot (tools/test/testlib/routelint.py): no stick move before the first `@loaded`, and no `@at` after an `@loaded` without an `@origin` between them (`@at` counts from the launch otherwise). On by default with `route_complete`; `testrun.py lint <route>` checks a route by itself, and an A/B report names the problems of its route |
 | `route_complete` | the route reached its end: the script wrote `tt\result.json`, passed at its last step or an `@pass`, and every `@shot` file exists. A window closed by hand or a game that quit fails here even with exit 0. On a wall-clock timeout it names the step and says whether frames still came (a route stuck at a step, not a hang; the watchdog ends a hang with exit 5) |
 | `shots_match_ref` | the screenshots against this PC's two newest reference runs of the case (`work\tests\refs\<suite>\<case>\<time>\`), with tools/perf/shot_diff.py: a shot differs when it is further from them than twice their own run-to-run noise and over 1.0 of 255; a missing shot or another size fails too. Differences go to the case folder's `ref_diffs\` (side by side) and `ref_diff.txt`. No reference yet: passes and says so; one only: fails (the noise needs two) |
 
