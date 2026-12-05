@@ -86,9 +86,12 @@ the seven keys below. If you change one of them yourself, the menus show **Custo
 | `ambient_occlusion` | `1` | `0` turns off the game's SSAO (flatter corners). Next start | Slow GPUs |
 | `crowd_detail` | `full` | `reduced`: crowds switch to simpler models twice as soon. Next start | Busy towns on a slow CPU or GPU |
 | `scenery_detail` | `full` | `reduced`: scenery detail steps down at 60 % of the distance. Next start | Slow GPUs |
+| `camera_speed_pad` / `camera_speed_mouse` | `1` | How fast the right stick / the mouse turns the camera, on top of the game's own Camera Speed settings (0.1 to 5.0). Live in F1 (Display) and Recomp Options (Display) | The camera turns too slowly or too fast even at the ends of the game's own slider |
 | `ultrawide` | `auto` | On an output wider than 16:9, shows more of the world while menus and HUD stay 16:9 in the centre | `off` if you want the 16:9 picture stretched across the screen |
 | `ultrawide_images` | `fill` | Full-screen pictures (illustrations, loading and title screens) on a wide output: `fill` (cover the screen, crop top and bottom), `fit` (whole picture, bars at the sides) or `stretch` (the old look) | You prefer to see the whole picture: `fit` |
 | `rt_pool_overflow_mb` | `3072` | Room past the game's render-target pool for large outputs | Leave it. Only lower it if memory is very tight and you play at 1080p |
+
+Texture filtering (anisotropic filtering) is `[display] anisotropy` in `controls.ini`: `0` (the game's own), `2`, `4`, `8` or `16`. Higher makes floors and walls seen at a slant sharper for a little GPU time. It changes live in F1 (Graphics > Picture), Recomp Options (Graphics) and the launcher's Picture tab.
 
 ### Texture memory (`[gfx]`)
 
