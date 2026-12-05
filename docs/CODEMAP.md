@@ -214,7 +214,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `hooks.cpp` (251) Site hooks (hooks.h): nx_site_inline / nx_site_midhook / nx_hook_entry, the runtime half of the lifter's site lists.
 - `nxmodule.cpp` (299) Registry of lifted modules (nxmodule.h) and import resolution for host_import(c, import_id).
 - `pgo.cpp` (32) Profile-guided builds (docs/PGO.md). See nxrt/pgo.h.
-- `runtime.cpp` (140)
+- `runtime.cpp` (142)
 - `switch2.cpp` (276) Switch 2 platform pieces that replace guest SDK code (game::Platform::Switch2 only).
 
 ## runtime/src/diag
@@ -224,6 +224,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `cpu_info.cpp` (304) The host processor: what it is and how busy the game keeps it (nxrt/cpu_info.h).
 - `crash.cpp` (585) Crash handler (declared in nxrt/diag.h): an unhandled-exception filter that writes the "HOST EXCEPTION" report, plus a vectored handler that catches stack overflow on a fresh he...
 - `fault_watch.cpp` (218) [diag] fault_watch: where the process' page faults land and which code takes them (declared in nxrt/gauge.h).
+- `fn_record.cpp` (288) Call recorder for the lifter's whole-function tests (recomp/oracle/fncheck, [diag] fn_record;
 - `ftrace.cpp` (300) Frame trace recorder (include/nxrt/ftrace.h).
 - `gauge.cpp` (1029) Gauges and the soak sampler (declared in nxrt/gauge.h).
 - `gpu_diag.cpp` (271) GPU failure diagnostics (declared in nxrt/diag.h), from metrist38's fefw-recomp #100: - the first unexpected Vulkan result, and apart from it the first VK_ERROR_DEVICE_LOST, so ...
@@ -723,7 +724,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## tools/ci
 
-- `check_exports.py` (172)
+- `check_exports.py` (177)
 
 ## tools/dev
 
@@ -827,8 +828,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## tools/test
 
 - `run_suite.ps1` (20) Runs tools/test/testrun.py with the repository's Python (tools\.venv when it exists, else py -3 / python), passing every argument on.
-- `test_testlib.py` (203) Unit tests of the test runner's own pieces that need no game: the A/B statistics and the route and reference screenshot checks.
-- `testrun.py` (467) One command for the game's test suites, A/B runs and the overnight queue (docs/TESTING.md).
+- `test_testlib.py` (282) Unit tests of the test runner's own pieces that need no game: the A/B statistics and the route and reference screenshot checks.
+- `testrun.py` (530) One command for the game's test suites, A/B runs and the overnight queue (docs/TESTING.md).
 
 ## tools/test/routes
 
@@ -839,13 +840,14 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `__init__.py` (2) The test runner's parts (docs/TESTING.md).
 - `abstats.py` (256) A against B from run records: per-scene medians and ranges, the merge rule's verdict (CLAUDE.md section 1), and early stopping.
 - `builds.py` (77) A cache of built game folders by commit, so an A/B of two builds never rebuilds the release or run folder (Kai, Dec 2).
-- `checks.py` (378) The checks a case can ask for (its "expect" block, docs/TESTING.md).
+- `checks.py` (393) The checks a case can ask for (its "expect" block, docs/TESTING.md).
 - `history.py` (83) work/tests/history.jsonl: one line per case run, so a run can be read against the last good run of the same case on the same PC.
 - `launch.py` (82) Starts the game for one run and waits for it, with everything a run needs set through the environment.
 - `machine.py` (74) The PC's own settings for test runs: work/tests/machine.json (not in the repo;
 - `preflight.py` (95) The check before each run: refuse to start a run whose numbers would be doubtful, instead of finding out hours later.
 - `queue.py` (67) An overnight queue: work/tests/queue/*.json, run in name order, each moved to done/ (or failed/) with its report's folder noted.
-- `report.py` (70) The report of one suite run or A/B: report.md to read, summary.json for tools, both in the run's output folder.
+- `report.py` (73) The report of one suite run or A/B: report.md to read, summary.json for tools, both in the run's output folder.
+- `routelint.py` (65) Finds route timing that only works on a warm boot (docs/TESTING.md, check `route_waits_for_load`).
 - `runrecord.py` (86) Reads a run record (runtime/include/nxrt/runlog.h): the JSON-lines file of one run.
 - `sandbox.py` (91) One run's own copy of everything the game may change: the ini and the save folder.
 

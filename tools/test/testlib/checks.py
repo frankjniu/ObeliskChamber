@@ -8,6 +8,8 @@ so a broken setup never reads as a pass.
 import fnmatch
 import os
 import re
+
+from . import routelint
 import struct
 import subprocess
 import sys
@@ -278,6 +280,18 @@ def c_route_complete(ctx, _):
     return True, 'route finished: %s, %d screenshot(s)' % (msg[:80], len(tt.get('shots') or []))
 
 
+def c_route_waits_for_load(ctx, _):
+    """The route waits for its area with @loaded before it moves, and doesn't time moves from the launch after that (routelint.py):
+    otherwise a slow first boot (cold files after a build) loses the walk while the route still passes."""
+    path = ctx.tt.get('script') or ctx.result.get('route', '')
+    if not path or not os.path.exists(path):
+        return False, 'the route file is not known or not found (%s): cannot check its timing' % (path or 'none')
+    issues = routelint.lint_file(path)
+    if not issues:
+        return True, 'moves wait for the load (@loaded), nothing timed from the launch after it'
+    return False, '; '.join('line %d %s' % (n, why) for n, why in issues[:3])
+
+
 def _thumb_names(folder):
     if not folder or not os.path.isdir(folder):
         return set()
@@ -355,6 +369,7 @@ CHECKS = {
     'save_changes': c_save_changes,
     'tt_verdict': c_tt_verdict,
     'route_complete': c_route_complete,
+    'route_waits_for_load': c_route_waits_for_load,
     'shots_match_ref': c_shots_match_ref,
 }
 
