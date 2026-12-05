@@ -6,6 +6,9 @@ are compared: registers, flags and every writable page.
     python fncheck.py check --base B.fnc --cases DIR --runner EXE [--work DIR] [--filter HEX,...] [--jobs N]
         run every case in DIR (*.fnc) against B with the lifted runner EXE (a runner linked with the module that holds the
         functions); report per function: done-and-equal, differ, incomplete, leaves, and the first differences
+    python fncheck.py seeds --base B.fnc --cases DIR --out seeds.txt [--jobs N]
+        for the incomplete cases (Unicorn only): the module words (globals) that point at or just before the missing page,
+        written as `<function> <address>` lines for the next recording's [diag] fn_record_seeds
     python fncheck.py show <unicorn_result.fnc> <lifted_result.fnc>
         every register and byte that differs between two results
     python fncheck.py selftest [--build DIR] [--progs 01_int,03_fp] [--calls N]
@@ -201,6 +204,69 @@ def cmd_check(a):
     return 1 if tot['differ'] else 0
 
 
+MODULE_LO, MODULE_HI = 0x7100000000, 0x7800000000   # main .. rtld (runtime/include/nxrt/memory.h): addresses stable between runs
+SEED_REACH = 0x4000                                   # how far before the missing address an object may start
+
+
+def module_words(mem, pages):
+    """[(value, slot)] of every 8-byte word in the given writable module pages that points outside the modules."""
+    import array
+    out = []
+    for a in pages:
+        words = array.array('Q', mem.pages[a])
+        if sys.byteorder != 'little':
+            words.byteswap()
+        for i, v in enumerate(words):
+            if v >= MODULE_HI and v < 0x8000000000:
+                out.append((v, a + 8 * i))
+    return out
+
+
+def cmd_seeds(a):
+    import bisect
+    base = fncase.read(a.base)
+    bh, bm = base
+    paths = sorted(glob.glob(os.path.join(a.cases, '**', '*.fnc'), recursive=True))
+    paths = [p for p in paths if os.path.abspath(p) != os.path.abspath(a.base) and fncase.read_header(p).get('kind') == 'case']
+    base_pages = [p for p, f in bm.flags.items() if f & W and MODULE_LO <= p < MODULE_HI]
+    base_words = sorted(module_words(bm, base_pages))
+
+    def one(path):
+        case = fncase.read(path)
+        ur = uc_replay.replay(base, case, a.steps)
+        if ur[0]['status'] != 'incomplete':
+            return case[0]['fn'], None, []
+        miss = int(ur[0]['detail'], 16)
+        cm = case[1]
+        own = [p for p, f in cm.flags.items() if f & W and MODULE_LO <= p < MODULE_HI]
+        words = sorted([w for w in base_words if w[1] & ~(PAGE - 1) not in cm.pages] + module_words(cm, own))
+        hits = words[bisect.bisect_left(words, (miss - SEED_REACH, 0)):bisect.bisect_right(words, (miss, 1 << 64))]
+        if hits:                 # the nearest object start(s) before the missing address
+            top = max(v for v, _ in hits)
+            hits = [w for w in hits if w[0] == top]
+        return case[0]['fn'], miss, [slot for _, slot in hits]
+
+    with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:
+        res = list(ex.map(one, paths))
+    seeds = collections.defaultdict(set)
+    n_inc = n_found = 0
+    for fn, miss, slots in res:
+        if miss is None:
+            continue
+        n_inc += 1
+        n_found += bool(slots)
+        seeds[fn].update(slots)
+    with open(a.out, 'w') as f:
+        f.write('# fncheck seeds: <function> <module word to follow>; from %d incomplete calls in %s\n' % (n_inc, a.cases))
+        for fn in sorted(seeds):
+            for slot in sorted(seeds[fn]):
+                f.write('%x %x\n' % (fn, slot))
+    print('%d cases, %d incomplete, %d with a module word pointing at the missing object (%d seeds for %d functions); '
+          'the rest are reached through other memory (raise fn_record_depth / fn_record_pages)' %
+          (len(res), n_inc, n_found, sum(map(len, seeds.values())), sum(1 for v in seeds.values() if v)))
+    return 0
+
+
 def cmd_show(a):
     ur, lr = fncase.read(a.unicorn), fncase.read(a.lifted)
     for line in compare(ur, lr, limit=10 ** 6) or ['no difference']:
@@ -357,6 +423,12 @@ def main():
     c.add_argument('--filter', default='')
     c.add_argument('--jobs', type=int, default=max(2, (os.cpu_count() or 8) // 2))
     c.add_argument('--steps', type=int, default=uc_replay.DEFAULT_STEPS)
+    d = sp.add_parser('seeds')
+    d.add_argument('--base', required=True)
+    d.add_argument('--cases', required=True)
+    d.add_argument('--out', required=True)
+    d.add_argument('--jobs', type=int, default=max(2, (os.cpu_count() or 8) // 2))
+    d.add_argument('--steps', type=int, default=uc_replay.DEFAULT_STEPS)
     s = sp.add_parser('show')
     s.add_argument('unicorn')
     s.add_argument('lifted')
@@ -366,7 +438,7 @@ def main():
     t.add_argument('--calls', type=int, default=3)
     t.add_argument('--jobs', type=int, default=max(2, (os.cpu_count() or 8) // 2))
     a = ap.parse_args()
-    sys.exit({'check': cmd_check, 'show': cmd_show, 'selftest': cmd_selftest}[a.cmd](a) or 0)
+    sys.exit({'check': cmd_check, 'seeds': cmd_seeds, 'show': cmd_show, 'selftest': cmd_selftest}[a.cmd](a) or 0)
 
 
 if __name__ == '__main__':

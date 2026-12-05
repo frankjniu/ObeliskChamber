@@ -8,7 +8,7 @@ Keys for logging, profiling, measuring, debugging and testing the runtime. Playe
 - [Profiling and GPU timing](#profiling-and-gpu-timing) (18)
 - [Measurement switches](#measurement-switches) (10)
 - [Frame traces, dumps and picture debugging](#frame-traces-dumps-and-picture-debugging) (53)
-- [Test aids and fault injection](#test-aids-and-fault-injection) (29)
+- [Test aids and fault injection](#test-aids-and-fault-injection) (32)
 - [Bring-up and console emulation internals](#bring-up-and-console-emulation-internals) (10)
 - [Not used by Fortune's Weave](#not-used-by-fortunes-weave) (17)
 - [Test tooling keys (`[test]`)](#test-tooling-keys-test-work-area-s5)
@@ -191,6 +191,9 @@ Make a run fail, slow down or behave like other hardware on purpose, and drive t
 | `diag` | `fn_record` | empty | `NXRT_DIAG_FN_RECORD` | `src/diag/fn_record.cpp` | Test aid for the lifter's whole-function tests (`recomp/oracle/fncheck`): a file of guest function addresses (hex, one per line) or a comma list. The first `fn_record_calls` calls of each are saved at entry (registers and the memory the call may touch) for replay under Unicorn and as lifted code. A function needs an `entryhook` site in the build. The files are game data: keep them on the PC. Empty: off. |
 | `diag` | `fn_record_calls` | `50` | `NXRT_DIAG_FN_RECORD_CALLS` | `src/diag/fn_record.cpp` | With `fn_record`: calls saved per function. |
 | `diag` | `fn_record_dir` | `fncheck_record` | `NXRT_DIAG_FN_RECORD_DIR` | `src/diag/fn_record.cpp` | With `fn_record`: the folder the files go to (`base.fnc` once, then one file per call). |
+| `diag` | `fn_record_depth` | `4` | `NXRT_DIAG_FN_RECORD_DEPTH` | `src/diag/fn_record.cpp` | With `fn_record`: levels of pointers followed from the registers and seed slots when choosing the pages to save. |
+| `diag` | `fn_record_pages` | `1024` | `NXRT_DIAG_FN_RECORD_PAGES` | `src/diag/fn_record.cpp` | With `fn_record`: most pages saved per call by the pointer search (4 KiB each). |
+| `diag` | `fn_record_seeds` | empty | `NXRT_DIAG_FN_RECORD_SEEDS` | `src/diag/fn_record.cpp` | With `fn_record`: a file of `<function> <address>` lines (`fncheck.py seeds` writes it from an earlier recording): module words whose pointer the function's call also follows. Game data: keep it on the PC. |
 | `diag` | `fail_small_pool_import` | `false` | `NXRT_DIAG_FAIL_SMALL_POOL_IMPORT` | `src/gfx/nvn/nvn_gpu_pool.cpp` | Test aid: one small memory pool import fails on purpose, to check the error path. |
 | `diag` | `fail_small_vk_allocation` | `false` | `NXRT_DIAG_FAIL_SMALL_VK_ALLOCATION` | `src/gfx/vk_device.cpp` | Test aid: one small Vulkan memory allocation fails on purpose, to check the error path. |
 | `dlss` | `frame_gen_test_refresh_hz` | `0` | `NXRT_DLSS_FRAME_GEN_TEST_REFRESH_HZ` | `src/gfx/nvn/nvn_present.cpp` | Test aid, not a user setting: the display refresh rate the vsync rule of frame generation assumes (`frame_gen_pacing`); the display itself is unchanged. `0`: the real one. |
