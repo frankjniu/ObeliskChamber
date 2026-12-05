@@ -15,6 +15,7 @@
 #include "nxrt/dispatch.h"
 #include "nxrt/kernel.h"
 #include "nxrt/log.h"
+#include "nxrt/runlog.h"
 #include "nxrt/runtime.h"
 #include "nxrt/memory.h"
 #include "nxrt/module.h"
@@ -48,6 +49,7 @@ void svc_exit_process(::Ctx* c) {
     NXLOG_I("runtime", "state at svcExitProcess:\n%s", summary().c_str());
     load_log_flush();
     session_log("session at exit");
+    runlog_end("game_exit", 0, true);
     prof_sampler_stop();                             // the sampling profiler's last samples (ExitProcess would end its thread mid-tick)
     log_flush();
     profile_flush();                                 // profile-guided builds: ExitProcess skips the profile runtime's atexit

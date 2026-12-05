@@ -3,6 +3,8 @@
 
 #include "nxrt/log.h"
 
+#include <windows.h>
+
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
@@ -67,16 +69,58 @@ struct Found {
     const char* source;
 };
 
-// env > ini > nothing. Does not touch g_seen. A variable that is defined but empty counts as not set. A parent process can hand one
+// [dev] profile: a named set of defaults for test runs (docs/TESTING.md). A profile value applies only to a key neither the environment nor
+// the ini sets, and reads back with the source "profile". Read straight from the environment and the ini (not through lookup, which uses it).
+struct ProfileValue {
+    const char* profile;
+    const char* section;
+    const char* key;
+    const char* value;
+};
+// `perf`: only what costs nothing measurable (the event file, the ring, telemetry once a second). `test`: everything that helps find out what
+// went wrong, timing aside (hitch stack captures suspend threads during a slow frame; file events write a line per file open).
+const ProfileValue kProfiles[] = {
+    {"perf", "diag", "run_events", "run_events.jsonl"},
+    {"perf", "diag", "event_ring", "256"},
+    {"perf", "diag", "telemetry_s", "1"},
+    {"test", "diag", "run_events", "run_events.jsonl"},
+    {"test", "diag", "event_ring", "512"},
+    {"test", "diag", "telemetry_s", "1"},
+    {"test", "diag", "hitch_stacks_ms", "150"},
+    {"test", "diag", "frame_csv", "frames.csv"},
+    {"test", "diag", "file_events", "1"},
+    {"test", "diag", "log_events", "fefw.saveslot,fs,movie,menu,fefw.sysmenu,fefw.prompts,script,tt"},
+    {"test", "fefw", "save_log", "true"},
+};
+
+std::string profile_name() {
+    if (const char* e = std::getenv("NXRT_DEV_PROFILE"); e && *e) return lower(trim(e));
+    std::lock_guard<std::mutex> g(g_mu);
+    auto it = g_ini.find(canon_id("dev", "profile"));
+    return it == g_ini.end() ? std::string() : lower(trim(it->second));
+}
+
+const ProfileValue* profile_value(const std::string& profile, const std::string& section, const std::string& key) {
+    if (profile.empty()) return nullptr;
+    const std::string id = canon_id(section, key);
+    for (const ProfileValue& p : kProfiles)
+        if (profile == p.profile && id == canon_id(p.section, p.key)) return &p;
+    return nullptr;
+}
+
+// env > ini > profile > nothing. Does not touch g_seen. A variable that is defined but empty counts as not set. A parent process can hand one
 // down: in a #265 A/B the side that set nothing got NXRT_NVN_POOL_MIRROR_MB defined but empty after tools/perf/ab_run.ps1 cleared it
 // (a child process was seen getting `NAME=`), and read pool_mirror_mb = "" (cap 0) instead of the ini. Inside this process
 // _putenv_s(name, "") already removes the variable. src/diag/log.cpp reads the [log] variables the same way.
 Found lookup(const std::string& section, const std::string& key) {
     std::string env = config_env_name(section.c_str(), key.c_str());
     if (const char* e = std::getenv(env.c_str()); e && *e) return {true, e, "env"};
-    std::lock_guard<std::mutex> g(g_mu);
-    auto it = g_ini.find(canon_id(section, key));
-    if (it != g_ini.end()) return {true, it->second, "ini"};
+    {
+        std::lock_guard<std::mutex> g(g_mu);
+        auto it = g_ini.find(canon_id(section, key));
+        if (it != g_ini.end()) return {true, it->second, "ini"};
+    }
+    if (const ProfileValue* p = profile_value(profile_name(), section, key)) return {true, p->value, "profile"};
     return {false, std::string(), "default"};
 }
 
@@ -432,6 +476,43 @@ int config_log_unread(double seconds) {
         logf(LogLevel::Info, "config", "%zu ini line(s) with no effect (listed above); every other line of %s is a known setting", out.size(),
              file.c_str());
     return static_cast<int>(out.size());
+}
+
+std::string config_profile() { return profile_name(); }
+
+std::vector<ConfigEntry> config_given() {
+    std::vector<ConfigEntry> out;
+    std::map<std::string, bool> have;
+    {
+        std::lock_guard<std::mutex> g(g_mu);
+        for (const auto& kv : g_ini) {
+            const size_t sep = kv.first.find('\x1f');
+            ConfigEntry e{kv.first.substr(0, sep), sep == std::string::npos ? std::string() : kv.first.substr(sep + 1), kv.second, "ini"};
+            have[kv.first] = true;
+            out.push_back(std::move(e));
+        }
+    }
+    // the environment: every NXRT_ variable, by its name (section and key cannot be told apart from it: both may hold '_')
+    if (LPCH env = GetEnvironmentStringsA()) {
+        for (const char* p = env; *p; p += std::strlen(p) + 1) {
+            const std::string v = p;
+            if (v.compare(0, 5, "NXRT_") != 0) continue;
+            const size_t eq = v.find('=');
+            if (eq == std::string::npos || eq + 1 >= v.size()) continue;   // empty counts as not set
+            out.push_back(ConfigEntry{"env", v.substr(0, eq), v.substr(eq + 1), "env"});
+        }
+        FreeEnvironmentStringsA(env);
+    }
+    const std::string prof = profile_name();
+    for (const ProfileValue& p : kProfiles) {
+        if (prof != p.profile || have.count(canon_id(p.section, p.key))) continue;
+        if (const char* e = std::getenv(config_env_name(p.section, p.key).c_str()); e && *e) continue;
+        out.push_back(ConfigEntry{p.section, p.key, p.value, "profile"});
+    }
+    std::sort(out.begin(), out.end(), [](const ConfigEntry& a, const ConfigEntry& b) {
+        return a.source != b.source ? a.source < b.source : a.section != b.section ? a.section < b.section : a.key < b.key;
+    });
+    return out;
 }
 
 std::string config_env_name(const char* section, const char* key) {

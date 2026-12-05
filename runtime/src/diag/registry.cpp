@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "nxrt/diag.h"
+#include "nxrt/runlog.h"
 
 namespace nxrt {
 namespace {
@@ -102,6 +103,9 @@ void diag_threads_release(std::vector<ThreadRecord>& recs) {
 }
 
 void diag_note_file(const char* what, const char* path) {
+    if (runlog_file_events())   // [diag] file_events: what a load reads, in order ("rom" is a RomFS file's first read)
+        runlog_event("file", "\"what\":" + runlog_str(what ? what : "?") + ",\"path\":" + runlog_str(path ? path : "") + ",\"tid\":" +
+                                 std::to_string(GetCurrentThreadId()));
     char buf[600];
     snprintf(buf, sizeof buf, "[%lu] %s %s", GetCurrentThreadId(), what ? what : "?", path ? path : "(null)");
     std::lock_guard<std::mutex> lk(g_files_lock);

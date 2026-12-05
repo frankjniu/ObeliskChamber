@@ -1,0 +1,32 @@
+{
+ "name": "validation",
+ "description": "The Vulkan validation layer over the smoke route: counts what it reports (needs the Vulkan SDK on the PC). Slow: frame rates and timings mean nothing here.",
+ "defaults": {
+  "route": "smoke_continue.tt",
+  "timeout_s": 1200,
+  "expect": {
+   "max_new_log_errors": null,
+   "budgets": {
+    "validation_errors": 0
+   }
+  }
+ },
+ "cases": [
+  {
+   "name": "validation_000",
+   "save_slot": "000",
+   "env": {
+    "NXRT_GFX_VALIDATION": "true"
+   },
+   "about": "validation on save 000"
+  },
+  {
+   "name": "validation_004",
+   "save_slot": "004",
+   "env": {
+    "NXRT_GFX_VALIDATION": "true"
+   },
+   "about": "validation on save 004"
+  }
+ ]
+}

@@ -1,0 +1,5 @@
+# Boot and stand at the title for 3 minutes, then fail: for cases that expect the run to end some other way first (the faults
+# suite's freeze, which [test] freeze_after_s brings about well before this ends).
+@timeout 0
+@sleep 180000
+@fail the run was expected to end before this (a freeze or crash on purpose)

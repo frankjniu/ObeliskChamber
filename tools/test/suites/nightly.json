@@ -1,0 +1,12 @@
+{
+ "name": "nightly",
+ "description": "Everything that runs unattended overnight: smoke, faults, features, setups, then stability.",
+ "include": [
+  "smoke",
+  "faults",
+  "features",
+  "setups",
+  "stability"
+ ],
+ "cases": []
+}

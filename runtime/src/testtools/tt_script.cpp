@@ -255,6 +255,10 @@ bool parse_condition(const std::vector<std::string>& t, std::size_t i, const Reg
             break;
         }
     }
+    // run record fields (any game): watch:<name>, events:<kind>
+    static const FieldName kWatch{"watch", AssertField::Watch}, kEvents{"events", AssertField::Events};
+    if (!field && field_name.rfind("watch:", 0) == 0 && field_name.size() > 6) field = &kWatch, s.name2 = t[i].substr(6);
+    if (!field && field_name.rfind("events:", 0) == 0 && field_name.size() > 7) field = &kEvents, s.name2 = t[i].substr(7);
     if (!field) return fail_with(msg, "unknown assert field '" + t[i] + "'");
     const OpName* op = nullptr;
     for (const OpName& o : kOps) {
@@ -734,6 +738,21 @@ bool parse_stmt(const std::string& body, const std::vector<std::string>& t, cons
         if (!real_arg(pos[0], &s.x, msg) || !real_arg(pos[1], &s.z, msg)) return false;
         s.r = 60.0;
         if (pos.size() == 3 && (!real_arg(pos[2], &s.r, msg) || s.r <= 0.0)) return fail_with(msg, "@goto radius must be > 0");
+        s.timeout = timeout;
+        out.push_back(s);
+        return true;
+    }
+
+    if (kw == "@until") {
+        // @until <field> <op> <value> [timeout=<n>]: wait without pressing anything until the condition holds
+        std::vector<std::string> pos;
+        int64_t timeout = -1;
+        if (!take_timeout(t, 1, pos, &timeout, msg)) return false;
+        if (pos.size() != 3) return usage(msg, "@until <field> <op> <value> [timeout=<n>]");
+        Step s = make(StepKind::PressUntil);
+        s.buttons = 0;
+        s.count = 5;
+        if (!parse_condition(pos, 0, rt, &s, msg)) return false;
         s.timeout = timeout;
         out.push_back(s);
         return true;

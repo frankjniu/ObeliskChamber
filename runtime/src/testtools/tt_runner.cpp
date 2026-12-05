@@ -19,6 +19,7 @@
 #include "nxrt/diag.h"
 #include "nxrt/ftrace.h"
 #include "nxrt/log.h"
+#include "nxrt/runlog.h"
 #include "tt_internal.h"
 
 namespace nxrt::tt::detail {
@@ -94,6 +95,8 @@ bool Runner::eval_assert(const Step& st, const GameState& s, bool valid, std::st
             case AssertField::State: *v = s.move_state; return valid && s.have_player;
             case AssertField::Tod: *v = s.tod; return valid && s.have_tod;
             case AssertField::Prog: *v = s.prog; return valid && s.have_prog;
+            case AssertField::Watch: return runlog_watch_value(st.name2, v);   // run record values: no game state needed
+            case AssertField::Events: *v = static_cast<double>(runlog_event_count(st.name2)); return runlog_on();
             default: return false;
         }
     };
@@ -504,11 +507,12 @@ void Runner::frame(uint64_t k, const GameState& s, bool valid, ::Ctx* c) {
             }
             case StepKind::PressUntil: {
                 std::string d;
-                if (valid && eval_assert(st, s, valid, &d)) { pressing_ = 0; advance(); continue; }
+                const bool any_game = st.field == AssertField::Frame || st.field == AssertField::Watch || st.field == AssertField::Events;
+                if ((valid || any_game) && eval_assert(st, s, valid, &d)) { pressing_ = 0; advance(); continue; }
                 const int64_t to = timeout_of();
                 if (to > 0 && static_cast<int64_t>(k - start_frame_) >= to) {
                     pressing_ = 0;
-                    fail(st, "timeout after " + std::to_string(to) + " frames waiting for the @mashuntil condition (" + d + ")");
+                    fail(st, "timeout after " + std::to_string(to) + " frames waiting for the condition (" + d + ")");
                     return;
                 }
                 pressing_ = ((k - start_frame_) % static_cast<uint64_t>(st.count)) < 4 ? st.buttons : 0;

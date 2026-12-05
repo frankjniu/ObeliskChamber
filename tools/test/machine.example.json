@@ -1,0 +1,16 @@
+{
+ "_comment": "Copy to work/tests/machine.json and edit (work/ is git-ignored). Keys and defaults: tools/test/testlib/machine.py.",
+ "name": "laptop",
+ "exe": "D:\\ObeliskChamber-src\\game-build\\fefw\\build\\release\\ObeliskChamber.exe",
+ "base_ini": "D:\\ObeliskChamber-run\\ObeliskChamber.ini",
+ "run_dir": "D:\\ObeliskChamber-run",
+ "saves": "D:\\ObeliskChamber-src\\work\\tests\\saves\\test_build",
+ "routes": ["D:\\ObeliskChamber-src\\work\\perf\\routes"],
+ "timeout_s": 900,
+ "env": {},
+ "budgets": {
+  "perf": {"scene_min_fps": {"still": 70, "walk": 70, "camera": 70}},
+  "smoke": {"first_frame_s": 15}
+ },
+ "preflight": {"max_other_cpu_pct": 20, "max_gpu_use_pct": 20, "min_free_gb": 5, "same_driver": "warn"}
+}

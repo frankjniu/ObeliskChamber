@@ -30,6 +30,7 @@
 #include "nxrt/kernel.h"
 #include "nxrt/log.h"
 #include "nxrt/diag.h"
+#include "nxrt/runlog.h"
 
 namespace nxrt::kernel {
 
@@ -53,6 +54,41 @@ constexpr int kLenBins = 5;
 constexpr double kLenBoundUs[kLenBins - 1] = {10, 50, 200, 1000};
 uint64_t g_len_n[kLenBins] = {}, g_len_ticks[kLenBins] = {};   // g_k: main's waits by length
 double g_qpc_per_us = 0;
+// [kernel] wait_events_us (with occupancy and the run record on): each wait of main that a thread ended, at least this long, as a "wait"
+// event: who woke main, how long main waited, and the split above for that one wait (the waker's last unblock during main's wait, if any).
+struct WaitRec {
+    char waker[32];
+    int kind;
+    int64_t t0, unblock, wake;   // QPC: main blocked, the waker's last unblock (0: not blocked during main's wait), the wake call
+};
+int64_t g_wait_min_ticks = 0;            // 0 = off
+std::vector<WaitRec> g_wait_recs;        // g_k
+constexpr size_t kMaxWaitRecs = 20000;   // between two drains (1 s); more are counted, not kept
+uint64_t g_wait_dropped = 0;             // g_k
+
+void drain_waits() {
+    std::vector<WaitRec> recs, fresh;
+    fresh.reserve(kMaxWaitRecs);   // allocated here, so the wait path never grows the vector under g_k
+    uint64_t dropped;
+    AcquireSRWLockExclusive(&detail::g_k);
+    recs.swap(g_wait_recs);
+    g_wait_recs.swap(fresh);
+    dropped = g_wait_dropped;
+    g_wait_dropped = 0;
+    ReleaseSRWLockExclusive(&detail::g_k);
+    static const char* const kKind[3] = {"address", "mutex", "cv"};
+    for (const WaitRec& r : recs) {
+        char b[256];
+        const double wait_us = (r.wake - r.t0) / g_qpc_per_us;
+        if (r.unblock)
+            std::snprintf(b, sizeof b, "\"kind\":\"%s\",\"wait_us\":%.1f,\"waker_started_us\":%.1f,\"waker_ran_us\":%.1f,\"waker\":", kKind[r.kind],
+                          wait_us, (r.unblock - r.t0) / g_qpc_per_us, (r.wake - r.unblock) / g_qpc_per_us);
+        else
+            std::snprintf(b, sizeof b, "\"kind\":\"%s\",\"wait_us\":%.1f,\"waker_busy_before\":true,\"waker\":", kKind[r.kind], wait_us);
+        runlog_event("wait", b + runlog_str(r.waker));
+    }
+    if (dropped) runlog_event("wait_dropped", "\"n\":" + std::to_string(dropped));
+}
 
 int64_t qpc() {
     LARGE_INTEGER c;
@@ -83,6 +119,14 @@ void sampler() {
             WaitForSingleObject(timer, INFINITE);
         } else {
             Sleep(1);
+        }
+        if (g_wait_min_ticks) {   // the wait events, once a second
+            static int64_t next_drain = 0;
+            const int64_t q = qpc();
+            if (q >= next_drain) {
+                next_drain = q + static_cast<int64_t>(g_qpc_per_us * 1e6);
+                drain_waits();
+            }
         }
         if (g_members[1].load(std::memory_order_relaxed) == 0) continue;   // main not tagged yet
         const int k = g_main_kind.load(std::memory_order_relaxed);
@@ -231,6 +275,20 @@ void occ_main_woken() {
     const int64_t now = qpc();
     x.n[k]++;
     x.ticks[k] += static_cast<uint64_t>(now - g_main_t0);
+    if (g_wait_min_ticks && now - g_main_t0 >= g_wait_min_ticks) {
+        if (g_wait_recs.size() < kMaxWaitRecs) {
+            WaitRec r{};
+            const char* nm = name && *name ? name : "host";
+            std::snprintf(r.waker, sizeof r.waker, "%s", nm);
+            r.kind = k;
+            r.t0 = g_main_t0;
+            r.unblock = (w && w->occ_t_run > g_main_t0) ? w->occ_t_run : 0;
+            r.wake = now;
+            g_wait_recs.push_back(r);
+        } else {
+            g_wait_dropped++;
+        }
+    }
     // the wait split: was the waker blocked at any point during main's wait?
     if (w && w->occ_group >= 2) {
         if (w->occ_t_run > g_main_t0) {
@@ -252,6 +310,11 @@ void install_occupancy() {
     LARGE_INTEGER fq;
     QueryPerformanceFrequency(&fq);
     g_qpc_per_us = static_cast<double>(fq.QuadPart) / 1e6;   // before g_occ_on: occ_unblock divides by it
+    if (const int64_t us = config_get_int("kernel", "wait_events_us", 0); us > 0) {   // written once the run record is on
+        g_wait_min_ticks = static_cast<int64_t>(us * g_qpc_per_us);
+        g_wait_recs.reserve(4096);
+        NXLOG_I("kernel", "[kernel] wait_events_us: main's waits of %lld us or more go to the run record as \"wait\" events", static_cast<long long>(us));
+    }
     g_occ_on = true;
     std::thread(sampler).detach();
     NXLOG_I("kernel", "[kernel] occupancy: pool occupancy while main is blocked, logged every %lld s", static_cast<long long>(g_period_s));

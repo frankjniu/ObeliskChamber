@@ -1,0 +1,44 @@
+# The default A/B route of testrun.py ab: Continue, then still, walk and camera scenes (docs/PERF_ROUTES.md for scene names).
+# Kai's own my_route.tt (a fixed path through one save) stays the reference on the desktop; put its folder in machine.json "routes"
+# and pass --route my_route.tt to use it instead.
+@timeout 0
+
+@at 10200
+press A
+@at 19900
+press A
+@at 24400
+press A
+@loaded 2000 draws=100 timeout=240000
+# texture streaming and the background shader work settle
+@sleep 15000
+@shot 01_area
+
+@log SCENE start still
+@sleep 15000
+@log SCENE end still
+
+@log SCENE start walk
+stick left 0 1
+@sleep 6000
+stick left 1 0
+@sleep 3000
+stick left 0 -1
+@sleep 6000
+stick left -1 0
+@sleep 3000
+stick left 0 0
+@sleep 1000
+@log SCENE end walk
+@shot 02_walked
+
+@log SCENE start camera
+stick right 1 0
+@sleep 5000
+stick right -1 0
+@sleep 5000
+stick right 0 0
+@sleep 1000
+@log SCENE end camera
+@shot 03_end
+@pass

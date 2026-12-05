@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "nxrt/config.h"
+#include "nxrt/runlog.h"
 #include "nxrt/diag.h"
 #include "nxrt/log.h"
 #include "nxrt/nup.h"
@@ -911,6 +912,24 @@ struct RomfsImage::Impl {
     bool read_host(uint32_t idx, uint64_t ofs, uint8_t* out, uint64_t n) const {
         std::shared_ptr<HandleBox> box = acquire(idx);
         if (!box) return false;
+        struct ReadEvent {   // [diag] file_events: every RomFS read with its size and time, after it (read order = what a prefetch would need)
+            const FileRec* f;
+            uint64_t ofs, n;
+            LARGE_INTEGER t0{};
+            bool on = runlog_file_events();
+            ReadEvent(const FileRec* f_, uint64_t o, uint64_t n_) : f(f_), ofs(o), n(n_) { if (on) QueryPerformanceCounter(&t0); }
+            ~ReadEvent() {
+                if (!on) return;
+                LARGE_INTEGER t1, fq;
+                QueryPerformanceCounter(&t1);
+                QueryPerformanceFrequency(&fq);
+                char b[96];
+                std::snprintf(b, sizeof b, ",\"ofs\":%llu,\"n\":%llu,\"us\":%.0f,\"tid\":%lu", static_cast<unsigned long long>(ofs),
+                              static_cast<unsigned long long>(n), static_cast<double>(t1.QuadPart - t0.QuadPart) * 1e6 / static_cast<double>(fq.QuadPart),
+                              GetCurrentThreadId());
+                runlog_event("read", "\"path\":" + runlog_str(f->path) + b);
+            }
+        } rev(&l.files[idx], ofs, n);
         mem::heap_touch(reinterpret_cast<uint64_t>(out), n);   // [memory] heap_lazy_commit: ReadFile fails on uncommitted pages
         const mem::ww::OsWriteScope ws(out, n);   // ReadFile fails on a page the write tracker made read-only
         while (n > 0) {

@@ -1,0 +1,34 @@
+# Feature (#277, #295): the + menu's save list. Opens it, shows the Save tab and the Load tab, backs out without changing anything.
+# The checks are the log line the options code writes when a pick list opens (pick list "..." is open) and an unchanged save folder.
+# The presses are a first guess at the menu's layout: check 02-05 the first time on a PC and adjust.
+@timeout 0
+@at 10200
+press A
+@at 19900
+press A
+@at 24400
+press A
+@loaded 2000 draws=100 timeout=240000
+@sleep 5000
+
+press PLUS
+@sleep 2500
+@shot 01_menu
+# Save is the + menu entry the list hangs off
+press A
+@sleep 2500
+@shot 02_save_tab
+press R
+@sleep 1500
+@shot 03_load_tab
+press L
+@sleep 1500
+@shot 04_save_tab_again
+press B
+@sleep 1500
+press B
+@sleep 1500
+press B
+@sleep 2500
+@shot 05_back
+@pass
