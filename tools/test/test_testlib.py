@@ -265,8 +265,16 @@ class NoMods(unittest.TestCase):
             for case in ({'name': 'c', 'env': {'NXRT_FS_MODS': 'mods'}}, {'name': 'c', 'ini': {'fs.mods': 'mods'}}):
                 with self.assertRaises(ValueError):
                     testrun.no_mods(case, {}, d)
+            for case in ({'name': 'c', 'env': {' nxrt_fs_mods': 'mods'}}, {'name': 'c', 'ini': {'FS.Mods': 'mods'}},
+                         {'name': 'c', 'env': {'NXRT_FS_MODS': ''}}):
+                with self.assertRaises(ValueError):
+                    testrun.no_mods(case, {}, d)
             with self.assertRaises(ValueError):
                 testrun.parse_env('NXRT_GFX_X=1;nxrt_fs_mods=C:\\mods')
+            with self.assertRaises(ValueError):
+                testrun.parse_env(' NXRT_FS_MODS =C:\\mods')
+            # a value that only mentions the name is fine
+            self.assertEqual(testrun.parse_env('NXRT_TEST_NOTE=no NXRT_FS_MODS here'), {'NXRT_TEST_NOTE': 'no NXRT_FS_MODS here'})
         finally:
             shutil.rmtree(d)
 

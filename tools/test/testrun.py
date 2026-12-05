@@ -139,14 +139,20 @@ def one_launch(cfg, case, case_dir, exe, run_tag):
     return ctx, res
 
 
-MOD_KEYS = ('NXRT_FS_MODS', 'fs.mods')
+MOD_KEYS = ('NXRT_FS_MODS', 'FS.MODS')
+
+
+def mods_named(case):
+    """The keys of a case's env and ini that name a mod folder (any case, spaces ignored: Windows variable names ignore case)."""
+    keys = [str(k).strip().upper() for k in list(case.get('env', {})) + list(case.get('ini', {}))]
+    return sorted(set(k for k in keys if k in MOD_KEYS))
 
 
 def no_mods(case, env, case_dir):
     """Tests never load mods (Kai, Dec 5): the test saves don't need any, and a mod changes what is measured. The game's mod folder is
     `[fs] mods` (default `mods` in the run folder, where Kai's own mods are), so every launch points it at an empty folder of the case's
     own; the environment wins over the ini, so the base ini can't bring them back. A case that names a mod folder is refused."""
-    named = [k for k in MOD_KEYS if k in case.get('env', {}) or k in case.get('ini', {})]
+    named = mods_named(case)
     if named:
         raise ValueError('case %s sets %s: tests never load mods' % (case.get('name'), ', '.join(named)))
     d = os.path.join(case_dir, 'no_mods')
@@ -252,6 +258,11 @@ def cmd_run(cfg, a):
             if why:
                 results.append({'case': case['name'], 'status': 'skip', 'why': why, 'runs': []})
                 continue
+            if mods_named(case):
+                # refused here, not by an error in one_launch, so the suite's other cases and its report are kept
+                results.append({'case': case['name'], 'status': 'refused',
+                                'why': 'sets %s: tests never load mods' % ', '.join(mods_named(case)), 'runs': []})
+                continue
             if not a.no_preflight:
                 ok, notes, facts = preflight.check(cfg, out, history.last_driver(hist, cfg['name'], suite['name']))
                 head['preflight'] += [n for n in notes if n not in head['preflight']]
@@ -345,11 +356,11 @@ def shot_compare(dirs_a, dirs_b, names, out):
 
 def parse_env(s):
     out = {}
-    if 'NXRT_FS_MODS' in (s or '').upper():
-        raise ValueError('NXRT_FS_MODS: tests never load mods (every run gets an empty mod folder)')
     for part in (s or '').split(';'):
         if part.strip():
             k, _, v = part.partition('=')
+            if k.strip().upper() == 'NXRT_FS_MODS':
+                raise ValueError('NXRT_FS_MODS: tests never load mods (every run gets an empty mod folder)')
             if not v:
                 raise ValueError('%s has no value: an empty variable counts as not set (leave it out instead)' % k)
             out[k.strip()] = v
