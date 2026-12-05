@@ -39,6 +39,8 @@ extern const NxModule *const fnc_modules[];      // fnc_modules.cpp (generated b
 extern const int fnc_nmodules;
 static std::vector<const NxModule *> g_order;     // import resolution order
 static std::unordered_map<uint32_t, uint64_t> g_imports;   // import id -> target (0: no definition)
+static bool g_follow = false;                     // FNC_MODULE_ORDER set (fncheck.py check --modules): imports run, else leave
+static uint64_t g_followed = 0;                   // imports run in this call (reported in the detail of a `done`)
 
 enum { ST_DONE = 0, ST_INCOMPLETE = 1, ST_LEAVES = 2, ST_TRAP = 3 };
 static jmp_buf g_out;
@@ -53,7 +55,7 @@ static char g_detail[256];
 
 static const FnEntry *find_fn(uint64_t addr) {
     const NxModule *m = nullptr;
-    for (int i = 0; i < fnc_nmodules && !m; i++)
+    for (int i = 0; i < (g_follow ? fnc_nmodules : 1) && !m; i++)
         if (addr >= fnc_modules[i]->base && addr < fnc_modules[i]->text_end) m = fnc_modules[i];
     if (!m) return nullptr;
     int lo = 0, hi = m->nfns - 1;
@@ -72,6 +74,7 @@ void call_indirect(Ctx *c, uint64_t addr) {
     f->fn(c);
 }
 void host_import(Ctx *c, uint32_t id) {
+    if (!g_follow) stop(ST_LEAVES, "host import %#llx", id);
     auto it = g_imports.find(id);
     if (it == g_imports.end()) {
         uint64_t target = 0;
@@ -80,7 +83,9 @@ void host_import(Ctx *c, uint32_t id) {
             if (fnc_modules[i]->index == NX_IMPORT_MODULE(id)) from = fnc_modules[i];
         if (from && (int)NX_IMPORT_SYM(id) < from->nsyms) {
             const char *name = from->syms[NX_IMPORT_SYM(id)].name;
+            if (from->syms[NX_IMPORT_SYM(id)].defined) target = from->syms[NX_IMPORT_SYM(id)].value;   // its own definition first
             for (const NxModule *m : g_order) {
+                if (target) break;
                 for (int k = 0; k < m->nsyms && !target; k++)
                     if (m->syms[k].defined && name && strcmp(m->syms[k].name, name) == 0) target = m->syms[k].value;
                 if (target) break;
@@ -89,6 +94,7 @@ void host_import(Ctx *c, uint32_t id) {
         it = g_imports.emplace(id, target).first;
     }
     if (!it->second) stop(ST_LEAVES, "host import %#llx (no linked module defines it)", id);
+    ++g_followed;
     call_indirect(c, it->second);
 }
 void guest_trap(const char *what, uint64_t addr) { stop(ST_TRAP, "trap near %#llx", addr); (void)what; }
@@ -151,6 +157,7 @@ int main(int argc, char **argv) {
     fclose(f);
 
     if (const char *order = getenv("FNC_MODULE_ORDER")) {
+        g_follow = true;
         std::string names(order);
         for (size_t i = 0; i <= names.size();) {
             size_t j = names.find(',', i);
@@ -168,7 +175,10 @@ int main(int argc, char **argv) {
     }
     const FnEntry *e = find_fn(fn);
     if (!e) { fprintf(stderr, "%llx is not a lifted function\n", (unsigned long long)fn); return 4; }
-    if (!setjmp(g_out)) e->fn(&c);
+    if (!setjmp(g_out)) {
+        e->fn(&c);
+        if (g_followed) snprintf(g_detail, sizeof g_detail, "imports %llu", (unsigned long long)g_followed);
+    }
 
     FILE *o = fopen(argv[2], "wb");
     if (!o) return 1;

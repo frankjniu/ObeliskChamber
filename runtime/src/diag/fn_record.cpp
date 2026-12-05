@@ -192,9 +192,15 @@ int record(::Ctx* c, uint64_t addr, void* user) {
     size_t chased = 0;                         // pages the pointer search added: the cap counts these alone
     auto seed = [&](uint64_t v, int depth, uint64_t span = 0x200) {
         if (!chase_target(v)) return;
-        const uint64_t lo = v >= r.below ? v - r.below : 0;    // [diag] fn_record_below
-        for (uint64_t a = lo & ~(kPage - 1); a <= ((v + span) & ~(kPage - 1)) && chased < r.max_pages; a += kPage)
-            if (!p.m.count(a) && p.add(a, kW)) { todo.emplace_back(a, depth); ++chased; }
+        auto take = [&](uint64_t a) {          // with the page's own flags: an SDK code page must stay executable for Unicorn
+            a &= ~(kPage - 1);
+            if (chased >= r.max_pages || p.m.count(a)) return;
+            const uint32_t fl = page_flags(a);
+            if (fl & kX) { p.add(a, fl); return; }     // code: saved, not searched for pointers, not counted
+            if (p.add(a, kW)) { todo.emplace_back(a, depth); ++chased; }
+        };
+        for (uint64_t a = v & ~(kPage - 1); a <= ((v + span) & ~(kPage - 1)); a += kPage) take(a);   // the pointer's own pages first
+        for (uint64_t k = kPage; k <= r.below && k <= v; k += kPage) take(v - k);                     // [diag] fn_record_below
     };
     seed(c->tpidr, 1);
     seed(c->tpidrro, 1);
@@ -273,7 +279,8 @@ void fn_record_install() {
     r->calls = config_get_int("diag", "fn_record_calls", 50);
     r->depth = static_cast<int>(config_get_int("diag", "fn_record_depth", 4));
     r->max_pages = static_cast<size_t>(config_get_int("diag", "fn_record_pages", 1024));
-    r->below = static_cast<uint64_t>(config_get_int("diag", "fn_record_below", 0));
+    const int64_t below = config_get_int("diag", "fn_record_below", 0);
+    r->below = below < 0 ? 0 : below > 0x40000 ? 0x40000 : static_cast<uint64_t>(below);   // at most 256 KiB
     const std::string seeds = config_get_str("diag", "fn_record_seeds", "");
     if (!seeds.empty()) {
         std::ifstream f(seeds);
