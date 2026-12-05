@@ -676,6 +676,7 @@ void handle_event(const input::Event& e, uint64_t now) {
             }
             break;
         case EventType::WindowFocusLost:
+            NXLOG_I(kTag, "window lost the input focus (display %d)", platform::window_display());
             audio::set_muted(st.window && st.settings.audio.mute_unfocused);
             st.engine->release_all(now);
             st.mouse1 = false;
@@ -683,6 +684,7 @@ void handle_event(const input::Event& e, uint64_t now) {
             mm::pointer().on_focus_lost();
             break;
         case EventType::WindowFocusGained:
+            NXLOG_I(kTag, "window has the input focus (display %d)", platform::window_display());
             audio::set_muted(false);
             st.limiter.reset_schedule();
             break;

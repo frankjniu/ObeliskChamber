@@ -599,12 +599,31 @@ bool move_to_display(int number) {
     if (number < 1 || number > static_cast<int>(ids.size())) return false;
     const SDL_DisplayID id = ids[static_cast<size_t>(number - 1)];
     if (SDL_GetDisplayForWindow(g_window) == id) return true;
+    // [display] move_refocus (A/B, off): a player lost all input (keyboard, F1, mouse) after moving the window to a second monitor from F1.
+    // The move leaves fullscreen, moves and goes back, and nothing asks for the focus again, so the window can end up on the new display
+    // without the input focus (and, in relative mouse mode, with the cursor confined to where the window was). On: relative mouse mode is
+    // left before the move and taken up again after it, and the window is raised (SDL_RaiseWindow: foreground and input focus).
+    static const bool refocus = config_get_bool("display", "move_refocus", false);
+    const bool had_focus = focused();
+    const bool rel = relative_mouse();
+    if (refocus && rel) SDL_SetWindowRelativeMouseMode(g_window, false);
     const FullscreenMode mode = fullscreen_mode();
-    if (mode != FullscreenMode::Windowed && !set_fullscreen(FullscreenMode::Windowed)) return false;
+    if (mode != FullscreenMode::Windowed && !set_fullscreen(FullscreenMode::Windowed)) {
+        if (refocus && rel) SDL_SetWindowRelativeMouseMode(g_window, true);
+        return false;
+    }
     const bool ok = SDL_SetWindowPosition(g_window, SDL_WINDOWPOS_CENTERED_DISPLAY(id), SDL_WINDOWPOS_CENTERED_DISPLAY(id));
     if (!ok) NXLOG_W(kTag, "move_to_display(%d) failed: %s", number, SDL_GetError());
     SDL_SyncWindow(g_window);
     if (mode != FullscreenMode::Windowed) set_fullscreen(mode);
+    if (refocus) {
+        if (!SDL_RaiseWindow(g_window)) NXLOG_W(kTag, "move_to_display(%d): raise failed: %s", number, SDL_GetError());
+        SDL_SyncWindow(g_window);
+        if (rel) SDL_SetWindowRelativeMouseMode(g_window, true);
+    }
+    NXLOG_I(kTag, "move_to_display(%d): on display %d, mode %d, input focus %d -> %d, keyboard focus %s, relative mouse %d, refocus %d", number,
+            window_display(), static_cast<int>(fullscreen_mode()), had_focus ? 1 : 0, focused() ? 1 : 0,
+            SDL_GetKeyboardFocus() == g_window ? "this window" : (SDL_GetKeyboardFocus() ? "another window" : "none"), rel ? 1 : 0, refocus ? 1 : 0);
     return ok;
 }
 
