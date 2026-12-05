@@ -688,6 +688,7 @@ struct Full {
         uint64_t pane;
         Value sx[3], ux[3];    // maps 1, 2: SRT scale.x, translate.x
         float wide = 0.0f;     // the width we gave the pane (0: none yet)
+        float base = 580.0f;   // its square side (580 for the talk Face, 340 for the text log faces)
     };
     std::vector<Pane> panes;
     std::atomic<int> logged_capture{0}, logged_pane{0};
@@ -744,8 +745,11 @@ void full_set_region(uint64_t att, uint64_t slot, uint64_t w, bool talk) {
     if (!(std::fabs(a) > 1e-3f) || std::fabs(b) > 1e-3f * std::fabs(a) || std::fabs(cc) > 1e-3f * std::fabs(a)) return skip("rotated bone");
     float lo = x[0], hi = x[0];
     for (float v : x) lo = std::min(lo, v), hi = std::max(hi, v);
+    // the game's square can be tilted by an editor-rounding angle (0.1 degree or less: its left corners a unit or two apart): corners within
+    // 0.5 % of the width of an edge count as on it
+    const float eps = 0.005f * (hi - lo);
     int nlo = 0, nhi = 0;
-    for (float v : x) nlo += v == lo, nhi += v == hi;
+    for (float v : x) nlo += v - lo <= eps, nhi += hi - v <= eps;
     if (nlo != 2 || nhi != 2) return skip("not an axis-aligned quad");
     const float width = (hi - lo) * std::fabs(a);   // world units
     if (!(width > 1.0f)) return;
@@ -770,8 +774,8 @@ void full_set_region(uint64_t att, uint64_t slot, uint64_t w, bool talk) {
     for (int i = 0; i < 4; ++i) {
         r.from[i] = x[i];
         r.to[i] = x[i];
-        if (a > 0 && x[i] == lo) r.to[i] = lo - dl;    // left in the world = low local x
-        if (a < 0 && x[i] == hi) r.to[i] = hi + dl;    // mirrored bone: high local x
+        if (a > 0 && x[i] - lo <= eps) r.to[i] = x[i] - dl;    // left in the world = low local x
+        if (a < 0 && hi - x[i] <= eps) r.to[i] = x[i] + dl;    // mirrored bone: high local x
     }
     for (int i = 0; i < 4; ++i) wrv<float>(d + 8 * i, r.to[i]);
     // tracked before the next read: an untracked edit would be taken as the game's own by the next setup and widened again
@@ -848,35 +852,15 @@ void full_try_wrap() {
     NXLOG_I(kTag, "portrait_full: the talk capture's region is widened through 0x%llx (function table)", static_cast<unsigned long long>(kRegionGetRtti));
 }
 
-// [diag] portrait_log: a picture other than the talk Face that shows a capture texture wider than high (the text log's faces), once each
-void plog_other_pane(uint64_t pane) {
-    static std::vector<uint64_t> seen;
-    if (plog_left().load(std::memory_order_relaxed) <= 0 || !mem::is_mapped(pane, 0xe0)) return;
-    const uint64_t mat = rdv<uint64_t>(pane + 0xd8);
-    if (!guest_ptr(mat) || (rdv<uint32_t>(mat + 0x10) & 3) == 0) return;
-    const uint64_t blk = rdv<uint64_t>(mat + 0x18);
-    int tw = 0, th = 0;
-    if (!guest_ptr(blk) || !capture_size(rdv<uint64_t>(blk + 8), &tw, &th) || tw <= th + 2) return;
-    if (std::find(seen.begin(), seen.end(), pane) != seen.end() || seen.size() > 64 || !plog()) return;
-    seen.push_back(pane);
-    char name[25] = {}, pname[25] = {};
-    std::memcpy(name, reinterpret_cast<const char*>(pane + kPaneName), 24);
-    const uint64_t parent = rdv<uint64_t>(pane + kPaneParent);
-    if (parent && mem::is_mapped(parent, 0xd0)) std::memcpy(pname, reinterpret_cast<const char*>(parent + kPaneName), 24);
-    NXLOG_I(kTag, "portrait_log: picture '%s' (under '%s') %.0fx%.0f shows a %dx%d capture", name, pname,
-            static_cast<double>(rdv<float>(pane + kPaneSize)), static_cast<double>(rdv<float>(pane + kPaneSize + 4)), tw, th);
-}
-
 void hook_portrait_full(::Ctx* c, uint64_t, void*) {
     Full& F = fl();
     full_try_wrap();
     const uint64_t pane = c->x[19];
     if (!pane || !mem::is_mapped(pane, 0x100)) return;
-    if (!pane_named(pane, "Face")) return plog_other_pane(pane);
+    // any square picture that shows a talk capture: the talk layout's Face (580) and the text log's faces (340, issue #313: they showed the
+    // widened capture squeezed into their square). A capture is wider than high only when we widened it.
     const float pw = rdv<float>(pane + kPaneSize), ph = rdv<float>(pane + kPaneSize + 4);
-    if (ph != 580.0f) return plog_other_pane(pane);
-    const uint64_t parent = rdv<uint64_t>(pane + kPaneParent);
-    if (!parent || !mem::is_mapped(parent, 0xd0) || !pane_named(parent, "N_Face")) return plog_other_pane(pane);
+    if (!(ph >= 16.0f && ph <= 2048.0f)) return;
     const uint64_t mat = rdv<uint64_t>(pane + 0xd8);
     if (!guest_ptr(mat)) return;
     const uint32_t bits = rdv<uint32_t>(mat + 0x10);
@@ -886,24 +870,26 @@ void hook_portrait_full(::Ctx* c, uint64_t, void*) {
     // widen by what the capture got (its shape: each portrait's N is its own art's), for a capture wider than high by up to N
     int tw = 0, th = 0;
     const bool have = capture_size(rdv<uint64_t>(blk + 8), &tw, &th);
-    const float wide_w = have ? 580.0f * static_cast<float>(tw) / static_cast<float>(th) : 580.0f;
-    const bool want = have && wide_w > 580.0f + 2.0f && wide_w <= (580.0f + F.n) * 1.01f;
+    const float wide_w = have ? ph * static_cast<float>(tw) / static_cast<float>(th) : ph;
+    const bool want = have && wide_w > ph * 1.004f && wide_w <= ph * (1.0f + F.n / 580.0f) * 1.01f;
     std::lock_guard<std::mutex> lk(F.mu);
     auto it = std::find_if(F.panes.begin(), F.panes.end(), [&](const Full::Pane& e) { return e.pane == pane; });
     if (it == F.panes.end()) {
-        if (!want || pw != 580.0f) return;
-        if (F.panes.size() >= 64) F.panes.erase(F.panes.begin());   // the oldest; one talk layout is live at a time
-        F.panes.push_back(Full::Pane{pane, {}, {}, 0.0f});
+        if (!want || pw != ph) return;
+        if (F.panes.size() >= 64) F.panes.erase(F.panes.begin());   // the oldest
+        F.panes.push_back(Full::Pane{pane, {}, {}, 0.0f, ph});
         it = F.panes.end() - 1;
+    } else if (it->base != ph) {
+        return;   // another pane at this address, or the game resized it: left alone
     }
     Full::Pane& P = *it;
-    if (pw != 580.0f && pw != P.wide) return;   // a size the game set: not ours
-    const float s = wide_w / 580.0f, nw = wide_w - 580.0f;
+    if (pw != ph && pw != P.wide) return;   // a size the game set: not ours
+    const float s = wide_w / ph, nw = wide_w - ph;
     // the left edge moves N to the left whatever the pane's horizontal base (bits 0-1: 0 centre, 1 left, 2 right)
     const int hpos = rdv<uint8_t>(pane + kPaneBase) & 3;
     const float shift = want ? -nw * (hpos == 1 ? 1.0f : hpos == 0 ? 0.5f : 0.0f) : 0.0f;
     P.wide = want ? wide_w : 0.0f;
-    wrv<float>(pane + kPaneSize, want ? wide_w : 580.0f);
+    wrv<float>(pane + kPaneSize, want ? wide_w : ph);
     // the shift goes into this frame's model-view (the hook runs after LoadMtx put the pane's global matrix there), every frame, as the
     // backdrop hook does: a translation written into the pane is not picked up (its global matrix is only rebuilt when the game marks it)
     const uint64_t mv = c->x[20] + kDrawModelView;
@@ -917,12 +903,12 @@ void hook_portrait_full(::Ctx* c, uint64_t, void*) {
         wrv<float>(srt + 12, nsx);
         wrv<float>(srt, ntx);
     }
-    if (pw != (want ? wide_w : 580.0f) && plog())
-        NXLOG_I(kTag, "portrait_log: Face pane 0x%llx %.0f -> %.0f (texture %dx%d)", static_cast<unsigned long long>(pane), static_cast<double>(pw),
-                static_cast<double>(want ? wide_w : 580.0f), tw, th);
+    if (pw != (want ? wide_w : ph) && plog())
+        NXLOG_I(kTag, "portrait_log: picture 0x%llx %.0f -> %.0f (texture %dx%d)", static_cast<unsigned long long>(pane), static_cast<double>(pw),
+                static_cast<double>(want ? wide_w : ph), tw, th);
     if (want && pw != wide_w && F.logged_pane.fetch_add(1) < 6)
-        NXLOG_I(kTag, "portrait_full: talk Face pane 0x%llx 580 -> %.0f wide (%.0f added on the left) for a %dx%d capture; maps 1..%u kept on the "
-                      "580 square", static_cast<unsigned long long>(pane), static_cast<double>(wide_w), static_cast<double>(nw), tw, th,
+        NXLOG_I(kTag, "portrait_full: talk picture 0x%llx %.0f -> %.0f wide (%.0f added on the left) for a %dx%d capture; maps 1..%u kept on the "
+                      "square", static_cast<unsigned long long>(pane), static_cast<double>(ph), static_cast<double>(wide_w), static_cast<double>(nw), tw, th,
                 nsrt > 1 ? nsrt - 1 : 0);
 }
 }  // namespace
