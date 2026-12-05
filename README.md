@@ -74,7 +74,8 @@ or the launcher starts.
 - **The release runtime is built with profile-guided optimisation and ThinLTO**, from a profile recorded on real play. Building it
   yourself adds tuning for your own CPU ([docs/PGO.md](docs/PGO.md)).
 - Changes are measured before they ship: scripted routes, an A/B runner and reports ([docs/PERF_ROUTES.md](docs/PERF_ROUTES.md)),
-  plus a CI build and runtime tests on every change.
+  a one-command test runner with named suites and early-stopping A/B runs ([docs/TESTING.md](docs/TESTING.md)), plus a CI build
+  and runtime tests on every change.
 
 <details>
 <summary><b>The full list of changes since the original</b></summary>
