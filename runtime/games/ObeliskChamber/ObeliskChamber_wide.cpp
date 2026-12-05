@@ -696,6 +696,14 @@ Full& fl() {
     return f;
 }
 
+// [diag] portrait_log = N (0 = off): up to N lines on each talk capture's setup (widened or why not), each frame read whose corners were
+// neither ours nor the game's, and each change of the Face pane's width (issue #313 test builds).
+std::atomic<int>& plog_left() {
+    static std::atomic<int> n{static_cast<int>(config_get_int("diag", "portrait_log", 0))};
+    return n;
+}
+bool plog() { return plog_left().load(std::memory_order_relaxed) > 0 && plog_left().fetch_sub(1) > 0; }
+
 // Sets the region's corners for a read by wrapper w: widened (the left ones moved D units further left along the bone's x axis) for a talk
 // wrapper, as the game made them for any other. A new edit is made only with the slot (the setup's call).
 void full_set_region(uint64_t att, uint64_t slot, uint64_t w, bool talk) {
@@ -708,6 +716,13 @@ void full_set_region(uint64_t att, uint64_t slot, uint64_t w, bool talk) {
     auto it = std::find_if(F.regions.begin(), F.regions.end(), [&](const Full::Region& e) { return e.att == att; });
     if (it != F.regions.end()) {
         const bool is_to = std::memcmp(x, it->to, sizeof x) == 0, is_from = std::memcmp(x, it->from, sizeof x) == 0;
+        if (!slot && !(talk ? is_to : is_from) && plog())
+            NXLOG_I(kTag, "portrait_log: frame read of region 0x%llx by %s wrapper 0x%llx found %s corners (x %.1f %.1f %.1f %.1f; ours %.1f..%.1f, game's "
+                          "%.1f..%.1f)", static_cast<unsigned long long>(att), talk ? "a talk" : "another", static_cast<unsigned long long>(w),
+                    is_to ? "our" : is_from ? "the game's" : "other", x[0], x[1], x[2], x[3], it->to[0], it->to[2], it->from[0], it->from[2]);
+        if (slot && plog())
+            NXLOG_I(kTag, "portrait_log: setup of %s wrapper 0x%llx: region 0x%llx already tracked (corners %s)", talk ? "a talk" : "another",
+                    static_cast<unsigned long long>(w), static_cast<unsigned long long>(att), is_to ? "ours" : is_from ? "the game's" : "other");
         if (is_to || is_from) {
             const float* want = talk ? it->to : it->from;
             if (std::memcmp(x, want, sizeof x) != 0)
@@ -717,27 +732,36 @@ void full_set_region(uint64_t att, uint64_t slot, uint64_t w, bool talk) {
         it->att = 0;   // another attachment at this address: forget the old one
     }
     if (!talk || !guest_ptr(slot)) return;
+    const auto skip = [&](const char* why) {
+        if (plog())
+            NXLOG_I(kTag, "portrait_log: talk capture 0x%llx, region 0x%llx (x %.1f %.1f %.1f %.1f): not widened: %s", static_cast<unsigned long long>(w),
+                    static_cast<unsigned long long>(att), x[0], x[1], x[2], x[3], why);
+    };
     const uint64_t bone = rdv<uint64_t>(slot + 0x10);
     if (!guest_ptr(bone)) return;
     const float a = rdv<float>(bone + kBoneA), b = rdv<float>(bone + kBoneA + 4), cc = rdv<float>(bone + kBoneA + 12);
-    if (!(std::fabs(a) > 1e-3f) || std::fabs(b) > 1e-3f * std::fabs(a) || std::fabs(cc) > 1e-3f * std::fabs(a)) return;   // rotated: left alone
+    if (!(std::fabs(a) > 1e-3f) || std::fabs(b) > 1e-3f * std::fabs(a) || std::fabs(cc) > 1e-3f * std::fabs(a)) return skip("rotated bone");
     float lo = x[0], hi = x[0];
     for (float v : x) lo = std::min(lo, v), hi = std::max(hi, v);
     int nlo = 0, nhi = 0;
     for (float v : x) nlo += v == lo, nhi += v == hi;
-    if (nlo != 2 || nhi != 2) return;   // not an axis-aligned quad
+    if (nlo != 2 || nhi != 2) return skip("not an axis-aligned quad");
     const float width = (hi - lo) * std::fabs(a);   // world units
     if (!(width > 1.0f)) return;
     // the art's edge on the left of the screen, in the bone's own units, from the skeleton data's bounds (skeleton space, the root's pose)
     const uint64_t skel = rdv<uint64_t>(bone + 0x10), bd = rdv<uint64_t>(bone + 0x08);
     const uint64_t sd = guest_ptr(skel) ? rdv<uint64_t>(skel + 0x08) : 0;
-    if (!guest_ptr(sd) || !guest_ptr(bd) || !mem::is_mapped(sd + 0x130, 16) || !mem::is_mapped(bd + 0x3c, 0x1c)) return;
-    if (rdv<float>(bd + 0x44) != 0.0f || rdv<float>(bd + 0x50) != 0.0f) return;   // a rotated or sheared root: its space is not the bounds' axes
+    if (!guest_ptr(sd) || !guest_ptr(bd) || !mem::is_mapped(sd + 0x130, 16) || !mem::is_mapped(bd + 0x3c, 0x1c)) return skip("no skeleton data");
+    if (rdv<float>(bd + 0x44) != 0.0f || rdv<float>(bd + 0x50) != 0.0f) return skip("rotated or sheared root");
     const float bx = rdv<float>(sd + 0x130), bw = rdv<float>(sd + 0x138), rx = rdv<float>(bd + 0x3c), rsx = rdv<float>(bd + 0x48);
-    if (!(std::fabs(rsx) > 1e-3f) || !(bw > 0.0f) || !std::isfinite(bx) || !std::isfinite(bw) || !std::isfinite(rx)) return;
+    if (!(std::fabs(rsx) > 1e-3f) || !(bw > 0.0f) || !std::isfinite(bx) || !std::isfinite(bw) || !std::isfinite(rx)) return skip("no bounds");
     const float e1 = (bx - rx) / rsx, e2 = (bx + bw - rx) / rsx;
     float gap = a > 0 ? lo - std::min(e1, e2) : std::max(e1, e2) - hi;   // art past the square's left side (screen-left)
-    if (!(gap > 0.0f)) return;   // the art is inside the square: as the game made it
+    if (plog())
+        NXLOG_I(kTag, "portrait_log: talk capture 0x%llx, region 0x%llx: bone a %.4f d %.4f, local x %.1f..%.1f, bounds x %.1f w %.1f, root x %.1f "
+                      "scaleX %.4f: art edges %.1f %.1f, gap %.1f", static_cast<unsigned long long>(w), static_cast<unsigned long long>(att), a,
+                rdv<float>(bone + kBoneA + 16), lo, hi, bx, bw, rx, rsx, e1, e2, gap);
+    if (!(gap > 0.0f)) return skip("the art is inside the square");
     gap += 0.04f * (hi - lo);
     const float dl = std::min(gap, F.n * (hi - lo) / 580.0f);   // bone-local units
     Full::Region r{att, {}, {}};
@@ -854,6 +878,9 @@ void hook_portrait_full(::Ctx* c, uint64_t, void*) {
         wrv<float>(srt + 12, nsx);
         wrv<float>(srt, ntx);
     }
+    if (pw != (want ? wide_w : 580.0f) && plog())
+        NXLOG_I(kTag, "portrait_log: Face pane 0x%llx %.0f -> %.0f (texture %dx%d)", static_cast<unsigned long long>(pane), static_cast<double>(pw),
+                static_cast<double>(want ? wide_w : 580.0f), tw, th);
     if (want && pw != wide_w && F.logged_pane.fetch_add(1) < 6)
         NXLOG_I(kTag, "portrait_full: talk Face pane 0x%llx 580 -> %.0f wide (%.0f added on the left) for a %dx%d capture; maps 1..%u kept on the "
                       "580 square", static_cast<unsigned long long>(pane), static_cast<double>(wide_w), static_cast<double>(nw), tw, th,
