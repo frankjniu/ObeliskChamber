@@ -21,3 +21,7 @@ For each item: what changed, the link, its license if it is code, whether "Tried
 and which area it concerns (lifter, game code, GPU translation, shaders, pacing and textures, HLE/OS, DLSS and display, audio
 and input, launcher and mods, testing). Leave out anything already tried or not applicable to a Windows PC port.
 End with the date you checked up to. Under 600 words.
+
+Label the claims in each finding (one label line per finding is enough): SOURCE (a page or file you opened, with the link or path:line), GENERAL (no
+specific source) or INFERENCE (your reasoning). Quote numbers exactly as the source gives them, and list anything you
+could not check as UNVERIFIED instead of guessing.

@@ -16,3 +16,7 @@ Respect CLAUDE.md section 1 on licenses; other recomps (smo-recomp, fefw-recomp,
 
 At most 8 findings, ranked by expected main-thread time saved, each with the source link, the evidence (benchmarks, which
 compiler version), the toolchain constraint it meets or breaks, and what we would measure first. Under 700 words.
+
+Label the claims in each finding (one label line per finding is enough): SOURCE (a page or file you opened, with the link or path:line), GENERAL (no
+specific source) or INFERENCE (your reasoning). Quote numbers exactly as the source gives them, and list anything you
+could not check as UNVERIFIED instead of guessing.
