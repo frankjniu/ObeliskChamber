@@ -218,7 +218,10 @@ int cull_mode() {
 }
 
 // FEFW_HLE_CULL=2: the lifted function has run and left its answer in w0; `mine` is the native one for the same arguments.
-void cull_verify(const char* name, int which, int mine, uint64_t vol, uint64_t box, const Ctx* c) {
+// vol_bytes / box_bytes: how much of each argument the log line shows (the screen-space tests pass their own sizes; the tile data
+// behind the depth object is not logged).
+void cull_verify(const char* name, int which, int mine, uint64_t vol, uint64_t box, const Ctx* c, int vol_bytes = 0x108,
+                 int box_bytes = 0x20) {
     static uint64_t calls[5], differ[5];
     const uint64_t n = __atomic_add_fetch(&calls[which], 1, __ATOMIC_RELAXED);
     const int theirs = static_cast<int>(static_cast<uint32_t>(c->x[0]));
@@ -231,9 +234,9 @@ void cull_verify(const char* name, int which, int mine, uint64_t vol, uint64_t b
     if (!f) return;
     if (bad && d <= 16) {
         fprintf(f, "%s: call %llu differs: lifted %d, native %d; volume", name, static_cast<unsigned long long>(n), theirs, mine);
-        for (int i = 0; i < 0x108; i += 4) fprintf(f, " %08x", rd32(vol + static_cast<uint64_t>(i)));
+        for (int i = 0; i < vol_bytes; i += 4) fprintf(f, " %08x", rd32(vol + static_cast<uint64_t>(i)));
         fprintf(f, "; box");
-        for (int i = 0; i < 0x20; i += 4) fprintf(f, " %08x", rd32(box + static_cast<uint64_t>(i)));
+        for (int i = 0; i < box_bytes; i += 4) fprintf(f, " %08x", rd32(box + static_cast<uint64_t>(i)));
         fprintf(f, "\n");
     }
     if (count_line) fprintf(f, "%s: %llu calls compared, %llu differ\n", name, static_cast<unsigned long long>(n), static_cast<unsigned long long>(d));
@@ -248,10 +251,13 @@ void cull_verify(const char* name, int which, int mine, uint64_t vol, uint64_t b
 // a small block on its own stack for the tile test) and return 0 or 1 in w0. Our own C++ for what they compute, with the operations in
 // the original's order and precision: separate products and sums, a fused one where the original has FMLA (cull_fma), single-precision
 // division, and AArch64's FMAX / FMIN, CMGE and FCVTZS rules for NaN, zeros and out-of-range values. Checked with
-// recomp/tests/hle_cull_test.cpp against the lifted functions.
+// recomp/tests/hle_cull_screen_test.cpp against the lifted functions.
 //
 // FEFW_HLE_CULL_SCREEN (environment): unset or 0 = the lifted originals (default), 1 = the native tests, 2 = both, compared (the lifted
-// answer is returned; differences go to cull_verify.log as for FEFW_HLE_CULL).
+// answer is returned; differences go to cull_verify.log as for FEFW_HLE_CULL, with "volume" = the object and "box" = the box or the
+// rectangle block). Workers run these tests too: a depth tile rewritten between the two runs can log a difference that is not one, so
+// read a handful of differences against millions of calls with that in mind. The first call with the switch on writes one line to
+// stderr, so a log shows that this game build has the native versions.
 
 // AArch64 FMAX / FMIN: a NaN operand gives NaN, and +0 is above -0. Which NaN does not matter here: these values only reach comparisons,
 // FCVTZS and a stored depth that is only compared.
@@ -465,30 +471,33 @@ extern "C" void nx_hle_cull_cylinder_box(Ctx* c, void (*orig)(Ctx*)) {
 
 // FEFW_HLE_CULL_SCREEN: x0 = the object, x1 = the box (the tile test: x0 = the depth object, x1 = the rectangle block).
 template <int (*Native)(uint64_t, uint64_t)>
-void cull_screen_call(Ctx* c, void (*orig)(Ctx*), const char* name, int which) {
+void cull_screen_call(Ctx* c, void (*orig)(Ctx*), const char* name, int which, int obj_bytes, int arg_bytes) {
     const int mode = cull_screen_mode();
     if (mode == 0) {
         orig(c);
         return;
     }
+    static int announced = 0;
+    if (!__atomic_exchange_n(&announced, 1, __ATOMIC_RELAXED))
+        fprintf(stderr, "fefw_hle: FEFW_HLE_CULL_SCREEN=%d: native screen-space culling tests %s\n", mode, mode == 2 ? "compared" : "on");
     const uint64_t obj = c->x[0], arg = c->x[1];
     const int r = Native(obj, arg);
     if (mode == 2) {
         orig(c);
-        cull_verify(name, which, r, obj, arg, c);
+        cull_verify(name, which, r, obj, arg, c, obj_bytes, arg_bytes);
         return;
     }
     c->x[0] = static_cast<uint32_t>(r);
 }
 
 extern "C" void nx_hle_cull_screen_area(Ctx* c, void (*orig)(Ctx*)) {
-    cull_screen_call<cull_screen_area>(c, orig, "screen area / box", 2);
+    cull_screen_call<cull_screen_area>(c, orig, "screen area / box", 2, 0xdc, 0x20);
 }
 extern "C" void nx_hle_cull_occlusion_box(Ctx* c, void (*orig)(Ctx*)) {
-    cull_screen_call<cull_occlusion_box>(c, orig, "occlusion / box", 3);
+    cull_screen_call<cull_occlusion_box>(c, orig, "occlusion / box", 3, 0xf4, 0x20);
 }
 extern "C" void nx_hle_cull_depth_tiles(Ctx* c, void (*orig)(Ctx*)) {
-    cull_screen_call<cull_depth_tiles_call>(c, orig, "depth tiles / rectangle", 4);
+    cull_screen_call<cull_depth_tiles_call>(c, orig, "depth tiles / rectangle", 4, 0x20, 0x18);
 }
 
 // For the test program (recomp/tests): the tests by their arguments.

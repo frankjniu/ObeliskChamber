@@ -135,6 +135,9 @@ bool map_lane_bits() {
 #ifdef _WIN32
     void* p = VirtualAlloc(reinterpret_cast<void*>(page), 0x1000, 0x3000 /* MEM_COMMIT | MEM_RESERVE */, 0x04 /* PAGE_READWRITE */);
 #else
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0      // older systems: the address is only a hint, and the check below tells
+#endif
     void* p = mmap(reinterpret_cast<void*>(page), 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     if (p == MAP_FAILED) p = nullptr;
 #endif
