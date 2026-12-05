@@ -189,9 +189,11 @@ def report(results, out=sys.stdout):
 def cmd_check(a):
     base = fncase.read(a.base)
     paths = sorted(glob.glob(os.path.join(a.cases, '**', '*.fnc'), recursive=True))
+    # the recorder writes base.fnc into the same folder as the cases: keep only files of kind 'case'
+    paths = [p for p in paths if os.path.abspath(p) != os.path.abspath(a.base) and fncase.read_header(p).get('kind') == 'case']
     if a.filter:
         want = {int(x, 16) for x in a.filter.split(',')}
-        paths = [p for p in paths if fncase.read(p)[0]['fn'] in want]
+        paths = [p for p in paths if fncase.read_header(p)['fn'] in want]
     work = a.work or os.path.join(a.cases, '..', 'fncheck_work')
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:
         res = list(ex.map(lambda p: (p,) + check_case(a.runner, base, p, work, a.steps), paths))

@@ -85,5 +85,17 @@ def read(path):
     return header, mem
 
 
+def read_header(path):
+    """The JSON header alone, without reading the regions (a game's base file is tens of MB)."""
+    with open(path, 'rb') as f:
+        head = f.read(12)
+        if head[:4] != MAGIC:
+            raise ValueError('%s: not an fncheck file' % path)
+        ver, hl = struct.unpack_from('<II', head, 4)
+        if ver != VERSION:
+            raise ValueError('%s: version %d, expected %d' % (path, ver, VERSION))
+        return json.loads(f.read(hl))
+
+
 def empty_regs():
     return {'x': [0] * 31, 'sp': 0, 'v': ['0' * 32] * 32, 'nzcv': 0, 'fpcr': 0, 'fpsr': 0, 'tpidr': 0, 'tpidrro': 0}
