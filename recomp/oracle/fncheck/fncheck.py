@@ -161,7 +161,11 @@ def check_case(runner, base, case_path, work, steps):
     ur = uc_replay.replay(base, case, steps)
     if ur[0]['status'] == 'incomplete':
         return case[0]['fn'], 'incomplete', [ur[0]['detail']]
+    if ur[0]['status'] == 'timeout':          # Unicorn's step limit: no verdict (the lifted side would only be judged alone)
+        return case[0]['fn'], 'timeout', [ur[0]['detail']]
     lr = run_lifted(runner, base, case, work)
+    if lr[0]['status'] == 'unmappable':       # the runner could not map the recording on this PC: no verdict on the lifter
+        return case[0]['fn'], 'unmappable', [lr[0]['detail']]
     d = compare(ur, lr)
     if d:
         return case[0]['fn'], 'differ', d
@@ -175,7 +179,7 @@ def report(results, out=sys.stdout):
     per = collections.defaultdict(collections.Counter)
     for _, fn, v, _ in results:
         per[fn][v] += 1
-    kinds = ('equal', 'differ', 'incomplete', 'leaves', 'trap', 'timeout')
+    kinds = ('equal', 'differ', 'incomplete', 'leaves', 'trap', 'timeout', 'unmappable')
     out.write('%-14s %s\n' % ('function', ' '.join('%10s' % k for k in kinds)))
     for fn in sorted(per):
         out.write('%#-14x %s\n' % (fn, ' '.join('%10d' % per[fn][k] for k in kinds)))
@@ -194,6 +198,11 @@ def cmd_check(a):
     paths = sorted(glob.glob(os.path.join(a.cases, '**', '*.fnc'), recursive=True))
     # the recorder writes base.fnc into the same folder as the cases: keep only files of kind 'case'
     paths = [p for p in paths if os.path.abspath(p) != os.path.abspath(a.base) and fncase.read_header(p).get('kind') == 'case']
+    rec = base[0].get('rec')                  # the recorder tags a run's base and cases alike
+    stale = {p for p in paths if rec is not None and fncase.read_header(p).get('rec', rec) != rec}
+    if stale:                                 # from another recording into the same folder: their memory is not this base's
+        print('skipping %d case files of another recording than %s' % (len(stale), a.base))
+        paths = [p for p in paths if p not in stale]
     if a.filter:
         want = {int(x, 16) for x in a.filter.split(',')}
         paths = [p for p in paths if fncase.read_header(p)['fn'] in want]

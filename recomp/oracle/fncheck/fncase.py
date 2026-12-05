@@ -12,6 +12,7 @@ Header keys:
               tpidr, tpidrro (case)
     regions   list of [address, size, flags]: flags bit 0 = writable (compared after the run), bit 1 = code
     note      free text (where the case came from)
+    rec       optional: an id of the recording run, the same in its base and its cases (fncheck check skips cases of another run)
 
 A case is replayed over its base: the case's pages replace the base's pages at the same addresses. Files written from a
 game's memory are game data: they stay on the PC that recorded them (work\\fncheck), never in the repository.

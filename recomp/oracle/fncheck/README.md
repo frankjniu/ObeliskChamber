@@ -21,3 +21,6 @@ Recorded files, site lists, runners linked with a game's module and reports are 
 - Judged only when both sides return. A status that differs between the sides is a difference.
 - Registers the ABI leaves undefined after a return are not compared when the lifter relies on that (`NXRECOMP_OPT`: `tregs` = x8 to x17, `flags` = NZCV), as in `../e2e`. FPSR is not compared (not modelled, `docs/GAPS.md`).
 - Unicorn runs the `max` CPU model, as `../e2e` does.
+- No verdict: Unicorn's step limit (`timeout`) and a runner that cannot map the recording on this PC (`unmappable`). A lifted timeout or crash where Unicorn returned is a difference.
+- `check` skips case files of another recording run (the `rec` id in each header) left in the same folder.
+- A function that reads the clock (CNTVCT) gets the host's time as lifted code and Unicorn's as reference, so it differs by design.

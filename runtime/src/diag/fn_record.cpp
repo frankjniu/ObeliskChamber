@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -45,6 +46,7 @@ namespace {
 
 constexpr uint64_t kPage = 0x1000;
 constexpr uint64_t kStackBelow = 0x10000, kStackAbove = 0x4000;   // fncheck.py STACK_BELOW / STACK_ABOVE
+constexpr uint64_t kSeedReach = 0x4000;                           // fncheck.py SEED_REACH
 constexpr uint32_t kW = 1, kX = 2;                                  // fncase.py region flags
 
 struct Recorder {
@@ -59,6 +61,7 @@ struct Recorder {
     int depth = 4;
     size_t max_pages = 1024;
     uint64_t files = 0, failures = 0;
+    uint64_t rec = 0;                                                // this run's id, in base.fnc and every case
 };
 Recorder* g_rec = nullptr;
 
@@ -147,10 +150,12 @@ void take_base(Recorder& r) {
         }
     }
     const std::string path = r.dir + "\\base.fnc";
-    if (write_file(path, "\"kind\":\"base\",\"note\":\"main's pages and the other modules' data pages at the first recorded call\"", p))
-        ++r.files;
-    else
-        ++r.failures;
+    if (!write_file(path, "\"kind\":\"base\",\"rec\":" + dec(r.rec) +
+                              ",\"note\":\"main's pages and the other modules' data pages at the first recorded call\"", p)) {
+        NXLOG_W("fncheck", "fn_record: cannot write %s: the calls recorded in this run cannot be checked", path.c_str());
+        return;
+    }
+    ++r.files;
     NXLOG_I("fncheck", "fn_record: base %s: %zu pages (%zu of main, %zu writable)", path.c_str(), p.m.size(), main_pages,
             r.base_rw.size());
 }
@@ -172,10 +177,11 @@ int record(::Ctx* c, uint64_t addr, void* user) {
     const uint64_t sp = c->x[31];
     for (uint64_t a = (sp - kStackBelow) & ~(kPage - 1); a < sp + kStackAbove; a += kPage) p.add(a, kW);
     std::deque<std::pair<uint64_t, int>> todo;
-    auto seed = [&](uint64_t v, int depth) {
-        if (!chase_target(v) || p.m.size() >= r.max_pages) return;
-        for (uint64_t a : {v & ~(kPage - 1), (v + 0x200) & ~(kPage - 1)})
-            if (!p.m.count(a) && p.add(a, kW)) todo.emplace_back(a, depth);
+    size_t chased = 0;                         // pages the pointer search added: the cap counts these alone
+    auto seed = [&](uint64_t v, int depth, uint64_t span = 0x200) {
+        if (!chase_target(v)) return;
+        for (uint64_t a = v & ~(kPage - 1); a <= ((v + span) & ~(kPage - 1)) && chased < r.max_pages; a += kPage)
+            if (!p.m.count(a) && p.add(a, kW)) { todo.emplace_back(a, depth); ++chased; }
     };
     seed(c->tpidr, 1);
     seed(c->tpidrro, 1);
@@ -184,7 +190,8 @@ int record(::Ctx* c, uint64_t addr, void* user) {
         for (uint64_t slot : it->second) {
             uint64_t v = 0;
             SIZE_T got = 0;
-            if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(slot), &v, 8, &got) && got == 8) seed(v, 1);
+            if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(slot), &v, 8, &got) && got == 8)
+                seed(v, 1, kSeedReach);           // the object the slot points to, as far as fncheck.py seeds looked
         }
     while (!todo.empty()) {
         auto [a, depth] = todo.front();
@@ -199,7 +206,7 @@ int record(::Ctx* c, uint64_t addr, void* user) {
     }
     // the header: fncase.py's 'case' keys
     std::ostringstream h;
-    h << "\"kind\":\"case\",\"fn\":" << addr << ",\"regs\":{\"x\":[";
+    h << "\"kind\":\"case\",\"rec\":" << r.rec << ",\"fn\":" << addr << ",\"regs\":{\"x\":[";
     for (int i = 0; i < 31; ++i) h << (i ? "," : "") << c->x[i];
     h << "],\"sp\":" << sp << ",\"v\":[";
     for (int i = 0; i < 32; ++i) {
@@ -210,7 +217,7 @@ int record(::Ctx* c, uint64_t addr, void* user) {
     h << "],\"nzcv\":" << ((c->N << 3) | (c->Z << 2) | (c->C << 1) | c->V) << ",\"fpcr\":" << c->fpcr << ",\"fpsr\":" << c->fpsr
       << ",\"tpidr\":" << c->tpidr << ",\"tpidrro\":" << c->tpidrro << "},\"note\":\"call " << (k + 1) << ", thread "
       << GetCurrentThreadId() << ", " << p.m.size() << " pages, "
-      << (p.m.size() >= r.max_pages ? "pointer search capped" : "pointer search complete")
+      << (chased >= r.max_pages ? "pointer search capped" : "pointer search complete")
       << "\"";
     char name[64];
     std::snprintf(name, sizeof name, "\\%llx_%03lld.fnc", static_cast<unsigned long long>(addr), static_cast<long long>(k));
@@ -265,7 +272,10 @@ void fn_record_install() {
         }
         if (r->seeds.empty()) NXLOG_W("fncheck", "fn_record: no seeds read from %s", seeds.c_str());
     }
-    CreateDirectoryA(r->dir.c_str(), nullptr);
+    std::error_code ec;
+    std::filesystem::create_directories(r->dir, ec);
+    if (ec) NXLOG_W("fncheck", "fn_record: cannot create %s: %s", r->dir.c_str(), ec.message().c_str());
+    r->rec = (static_cast<uint64_t>(GetCurrentProcessId()) << 32) ^ GetTickCount64();
     const std::vector<uint64_t> fns = parse_list(list);
     for (uint64_t a : fns) r->seen.emplace(a, new std::atomic<int64_t>(0));
     g_rec = r;

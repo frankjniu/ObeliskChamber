@@ -3,7 +3,8 @@
 """Every function or variable the recomp headers declare with C linkage and leave to someone else to define must be provided at the
 player's link of fefw.exe: exported by fefw_rt.dll (game-build/fefw/src/fefw_rt.def) or defined in game-build/fefw/src/fefw_hle.cpp,
 which is compiled with the lifted libraries. A missing one makes Set up fail with an undefined symbol on the player's PC, which the
-runtime-only CI build never links. Also checks that recomp/games/fefw/link_check.cpp stubs each of them.
+runtime-only CI build never links. Also checks that recomp/games/fefw/link_check.cpp stubs each of them, and that
+recomp/oracle/fncheck/game_stubs.cpp stubs the ones the game exe defines (fefw_hle.cpp bodies, the flat function table).
 
 Uses clang's JSON AST dump of a translation unit that includes every header in recomp/include/nxrecomp, so macros and #if are honoured.
 Usage: python tools/ci/check_exports.py [--clang clang++]   (exit 1 with a list when something is missing)
@@ -22,6 +23,7 @@ HDR_DIR = os.path.join(INC, 'nxrecomp')
 DEF = os.path.join(ROOT, 'game-build', 'fefw', 'src', 'fefw_rt.def')
 HLE = os.path.join(ROOT, 'game-build', 'fefw', 'src', 'fefw_hle.cpp')
 LINK_CHECK = os.path.join(ROOT, 'recomp', 'games', 'fefw', 'link_check.cpp')
+FNC_STUBS = os.path.join(ROOT, 'recomp', 'oracle', 'fncheck', 'game_stubs.cpp')
 
 
 # The macro sets the game is built with (game-build/release/fefw_build.py, recomp/games/fefw/CMakeLists.txt): a declaration behind
@@ -146,6 +148,7 @@ def main():
     decl = declared(a.clang)
     exports = def_exports()
     link_check = strip_comments(open(LINK_CHECK, encoding='utf-8').read())
+    fnc_stubs = strip_comments(open(FNC_STUBS, encoding='utf-8').read())
     bad = []
     for name, kind in sorted(decl.items()):
         where = None
@@ -159,6 +162,8 @@ def main():
             bad.append(f'{name} ({kind}): declared in recomp/include with C linkage, but neither exported by fefw_rt.def nor defined in fefw_hle.cpp')
         if not re.search(r'\b' + re.escape(name) + r'\b', link_check):
             bad.append(f'{name}: no stub in recomp/games/fefw/link_check.cpp')
+        if (where == 'fefw_hle.cpp' or name.startswith('nx_fn_flat')) and not re.search(r'\b' + re.escape(name) + r'\b', fnc_stubs):
+            bad.append(f'{name}: no stub in recomp/oracle/fncheck/game_stubs.cpp')
         print(f'  {name:28s} {kind:8s} {where or "MISSING"}')
     print(f'{len(decl)} C-linkage declarations in recomp/include/nxrecomp; {len(exports)} exports in fefw_rt.def')
     if not decl:

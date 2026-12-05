@@ -1,6 +1,9 @@
 # Your game files and everything generated from them. Never commit these.
 /game/
 /work/
+# fncheck recordings (game memory): [diag] fn_record_dir's default folder and any stray case file
+fncheck_record/
+*.fnc
 build/
 shader_cache/
 bc7_cache/
