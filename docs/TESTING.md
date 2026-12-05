@@ -1,0 +1,153 @@
+# Testing: suites, A/B runs and the run record
+
+One command runs a set of named test cases on either PC and writes one report that says pass or fail for each, with the numbers, logs
+and screenshots behind every result. The same runner does A/B performance runs with early stopping and runs an overnight queue.
+
+```
+pwsh -File tools\test\run_suite.ps1 preflight                 is this PC ready, and is machine.json right
+pwsh -File tools\test\run_suite.ps1 run smoke                 a suite (tools\test\suites\smoke.json)
+pwsh -File tools\test\run_suite.ps1 run features --case "slot_*"
+pwsh -File tools\test\run_suite.ps1 ab --b "NXRT_GFX_ASYNC_COMPUTE=true" --names off,on --runs 5
+pwsh -File tools\test\run_suite.ps1 ab --exe-a build:master --exe-b build:pr300 --names master,pr300
+pwsh -File tools\test\run_suite.ps1 build-cache game-build\fefw\build\release --name pr300
+pwsh -File tools\test\run_suite.ps1 queue add run nightly     then, before leaving: queue run
+pwsh -File tools\test\run_suite.ps1 list -v                   the suites and their cases
+```
+
+`run_suite.ps1` only finds Python (`tools\.venv` first) and runs `python -I tools\test\testrun.py` with the same arguments. Exit code: 0
+everything passed (a flaky case counts as passed and is marked), 1 something failed, 2 the run could not start.
+
+## Setting up a PC (once)
+
+1. **Test saves.** `work\tests\saves\test_build\` is a whole save folder (`account\<title id>.meta` and the slot folders), used as
+   `[fs] save_dir` by every run. Never the real saves: each run gets its own copy. The laptop's set (Dec 4, 2026) is the laptop's slots
+   000-003 as they were, and its slot 009 (the save of the async compute A/B) as 004; its `README.txt` lists what each slot holds. The
+   desktop has no set yet: copy the laptop's folder over. Game data, so it stays in `work\` (git-ignored) and never in the repository.
+2. **machine.json.** Copy `tools\test\machine.example.json` to `work\tests\machine.json` and set the paths: the exe, the base ini (each run
+   starts from a copy of it), the run folder, the saves. `budgets` holds this PC's own limits (frame rates differ between the PCs).
+   `routes` can add folders with more `.tt` routes, such as Kai's `my_route.tt`.
+3. `run_suite.ps1 preflight` says whether everything is found and the PC is quiet enough to measure.
+
+## What a run does
+
+For each case: the preflight check (the game is not already running, other processes keep the CPU and GPU under 20%, there is disk
+space, the GPU driver is the one the last run of the suite used), then a sandbox in the case's folder: a copy of the base ini with the
+case's ini edits, and a copy of the test saves with `[fs] save_dir` pointing at it. The PC's real ini and saves are never touched, and no
+run leaves a setting behind for the next (`[fefw] save_slot` is set per case, never left on 004).
+
+The game is started with the case's environment (`NXRT_<SECTION>_<KEY>`), its own log, run record, screenshot and script output folders
+inside the case folder, the mouse kept off the menus, screenshot thumbnails on and the display kept awake. A run still going at the
+case's `timeout_s` is stopped. A crash or freeze report the game wrote next to its exe during the run is copied into the case folder.
+Then the case's checks read what the run left behind, the result is compared with the last good run of the same case on this PC
+(`work\tests\history.jsonl`: new error lines, first frame, load time, frame rates, the driver), and a case with `reruns` is tried again
+when it fails: passing on a rerun is "flaky", not "pass".
+
+Output: `work\tests\runs\<time>_<suite>\` with `report.md` (read this), `summary.json` (for tools) and one folder per case: the log,
+`run_events.jsonl`, `frames.csv`, `env.txt` (every variable the run had), the ini copy, the save copy, the screenshots and the script's
+`tt\result.json`.
+
+## Suites
+
+| Suite | What it shows | Time |
+|---|---|---|
+| `smoke` | Every test save starts, Continues, walks and opens the + menu without a crash, freeze, new error line or blank picture; first frame and loads under budget; nothing in the save folder removed | about 10 min |
+| `faults` | Failures made on purpose end as meant: five crash kinds (exit 4, a crash report ending with the last events), a freeze (exit 5, a freeze report), Vulkan allocation and pool import failures, render-thread exceptions, the ASTC fallback, a DLSS retry (NVIDIA RTX) | about 15 min |
+| `features` | Scripted steps of feature PRs: the slot in use for each save, Continue reads only that slot, the + menu save list, Save to New Slot (#277, #295) | about 10 min |
+| `setups` | Player settings other than the defaults (120 and 60 fps, handheld quality, 1080p and 4K output, upscalers, HDR, the game's own single save, mailbox) each draw real pictures | about 20 min |
+| `validation` | The Vulkan validation layer over the smoke route (needs the Vulkan SDK); counts what it reports | slow |
+| `stability` | 30 minutes of play on two saves with telemetry: no crash or freeze, memory peaks under budget; a cold shader cache start | about 75 min |
+| `perf` | Frame rates of the default route against this PC's budgets: a guard, not an A/B | about 5 min |
+| `nightly` | smoke, faults, features, setups and stability in one go | about 2.5 h |
+
+**First run on a PC:** the menu presses of the routes are timed on host time from the laptop's route (title at about 10 s, Continue at
+about 20 s, the load prompt at about 24 s), and the presses of `menu_saves.tt` and `save_new_slot.tt` are first guesses at the menu's
+layout. Read the screenshots of the first `smoke` and `features` run; when a press lands early, move its `@at` later.
+
+## Writing a case
+
+A suite is a JSON file in `tools\test\suites\`: `name`, `description`, optional `include` (other suites' cases first), `defaults` (keys
+every case gets, a case's own win) and `cases`. A case:
+
+| Key | Meaning |
+|---|---|
+| `name`, `about` | the case's name (its folder) and one line on what it shows |
+| `route` | a `.tt` script (tools/test/routes, tools/perf/routes, machine.json `routes`); without one the game runs until `timeout_s` |
+| `save_slot` | `[fefw] save_slot` for the run |
+| `env`, `ini` | environment variables (`NXRT_...`; `{run}` and `{case_dir}` are replaced) and ini edits (`"section.key": value`) |
+| `profile` | `[dev] profile`, default `test` (`perf` for timing runs: no stack captures or file events) |
+| `cold_cache` | a shader salt new to every run and a pipeline cache file in the case folder: every shader compiled anew, as on a player's first start, and the run folder's caches untouched |
+| `saves` | `false`: an empty save folder of the run's own (a first start); never the PC's real one |
+| `timeout_s`, `reruns` | the run's time limit (a script gets `[test] wall_timeout_s` 30 s under it, so it ends itself with exit 124); tries after a failure (a pass on a retry is "flaky") |
+| `vendor`, `machines`, `disabled` | run only on this GPU vendor or these PCs; skip with a reason |
+| `expect` | the checks (below); `"check": null` turns off a default one |
+
+Every case checks by default: a run record was written, no crash, no freeze, no error line that `tools\test\known_errors.txt` doesn't
+list; with a route also exit 0 and the script's verdict `pass`. More checks (tools/test/testlib/checks.py):
+
+| Check | Value |
+|---|---|
+| `exit` | the exit code, or a list: 0 pass, 1 fail, 2 script error, 4 crash, 5 freeze, 6 ended early, 124 wall timeout |
+| `end_reason` | the exit summary's reason: `script pass`, `game_exit`, `crash`, `max_seconds`, ... |
+| `log_contains`, `log_lacks` | texts that must (not) be in the log |
+| `events_min`, `events_max` | `{"kind": n}` counts of run record events |
+| `scenes` | scene names the route must have measured |
+| `budgets` | `first_frame_s`, `load_s_max`, `scene_min_fps` and `scene_max_worst_ms` (`{"scene": n}`), `hitch_lines_max`, `peak_ws_mb`, `peak_commit_mb`, `validation_errors` |
+| `shots_not_blank` | no screenshot is one flat colour or over 5% magenta (missing textures) |
+| `crash_report_contains` | texts the crash report must have |
+| `save_changes` | the save folder before against after: `added`, `changed`, `removed` (globs that must match), `unchanged` (globs nothing changed may match), `no_removed`, `none` |
+| `tt_verdict` | the script's verdict (`pass`, `fail`, `error`, `freeze`, `crash`) |
+
+## A/B runs
+
+`testrun.py ab` runs each side once as a warm-up (left out: a build or a switch of its own starts with cold caches of its own), then
+A and B alternating in pairs (A B, B A, ...) so drift falls on both sides, up to `--runs` a side, on `perf_walk.tt` (scenes `still`,
+`walk`, `camera`) or `--route`. A run that did not pass is left out and named. The table compares the sides per scene (mean fps, 1% low,
+worst frame, render thread replay, frames over 50 ms) and per run (all loads, first frame, hitches, peak working set): a metric whose
+ranges are apart is a difference, overlapping ranges are noise.
+
+The verdict follows the merge rule (CLAUDE.md section 1) for one batch, judged on its numbers only (each scene's mean fps and 1% low,
+the run's load time and hitches; the rest is for reading). With that many comparisons one lands apart by chance now and then, so one
+scene alone is not called worse: `worse` (two or more scenes, the only scene, or loads or hitches worse with ranges apart), `check` (one
+scene of several worse: run again), `gain`, `leans` (needs a second batch or the other PC leaning the same way, and a benefit besides
+fps), `noise`, or `not exact` when the screenshots (tools/perf/shot_diff.py) differ beyond run-to-run noise. From the third pair on it
+stops early on `worse` (it cannot merge; more runs only cost time), and with `--stop-on-gain` on `gain`.
+
+Two builds: `build-cache <release folder> --name <name>` copies the folder's exe and DLLs to `work\builds\<name>\` (never rebuilding
+the run folder), and `--exe-a build:<name>` / `--exe-b build:<name>` run them.
+
+## The run record (what the game writes for tests)
+
+`[diag] run_events = <path>` makes the game write one JSON line per event, read by the runner and by any script
+(runtime/include/nxrt/runlog.h has the format). `[dev] profile = test` (or `perf`) turns on a set of these at once; the runner sets it.
+
+| Event | What |
+|---|---|
+| `manifest` | the build, exe, command line, local and UTC time, Windows, CPU, power plan, RAM, ini, log, and every setting given with its source (env, ini, profile) |
+| `gpu`, `tel_gpu` | the Vulkan device, driver, video memory; whether NVML is there |
+| `first_frame`, `load`, `loading_on`/`loading_off` | start-up time, each load (seconds, parts, page faults), loading screens |
+| `hitch`, `fps`, `scene_begin`/`scene_end` | slow frames, the 10 s summaries, the route's scenes (fps, 1% low, worst, frames over 25/50 ms, render thread ms) |
+| `shot` | each screenshot |
+| `log_error`, `log_warn`, `logline` | error and warning lines; info lines of the `[diag] log_events` tags (saves, menus, movies, the script) |
+| `tel` | every `[diag] telemetry_s`: CPU use of the game and of the rest of the PC, CPU clock, free RAM, working set; GPU clock, temperature, power, use, video memory, throttle reasons (NVIDIA) |
+| `hitch_stacks` | `[diag] hitch_stacks_ms`: every thread's stack while a slow frame is still in progress |
+| `wait`, `wait_dropped` | `[kernel] wait_events_us` with `[kernel] occupancy`: the main thread's long waits and the job that woke it (queue time against run time) |
+| `file`, `read` | `[diag] file_events`: every file opened and every RomFS read with its time |
+| `watch` | `[diag] watch`: changes of guest values named by address (map, chapter, menu state, once their addresses are known) |
+| `freeze` | a watchdog fire |
+| `end` | the exit summary however the run ends: reason, exit code, frames, loads, hitches, errors, peaks of working set and commit, page faults and every gauge |
+
+`[diag] event_ring = N` keeps the last N events in memory too, so the crash, freeze and GPU-fault reports end with them. `[diag]
+frame_csv` writes one row per frame. Scripts can wait on the record: `@until events:load >= 2`, `@until watch:chapter == 3`,
+`@assert events:log_error == 0`.
+
+## Overnight
+
+`queue add <testrun.py arguments>` writes a job into `work\tests\queue\`; `queue run` runs the jobs oldest first and moves each into
+`done\` or `failed\` with its result. A file named `STOP` in the queue folder stops the queue after the job in progress. The runner keeps
+the display and the PC awake while it runs.
+
+## Test aids in the game
+
+`[test] crash_kind` and `crash_after_s` (five crash kinds), `[test] freeze_after_s` (the frame thread stops), `[diag]
+fail_small_vk_allocation`, `[diag] fail_small_pool_import`, `[nvn] test_throw_every`, `[nvn] astc_gpu_fail_test`, `[dlss]
+test_fail_after_s`: runtime/docs/CONFIG_DEV.md, "Test aids" and "Test tooling keys".

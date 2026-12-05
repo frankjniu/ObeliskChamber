@@ -1,0 +1,302 @@
+# Stability: Continue, then 30 minutes of walking and camera turns in 2-minute scenes.
+# Written by make_soak.py: edit that, not this file. tools/test/suites/stability.json reads the telemetry and peaks.
+@timeout 0
+@at 10200
+press A
+@at 19900
+press A
+@at 24400
+press A
+@loaded 2000 draws=100 timeout=240000
+@sleep 10000
+@shot 00_start
+@log SCENE start soak_00
+stick left 0 1
+@sleep 15000
+stick left 1 0
+@sleep 15000
+stick left 0 -1
+@sleep 15000
+stick left -1 0
+@sleep 15000
+stick left 0 1
+@sleep 15000
+stick left 1 0
+@sleep 15000
+stick left 0 0
+stick right 1 0
+@sleep 14000
+stick right 0 0
+@sleep 1000
+@log SCENE end soak_00
+@log SCENE start soak_01
+stick left 1 0
+@sleep 15000
+stick left 0 -1
+@sleep 15000
+stick left -1 0
+@sleep 15000
+stick left 0 1
+@sleep 15000
+stick left 1 0
+@sleep 15000
+stick left 0 -1
+@sleep 15000
+stick left 0 0
+stick right 1 0
+@sleep 14000
+stick right 0 0
+@sleep 1000
+@log SCENE end soak_01
+@log SCENE start soak_02
+stick left 0 -1
+@sleep 15000
+stick left -1 0
+@sleep 15000
+stick left 0 1
+@sleep 15000
+stick left 1 0
+@sleep 15000
+stick left 0 -1
+@sleep 15000
+stick left -1 0
+@sleep 15000
+stick left 0 0
+stick right 1 0
+@sleep 14000
+stick right 0 0
+@sleep 1000
+@log SCENE end soak_02
+@log SCENE start soak_03
+stick left -1 0
+@sleep 15000
+stick left 0 1
+@sleep 15000
+stick left 1 0
+@sleep 15000
+stick left 0 -1
+@sleep 15000
+stick left -1 0
+@sleep 15000
+stick left 0 1
+@sleep 15000
+stick left 0 0
+stick right 1 0
+@sleep 14000
+stick right 0 0
+@sleep 1000
+@log SCENE end soak_03
+@log SCENE start soak_04
+stick left 0 1
+@sleep 15000
+stick left 1 0
+@sleep 15000
+stick left 0 -1
+@sleep 15000
+stick left -1 0
+@sleep 15000
+stick left 0 1
+@sleep 15000
+stick left 1 0
+@sleep 15000
+stick left 0 0
+stick right 1 0
+@sleep 14000
+stick right 0 0
+@sleep 1000
+@log SCENE end soak_04
+@shot soak_04
+@log SCENE start soak_05
+stick left 1 0
+@sleep 15000
+stick left 0 -1
+@sleep 15000
+stick left -1 0
+@sleep 15000
+stick left 0 1
+@sleep 15000
+stick left 1 0
+@sleep 15000
+stick left 0 -1
+@sleep 15000
+stick left 0 0
+stick right 1 0
+@sleep 14000
+stick right 0 0
+@sleep 1000
+@log SCENE end soak_05
+@log SCENE start soak_06
+stick left 0 -1
+@sleep 15000
+stick left -1 0
+@sleep 15000
+stick left 0 1
+@sleep 15000
+stick left 1 0
+@sleep 15000
+stick left 0 -1
+@sleep 15000
+stick left -1 0
+@sleep 15000
+stick left 0 0
+stick right 1 0
+@sleep 14000
+stick right 0 0
+@sleep 1000
+@log SCENE end soak_06
+@log SCENE start soak_07
+stick left -1 0
+@sleep 15000
+stick left 0 1
+@sleep 15000
+stick left 1 0
+@sleep 15000
+stick left 0 -1
+@sleep 15000
+stick left -1 0
+@sleep 15000
+stick left 0 1
+@sleep 15000
+stick left 0 0
+stick right 1 0
+@sleep 14000
+stick right 0 0
+@sleep 1000
+@log SCENE end soak_07
+@log SCENE start soak_08
+stick left 0 1
+@sleep 15000
+stick left 1 0
+@sleep 15000
+stick left 0 -1
+@sleep 15000
+stick left -1 0
+@sleep 15000
+stick left 0 1
+@sleep 15000
+stick left 1 0
+@sleep 15000
+stick left 0 0
+stick right 1 0
+@sleep 14000
+stick right 0 0
+@sleep 1000
+@log SCENE end soak_08
+@log SCENE start soak_09
+stick left 1 0
+@sleep 15000
+stick left 0 -1
+@sleep 15000
+stick left -1 0
+@sleep 15000
+stick left 0 1
+@sleep 15000
+stick left 1 0
+@sleep 15000
+stick left 0 -1
+@sleep 15000
+stick left 0 0
+stick right 1 0
+@sleep 14000
+stick right 0 0
+@sleep 1000
+@log SCENE end soak_09
+@shot soak_09
+@log SCENE start soak_10
+stick left 0 -1
+@sleep 15000
+stick left -1 0
+@sleep 15000
+stick left 0 1
+@sleep 15000
+stick left 1 0
+@sleep 15000
+stick left 0 -1
+@sleep 15000
+stick left -1 0
+@sleep 15000
+stick left 0 0
+stick right 1 0
+@sleep 14000
+stick right 0 0
+@sleep 1000
+@log SCENE end soak_10
+@log SCENE start soak_11
+stick left -1 0
+@sleep 15000
+stick left 0 1
+@sleep 15000
+stick left 1 0
+@sleep 15000
+stick left 0 -1
+@sleep 15000
+stick left -1 0
+@sleep 15000
+stick left 0 1
+@sleep 15000
+stick left 0 0
+stick right 1 0
+@sleep 14000
+stick right 0 0
+@sleep 1000
+@log SCENE end soak_11
+@log SCENE start soak_12
+stick left 0 1
+@sleep 15000
+stick left 1 0
+@sleep 15000
+stick left 0 -1
+@sleep 15000
+stick left -1 0
+@sleep 15000
+stick left 0 1
+@sleep 15000
+stick left 1 0
+@sleep 15000
+stick left 0 0
+stick right 1 0
+@sleep 14000
+stick right 0 0
+@sleep 1000
+@log SCENE end soak_12
+@log SCENE start soak_13
+stick left 1 0
+@sleep 15000
+stick left 0 -1
+@sleep 15000
+stick left -1 0
+@sleep 15000
+stick left 0 1
+@sleep 15000
+stick left 1 0
+@sleep 15000
+stick left 0 -1
+@sleep 15000
+stick left 0 0
+stick right 1 0
+@sleep 14000
+stick right 0 0
+@sleep 1000
+@log SCENE end soak_13
+@log SCENE start soak_14
+stick left 0 -1
+@sleep 15000
+stick left -1 0
+@sleep 15000
+stick left 0 1
+@sleep 15000
+stick left 1 0
+@sleep 15000
+stick left 0 -1
+@sleep 15000
+stick left -1 0
+@sleep 15000
+stick left 0 0
+stick right 1 0
+@sleep 14000
+stick right 0 0
+@sleep 1000
+@log SCENE end soak_14
+@shot soak_14
+@assert events:freeze == 0
+@pass

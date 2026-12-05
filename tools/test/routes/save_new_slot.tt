@@ -1,0 +1,31 @@
+# Feature (#277): Save to New Slot from the + menu. Expect a new numbered folder in the save folder and the log line
+# "Save: saved to slot ...". The presses are a first guess: check the screenshots the first time on a PC.
+@timeout 0
+@at 10200
+press A
+@at 19900
+press A
+@at 24400
+press A
+@loaded 2000 draws=100 timeout=240000
+@sleep 5000
+
+press PLUS
+@sleep 2500
+press A
+@sleep 2500
+@shot 01_save_list
+# New Slot is the first row of the Save tab
+press A
+@sleep 2500
+@shot 02_prompt
+# the game's own save prompt: Yes
+press A
+@sleep 6000
+@shot 03_saved
+press B
+@sleep 1500
+press B
+@sleep 2500
+@shot 04_back
+@pass

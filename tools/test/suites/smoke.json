@@ -1,0 +1,73 @@
+{
+ "name": "smoke",
+ "description": "Every test save starts, loads, walks and opens the + menu without a crash, freeze, new error line or blank picture.",
+ "defaults": {
+  "route": "smoke_continue.tt",
+  "timeout_s": 420,
+  "expect": {
+   "scenes": [
+    "smoke_still",
+    "smoke_walk"
+   ],
+   "shots_not_blank": true,
+   "end_reason": "script pass",
+   "budgets": {
+    "first_frame_s": 20,
+    "load_s_max": 45
+   },
+   "log_lacks": [
+    "was deleted",
+    "cannot write [fefw] save_slot"
+   ],
+   "save_changes": {
+    "no_removed": true,
+    "unchanged": [
+     "account/*.meta"
+    ]
+   }
+  },
+  "reruns": 1
+ },
+ "cases": [
+  {
+   "name": "continue_000",
+   "save_slot": "000",
+   "about": "Continue on test save 000"
+  },
+  {
+   "name": "continue_001",
+   "save_slot": "001",
+   "about": "Continue on test save 001"
+  },
+  {
+   "name": "continue_002",
+   "save_slot": "002",
+   "about": "Continue on test save 002"
+  },
+  {
+   "name": "continue_003",
+   "save_slot": "003",
+   "about": "Continue on test save 003"
+  },
+  {
+   "name": "continue_004",
+   "save_slot": "004",
+   "about": "Continue on test save 004"
+  },
+  {
+   "name": "boot_title",
+   "route": "boot_title.tt",
+   "about": "start-up to the title and stand there",
+   "expect": {
+    "scenes": null,
+    "save_changes": {
+     "none": true
+    },
+    "budgets": {
+     "first_frame_s": 20
+    },
+    "log_lacks": null
+   }
+  }
+ ]
+}

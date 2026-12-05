@@ -1,0 +1,151 @@
+{
+ "name": "features",
+ "description": "Scripted versions of the manual steps of feature PRs: save slots (#277, #295), the title cursor, notes. Menu presses are first guesses until a PC run confirms them: read the screenshots of the first run.",
+ "defaults": {
+  "timeout_s": 420,
+  "save_slot": "000",
+  "reruns": 1,
+  "expect": {
+   "shots_not_blank": true,
+   "end_reason": "script pass"
+  }
+ },
+ "cases": [
+  {
+   "name": "slot_in_use_000",
+   "route": "boot_title.tt",
+   "save_slot": "000",
+   "timeout_s": 240,
+   "about": "[fefw] save_slot 000 is the slot the title offers",
+   "expect": {
+    "log_contains": [
+     "slot 000 in use",
+     "the cursor starts on Continue"
+    ],
+    "save_changes": {
+     "none": true
+    }
+   }
+  },
+  {
+   "name": "slot_in_use_001",
+   "route": "boot_title.tt",
+   "save_slot": "001",
+   "timeout_s": 240,
+   "about": "[fefw] save_slot 001 is the slot the title offers",
+   "expect": {
+    "log_contains": [
+     "slot 001 in use",
+     "the cursor starts on Continue"
+    ],
+    "save_changes": {
+     "none": true
+    }
+   }
+  },
+  {
+   "name": "slot_in_use_002",
+   "route": "boot_title.tt",
+   "save_slot": "002",
+   "timeout_s": 240,
+   "about": "[fefw] save_slot 002 is the slot the title offers",
+   "expect": {
+    "log_contains": [
+     "slot 002 in use",
+     "the cursor starts on Continue"
+    ],
+    "save_changes": {
+     "none": true
+    }
+   }
+  },
+  {
+   "name": "slot_in_use_003",
+   "route": "boot_title.tt",
+   "save_slot": "003",
+   "timeout_s": 240,
+   "about": "[fefw] save_slot 003 is the slot the title offers",
+   "expect": {
+    "log_contains": [
+     "slot 003 in use",
+     "the cursor starts on Continue"
+    ],
+    "save_changes": {
+     "none": true
+    }
+   }
+  },
+  {
+   "name": "slot_in_use_004",
+   "route": "boot_title.tt",
+   "save_slot": "004",
+   "timeout_s": 240,
+   "about": "[fefw] save_slot 004 is the slot the title offers",
+   "expect": {
+    "log_contains": [
+     "slot 004 in use",
+     "the cursor starts on Continue"
+    ],
+    "save_changes": {
+     "none": true
+    }
+   }
+  },
+  {
+   "name": "continue_reads_slot",
+   "route": "smoke_continue.tt",
+   "save_slot": "004",
+   "about": "Continue reads the slot in use (004) and writes nothing to the others",
+   "expect": {
+    "log_contains": [
+     "save read",
+     "slot 004 in use"
+    ],
+    "scenes": [
+     "smoke_still"
+    ],
+    "save_changes": {
+     "unchanged": [
+      "*/000/*",
+      "*/001/*",
+      "*/002/*",
+      "*/003/*"
+     ]
+    }
+   }
+  },
+  {
+   "name": "menu_save_list",
+   "route": "menu_saves.tt",
+   "about": "+ menu save list opens with its tabs, nothing saved",
+   "expect": {
+    "log_contains": [
+     "pick list \"",
+     "\" is open:"
+    ],
+    "save_changes": {
+     "none": true
+    }
+   }
+  },
+  {
+   "name": "save_new_slot",
+   "route": "save_new_slot.tt",
+   "about": "Save to New Slot makes a new numbered folder and leaves the old slots as they were",
+   "expect": {
+    "log_contains": [
+     "Save: saved to slot"
+    ],
+    "save_changes": {
+     "added": [
+      "*/005/*"
+     ],
+     "unchanged": [
+      "*/000/*",
+      "*/004/*"
+     ]
+    }
+   }
+  }
+ ]
+}

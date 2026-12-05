@@ -114,6 +114,7 @@ Ranked by how much the evidence points at them. Each comes with what to measure 
    - What the 166 hitches of the 2-hour soak with no tracked cause have in common (a cause we don't count yet).
 
 ## 6. How to measure
+- **Test suites and A/B runner:** `tools/test/run_suite.ps1` (`run <suite>`, `ab`, `queue`); `docs/TESTING.md` says what each suite and case checks, how runs are sandboxed (own ini and save copies, never the real ones), the run record's events and the A/B verdict. Read it before running or changing tests.
 - **A/B tool:** `tools/perf/ab_run.ps1` (`-A`/`-B` environment strings, `-Runs`, `-Warmup`, a route `.tt`), then `tools/perf/perf_report.py` for per-scene mean fps, 1% low, worst frame, hitches and render-thread replay. Routes and scene meanings are in `docs/PERF_ROUTES.md`.
 - **GPU-bound A/B:** uncap with `NXRT_FEFW_FPS120=1;NXRT_FEFW_FPS240=1`. Use `NXRT_PROF_GPU_STATS=300` for GPU busy time, pass ends and barriers.
 - **Log lines that matter:** the 10 s hitch summary and per-hitch lines, `load: load N` lines (time and page faults per load). Off by default, turn on when needed: `nvn.census` (memory, `[diag] load_census = 1`; it runs 1,200 presents after each load ends (about 10–20 s at 120–60 fps) and causes a stutter there, so leave it off in timing runs), `nvn.rstats` (render thread, `[nvn] replay_stats = N`) and the main-thread wait split (`[kernel] occupancy = N`).

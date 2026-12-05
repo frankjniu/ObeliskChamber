@@ -1,0 +1,215 @@
+{
+ "name": "faults",
+ "description": "Failures made on purpose: each must end the way it is meant to (a report, a fallback, the right exit code), so the crash, freeze and fallback paths are known to work before a player needs them.",
+ "defaults": {
+  "route": "boot_title.tt",
+  "timeout_s": 240,
+  "reruns": 0,
+  "expect": {
+   "max_new_log_errors": null,
+   "save_changes": {
+    "none": true
+   }
+  }
+ },
+ "cases": [
+  {
+   "name": "crash_heap",
+   "about": "[test] crash_kind = heap: exit 4 and a crash report with the last events",
+   "env": {
+    "NXRT_TEST_CRASH_KIND": "heap",
+    "NXRT_TEST_CRASH_AFTER_S": "20"
+   },
+   "expect": {
+    "exit": 4,
+    "tt_verdict": null,
+    "no_crash": null,
+    "crash_report_contains": [
+     "last events"
+    ],
+    "end_reason": [
+     "crash",
+     "script crash"
+    ]
+   }
+  },
+  {
+   "name": "crash_abort",
+   "about": "[test] crash_kind = abort: exit 4 and a crash report with the last events",
+   "env": {
+    "NXRT_TEST_CRASH_KIND": "abort",
+    "NXRT_TEST_CRASH_AFTER_S": "20"
+   },
+   "expect": {
+    "exit": 4,
+    "tt_verdict": null,
+    "no_crash": null,
+    "crash_report_contains": [
+     "last events"
+    ],
+    "end_reason": [
+     "crash",
+     "script crash"
+    ]
+   }
+  },
+  {
+   "name": "crash_terminate",
+   "about": "[test] crash_kind = terminate: exit 4 and a crash report with the last events",
+   "env": {
+    "NXRT_TEST_CRASH_KIND": "terminate",
+    "NXRT_TEST_CRASH_AFTER_S": "20"
+   },
+   "expect": {
+    "exit": 4,
+    "tt_verdict": null,
+    "no_crash": null,
+    "crash_report_contains": [
+     "last events"
+    ],
+    "end_reason": [
+     "crash",
+     "script crash"
+    ]
+   }
+  },
+  {
+   "name": "crash_purecall",
+   "about": "[test] crash_kind = purecall: exit 4 and a crash report with the last events",
+   "env": {
+    "NXRT_TEST_CRASH_KIND": "purecall",
+    "NXRT_TEST_CRASH_AFTER_S": "20"
+   },
+   "expect": {
+    "exit": 4,
+    "tt_verdict": null,
+    "no_crash": null,
+    "crash_report_contains": [
+     "last events"
+    ],
+    "end_reason": [
+     "crash",
+     "script crash"
+    ]
+   }
+  },
+  {
+   "name": "crash_invalid_parameter",
+   "about": "[test] crash_kind = invalid_parameter: exit 4 and a crash report with the last events",
+   "env": {
+    "NXRT_TEST_CRASH_KIND": "invalid_parameter",
+    "NXRT_TEST_CRASH_AFTER_S": "20"
+   },
+   "expect": {
+    "exit": 4,
+    "tt_verdict": null,
+    "no_crash": null,
+    "crash_report_contains": [
+     "last events"
+    ],
+    "end_reason": [
+     "crash",
+     "script crash"
+    ]
+   }
+  },
+  {
+   "name": "freeze",
+   "about": "[test] freeze_after_s: the watchdog fires, exit 5, a freeze report with the last events",
+   "env": {
+    "NXRT_TEST_FREEZE_AFTER_S": "25",
+    "NXRT_DIAG_WATCHDOG_SECONDS": "8"
+   },
+   "expect": {
+    "exit": 5,
+    "tt_verdict": "freeze",
+    "no_freeze": null,
+    "events_min": {
+     "freeze": 1
+    },
+    "log_contains": [
+     "[test] freeze_after_s"
+    ]
+   },
+   "route": "boot_idle.tt"
+  },
+  {
+   "name": "vk_small_alloc_fail",
+   "about": "Vulkan small allocations fail now and then: the game goes on",
+   "env": {
+    "NXRT_DIAG_FAIL_SMALL_VK_ALLOCATION": "true"
+   },
+   "expect": {
+    "log_contains": [
+     "diagnostic small allocation failure injected"
+    ]
+   }
+  },
+  {
+   "name": "pool_import_fail",
+   "route": "smoke_continue.tt",
+   "save_slot": "000",
+   "timeout_s": 420,
+   "about": "host-memory imports refused: pools fall back to copies, the area still draws",
+   "env": {
+    "NXRT_DIAG_FAIL_SMALL_POOL_IMPORT": "true"
+   },
+   "expect": {
+    "log_contains": [
+     "diagnostic fault injection"
+    ],
+    "shots_not_blank": true
+   }
+  },
+  {
+   "name": "render_throw",
+   "route": "smoke_continue.tt",
+   "save_slot": "000",
+   "timeout_s": 420,
+   "about": "[nvn] test_throw_every: a failed render job costs a frame and nothing else",
+   "env": {
+    "NXRT_NVN_TEST_THROW_EVERY": "997"
+   },
+   "expect": {
+    "log_contains": [
+     "render thread C++ exception"
+    ],
+    "shots_not_blank": true
+   }
+  },
+  {
+   "name": "astc_gpu_fallback",
+   "route": "smoke_continue.tt",
+   "save_slot": "000",
+   "timeout_s": 420,
+   "about": "GPU ASTC transcode refused: the CPU path draws the same area",
+   "env": {
+    "NXRT_NVN_ASTC_GPU_FAIL_TEST": "true"
+   },
+   "expect": {
+    "log_contains": [
+     "astc_gpu_fail_test is set"
+    ],
+    "shots_not_blank": true
+   }
+  },
+  {
+   "name": "dlss_retry",
+   "route": "smoke_continue.tt",
+   "save_slot": "000",
+   "timeout_s": 420,
+   "vendor": "nvidia",
+   "about": "one DLSS evaluation fails: the built-in upscaler covers until the retry (NVIDIA RTX only)",
+   "env": {
+    "NXRT_DLSS_UPSCALER": "dlss",
+    "NXRT_DLSS_TEST_FAIL_AFTER_S": "20"
+   },
+   "expect": {
+    "log_contains": [
+     "test_fail_after_s"
+    ],
+    "shots_not_blank": true
+   }
+  }
+ ]
+}

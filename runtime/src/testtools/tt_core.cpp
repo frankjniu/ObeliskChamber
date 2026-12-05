@@ -15,6 +15,7 @@
 #include <thread>
 
 #include "nxrt/kernel.h"
+#include "nxrt/runlog.h"
 #include "nxrt/memguard.h"
 #include "nxrt/config.h"
 #include "nxrt/diag.h"
@@ -652,6 +653,7 @@ bool take_shot(const std::string& name, std::string* why_not) {
         return false;
     }
     s.shots.push_back(name + ".png");
+    if (runlog_on()) runlog_event("shot", "\"name\":" + runlog_str(name + ".png"));
     return true;
 }
 
@@ -679,6 +681,8 @@ void end_run(int code, const char* verdict, const std::string& message) {
     // ([prof] sample_hz / hitch_ms) here. Not on a freeze or crash, where a lock may be held.
     if (code == 0 || code == 1) nxrt::prof_sampler_stop();
     nxrt::gfx::wait_screenshot_writes();   // shots are written on a worker
+    // the run record's exit summary; on a freeze or crash without the gauges (a lock may be held)
+    runlog_end((std::string("script ") + verdict).c_str(), code, code == 0 || code == 1 || code == 2 || code == 124, message);
     ExitFn fn = s.exit_fn ? s.exit_fn : default_exit;
     fn(code);
 }

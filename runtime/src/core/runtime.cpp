@@ -23,6 +23,7 @@
 #include "nxrt/movie_vdec.h"
 #include "nxrt/video_codec.h"
 #include "nxrt/nxmodule.h"
+#include "nxrt/runlog.h"
 #include "nxrt/services.h"
 #include "nxrt/svc.h"
 #include "nxrt/symbols.h"
@@ -75,6 +76,7 @@ bool init(const InitOptions& opt) {
     if (opt.memguard) memguard_start();
     if (opt.watchdog) watchdog_start();
     config_log_effective();
+    runlog_start();             // run record for tests ([diag] run_events, event_ring, telemetry_s, ...; [dev] profile); a no-op when unset
     fault_watch_start();        // [diag] fault_watch: page faults split by address and code (pf_* hitch counters); off by default
     hitch_start();              // frame summary every 10 s and a line per frame over 50 ms ([diag] hitch_log / hitch_summary_s / hitch_ms); on by default
     soak_start();               // gauge sampler ([diag] soak_csv); a no-op when unset
@@ -117,6 +119,7 @@ void shutdown() {
     std::lock_guard<std::mutex> lk(g_lock);
     if (!g_up) return;
     NXLOG_I("runtime", "end-of-run summary:\n%s", summary().c_str());
+    runlog_end("shutdown", 0, true);
     timestep::shutdown();
     tt::shutdown();
     prof_sampler_stop();

@@ -39,6 +39,10 @@ uint64_t log_count(LogLevel l);        // lines written at exactly this level
 // Test hook: every formatted line (without the trailing newline) is also passed to the sink. Null removes it.
 using LogSink = void (*)(LogLevel level, const char* line, void* user);
 void log_set_sink(LogSink sink, void* user);
+// The run record (runlog.h): called for every error, warning and Info line that is written, before the log's lock is taken, with the tag and
+// the message (no prefix). Null removes it. It must not log. Set only while the run record is on.
+using LogEventHook = void (*)(LogLevel level, const char* tag, const char* msg);
+void log_set_event_hook(LogEventHook hook);
 
 void logv(LogLevel l, const char* tag, const char* fmt, va_list ap);
 void logf(LogLevel l, const char* tag, const char* fmt, ...)

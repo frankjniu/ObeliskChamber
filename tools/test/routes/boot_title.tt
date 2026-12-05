@@ -1,0 +1,8 @@
+# Boot to the title and stand there: for start-up checks and the fault cases that fail during start (no save needed).
+@timeout 0
+@until events:first_frame >= 1 timeout=36000
+@at 12000
+@shot 01_title
+@sleep 8000
+@shot 02_title_later
+@pass

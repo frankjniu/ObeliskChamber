@@ -1,0 +1,40 @@
+{
+ "name": "stability",
+ "description": "30 minutes of play per save with telemetry: no crash, freeze or memory climb (peaks against budgets), hitches counted.",
+ "defaults": {
+  "route": "soak_walk.tt",
+  "timeout_s": 2700,
+  "reruns": 0,
+  "expect": {
+   "end_reason": "script pass",
+   "budgets": {
+    "peak_ws_mb": 9000,
+    "peak_commit_mb": 12000
+   },
+   "shots_not_blank": true
+  }
+ },
+ "cases": [
+  {
+   "name": "soak_000",
+   "save_slot": "000",
+   "about": "30 minutes on save 000"
+  },
+  {
+   "name": "soak_004",
+   "save_slot": "004",
+   "about": "30 minutes on save 004"
+  },
+  {
+   "name": "cold_cache_start",
+   "route": "smoke_continue.tt",
+   "save_slot": "000",
+   "timeout_s": 900,
+   "cold_cache": true,
+   "about": "a first start: every shader compiled anew (as a player's first run), still no crash or freeze",
+   "expect": {
+    "budgets": {}
+   }
+  }
+ ]
+}
