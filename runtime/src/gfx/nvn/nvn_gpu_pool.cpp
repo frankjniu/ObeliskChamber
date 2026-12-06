@@ -112,7 +112,6 @@ uint64_t import_stride() {
 uint64_t import_overlap() { return import_stride() / 4; }
 
 void destroy_chunk(PoolChunk& c);
-bool pool_free_reap();
 nxrt::GaugeCounter g_import_failures("nvn.pool_import_failures");
 nxrt::GaugeCounter g_shared_import_hits("nvn.pool_shared_import_hits");
 nxrt::GaugeCounter g_copy_fallbacks("nvn.pool_copy_fallbacks");
@@ -328,46 +327,18 @@ bool import_range(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size, const c
     return true;
 }
 
-// [nvn] pool_free_reap (default false): a destroyed pool's (or a retried chunk's) Vulkan objects are freed on the reaper thread ([nvn] reaper)
-// instead of in retire() on the render thread. vkFreeMemory of an imported 64 MiB chunk took up to ~14 ms in Dark-Emblem's release notes
-// (idea only, closed source; credit Dark-Emblem), and no hitch phase counted it. The tables (copy list, buffer views) are still updated here,
-// on the render thread; only vkDestroyBuffer / vmaDestroyBuffer, vkFreeMemory and the private view's unmap move, in the same order. The GPU is
-// done with them or never had them: destroy_chunk runs from defer_destroy (pool destroy, chunk retry), at
-// pool_shutdown (device idle; the reaper is flushed before the device goes), or on objects never submitted (failed import, copy fallback, slab
-// release). AMD / Intel not measured. false: everything here, as before.
-bool pool_free_reap() {
-    static const bool on = config_get_bool("nvn", "pool_free_reap", false) && config_get_bool("nvn", "reaper", true);
-    return on;
-}
-
 void destroy_chunk(PoolChunk& c) {
     if (c.backing) { c = PoolChunk{}; return; }
     gfx::Device& dev = device();
-    const bool reap = pool_free_reap();
-    gfx::Buffer copy;
     if (c.copy.buffer) {
         std::lock_guard<std::mutex> lock(g_copies_mu);
         g_copies.erase(&c);
         g_have_copies.store(!g_copies.empty());
         buffer_views_forget(c.copy.buffer);
-        if (reap) copy = c.copy;
-        else dev.destroy_buffer(c.copy);
+        dev.destroy_buffer(c.copy);
         c.buffer = VK_NULL_HANDLE;
     }
     if (c.buffer && !c.failed) buffer_views_forget(c.buffer);
-    if (reap) {
-        if (copy.buffer || c.buffer || c.mem || c.view) {
-            reap_vk([copy, buf = c.buffer, mem = c.mem, view = c.view]() mutable {
-                gfx::Device& d = device();
-                if (copy.buffer) d.destroy_buffer(copy);
-                if (buf) { vkDestroyBuffer(d.device(), buf, nullptr); vk_gauge_buffers().sub(1); }
-                if (mem) vkFreeMemory(d.device(), mem, nullptr);
-                if (view) mem::heap_private_view_unmap(view);
-            });
-        }
-        c = PoolChunk{};
-        return;
-    }
     if (c.buffer) { vkDestroyBuffer(dev.device(), c.buffer, nullptr); vk_gauge_buffers().sub(1); }
     if (c.mem) {
         vkFreeMemory(dev.device(), c.mem, nullptr);
