@@ -332,7 +332,9 @@ bool import_range(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size, const c
 // instead of in retire() on the render thread. vkFreeMemory of an imported 64 MiB chunk took up to ~14 ms in Dark-Emblem's release notes
 // (idea only, closed source; credit Dark-Emblem), and no hitch phase counted it. The tables (copy list, buffer views) are still updated here,
 // on the render thread; only vkDestroyBuffer / vmaDestroyBuffer, vkFreeMemory and the private view's unmap move, in the same order. The GPU is
-// already done with them (destroy_chunk runs from defer_destroy). false: everything here, as before.
+// done with them or never had them: destroy_chunk runs from defer_destroy (pool destroy, chunk retry), at
+// pool_shutdown (device idle; the reaper is flushed before the device goes), or on objects never submitted (failed import, copy fallback, slab
+// release). AMD / Intel not measured. false: everything here, as before.
 bool pool_free_reap() {
     static const bool on = config_get_bool("nvn", "pool_free_reap", false) && config_get_bool("nvn", "reaper", true);
     return on;
