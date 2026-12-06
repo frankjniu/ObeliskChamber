@@ -44,7 +44,7 @@ def write_suite(out_dir, head, cases):
     return os.path.join(out_dir, 'report.md')
 
 
-def write_ab(out_dir, head, rows_md, word, reasons, runs, shots):
+def write_ab(out_dir, head, rows_md, word, reasons, runs, shots, stats=None):
     """head: {'names', 'a', 'b', 'exe_a', 'exe_b', 'route', 'machine', 'time', 'stopped'}"""
     na, nb = head['names']
     lines = ['# A/B: %s against %s on %s' % (nb, na, head.get('machine')), '', head.get('time', ''), '',
@@ -53,9 +53,14 @@ def write_ab(out_dir, head, rows_md, word, reasons, runs, shots):
              '- route `%s`, save slot %s' % (head.get('route'), head.get('save_slot')), '']
     if head.get('stopped'):
         lines += ['Stopped early: ' + head['stopped'], '']
+    if head.get('route_notes'):
+        lines += ['**Route timing:** this route can lose a walk on a slow boot (`testrun.py lint`): ' + '; '.join(head['route_notes']),
+                  '']
     lines += ['**Verdict for this batch: %s.** %s' % (word, ' '.join(reasons)), '',
-              'One batch is not enough to merge on a lean (CLAUDE.md section 6): run a second batch or the other machine.', '',
-              rows_md, '', '## Runs', '', '| run | side | exit | used | folder |', '|---|---|---|---|---|']
+              'One batch is not enough to merge on a lean (CLAUDE.md section 6): run a second batch or the other machine.', '']
+    if stats:
+        lines += ['Statistics (for reading; the verdict above is the merge rule\'s): ' + ' '.join(stats), '']
+    lines += [rows_md, '', '## Runs', '', '| run | side | exit | used | folder |', '|---|---|---|---|---|']
     for r in runs:
         lines.append('| %d | %s | %s | %s | `%s` |' % (r['n'], r['side'], r['exit'], 'yes' if r['used'] else 'no: ' + r.get('why', ''),
                                                       r['dir']))
@@ -64,5 +69,5 @@ def write_ab(out_dir, head, rows_md, word, reasons, runs, shots):
     with open(os.path.join(out_dir, 'report.md'), 'w', encoding='utf-8') as f:
         f.write('\n'.join(lines) + '\n')
     with open(os.path.join(out_dir, 'summary.json'), 'w', encoding='utf-8') as f:
-        json.dump({'head': head, 'verdict': word, 'reasons': reasons, 'runs': runs}, f, indent=1, default=str)
+        json.dump({'head': head, 'verdict': word, 'reasons': reasons, 'stats': stats or [], 'runs': runs}, f, indent=1, default=str)
     return os.path.join(out_dir, 'report.md')

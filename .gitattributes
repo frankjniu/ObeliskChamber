@@ -1,0 +1,2 @@
+# Claude Code hook scripts run under Git Bash on Windows: a CRLF checkout (core.autocrlf=true) would break py.sh.
+.claude/hooks/* text eol=lf

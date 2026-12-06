@@ -4,7 +4,8 @@ import { fileDetail } from '../rusttext.js';
 
 /*
  * Settings schema. Every key is described in runtime/docs/CONFIG.md.
- *   file: "game" (ObeliskChamber.ini), "controls" (controls.ini, written by the game on its first start) or "config" (the launcher's own options)
+ *   file: "game" (ObeliskChamber.ini), "controls" (controls.ini, written by the game on its first start) or "config" (the launcher's own options);
+ *   a field may give its own `file`, which wins over its section's
  * Types: select, toggle, size, autonum, range (0 to `max`, default 1, shown as a percentage), path, text, number, language. A toggle with `on` / `off` writes those words
  * instead of 1 / 0 (`off`, 0, false or no read as off, anything else as on).
  * Text is a key into src/locales: `label` and `hint` are always translated, and an option name that contains a dot is a key
@@ -65,6 +66,10 @@ const SECTIONS = [
       { id: 'texture_detail', type: 'select', label: 'settings.textureDetail.label', sec: 'gfx', key: 'texture_detail', def: 'auto',
         options: [['auto', 'settings.textureDetail.auto'], ['full', 'settings.textureDetail.full'], ['half', 'settings.textureDetail.half']],
         hint: 'settings.textureDetail.hint' },
+      // [display] anisotropy of controls.ini (runtime/src/gfx/nvn/nvn_gpu_texture.cpp tuned_sampler): a minimum on every filtered texture; the
+      // F1 menu and Recomp Options change it while the game runs
+      { id: 'anisotropy', type: 'select', file: 'controls', label: 'settings.anisotropy.label', sec: 'display', key: 'anisotropy', def: '0',
+        options: [['0', 'settings.anisotropy.game'], ['2', '2x'], ['4', '4x'], ['8', '8x'], ['16', '16x']], hint: 'settings.anisotropy.hint' },
       // [gfx] astc_bc (runtime/src/gfx/nvn/nvn_texdata.h): opaque ASTC textures as BC1, half the video memory of BC7
       { id: 'astc_bc', type: 'select', label: 'settings.astcBc.label', sec: 'gfx', key: 'astc_bc', def: 'auto',
         options: [['auto', 'settings.astcBc.auto'], ['off', 'settings.astcBc.off'], ['bc1', 'settings.astcBc.bc1']],
@@ -161,6 +166,8 @@ const SECTIONS = [
       { id: 'game_dir', type: 'path', label: 'settings.gameDir.label', sec: '', key: 'game_dir', def: '', placeholder: 'settings.gameDir.placeholder', hint: 'settings.gameDir.hint' },
       { id: 'jobs', type: 'number', label: 'settings.jobs.label', sec: '', key: 'jobs', def: '0', min: 0, max: 256, hint: 'settings.jobs.hint' },
       { id: 'minimize_on_play', type: 'toggle', label: 'settings.minimizeOnPlay.label', sec: '', key: 'minimize_on_play', def: '0' },
+      // A copy of the saves in save-backups/ before Play when one is due (launcher/src-tauri/src/saves.rs). On unless unticked (launcher.json no_save_backups).
+      { id: 'save_backups', type: 'toggle', label: 'settings.saveBackups.label', sec: '', key: 'save_backups', def: '1', hint: 'settings.saveBackups.hint' },
       // S1: Play first runs ObeliskChamber.exe --build-pipelines when a build is due (launcher/src-tauri/src/pipelines.rs). Off unless ticked.
       { id: 'build_pipelines', type: 'toggle', label: 'settings.buildPipelines.label', sec: '', key: 'build_pipelines', def: '0', hint: 'settings.buildPipelines.hint' },
       // The launcher drawn with the game's own menu art, read from the dump at start (src/gameart.js). Read once, when the launcher starts.
@@ -234,7 +241,7 @@ const optName = (label) => (String(label).includes('.') ? t(label) : label);
 export async function render(el, ctx) {
   const [cfg, status] = await Promise.all([api('get_config'), api('game_status')]);
   const data = await api('read_settings').catch(() => ({ game_dir: '', game: {}, controls: {}, controls_exists: false }));
-  const files = { game: data.game, controls: data.controls, config: { repo_dir: cfg.repo_dir, game_dir: cfg.game_dir, jobs: String(cfg.jobs || 0), minimize_on_play: cfg.minimize_on_play ? '1' : '0', build_pipelines: cfg.build_pipelines ? '1' : '0', game_art: cfg.game_art ? '1' : '0', runner: cfg.runner || '', mods_browse: cfg.mods_browse ? '1' : '0', mods_registry: cfg.mods_registry || '' } };
+  const files = { game: data.game, controls: data.controls, config: { repo_dir: cfg.repo_dir, game_dir: cfg.game_dir, jobs: String(cfg.jobs || 0), minimize_on_play: cfg.minimize_on_play ? '1' : '0', build_pipelines: cfg.build_pipelines ? '1' : '0', game_art: cfg.game_art ? '1' : '0', runner: cfg.runner || '', mods_browse: cfg.mods_browse ? '1' : '0', mods_registry: cfg.mods_registry || '', save_backups: cfg.no_save_backups ? '0' : '1' } };
   const exists = { game: true, controls: data.controls_exists, config: true };
   const keyOf = (f, k) => (f.file === 'config' ? k : `${f.sec}.${k}`);
   const get = (f, k, def) => files[f.file][keyOf(f, k)] ?? def;
@@ -274,7 +281,7 @@ export async function render(el, ctx) {
     preset: () => [],
   };
 
-  const all = SECTIONS.flatMap((s) => s.fields.map((f) => ({ ...f, file: s.file })));
+  const all = SECTIONS.flatMap((s) => s.fields.map((f) => ({ file: s.file, ...f })));   // a field may name a file of its own
   const model = {};
   const orig = {};
   for (const f of all) {
@@ -383,7 +390,7 @@ export async function render(el, ctx) {
         </div>
         ${status.state === 'running' ? `<div class="banner warn">${icon('triangle-alert')}<div>${esc(t('settings.gameRunning'))}</div></div>` : ''}
         ${!data.controls_exists ? `<div class="banner info">${icon('info')}<div>${esc(t('settings.noControlsBefore'))}<code>${esc(data.game_dir)}</code>${esc(t('settings.noControlsAfter'))}</div></div>` : ''}
-        <div class="fields">${sec.fields.map((f) => fieldHtml({ ...f, file: sec.file })).join('')}</div>
+        <div class="fields">${sec.fields.map((f) => fieldHtml({ file: sec.file, ...f })).join('')}</div>
       </div>`;
     refreshIcons();
     bind();
@@ -589,7 +596,9 @@ export async function render(el, ctx) {
     const cfgNew = { ...cfg };
     for (const f of dirtyFields()) {
       for (const [sec, key, value] of WRITE[f.type](f, model[f.id])) {
-        if (f.file === 'config') {
+        if (f.file === 'config' && key === 'save_backups') {
+          cfgNew.no_save_backups = value !== '1'; // stored inverted, so a launcher.json without it makes backups
+        } else if (f.file === 'config') {
           cfgNew[key] = key === 'minimize_on_play' || key === 'game_art' || key === 'build_pipelines' || key === 'mods_browse' ? value === '1' : key === 'jobs' ? parseInt(value, 10) || 0 : key === 'runner' || key === 'mods_registry' ? String(value).trim() : fwd(value);
         } else {
           edits.push({ file: f.file, section: sec, key, value });

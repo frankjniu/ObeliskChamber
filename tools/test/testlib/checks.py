@@ -8,9 +8,14 @@ so a broken setup never reads as a pass.
 import fnmatch
 import os
 import re
+
+from . import routelint
 import struct
+import subprocess
+import sys
 
 KNOWN_ERRORS = os.path.join(os.path.dirname(__file__), '..', 'known_errors.txt')
+SHOT_DIFF = os.path.join(os.path.dirname(__file__), '..', '..', 'perf', 'shot_diff.py')
 
 
 def load_known(path=KNOWN_ERRORS):
@@ -54,7 +59,8 @@ def thumb_stats(t):
 class Context:
     """What the checks read: filled by the runner after a launch."""
 
-    def __init__(self, result, record, case_dir, crash_text='', freeze_text='', save_diff=None, known=None, tt_result=None):
+    def __init__(self, result, record, case_dir, crash_text='', freeze_text='', save_diff=None, known=None, tt_result=None,
+                 ref_dirs=None):
         self.result = result            # launch.run's dict
         self.rec = record               # runrecord.RunRecord
         self.case_dir = case_dir
@@ -63,6 +69,7 @@ class Context:
         self.save_diff = save_diff or {'added': [], 'removed': [], 'changed': []}
         self.known = known if known is not None else load_known()
         self.tt = tt_result or {}
+        self.ref_dirs = ref_dirs or []  # this case's saved reference screenshot runs on this PC (testrun.py --save-refs), oldest first
         self._log = None
 
     def log_text(self):
@@ -239,6 +246,111 @@ def c_tt_verdict(ctx, want):
     return v in want, 'script verdict %s (want %s)%s' % (v, ' or '.join(want), (': ' + msg[:200]) if msg and v not in want else '')
 
 
+def c_route_complete(ctx, _):
+    """The route ran to its end: the script wrote its result, ended with a pass at its last step or an @pass, and took every
+    screenshot it asked for. A window closed by hand, a game that quit or was killed, or a route stuck at a step fails here, whatever
+    the exit code says. On a wall-clock timeout the detail says whether frames still came (a route stuck at a step: a press that
+    landed early, a menu that wasn't there) rather than a hang (the freeze watchdog ends a hang with exit 5)."""
+    tt = ctx.tt
+    if not tt:
+        return False, ('no script result (tt\\result.json): the game ended before the script did (window closed, quit or killed, '
+                       'exit %s)' % ctx.result.get('exit'))
+    total, done = tt.get('steps_total'), tt.get('steps_done')
+    where = 'step %s of %s' % (done, total)
+    if tt.get('fail_line', -1) not in (-1, 0, None):
+        where += ', script line %s' % tt['fail_line']
+    v, msg = tt.get('verdict'), tt.get('message', '')
+    if v == 'timeout':
+        frames, wall = tt.get('frames') or 0, tt.get('wall_s') or 0
+        rate = frames / wall if wall else 0
+        kind = ('the game was still drawing frames (about %.0f a second over the run), so the route got stuck there: not a hang' % rate
+                if frames and rate >= 5 else 'few or no frames came, so it may be a hang the watchdog did not catch')
+        return False, 'wall-clock timeout at %s after %s frames in %.0f s: %s' % (where, frames, wall, kind)
+    if v != 'pass':
+        return False, 'the script ended %s at %s: %s' % (v, where, msg[:200] or '(no message)')
+    if not (msg == 'script finished' or msg.startswith('@pass')):
+        return False, 'the script passed without finishing (%s) at %s' % (msg[:200], where)
+    missing = list(tt.get('missing_shots') or [])
+    folder = ctx.result.get('shots', '')
+    for name in tt.get('shots') or []:
+        if folder and not os.path.exists(os.path.join(folder, name)):
+            missing.append(name)
+    if missing:
+        return False, 'route finished (%s) but %d screenshot(s) were not written: %s' % (where, len(missing), missing[:5])
+    return True, 'route finished: %s, %d screenshot(s)' % (msg[:80], len(tt.get('shots') or []))
+
+
+def c_route_waits_for_load(ctx, _):
+    """The route waits for its area with @loaded before it moves, and doesn't time moves from the launch after that (routelint.py):
+    otherwise a slow first boot (cold files after a build) loses the walk while the route still passes."""
+    path = ctx.tt.get('script') or ctx.result.get('route', '')
+    if not path or not os.path.exists(path):
+        return False, 'the route file is not known or not found (%s): cannot check its timing' % (path or 'none')
+    issues = routelint.lint_file(path)
+    if not issues:
+        return True, 'moves wait for the load (@loaded), nothing timed from the launch after it'
+    return False, '; '.join('line %d %s' % (n, why) for n, why in issues[:3])
+
+
+def _thumb_names(folder):
+    if not folder or not os.path.isdir(folder):
+        return set()
+    return {f[:-len('.png.thumb')] for f in os.listdir(folder) if f.endswith('.png.thumb')}
+
+
+def c_shots_match_ref(ctx, _):
+    """This run's screenshots against this PC's saved reference runs of the case, with tools/perf/shot_diff.py: a shot differs when
+    it is further from the reference than twice the reference runs' own run-to-run noise (and over 1.0 of 255). Needs two reference
+    runs for the noise; with none saved yet it passes and says so. The references are game pictures: they live in work\\tests\\refs
+    on the PC, never in the repository."""
+    refs = [d for d in ctx.ref_dirs if _thumb_names(d)]
+    if not refs and not ctx.tt.get('shots') and not _thumb_names(ctx.result.get('shots', '')):
+        return True, 'the run took no screenshots: nothing to compare'
+    if not refs:
+        return True, 'no reference screenshots for this case on this PC yet (save some with run --save-refs): not compared'
+    if len(refs) < 2:
+        return False, 'one reference run only (%s): save a second with run --save-refs, the noise needs two' % refs[0]
+    folder = ctx.result.get('shots', '')
+    have = _thumb_names(folder)
+    want = _thumb_names(refs[-1]) & _thumb_names(refs[-2])
+    missing = sorted(want - have)
+    out = os.path.join(ctx.case_dir, 'ref_diffs')
+    cmd = [sys.executable, '-I', SHOT_DIFF, '--a', refs[-1], refs[-2], '--b', folder, '--names', 'ref', 'run', '--out', out]
+    try:
+        text = subprocess.run(cmd, capture_output=True, text=True, timeout=600).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, 'shot_diff.py did not run: %r' % e
+    with open(os.path.join(ctx.case_dir, 'ref_diff.txt'), 'w', encoding='utf-8') as f:
+        f.write(text)
+    # one row per shot both have, ending with its verdict; anything but "same within noise" fails (DIFFERS, sizes differ, and
+    # "no noise run" when the two references can't be compared with each other: other sizes, a broken thumbnail)
+    lines = text.splitlines()
+    common = sorted(want & have)
+    other = {}
+    for name in common:
+        row = next((ln.rstrip() for ln in lines if ln.startswith(name + ' ')), '')
+        verdict = next((v for v in ('same within noise', 'DIFFERS', 'sizes differ', 'no noise run') if row.endswith(v)), 'not compared')
+        if verdict != 'same within noise':
+            other.setdefault(verdict, []).append(name)
+    bad = []
+    if other.get('DIFFERS'):
+        bad.append('%d shot(s) differ from the reference beyond its noise: %s (side by side in %s)' % (
+            len(other['DIFFERS']), other['DIFFERS'][:5], out))
+    if other.get('sizes differ'):
+        bad.append('size differs from the reference: %s' % other['sizes differ'][:5])
+    if other.get('no noise run'):
+        bad.append('the two reference runs can\'t be compared with each other (other sizes or a broken thumbnail), so there is no '
+                   'noise figure: save new references: %s' % other['no noise run'][:5])
+    if other.get('not compared'):
+        bad.append('shot_diff.py gave no verdict for %s (ref_diff.txt)' % other['not compared'][:5])
+    if missing:
+        bad.append('missing against the reference: %s' % missing[:5])
+    compared = len(common)
+    if not compared:
+        bad.append('no screenshot in common with the reference')
+    return not bad, '; '.join(bad) if bad else '%d shot(s) match the reference within its noise (ref_diff.txt)' % compared
+
+
 CHECKS = {
     'exit': c_exit,
     'record': c_record,
@@ -256,6 +368,9 @@ CHECKS = {
     'end_reason': c_end_reason,
     'save_changes': c_save_changes,
     'tt_verdict': c_tt_verdict,
+    'route_complete': c_route_complete,
+    'route_waits_for_load': c_route_waits_for_load,
+    'shots_match_ref': c_shots_match_ref,
 }
 
 

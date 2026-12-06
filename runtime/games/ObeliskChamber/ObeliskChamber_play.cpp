@@ -311,6 +311,7 @@ void play_install(uint64_t base, play::GameHost*, const play::Settings&) {
     s.base = base;
     res_install(base);
     crowd_install(base);
+    camera_install(base);
     filecache_install(base);
     detail_install();   // before the game's file system is set up: the graphics settings files are edited as the RomFS is laid out
     msg_install();      // the same: our messages in the dialogs' message files (the System menu's Quit Game)
@@ -424,6 +425,7 @@ void play_remove() {
     State& s = st();
     wide_remove();
     crowd_remove();
+    camera_remove();
     realstep_remove();
     for (uint32_t* h : {&s.hook, &s.movie_select, &s.movie_count, &s.step_hook, &s.cursor_x, &s.cursor_y}) {
         if (*h) hook_remove(*h);

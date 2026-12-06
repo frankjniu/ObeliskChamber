@@ -14,6 +14,7 @@ mod nup;
 mod pipelines;
 mod play;
 mod prepare;
+mod saves;
 mod settings;
 mod setup;
 mod steam;
@@ -61,6 +62,8 @@ struct Config {
     mods_browse: bool,
     /// An https URL of a curated mod list (index.json in the format of metrist38/fefw-mods) shown first in Browse. Empty: none.
     mods_registry: String,
+    /// No automatic save backups before Play (saves.rs). Off, so backups are made, unless the player turns them off.
+    no_save_backups: bool,
 }
 
 fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -514,12 +517,16 @@ fn play(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), String> 
     if state.progress.lock().unwrap().state == "running" {
         return Err("Setup is running. Wait for it or pause it first.".into());
     }
+    if saves::replacing() {
+        return Err("The saves are being restored or imported: wait for that, then play.".into());
+    }
     let cfg = load_config(&app);
     let p = paths(&cfg)?;
     if !setup::complete(&p) {
         return Err("Setup is not finished: open Setup and press Set up.".into());
     }
     settings::ensure_play_paths(&p.game_dir, &p)?;
+    play::set_auto_backup(!cfg.no_save_backups);
     if cfg.build_pipelines {
         let driver = pipelines::driver_fingerprint();
         let why = pipelines::reasons(&p.game_dir, &p.exe(), &cfg.pipelines_driver, driver.as_deref(), cfg.pipelines_cold_log);
@@ -651,6 +658,64 @@ fn open_game_dir(app: AppHandle) -> Result<(), String> {
 fn open_mods_dir(app: AppHandle) -> Result<(), String> {
     let cfg = load_config(&app);
     let dir = game_dir_of(&cfg, &need_repo(&cfg)?).join("mods");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    play::open_with_shell(&dir)
+}
+
+// ---- saves (saves.rs) ----
+
+/// The game's run folder (where save-backups/ goes).
+fn saves_game_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let cfg = load_config(app);
+    Ok(game_dir_of(&cfg, &need_repo(&cfg)?))
+}
+
+fn saves_may_change(app: &AppHandle) -> Result<(), String> {
+    if play::busy(app) {
+        return Err("The game is running: close it first, then change the saves.".into());
+    }
+    Ok(())
+}
+
+const LAUNCHER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[tauri::command]
+async fn saves_info(app: AppHandle) -> Result<saves::Info, String> {
+    let dir = saves_game_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || saves::info(&dir)).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn saves_backup_now(app: AppHandle) -> Result<saves::Backup, String> {
+    saves_may_change(&app)?;
+    let dir = saves_game_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || saves::backup(&dir, "manual", LAUNCHER_VERSION)).await.map_err(|e| e.to_string())?
+}
+
+/// Puts a backup back; returns the safety copy of the saves it replaced (None when there were none).
+#[tauri::command]
+async fn saves_restore(app: AppHandle, name: String) -> Result<Option<saves::Backup>, String> {
+    saves_may_change(&app)?;
+    let dir = saves_game_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || saves::restore(&dir, &name, LAUNCHER_VERSION)).await.map_err(|e| e.to_string())?
+}
+
+/// Chooses the save folder (or the game folder) of another install for Import.
+#[tauri::command]
+async fn saves_pick_import(app: AppHandle) -> Option<String> {
+    app.dialog().file().set_title("Choose the other install's save folder").blocking_pick_folder().and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+async fn saves_import(app: AppHandle, path: String) -> Result<Option<saves::Backup>, String> {
+    saves_may_change(&app)?;
+    let dir = saves_game_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || saves::import(&dir, Path::new(&path), LAUNCHER_VERSION)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn saves_open_backups(app: AppHandle) -> Result<(), String> {
+    let dir = saves::backups_dir(&saves_game_dir(&app)?);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     play::open_with_shell(&dir)
 }
@@ -963,6 +1028,12 @@ fn main() {
             open_game_file,
             open_game_dir,
             open_mods_dir,
+            saves_info,
+            saves_backup_now,
+            saves_restore,
+            saves_pick_import,
+            saves_import,
+            saves_open_backups,
             mods_list,
             mods_set_parts,
             mods_reorder,

@@ -68,7 +68,98 @@ export async function render(el, ctx) {
     if (m.dlls) chips.push(`<span class="chip ${m.exefs_on && !m.off_by_name && snap.dll_mods ? 'ok' : 'warn'}">${icon('plug')}${esc(t('mods.partDll'))}</span>`);
     if (m.sites) chips.push(`<span class="chip">${esc(t('mods.partSites'))}</span>`);
     if (needsBuild(m)) chips.push(`<span class="chip warn">${icon('hammer')}${esc(t('mods.needsBuild'))}</span>`);
+    if (canUpdate(m) && knownNewer(m)) chips.push(`<span class="chip warn">${icon('refresh-cw')}${esc(t('mods.updateAvailable'))}</span>`);
     return chips.join('');
+  }
+
+  // Why Windows would not load a DLL (its error code, from the runtime's ObeliskChamber_mods.json)
+  function loadReason(code) {
+    if (code === 126) return t('mods.err126');
+    if (code === 127) return t('mods.err127');
+    if (code === 193) return t('mods.err193');
+    return t('mods.errOther', { code });
+  }
+
+  // What this mod's code did the last time the game ran: one line per DLL, plus hook sites this build lacks. Results for a DLL changed
+  // since are left out (they may no longer hold), as are those of a mod that is off now.
+  function runLines(m) {
+    const run = snap.last_run;
+    if (!run || m.off_by_name || !m.exefs_on) return '';
+    const line = (warn, ic, text) => `<p class="mod-run ${warn ? 'warn' : 'dim'}">${icon(ic)}<span>${esc(text)}</span></p>`;
+    const out = [];
+    for (const d of run.dlls.filter((x) => x.mod === m.folder && !x.changed)) {
+      const p = (key, vars = {}) => t(key, { dll: d.dll, ...vars });
+      if (d.state === 'started') out.push(line(false, 'circle-check', p(d.hooks === 1 ? 'mods.runStartedOne' : 'mods.runStarted', { count: d.hooks })));
+      else if (d.state === 'loaded') out.push(line(true, 'circle-alert', p(run.phase === 'started' ? 'mods.runNotStarted' : 'mods.runNotReached')));
+      else if (d.state === 'load_error') out.push(line(true, 'circle-x', p('mods.runLoadError', { reason: loadReason(d.error) })));
+      else if (d.state === 'not_code_mod') out.push(line(false, 'info', p('mods.runNotCodeMod')));
+      else if (d.state === 'declined_early' || d.state === 'declined_init') out.push(line(true, 'circle-alert', p('mods.runDeclined', { code: d.code })));
+      if (d.bad_hooks && !run.rebuilt) out.push(line(true, 'hammer', p('mods.runBadHooks', { count: d.bad_hooks })));
+    }
+    const miss = run.missing_sites.find((x) => x.mod === m.folder);
+    if (miss && !run.rebuilt && !needsBuild(m)) out.push(line(true, 'hammer', t('mods.runMissingSites', { count: miss.count })));
+    return out.join('');
+  }
+
+  // Update (a mod installed from the Browse tab, at the top of mods/): its GameBanana page is read again; when it has a newer file, that
+  // file is downloaded and shown in the install panel, set to replace this folder (mod_install keeps its mod.ini, so its parts stay
+  // on or off, and its name keeps its place in the order). A page with several files goes to its Browse details, to pick one there.
+  const canUpdate = (m) => browseOn && m.top_level && !!m.gamebanana_id;
+  const knownNewer = (m) => br.items.some((i) => gbId(i) === m.gamebanana_id && newer(i, m));
+
+  async function updateMod(m) {
+    busy = true;
+    startOp('download');
+    draw();
+    let d = null;
+    try {
+      d = await api('mods_browse_detail', { source: 'gamebanana', id: m.gamebanana_id });
+    } catch (e) {
+      toast(errText(e), 'error');
+    }
+    const files = d ? [...d.files].sort((a, b) => (b.added_at || 0) - (a.added_at || 0)) : [];
+    // newer than what is installed: by the installed file (source.json file_id) when the page still lists it, else by the date the
+    // installed version had (a page's own date also moves when only its text is edited, so it is not used when the file is known)
+    const inst = m.source_file_id ? files.find((f) => f.id === m.source_file_id) : null;
+    const newerFiles = inst
+      ? files.filter((f) => f.id !== inst.id && (f.added_at || 0) > (inst.added_at || 0))
+      : m.source_file_id
+        ? files.filter((f) => f.id !== m.source_file_id) // the installed file is gone from the page
+        : d && d.item.updated_at > (m.source_updated || 0)
+          ? files
+          : [];
+    const newest = newerFiles[0];
+    const isNewer = !!newest;
+    if (d && !isNewer) toast(t('mods.upToDate', { name: m.name }), 'ok');
+    if (d && isNewer && newerFiles.length > 1) {
+      // several files (versions, variants, optional parts): the player picks on the details page
+      busy = false;
+      endOp();
+      tab = 1;
+      toast(t('mods.updatePick', { name: m.name }), 'ok');
+      detail = { item: d.item, data: d, loading: false, error: '' };
+      return draw();
+    }
+    if (d && isNewer && newest) {
+      try {
+        dl = { file_id: newest.id };
+        const pv = await api('mods_download', { item: d.item, file: newest });
+        // a single mod in it replaces this folder, whatever the download names it
+        const outer = pv.candidates.filter((c) => c.inside == null);
+        if (outer.length === 1) {
+          outer[0].name = m.folder;
+          outer[0].exists = true;
+        }
+        preview = pv;
+        previewFrom = d.item.name;
+      } catch (e) {
+        toast(errText(e), 'error');
+      }
+      dl = null;
+    }
+    busy = false;
+    endOp();
+    draw();
   }
 
   function modCard(m, rank, tops) {
@@ -91,6 +182,7 @@ export async function render(el, ctx) {
             <div class="chips">${partsChips(m)}</div>
             <div class="faint mod-meta">${meta}</div>
             ${m.description ? `<p class="dim mod-desc">${esc(m.description)}</p>` : ''}
+            ${runLines(m)}
           </div>
         </div>
         <div class="row wrap">
@@ -98,6 +190,7 @@ export async function render(el, ctx) {
           ${m.has_exefs ? `<button class="btn" data-act="exefs" data-help="${esc(t(m.off_by_parent ? 'mods.offByParentHint' : 'mods.exefsHint'))}" ${partsDis}>${icon(m.exefs_on && !m.off_by_name ? 'circle-check' : 'circle')}${esc(t('mods.partExefs'))}</button>` : ''}
           ${top ? `<button class="btn quiet" data-act="up" data-help="${esc(t('mods.upHint'))}" ${dis || pos <= 0 ? 'disabled' : ''}>${icon('arrow-up')}${esc(t('mods.up'))}</button>
           <button class="btn quiet" data-act="down" data-help="${esc(t('mods.downHint'))}" ${dis || pos < 0 || pos >= tops.length - 1 ? 'disabled' : ''}>${icon('arrow-down')}${esc(t('mods.down'))}</button>` : ''}
+          ${canUpdate(m) ? `<button class="btn quiet" data-act="update" data-help="${esc(t('mods.updateHint'))}" ${dis || preview ? 'disabled' : ''}>${icon('refresh-cw')}${esc(t(knownNewer(m) ? 'mods.update' : 'mods.checkUpdate'))}</button>` : ''}
           <button class="btn quiet" data-act="open">${icon('folder-open')}${esc(t('mods.open'))}</button>
           <button class="btn quiet" data-act="delete" ${dis}>${icon('trash-2')}${esc(t('mods.delete'))}</button>
         </div>
@@ -620,6 +713,7 @@ export async function render(el, ctx) {
           if (a === 'romfs') return act(() => api('mods_set_parts', { folder, romfs: !(m.romfs_on && on), exefs: on ? m.exefs_on : false }));
           if (a === 'exefs') return act(() => api('mods_set_parts', { folder, romfs: on ? m.romfs_on : false, exefs: !(m.exefs_on && on) }));
           if (a === 'open') return api('mods_open', { folder }).catch((e) => toast(errText(e), 'error'));
+          if (a === 'update') return updateMod(m);
           if (a === 'up' || a === 'down') {
             const order = [...tops];
             const i = order.indexOf(folder);

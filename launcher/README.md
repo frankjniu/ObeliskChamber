@@ -19,5 +19,12 @@ own setup steps on your PC (see docs/BUILDING.md), writes `ObeliskChamber.ini` i
   layout archive from the dump's `romfs/Layout` (`Title.arc`, `CommonMenu.arc`, `Common.arc`, `Textures/Common.arc`), `src/gameart.js`
   reads the textures (SARC, BNTX, BC1 / BC3) and sets them as CSS variables: the title light, windows, buttons, the Settings rows
   and value boxes, the arrows and the cursor. Nothing is copied or cached, and any part that cannot be read keeps the drawn look.
+- Saves (Play page, `src-tauri/src/saves.rs`): before Play the launcher copies the game's save folder (`[fs] save_dir`) into
+  `save-backups/` of the run folder when a copy is due (the first time, a new launcher version, Set up built the game again, a day
+  passed) and keeps the newest 5 of those; Settings, Launcher, "Back up saves before Play" (`no_save_backups` in launcher.json) turns
+  that off. Back up now, Restore and Import (the saves of another install) are on the Play page; Restore and Import first copy the
+  current saves, and replace the save folder as a whole.
+- Code mods (Mods page): after a run the page shows what each code mod's DLL did, from the game's `ObeliskChamber_mods.json`
+  (`[fs] mod_status`): started, could not be loaded and why, declined, or hooks this build lacks.
 - The icon is drawn by `icon/make_icon.py` (no outside artwork, needs Pillow); it writes every size the build uses and the game's
   `fefw.ico`.

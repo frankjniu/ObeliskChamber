@@ -1,0 +1,55 @@
+# The launcher (launcher/): its front end must bundle, its Rust side must compile, and its unit tests must pass, on Windows (the
+# released ObeliskChamber-launcher.exe) and on Linux (the AppImage). build-runtime.yml builds fefw_rt.dll only and never touches
+# the launcher, so without this a launcher change that breaks the build or a test shows up only at release time.
+# Runs only when the launcher (or this file) changes: on pull requests, and on master once merged.
+name: Launcher
+
+on:
+  push:
+    branches: ['master']
+    paths: ['launcher/**', '.github/workflows/launcher.yml']
+  pull_request:
+    paths: ['launcher/**', '.github/workflows/launcher.yml']
+  workflow_dispatch:
+
+jobs:
+  launcher:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: launcher
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: launcher/package-lock.json
+
+      # Tauri's Linux build packages (as in game-build/scripts/make-release-linux.sh)
+      - name: WebKitGTK and GTK (Linux)
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher/src-tauri
+
+      # The front end: Tauri's build embeds dist/, so it has to exist before the Rust side compiles.
+      - name: Front end (vite build)
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Unit tests (cargo test)
+        working-directory: launcher/src-tauri
+        run: cargo test --locked

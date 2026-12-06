@@ -12,6 +12,7 @@ pwsh -File tools\test\run_suite.ps1 ab --exe-a build:master --exe-b build:pr300 
 pwsh -File tools\test\run_suite.ps1 build-cache game-build\fefw\build\release --name pr300
 pwsh -File tools\test\run_suite.ps1 queue add run nightly     then, before leaving: queue run
 pwsh -File tools\test\run_suite.ps1 list -v                   the suites and their cases
+pwsh -File tools\test\run_suite.ps1 lint my_route.tt          does a route's timing hold on a slow (cold) boot
 ```
 
 `run_suite.ps1` only finds Python (`tools\.venv` first) and runs `python -I tools\test\testrun.py` with the same arguments. Exit code: 0
@@ -30,10 +31,25 @@ everything passed (a flaky case counts as passed and is marked), 1 something fai
 
 ## What a run does
 
+Before the first case, one warm-up launch (`--warmup 0` turns it off) continues the save of the first route case that will run
+with `smoke_continue.tt` (or the suite's `warmup_route`), after the same preflight check, and is left out of the results (no history,
+no references; it gets none of the case's env or ini, so a fault case's crash never reaches it). The first boot after a build, or after Windows dropped the game files
+from its cache, reads cold files: on the desktop (Dec 5) such a boot took 10.3 s to its first frame against 5.9 s, and Continue loaded
+in two parts with a 6 s loading screen between them, so a route timed from the launch walked on the loading screen. The warm-up takes
+that boot. To measure a player's first boot after an update (cold files), run with `--warmup 0` right after copying the build.
+
 For each case: the preflight check (the game is not already running, other processes keep the CPU and GPU under 20%, there is disk
 space, the GPU driver is the one the last run of the suite used), then a sandbox in the case's folder: a copy of the base ini with the
 case's ini edits, and a copy of the test saves with `[fs] save_dir` pointing at it. The PC's real ini and saves are never touched, and no
 run leaves a setting behind for the next (`[fefw] save_slot` is set per case, never left on 004).
+
+**Tests never load mods** (Kai, Dec 5): the test saves need none, and a mod changes what is measured. Every launch (and every
+`tools/perf/ab_run.ps1` run) points `[fs] mods` at an empty folder of its own, so the run folder's `mods\` (RomFS, exefs and DLL code
+mods) is never read; the environment wins over the base ini. A case or A/B side that sets `NXRT_FS_MODS` or `fs.mods` (any letter
+case) is refused; in a suite that case is reported as refused and the other cases still run. Mod-loader DLLs placed next to an exe
+(such as `dinput8.dll`) are loaded by Windows whatever `[fs] mods` says, so test exes come from a clean build folder. A
+game folder whose `ObeliskChamber.exe` was built by Set up with exefs mods installed has them compiled in: don't test that exe (test
+builds come from the developer build, which applies none).
 
 The game is started with the case's environment (`NXRT_<SECTION>_<KEY>`), its own log, run record, screenshot and script output folders
 inside the case folder, the mouse kept off the menus, screenshot thumbnails on and the display kept awake. A run still going at the
@@ -82,7 +98,8 @@ every case gets, a case's own win) and `cases`. A case:
 | `expect` | the checks (below); `"check": null` turns off a default one |
 
 Every case checks by default: a run record was written, no crash, no freeze, no error line that `tools\test\known_errors.txt` doesn't
-list; with a route also exit 0 and the script's verdict `pass`. More checks (tools/test/testlib/checks.py):
+list; with a route also exit 0 and the script's verdict `pass`, and for a route meant to pass, `route_complete` and `shots_match_ref`
+(below). More checks (tools/test/testlib/checks.py):
 
 | Check | Value |
 |---|---|
@@ -96,6 +113,14 @@ list; with a route also exit 0 and the script's verdict `pass`. More checks (too
 | `crash_report_contains` | texts the crash report must have |
 | `save_changes` | the save folder before against after: `added`, `changed`, `removed` (globs that must match), `unchanged` (globs nothing changed may match), `no_removed`, `none` |
 | `tt_verdict` | the script's verdict (`pass`, `fail`, `error`, `freeze`, `crash`) |
+| `route_waits_for_load` | the route's timing holds on a slow boot (tools/test/testlib/routelint.py): no move (`stick`, or `press`/`hold` of a d-pad direction) before the first wait for the area (`@loaded`, or a wait on the game's state: `@area`, `@world`, `@pos`, `@warp`, `@until`, `@mash`, `@mashuntil`, `@goto`), and no move timed by `@at` or `@frame` after such a wait without an `@origin` between them (both count from the script's start otherwise). A case whose route fails it runs once, without its reruns. On by default with `route_complete`; `testrun.py lint <route>` checks a route by itself, and an A/B report names the problems of its route |
+| `route_complete` | the route reached its end: the script wrote `tt\result.json`, passed at its last step or an `@pass`, and every `@shot` file exists. A window closed by hand or a game that quit fails here even with exit 0. On a wall-clock timeout it names the step and says whether frames still came (a route stuck at a step, not a hang; the watchdog ends a hang with exit 5) |
+| `shots_match_ref` | the screenshots against this PC's two newest reference runs of the case (`work\tests\refs\<suite>\<case>\<time>\`), with tools/perf/shot_diff.py: a shot differs when it is further from them than twice their own run-to-run noise and over 1.0 of 255; a missing shot or another size fails too. Differences go to the case folder's `ref_diffs\` (side by side) and `ref_diff.txt`. No reference yet: passes and says so; one only: fails (the noise needs two) |
+
+**Reference screenshots.** `run <suite> --save-refs` keeps the thumbnails of each passing route case as a new reference run in
+`work\tests\refs\` (game pictures: on the PC only, never in the repository); a run with `--save-refs` isn't judged against the old
+references. Save two runs of master before relying on the check, and
+save new ones after a change meant to look different merges. Nothing deletes old reference runs; the check uses the newest two.
 
 ## A/B runs
 
@@ -103,7 +128,14 @@ list; with a route also exit 0 and the script's verdict `pass`. More checks (too
 A and B alternating in pairs (A B, B A, ...) so drift falls on both sides, up to `--runs` a side, on `perf_walk.tt` (scenes `still`,
 `walk`, `camera`) or `--route`. A run that did not pass is left out and named. The table compares the sides per scene (mean fps, 1% low,
 worst frame, render thread replay, frames over 50 ms) and per run (all loads, first frame, hitches, peak working set): a metric whose
-ranges are apart is a difference, overlapping ranges are noise.
+ranges are apart is a difference, overlapping ranges are noise. A run counts only when its route reached its end (`route_complete`):
+exit 0 alone also comes from a window closed by hand, and such a run is left out with the reason.
+
+Each row also has statistics, for reading: a two-sided Mann-Whitney `p` (exact over every split of the runs up to 8 + 8 runs, sampled with a fixed seed
+above; with 3 + 3 it can't go below 0.10, with 5 + 5 not below 0.008), a seeded 95% bootstrap interval of the median difference, the spread (pooled standard deviation in
+percent of A's mean) and the runs a side it would take to see a 1% change at that spread (two-sided 0.05, power 0.8; normal
+approximation). The report's "Statistics" line says how many mean fps and 1% low rows have p under 0.05 against how many would by chance,
+and whether the batch had enough runs to see 1%. They don't change the verdict below, which stays the merge rule's.
 
 The verdict follows the merge rule (CLAUDE.md section 1) for one batch, judged on its numbers only (each scene's mean fps and 1% low,
 the run's load time and hitches; the rest is for reading). With that many comparisons one lands apart by chance now and then, so one
@@ -114,6 +146,35 @@ stops early on `worse` (it cannot merge; more runs only cost time), and with `--
 
 Two builds: `build-cache <release folder> --name <name>` copies the folder's exe and DLLs to `work\builds\<name>\` (never rebuilding
 the run folder), and `--exe-a build:<name>` / `--exe-b build:<name>` run them.
+
+**Build every test build with PGO and ThinLTO** (Kai, Dec 5), for both sides of a two-build A/B and for any build a suite or an
+overnight job runs. A plain build is not what the release runs: the release runtime has its profile and ThinLTO (the profile alone takes
+about 10% off the render thread, docs/PERF_STATE.md), so a plain build can show a gain or a loss the release won't have. The lifted game
+code gets its profile and ThinLTO too. Players' game code has neither (Set up builds it with Zig), so a change that only shows with the
+game profile is worth saying so in the report. Build it in a worktree or with `-BuildDir`, never in the run folder or over the folder
+`machine.json` runs as its default exe. In one **command prompt** (cmd: in PowerShell `set` makes no environment variable, and the build
+comes out plain without a warning), from docs/PGO.md:
+
+```
+set NX_RT_FLAGS=-fprofile-instr-use=C:\pgo\rt.profdata -flto=thin
+set NX_EXTRA_FLAGS=-fprofile-instr-use=C:\pgo\fefw.profdata -flto=thin
+set NX_LTO_JOBS=8
+recomp\scripts\build_game.cmd fefw
+pwsh -File game-build\scripts\build_fefw.ps1 -BuildDir <its own folder>
+```
+
+- The test exe links the runtime statically, so `NX_RT_FLAGS` must be set for this `build_fefw.ps1` run; the release DLL (`-Target
+  fefw_rt`) is a different build and isn't used by it. Check the configure output for `fefw: runtime profile ... (id ...)` and
+  `fefw: ThinLTO link`.
+- No `-march=native` (`/clang:-march=native`) or other instruction-set flag beyond the `-mfma` the build already adds, and never an
+  instrumented build (`-fprofile-instr-generate`) for timing.
+- Both sides use the same profile files: name them, and each side's commit, in the report. A side whose runtime changed since the
+  profile loses profile data in the changed functions; a lifter or `main.sites` change changes most lifted functions and so loses most of
+  the game profile: say so when it applies.
+- A new `fefw.profdata` written over the old file doesn't recompile the game code by itself (only the runtime hashes its profile): give
+  a new profile a new file name.
+- `build-cache` copies the exe and DLLs only; copy `ObeliskChamber.sites` and `fonts\` from the build folder too.
+- Afterwards set `NX_RT_FLAGS=` and `NX_EXTRA_FLAGS=` again: they apply to every later build in that prompt.
 
 ## The run record (what the game writes for tests)
 
