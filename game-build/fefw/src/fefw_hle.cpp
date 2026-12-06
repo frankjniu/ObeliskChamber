@@ -9,6 +9,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <emmintrin.h>
+#if defined(__SSE4_1__)
+#include <smmintrin.h>   // _mm_round_ps (g3d Euler rows)
+#endif
 #if defined(__FMA__)
 #include <immintrin.h>
 #endif
@@ -1348,7 +1351,7 @@ extern "C" void nx_hle_lod_pick(Ctx* c, void (*orig)(Ctx*)) {
 // [-pi/2, pi/2], then two polynomials whose coefficients it reads from the library's tables). The game's build does this four lanes at a
 // time; lifted, each lane operation goes through the scalar helpers. This is our own C++ of the same operations in the same order and
 // precision (fused where the game fuses them: v_fma). Checked against the lifted function on 20,000 random bone sets (up to 60 bones;
-// angles at the fold points, huge, NaN and infinite; skipped and out-of-range indices; random coefficient tables) in each of the three
+// angles at the fold points, exact zeros and multiples of 2 pi, huge, NaN and infinite; skipped and out-of-range indices; random coefficient tables) in each of the three
 // ways the game code is built and with SSE4.1: every byte written matched, except that where a result is NaN only its NaN bits may
 // differ; 10 planted mistakes were each caught (two more were equivalent rewrites). Microbenchmark (g++ -O2 -mfma, 60 bones): 102 ns a
 // bone lifted, 6.9 ns native. FEFW_HLE_G3D_EULER=1 turns it on (off by default).
