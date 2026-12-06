@@ -6,7 +6,8 @@
 // shared that state and its loads crashed at a different place every run).
 // Measured in smo-recomp (runtime/os/os_threads.c): free scheduling failed 4 of 6 boots in sead heap code, the console model 0 of 6.
 // Config: [sched] console_cores (default 1; env NXRT_SCHED_CONSOLE_CORES), [sched] host_cpus = hexadecimal mask of host processors to use,
-// [sched] pick = auto (the three fastest free physical cores, one hardware thread each) | top (the old rule: every second processor from the top of the mask).
+// [sched] pick = auto (the three fastest free physical cores, one hardware thread each) | top (the old rule: every second processor from the top of the mask),
+// [sched] pool = all | fast (soft affinity: every usable processor, or only a hybrid CPU's performance cores; A/B).
 // [sched] affinity = soft (default) | strict. strict pins each thread to its core's processor (the model above). soft makes that processor the
 // thread's ideal processor and lets it run on any processor of a wide pool (every usable processor except the physical core of processor 0, where
 // most DPC and interrupt work lands): the p2 soak's 100+ ms stalls were ready threads pinned to one busy processor while the machine sat idle
@@ -78,8 +79,7 @@ uint64_t cpu0_core_mask() {
 }
 
 // The processors of `proc` (group 0) that belong to the physical cores of the highest EfficiencyClass among them: the performance cores of a
-// hybrid CPU (Intel 12th gen and later; AMD parts with dense cores report the same way). Every processor of `proc` on a CPU whose cores all
-// share one class; `proc` when the call fails.
+// hybrid CPU (Intel 12th gen and later). Every processor of `proc` on a CPU whose cores all share one class; `proc` when the call fails.
 uint64_t fastest_class_mask(uint64_t proc) {
     DWORD len = 0;
     GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &len);
@@ -192,29 +192,32 @@ void init_locked() {
         if (want & usable) usable &= want;
         NXLOG_I("sched", "host_cpus %s: using processors %llx of %llx", cpus.c_str(), (unsigned long long)usable, (unsigned long long)proc);
     } else if (g_info.soft) {
-        // [sched] pool (A/B, default all): `fast` keeps only the performance cores of a hybrid CPU in the pool (the E-cores out), `fast_cpu0`
-        // the same and keeps the physical core of processor 0 too, as `host_cpus = FFFF` does on an i7-13700K (desktop, Dec 6 2026, 5+5:
-        // area 1 +1.6%, area 5 +1.3% mean fps, ranges apart; one batch). No effect on a CPU whose cores share one efficiency class.
+        // [sched] pool (A/B, default all): `fast` keeps only the performance cores of a hybrid CPU in the pool (its E-cores out). Lead:
+        // host_cpus = FFFF on the desktop's i7-13700K (P-cores only) gained area 1 +1.6%, area 5 +1.3% mean fps, ranges apart (Dec 6 2026,
+        // 5+5, one batch); FFFF also kept processor 0's core and moved the ideal processors to 15/13/11 (pick = top), so A/B fast with
+        // pick auto and top against FFFF to see which part gains. Unchanged when every core shares one efficiency class, or when fewer
+        // than 2 * cores + 2 processors would remain (hybrid CPUs whose P-cores have no SMT: a pool that small is close to strict affinity).
         std::string pm = config_get_str("sched", "pool", "all");
         for (char& ch : pm) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        if (pm != "all" && pm != "fast" && pm != "fast_cpu0") {
-            NXLOG_W("sched", "[sched] pool = %s is not all, fast or fast_cpu0: all", pm.c_str());
+        if (pm != "all" && pm != "fast") {
+            NXLOG_W("sched", "[sched] pool = %s is not all or fast: all", pm.c_str());
             pm = "all";
         }
-        if (pm != "all") {
+        if (pm == "fast") {
             const uint64_t fast = fastest_class_mask(usable);
-            if (fast != usable && cores_fastest_first(fast).size() >= static_cast<size_t>(nc)) {
-                NXLOG_I("sched", "[sched] pool = %s: processors %llx of %llx (the fastest cores)", pm.c_str(), (unsigned long long)fast, (unsigned long long)usable);
+            const int keep = __builtin_popcountll(fast & ~cpu0_core_mask());
+            if (fast == usable)
+                NXLOG_I("sched", "[sched] pool = fast: processors %llx are all of the fastest class: no change", (unsigned long long)usable);
+            else if (keep < 2 * nc + 2 || cores_fastest_first(fast).size() < static_cast<size_t>(nc))
+                NXLOG_I("sched", "[sched] pool = fast: only %d processors of the fastest class (besides processor 0's core): no change", keep);
+            else {
+                NXLOG_I("sched", "[sched] pool = fast: processors %llx of %llx (the fastest cores)", (unsigned long long)fast, (unsigned long long)usable);
                 usable = fast;
-            } else {
-                NXLOG_I("sched", "[sched] pool = %s: every core has the same efficiency class (or too few fast cores): no change", pm.c_str());
             }
         }
         // soft: leave the physical core of processor 0 (DPCs, interrupts) out when enough remain
-        if (pm != "fast_cpu0") {
-            const uint64_t trimmed = usable & ~cpu0_core_mask();
-            if (cores_fastest_first(trimmed).size() >= static_cast<size_t>(nc)) usable = trimmed;
-        }
+        const uint64_t trimmed = usable & ~cpu0_core_mask();
+        if (cores_fastest_first(trimmed).size() >= static_cast<size_t>(nc)) usable = trimmed;
     }
     g_info.pool = usable;                       // soft: every guest thread's affinity; strict: the widened affinity of a starvation boost
     if (cpus.empty()) {
