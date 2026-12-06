@@ -1150,7 +1150,11 @@ VkPipeline build_graphics_pipeline(const GraphicsKey& key, const ProgLayout& lay
 // same as the one before; then the 8-byte-word hash, the map lookup and the bucket scan are skipped (one memcmp). Render thread only,
 // like g_gfx; cleared with it (pipeline_shutdown).
 static bool pipe_last_key_on() {
-    static const bool on = config_get_bool("nvn", "pipe_last_key", false);
+    static const bool on = [] {
+        const bool v = config_get_bool("nvn", "pipe_last_key", false);
+        if (v) NXLOG_I(kTag, "[nvn] pipe_last_key on: the last finished pipeline lookup is reused");
+        return v;
+    }();
     return on;
 }
 static GraphicsKey g_last_key;

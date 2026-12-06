@@ -915,7 +915,9 @@ void Frame::defer(std::function<void()> fn) {
 static uint32_t set_batch() {
     static const uint32_t n = [] {
         const int64_t v = nxrt::config_get_int("nvn", "set_batch", 0);
-        return static_cast<uint32_t>(v < 2 ? 0 : v > 64 ? 64 : v);
+        const uint32_t b = static_cast<uint32_t>(v < 2 ? 0 : v > 64 ? 64 : v);
+        if (b) NXLOG_I(kTag, "[nvn] set_batch = %u: descriptor sets allocated %u per call", b, b);
+        return b;
     }();
     return n;
 }

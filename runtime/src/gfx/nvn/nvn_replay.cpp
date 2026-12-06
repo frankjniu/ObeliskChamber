@@ -5877,7 +5877,11 @@ bool is_bind_op(Op op) {
 // (decodes of the state blocks, pool reference counts, the out_memo slot marks). Skipping it leaves S as it was, which is the same
 // state; the per-op checks do nothing for a bind (it is state: compute_out_may_wait, cs_keeps_open, wm_keeps_open, out_before_op).
 bool same_binds_skip_on() {
-    static const bool on = same_binds_on() && nxrt::config_get_bool("nvn", "same_binds_skip", false);
+    static const bool on = [] {
+        const bool v = same_binds_on() && nxrt::config_get_bool("nvn", "same_binds_skip", false);
+        if (v) NXLOG_I(kTag, "[nvn] same_binds_skip on: binds that change nothing are skipped whole");
+        return v;
+    }();
     return on;
 }
 
