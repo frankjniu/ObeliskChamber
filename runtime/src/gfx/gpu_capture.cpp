@@ -107,7 +107,7 @@ void init_once() {
     s.api->MaskOverlayBits(eRENDERDOC_Overlay_None, eRENDERDOC_Overlay_None);   // no overlay in the picture (screenshots, shot_diff)
     s.api->SetCaptureOptionU32(eRENDERDOC_Option_CaptureCallstacks, 0);
     s.api->SetCaptureFilePathTemplate(to_u8(from_u8(s.dir) / "capture").c_str());
-    NXLOG_I(kTag, "RenderDoc %d.%d.%d loaded (%s): captures of %u frame(s) go to %s", major, minor, patch, from.c_str(), s.frames,
+    NXLOG_I(kTag, "RenderDoc loaded, API %d.%d.%d (%s): captures of %u frame(s) go to %s", major, minor, patch, from.c_str(), s.frames,
             s.dir.c_str());
 #else
     NXLOG_W(kTag, "[gfx] renderdoc is only supported on Windows");
