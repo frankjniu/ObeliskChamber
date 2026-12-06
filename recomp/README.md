@@ -35,11 +35,13 @@ lifts as a build step and builds the result as a static library (flags: C++20, `
 `-mcx16`, optnone for functions over `optnone_insns` instructions; `NX_USE_LAUNCHER` adds a time-limit fallback). Presets:
 `cmake --preset default`.
 
-`NXRECOMP_OPT=...,nvlocal` (experimental, off by default; `opt.py` `callee_saved_local`) keeps x19..x28 in each function's locals:
+`NXRECOMP_OPT=...,nvlocal` (experimental, off by default; `NXRECOMP_OPT` replaces the game's whole opt list, so name the defaults
+too, e.g. `flags,vstore,tregs,loopbar,nvlocal`, and lift into a clean folder because CMake does not re-lift when it changes; `opt.py` `callee_saved_local`) keeps x19..x28 in each function's locals:
 loaded once at entry, never stored to the context at a call or a return, never read back after a call (the AAPCS64 callee-saved
 promise). Functions with landing pads or a catch, pieces reached by a plain branch, mod-patched functions, functions with sites,
-hooks, an SVC or a `br` fallback, functions whose CFI takes the CFA from x19..x28, and callers of setjmp / ucontext / fiber
-imports keep the plain code, so the context always holds
+hooks, an SVC or a `br` fallback, functions whose CFI takes the CFA from x19..x28, callers of setjmp / ucontext / fiber
+imports, and functions that touch x19..x28 (v8..v15) before saving them (cold parts, MachineOutliner functions) together with
+their callers keep the plain code, so the context always holds
 the registers of the innermost plain frame, which is what the C++ unwinder and those functions read. Idea from XenonRecomp's
 `non_volatile_as_local` (hedge-dev, MIT). Test: `recomp/tests/opt_nvlocal_test.py`; the end-to-end oracle's exception programs
 (`12_eh_basic` .. `14_eh_calls`) are the check for the unwinder argument. `nvlocalv` (with `nvlocal`) does the same for v8..v15

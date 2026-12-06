@@ -59,7 +59,7 @@ def main():
     assert opt.callee_saved_local(vt) == (vt, 0), 'vec off: no x19..x28, nothing to do'
     vs = vt.replace('  return;', '  v_tbl(c, 0, 8, 2, 1, 1, 0);\n  return;')
     assert opt.callee_saved_local(vs, vec=True) == (vs, 0), 'v_tbl reads the context'
-    for helper in ('v_ldn(c, 0, 8, 2, a)', 'v_stn(c, 0, 8, 2, a)'):
+    for helper in ('v_ldn(c, a, 8, 2, 4, 1)', 'v_stn(c, a, 8, 2, 4, 1)'):   # (c, address, rt, n, size, q) as a64.py emits
         vh = vt.replace('  return;', '  %s;\n  return;' % helper)
         assert opt.callee_saved_local(vh, vec=True) == (vh, 0), helper + ' reads the context'
     for tok in ('  guest_svc(c, 0x1);', '  nx_site_inline(c, 0x7100000120ULL);', '  f_%x(c); return;' % PIECE):
@@ -71,6 +71,17 @@ def main():
     lines = out.split('\n')
     assert n == 3 and lines[2] == '  uint64_t gx19 = c->x[19], gx20 = c->x[20];' and lines[3] == '  V128 gv8 = c->v[8];', out
     assert 'c->v[0].d[0] = gv8.d[0] + c->v[16].d[0];' in out, out
+    # program.touches_cs_unsaved: callee-saved registers touched before they are saved (cold parts, outlined functions)
+    from nxrecomp.program import touches_cs_unsaved
+    assert not touches_cs_unsaved(BASIC), 'saves first'
+    assert touches_cs_unsaved(fn('  c->x[0] = c->x[19];', '  f_7100000200(c); return;')), 'outlined: reads the caller x19'
+    assert touches_cs_unsaved(fn('  c->x[20] = (uint64_t)(c->x[0]);', '  return;')), 'sets x20 for the caller'
+    assert not touches_cs_unsaved(fn('  c->x[0] = c->x[1];', '  return;')), 'no x19..x28'
+    vsave = fn('  {  uint64_t a = c->x[31] + (uint64_t)0LL; wrv(a, &c->v[8], 8); wrv(a + 8, &c->v[9], 8);  }',
+               '  v_f3v(&c->v[8], &c->v[0], &c->v[1], F_MUL, 0, 4);', '  return;')
+    assert not touches_cs_unsaved(vsave, vec=True)
+    vread = fn('  v_f3v(&c->v[0], &c->v[8], &c->v[1], F_MUL, 0, 4);', '  return;')
+    assert touches_cs_unsaved(vread, vec=True) and not touches_cs_unsaved(vread), 'v8 only with vec'
     print('opt_nvlocal_test: ok')
 
 
