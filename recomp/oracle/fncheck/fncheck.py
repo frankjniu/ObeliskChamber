@@ -18,7 +18,8 @@ are compared: registers, flags and every writable page.
 A case is judged only when both sides finish (`done`). Statuses that are not a verdict on the lifter: `incomplete` (the
 recording lacks a page the call touched), `leaves` on both sides (the call reached code outside the recorded module).
 A status that differs between the sides (one finishes, the other traps or leaves) is a difference. Registers the ABI leaves
-undefined after a return are skipped when the lifter is told to rely on that (NXRECOMP_OPT: tregs = x8..x17, flags = NZCV),
+undefined after a return are skipped when the lifter is told to rely on that (NXRECOMP_OPT: tregs = x8..x17, flags = NZCV,
+nvlocalv = upper halves of v8..v15),
 the same rule as oracle/e2e. FPSR is not compared (not modelled, docs/GAPS.md).
 """
 import argparse
@@ -46,6 +47,13 @@ _OPT = set((os.environ.get('NXRECOMP_OPT') or 'flags,vstore,tregs,loopbar').spli
 def dead_regs(opt=None):
     opt = _OPT if opt is None else opt
     return (set(range(8, 18)) if 'tregs' in opt else set()), ('flags' in opt)
+
+
+def v_low_only(opt=None):
+    """V registers compared on their low 64 bits only: 'nvlocalv' keeps v8..v15 in locals, and the AAPCS64 preserves only d8..d15
+    (a function's own `ldp d8, d9` restore zeroes the upper half in its local, not in the context)."""
+    opt = _OPT if opt is None else opt
+    return set(range(8, 16)) if 'nvlocalv' in opt else set()
 
 
 # ---- the lifted side ----------------------------------------------------------------------------------------------------
@@ -137,8 +145,10 @@ def compare(ur, lr, opt=None, limit=8):
             d.append('x%d: unicorn %#x, lifted %#x' % (i, a['x'][i], b['x'][i]))
     if a['sp'] != b['sp']:
         d.append('sp: unicorn %#x, lifted %#x' % (a['sp'], b['sp']))
+    vlo = v_low_only(opt)
     for i in range(32):
-        if int(a['v'][i], 16) != int(b['v'][i], 16):
+        m = (1 << 64) - 1 if i in vlo else (1 << 128) - 1
+        if int(a['v'][i], 16) & m != int(b['v'][i], 16) & m:
             d.append('v%d: unicorn %s, lifted %s' % (i, a['v'][i], b['v'][i]))
     if not dflags and a['nzcv'] != b['nzcv']:
         d.append('nzcv: unicorn %x, lifted %x' % (a['nzcv'], b['nzcv']))
