@@ -399,7 +399,7 @@ int cull_screen_mode() {
     int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
     if (v < 0) {
         const char* e = getenv("FEFW_HLE_CULL_SCREEN");
-        v = e && e[0] >= '0' && e[0] <= '2' && !e[1] ? e[0] - '0' : 1;   // on by default (0.4.0); 0 = the lifted originals
+        v = e && e[0] >= '0' && e[0] <= '2' ? e[0] - '0' : 1;   // on by default (0.4.0); 0... = the lifted originals ("0 " from cmd too)
         __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
     }
     return v;
@@ -535,7 +535,7 @@ int cull_loops_mode() {
     int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
     if (v < 0) {
         const char* e = getenv("FEFW_HLE_CULL_LOOPS");
-        v = e && e[0] == '0' && !e[1] ? 0 : 1;   // on by default (0.4.0); 0 = the lifted originals
+        v = e && e[0] == '0' ? 0 : 1;   // on by default (0.4.0); a value starting with 0 ("0 " from cmd too) = the lifted originals
         __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
         if (v) fprintf(stderr, "fefw_hle: FEFW_HLE_CULL_LOOPS: native culling loops on\n");
     }
@@ -696,7 +696,7 @@ int object_passes_mode() {
     int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
     if (v < 0) {
         const char* e = getenv("FEFW_HLE_OBJECT_PASSES");
-        v = e && e[0] == '0' && !e[1] ? 0 : 1;   // on by default (0.4.0); 0 = the lifted originals
+        v = e && e[0] == '0' ? 0 : 1;   // on by default (0.4.0); a value starting with 0 ("0 " from cmd too) = the lifted originals
         __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
         if (v) fprintf(stderr, "fefw_hle: FEFW_HLE_OBJECT_PASSES: native world object passes on\n");
     }
@@ -825,7 +825,7 @@ int physx_switch(int* mode, const char* name, const char* what) {
     int v = __atomic_load_n(mode, __ATOMIC_RELAXED);
     if (v < 0) {
         const char* e = getenv(name);
-        v = e && e[0] == '0' && !e[1] ? 0 : 1;   // on by default (0.4.0); 0 = the lifted originals
+        v = e && e[0] == '0' ? 0 : 1;   // on by default (0.4.0); a value starting with 0 ("0 " from cmd too) = the lifted originals
         __atomic_store_n(mode, v, __ATOMIC_RELAXED);
         if (v) fprintf(stderr, "fefw_hle: %s: native PhysX %s on\n", name, what);
     }
@@ -1037,7 +1037,7 @@ int g3d_bones_mode() {
     int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
     if (v < 0) {
         const char* e = getenv("FEFW_HLE_G3D_BONES");
-        v = e && e[0] == '0' && !e[1] ? 0 : 1;   // on by default (0.4.0); 0 = the lifted originals
+        v = e && e[0] == '0' ? 0 : 1;   // on by default (0.4.0); a value starting with 0 ("0 " from cmd too) = the lifted originals
         __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
         if (v) fprintf(stderr, "fefw_hle: FEFW_HLE_G3D_BONES: native g3d bone axes on\n");
     }

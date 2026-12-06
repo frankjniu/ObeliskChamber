@@ -369,7 +369,9 @@ def lift_function(env, entry):
     if rep is not None:
         body, words = rep
         have = tuple(env.word(entry + 4 * i) for i in range(len(words)))
-        if have == tuple(words):
+        # a mod's exefs patch anywhere in the function keeps the lifted original, so the patch takes effect (the native routine
+        # would ignore it); it is reported with the mismatches below
+        if have == tuple(words) and not env.holds_plain(entry, env.extent(entry)):
             sec = env.section_attr(entry)
             orig = ''
             if 'NX_ORIG' in body:            # the body may hand the call to the lifted original: o_<entry>, in the same unit
@@ -715,7 +717,7 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     replaced = sum(1 for a in all_funcs if a in env.cfg.inline_replace) - len(mism)
     if env.cfg.inline_replace and (replaced or mism):
         log('%s: inline_replace: %d functions replaced by native routines%s' % (img.name, replaced, (
-            '; NOT replaced (instruction words differ, lifted as usual): ' + ' '.join('%x' % a for a in sorted(mism))) if mism else ''))
+            '; NOT replaced (instruction words differ or a mod patches the function; lifted as usual): ' + ' '.join('%x' % a for a in sorted(mism))) if mism else ''))
     return {'functions': len(all_funcs), 'files': files, 'instructions': insns, 'not_translated': bad, 'opt_flag_notes': sorted(notes),
             'replace_mismatch': sorted(mism)}
 
