@@ -17,7 +17,8 @@
 #
 # A variant is a list of environment variables, `NAME=value` separated by ';' (empty: the ini as it is). Every [section] key of the
 # runtime has one: NXRT_<SECTION>_<KEY> in capitals (runtime/docs/CONFIG.md, the "Variable" column); the environment wins over the ini.
-# An empty value is refused: the runtime counts an empty variable as not set.
+# An empty value is refused: the runtime counts an empty variable as not set. NXRT_FS_MODS is refused too: tests never load mods,
+# and every run gets an empty mod folder of its own (Kai, Dec 5).
 # `{run}` in a value becomes a text new to every run (variant, run number, time), e.g. NXRT_NVN_SPIRV_SALT={run} for a cold shader
 # compile in each run, as on a player's first start, without deleting any cache.
 param(
@@ -70,12 +71,13 @@ function Parse-Vars([string]$spec) {
         $val = $p.Substring($i + 1).Trim()
         # the runtime counts an empty variable as not set (the ini value is used), so NAME= would run that side unchanged
         if (-not $val) { throw "empty value in '$p': the game would use the ini's value; give the value itself (e.g. 0 or off)" }
+        if ($p.Substring(0, $i).Trim().ToUpper() -eq "NXRT_FS_MODS") { throw "NXRT_FS_MODS: tests never load mods (every run gets an empty mod folder)" }
         $h[$p.Substring(0, $i).Trim()] = $val
     }
     return $h
 }
 $vars = @((Parse-Vars $A), (Parse-Vars $B))
-$allNames = @($vars[0].Keys) + @($vars[1].Keys) | Select-Object -Unique
+$allNames = @(@($vars[0].Keys) + @($vars[1].Keys) | Select-Object -Unique)   # always a list: one name alone would be a string
 
 Write-Host "exe:   $Exe"
 if ($ExeB -ne $Exe) { Write-Host "exe B: $ExeB" }
@@ -95,11 +97,16 @@ function Run-One([int]$v, [string]$label) {
     $log = Join-Path $Out ("{0}.log" -f $label)
     $shots = Join-Path $Out ("shots_{0}" -f $label)
     $saved = @{}
-    foreach ($n in $allNames + @("NXRT_TEST_SCRIPT", "NXRT_TEST_OUT", "NXRT_TEST_SHOT_DIR", "NXRT_LOG", "NXRT_INPUT_JC2_MOUSE", "NXRT_GFX_SCREENSHOT_THUMB")) {
+    foreach ($n in $allNames + @("NXRT_TEST_SCRIPT", "NXRT_TEST_OUT", "NXRT_TEST_SHOT_DIR", "NXRT_LOG", "NXRT_INPUT_JC2_MOUSE", "NXRT_GFX_SCREENSHOT_THUMB", "NXRT_FS_MODS")) {
         $saved[$n] = [Environment]::GetEnvironmentVariable($n)
     }
     try {
         foreach ($n in $allNames) { Set-Env $n $null }
+        # Tests never load mods (Kai, Dec 5): the run folder's mods\ is the game's default [fs] mods, so point it at an empty folder
+        # (the environment wins over the ini)
+        $noMods = Join-Path $Out "no_mods"
+        New-Item -ItemType Directory -Force -Path $noMods | Out-Null
+        [Environment]::SetEnvironmentVariable("NXRT_FS_MODS", $noMods)
         $tag = "{0}-{1}" -f $label, (Get-Date -Format "HHmmssfff")
         foreach ($kv in $vars[$v].GetEnumerator()) { [Environment]::SetEnvironmentVariable($kv.Key, $kv.Value.Replace("{run}", $tag)) }
         [Environment]::SetEnvironmentVariable("NXRT_TEST_SCRIPT", $Route)

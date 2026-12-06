@@ -43,6 +43,14 @@ space, the GPU driver is the one the last run of the suite used), then a sandbox
 case's ini edits, and a copy of the test saves with `[fs] save_dir` pointing at it. The PC's real ini and saves are never touched, and no
 run leaves a setting behind for the next (`[fefw] save_slot` is set per case, never left on 004).
 
+**Tests never load mods** (Kai, Dec 5): the test saves need none, and a mod changes what is measured. Every launch (and every
+`tools/perf/ab_run.ps1` run) points `[fs] mods` at an empty folder of its own, so the run folder's `mods\` (RomFS, exefs and DLL code
+mods) is never read; the environment wins over the base ini. A case or A/B side that sets `NXRT_FS_MODS` or `fs.mods` (any letter
+case) is refused; in a suite that case is reported as refused and the other cases still run. Mod-loader DLLs placed next to an exe
+(such as `dinput8.dll`) are loaded by Windows whatever `[fs] mods` says, so test exes come from a clean build folder. A
+game folder whose `ObeliskChamber.exe` was built by Set up with exefs mods installed has them compiled in: don't test that exe (test
+builds come from the developer build, which applies none).
+
 The game is started with the case's environment (`NXRT_<SECTION>_<KEY>`), its own log, run record, screenshot and script output folders
 inside the case folder, the mouse kept off the menus, screenshot thumbnails on and the display kept awake. A run still going at the
 case's `timeout_s` is stopped. A crash or freeze report the game wrote next to its exe during the run is copied into the case folder.
@@ -138,6 +146,35 @@ stops early on `worse` (it cannot merge; more runs only cost time), and with `--
 
 Two builds: `build-cache <release folder> --name <name>` copies the folder's exe and DLLs to `work\builds\<name>\` (never rebuilding
 the run folder), and `--exe-a build:<name>` / `--exe-b build:<name>` run them.
+
+**Build every test build with PGO and ThinLTO** (Kai, Dec 5), for both sides of a two-build A/B and for any build a suite or an
+overnight job runs. A plain build is not what the release runs: the release runtime has its profile and ThinLTO (the profile alone takes
+about 10% off the render thread, docs/PERF_STATE.md), so a plain build can show a gain or a loss the release won't have. The lifted game
+code gets its profile and ThinLTO too. Players' game code has neither (Set up builds it with Zig), so a change that only shows with the
+game profile is worth saying so in the report. Build it in a worktree or with `-BuildDir`, never in the run folder or over the folder
+`machine.json` runs as its default exe. In one **command prompt** (cmd: in PowerShell `set` makes no environment variable, and the build
+comes out plain without a warning), from docs/PGO.md:
+
+```
+set NX_RT_FLAGS=-fprofile-instr-use=C:\pgo\rt.profdata -flto=thin
+set NX_EXTRA_FLAGS=-fprofile-instr-use=C:\pgo\fefw.profdata -flto=thin
+set NX_LTO_JOBS=8
+recomp\scripts\build_game.cmd fefw
+pwsh -File game-build\scripts\build_fefw.ps1 -BuildDir <its own folder>
+```
+
+- The test exe links the runtime statically, so `NX_RT_FLAGS` must be set for this `build_fefw.ps1` run; the release DLL (`-Target
+  fefw_rt`) is a different build and isn't used by it. Check the configure output for `fefw: runtime profile ... (id ...)` and
+  `fefw: ThinLTO link`.
+- No `-march=native` (`/clang:-march=native`) or other instruction-set flag beyond the `-mfma` the build already adds, and never an
+  instrumented build (`-fprofile-instr-generate`) for timing.
+- Both sides use the same profile files: name them, and each side's commit, in the report. A side whose runtime changed since the
+  profile loses profile data in the changed functions; a lifter or `main.sites` change changes most lifted functions and so loses most of
+  the game profile: say so when it applies.
+- A new `fefw.profdata` written over the old file doesn't recompile the game code by itself (only the runtime hashes its profile): give
+  a new profile a new file name.
+- `build-cache` copies the exe and DLLs only; copy `ObeliskChamber.sites` and `fonts\` from the build folder too.
+- Afterwards set `NX_RT_FLAGS=` and `NX_EXTRA_FLAGS=` again: they apply to every later build in that prompt.
 
 ## The run record (what the game writes for tests)
 
