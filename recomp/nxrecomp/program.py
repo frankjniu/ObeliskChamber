@@ -151,6 +151,7 @@ class Env:
         self.pads = []                # sorted landing pad addresses
         self.catchers = set()         # entries of functions entered through nx_catch_call
         self.eh_starts = set()        # entries of functions that have an LSDA
+        self.cfa_cs = set()           # 'nvlocal': entries whose CFI computes the CFA from one of x19..x28 (load_eh)
         self._syms = None
         # function-level optimisation of the output (opt.py): the game config's `opt`, or NXRECOMP_OPT (comma-separated: flags, xregs,
         # vregs, nvlocal ...; 'none' for none). Functions whose flags are live at their entry or after a call keep the context flags (noted here).
@@ -288,6 +289,17 @@ class Env:
         self.pads = sorted(pads)
         self.catchers = catchers
         self.eh_starts = starts
+        if 'nvlocal' in self.opt:
+            # the unwinder computes a frame's CFA from the context's copy of its CFA register (runtime eh/unwind.cpp); under
+            # 'nvlocal' x19..x28 are not in the context, so a function that uses one of them as its CFA register keeps the plain code
+            for f in fdes:
+                try:
+                    rows = ehmod.cfi_rows(rd, f, cies[f.cie])
+                except (ValueError, KeyError, IndexError):
+                    self.cfa_cs.add(self.base + f.start)       # unreadable CFI: keep the plain code
+                    continue
+                if any(19 <= r[1] <= 28 for r in rows):
+                    self.cfa_cs.add(self.base + f.start)
         return fdes
 
     def _terminate_pad(self, pad):
@@ -481,8 +493,10 @@ def lift_function(env, entry):
         if 'tregs' in env.opt and not info.get('skipped') and not modded:
             text, _ = opt.temps_local(text, env.nonabi)
         # 'nvlocal' (experimental): x19..x28 in locals; boundary functions keep the plain code (opt.callee_saved_local)
-        if 'nvlocal' in env.opt and not info.get('skipped') and not modded and not two and not fn.has_br_fallback \
-                and entry not in env.nonabi and not calls_non_abi_import(env, text):
+        # (not with 'xregs': both would declare gx19..gx28)
+        if 'nvlocal' in env.opt and 'xregs' not in env.opt and not info.get('skipped') and not modded and not two \
+                and not fn.has_br_fallback and entry not in env.nonabi and entry not in env.cfa_cs \
+                and not calls_non_abi_import(env, text):
             text, _ = opt.callee_saved_local(text, env.nonabi)
     if two:
         text += '\n%svoid f_%x(Ctx *__restrict NX_NOESC c) { %s }' % (sec, entry, 'nx_catch_call(c, u_%x);' % entry if entry in env.catchers else 'u_%x(c, 0);' % entry)
@@ -509,6 +523,7 @@ def make_env(spec):
     env.plain = [(img.base + lo, img.base + hi) for lo, hi in spec.get('plain', ())] if spec.get('plain') else []
     env.pads = spec['pads']
     env.catchers = set(spec['catchers'])
+    env.cfa_cs = set(spec.get('cfa_cs', ()))
     env.full = True
     return env
 
@@ -631,7 +646,7 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     jumptables.resolve(env)
     starts = env.starts
     log('%s: %d function entries, %d landing pads, %d jump tables  (%.1fs)' % (img.name, len(starts), len(env.pads), len(env.jt), time.time() - t0))
-    spec = dict(spec, ends=env.ends, jt={str(k): v for k, v in env.jt.items()}, tailbr=sorted(env.tailbr), pads=env.pads, catchers=sorted(env.catchers))
+    spec = dict(spec, ends=env.ends, jt={str(k): v for k, v in env.jt.items()}, tailbr=sorted(env.tailbr), pads=env.pads, catchers=sorted(env.catchers), cfa_cs=sorted(env.cfa_cs))
     os.makedirs(outdir, exist_ok=True)
     known = set(starts)
     pending = list(starts)

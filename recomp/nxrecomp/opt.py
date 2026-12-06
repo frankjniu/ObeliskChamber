@@ -510,15 +510,19 @@ def callee_saved_local(text, nonabi=frozenset()):
     of the innermost frame that keeps the plain code (which stores them before its calls). The plain frames are the "boundary"
     functions program.py leaves out of this mode: functions with landing pads or a catch (`u_`), those reached by a plain branch
     (`nonabi` pieces), those with mod patches, sites or hooks, an SVC, or a `br` fallback (hand-written code that may not keep the
-    ABI). A boundary function reads the context after each call and gets its own values back, because nothing in between wrote
+    ABI), those whose CFI computes the CFA from one of x19..x28 (the unwinder reads the CFA register from the context), and callers
+    of setjmp / ucontext / fiber imports. A boundary function reads the context after each call and gets its own values back, because nothing in between wrote
     them. The C++ unwinder (runtime eh/unwind.cpp) restores x19..x30 at a landing pad from the frames' save slots; every frame
     between the throw and the landing (boundary) frame saved what the context held at its entry, which is that boundary frame's
     value, so the landing frame gets its registers back. x29 (CFA base) and SP stay in the context.
 
     What it cannot keep: guest code that reads a caller's x19..x28 without the ABI (setjmp, a context switch, a backtrace dumper)
-    sees the innermost boundary frame's values. Leaves are left as they are (no calls: nothing to gain at calls; the locals only
-    compete for host registers, as with tregs). Idea from XenonRecomp's non_volatile_as_local (hedge-dev, MIT); measured on the
-    Dec 5 lifter harness at -8.6% time. Runs on optimize()'s output of a function it did not skip. -> (text, registers made local)."""
+    sees the innermost boundary frame's values; so do a mod hook reached through an indirect call that reads its caller's x19..x28,
+    and the diagnostics that print the context (crash dump, trace sites, fn_record). Leaves are left as they are (no calls: nothing
+    to gain at calls; the locals only compete for host registers, as with tregs). Up to ten locals live across calls on top of the
+    tregs ones, against eight nonvolatile host registers on Win64: spills are possible (the 'Tried' result for xregs), so only an
+    A/B decides. Idea from XenonRecomp's non_volatile_as_local (hedge-dev, MIT). Runs on optimize()'s output of a function it did
+    not skip. -> (text, registers made local)."""
     lines = text.split('\n')
     m = HEAD.match(lines[0])
     if not m or lines[-1] != '}':

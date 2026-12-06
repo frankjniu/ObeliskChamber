@@ -38,7 +38,8 @@ lifts as a build step and builds the result as a static library (flags: C++20, `
 `NXRECOMP_OPT=...,nvlocal` (experimental, off by default; `opt.py` `callee_saved_local`) keeps x19..x28 in each function's locals:
 loaded once at entry, never stored to the context at a call or a return, never read back after a call (the AAPCS64 callee-saved
 promise). Functions with landing pads or a catch, pieces reached by a plain branch, mod-patched functions, functions with sites,
-hooks, an SVC or a `br` fallback, and callers of setjmp / ucontext / fiber imports keep the plain code, so the context always holds
+hooks, an SVC or a `br` fallback, functions whose CFI takes the CFA from x19..x28, and callers of setjmp / ucontext / fiber
+imports keep the plain code, so the context always holds
 the registers of the innermost plain frame, which is what the C++ unwinder and those functions read. Idea from XenonRecomp's
 `non_volatile_as_local` (hedge-dev, MIT). Test: `recomp/tests/opt_nvlocal_test.py`; the end-to-end oracle's exception programs
 (`12_eh_basic` .. `14_eh_calls`) are the check for the unwinder argument.

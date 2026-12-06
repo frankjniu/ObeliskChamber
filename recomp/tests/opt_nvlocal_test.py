@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """opt.callee_saved_local ('nvlocal'): x19..x28 in locals that never meet the context after entry, and the functions it leaves as
-they are (boundaries). Run: python recomp/tests/opt_nvlocal_test.py"""
+they are (boundaries it sees in the text). The boundaries program.py decides (landing pads, mod patches, nonabi entries, a CFA in
+x19..x28, setjmp-style imports) need a module and are covered by the end-to-end oracle. Run: python recomp/tests/opt_nvlocal_test.py"""
 import os
 import sys
 
@@ -43,9 +44,10 @@ def main():
     same(BASIC.replace('  f_7100000300(c);', '  if (nx_site_midhook(c, 0x7100000120ULL)) return;'), 'mid hook')
     same(BASIC.replace('  c->fn = 0x7100000100ULL;', '  c->fn = 0x7100000100ULL;\n  if (nx_hook_entry(c, 0x7100000100ULL)) return;'),
          'entry hook')
+    # the lifter emits no &c->x[n] today; the rule guards a helper that would take one
     same(BASIC.replace('  f_7100000300(c);', '  v_casp(c, &c->x[20], c->x[0]);'), 'address of x20 taken')
     same(BASIC.replace('  f_7100000300(c);', '  f_%x(c); return;' % PIECE), 'branch into a piece of the function')
-    same(BASIC + '\nL_dispatch: switch (jt) {', 'br fallback')                # not a function shape: left as is
+    same(BASIC.replace('  return;', '  return;\nL_dispatch: switch (jt) {\n  default: call_indirect(c, jt); return; }'), 'br fallback')
     print('opt_nvlocal_test: ok')
 
 
