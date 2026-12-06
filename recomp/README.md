@@ -44,6 +44,13 @@ the registers of the innermost plain frame, which is what the C++ unwinder and t
 `non_volatile_as_local` (hedge-dev, MIT). Test: `recomp/tests/opt_nvlocal_test.py`; the end-to-end oracle's exception programs
 (`12_eh_basic` .. `14_eh_calls`) are the check for the unwinder argument.
 
+`nofn` and `leaflr` (same variable, experimental, off by default; `program.py`) drop two fixed stores per call. `nofn` drops the
+`c->fn = <entry>;` store at function entry where nothing in the function reaches a reader of it (SVCs, MRS / MSR, exclusive
+stores, host imports and HLE calls keep it); the runtime's diagnostics then name the nearest function that kept it. `leaflr` drops
+`c->x[30] = <pc + 4>;` before a BL whose callee is a lifted function that never reads x30 (no calls, no `br` fallback, no sites or
+hooks, no landing pads, not reached by a plain branch); a crash dump inside such a leaf shows the caller's LR. Measured on the Dec 5
+lifter harness together with `nvlocal`: 29.8 to 29.0 ms (`nofn`); `leaflr` is narrower than the harness's drop-every-LR upper bound.
+
 ## How it is built
 
 - `nxrecomp/image.py` loads a module (NSO, smo-style ELF, or static ELF) into one `Image`; `funcs.py` finds function

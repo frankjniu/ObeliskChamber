@@ -152,6 +152,7 @@ class Env:
         self.catchers = set()         # entries of functions entered through nx_catch_call
         self.eh_starts = set()        # entries of functions that have an LSDA
         self.cfa_cs = set()           # 'nvlocal': entries whose CFI computes the CFA from one of x19..x28 (load_eh)
+        self.leaves = frozenset()     # 'leaflr': lifted functions that never read x30 (is_lr_leaf; found by discovery)
         self._syms = None
         # function-level optimisation of the output (opt.py): the game config's `opt`, or NXRECOMP_OPT (comma-separated: flags, xregs,
         # vregs, nvlocal ...; 'none' for none). Functions whose flags are live at their entry or after a call keep the context flags (noted here).
@@ -383,6 +384,31 @@ def calls_non_abi_import(env, text):
     return False
 
 
+# 'nofn' (experimental, off by default): the `c->fn = <entry>;` store every lifted function makes at entry is read only by the
+# runtime's diagnostics: SVC logs (kernel/svc.cpp, svc_thread.cpp), the MRS / MSR warnings and the failing-STXR report
+# (core/abi_glue.cpp), and the HLE wrappers that save and restore it around a guest callback. A function that can reach one of
+# those itself keeps the store; elsewhere the diagnostics name the last function that kept it (a caller), not the exact one.
+_FN_READERS = re.compile(r'\bguest_svc\(|\bguest_mrs\(|\bguest_msr\(|\bstx\w*\(c|nx::stx|host_import\(|\bh_\w+\(c')
+# 'leaflr' (experimental, off by default): a BL to a lifted function that reads x30 nowhere skips the `c->x[30] = <pc + 4>;` store.
+# Such a callee makes no call (a call writes x30 and so saves it first), has no indirect-branch fallback (lr0) and no site or hook
+# (callouts may read the context), and nothing in it names x30. LR is caller-saved and the caller's own code never reads it after
+# a BL (it restores x30 from its frame before returning), so the store is dead. Left out: pieces reached by plain branches
+# (nonabi: entry hooks among them, which may read LR), functions with landing pads, inline_replace and overrides, PLT stubs. The
+# crash handler's register dump then shows the caller's LR for a fault inside such a leaf. Idea after XenonRecomp / rexglue, which
+# drop every LR write (unsafe here: the game has landing pads), narrowed to the provably dead case.
+_LR_READERS = re.compile(r'\b(?:f|fi|u)_[0-9a-f]+\(c|\bh_\w+\(c|call_indirect\(|host_import\(|guest_svc\(|nx_site_|nx_hook_entry\('
+                         r'|nx_catch_call|\blr0\b|c->x\[30\]|\bgx30\b')
+
+
+def is_lr_leaf(env, entry, text):
+    """True when the lifted text of the function at entry never reads x30 (see _LR_READERS) and it may be called without one."""
+    if entry in env.nonabi or entry in env.cfg.inline_replace or entry in env.overrides or env.plt_entry(entry):
+        return False
+    body = text.split('\n', 1)[1] if '\n' in text else ''
+    head = text.split('\n', 1)[0]
+    return head.startswith(('void f_', '__attribute__', 'NX_OPTNONE')) and ' u_' not in head and not _LR_READERS.search(body)
+
+
 def lift_function(env, entry):
     """-> (text, instruction count, [(pc, word, reason)], [(pad, entry)])."""
     img = env.img
@@ -452,6 +478,7 @@ def lift_function(env, entry):
     sec = env.section_attr(entry)
     out = ['%s%svoid %s_%x(Ctx *__restrict NX_NOESC c%s) {' % (sec, cold, 'u' if two else 'f', entry, ', uint64_t rp' if two else ''),
            '  c->fn = 0x%xULL;' % entry]
+    fn_line = 1
     if entry in env.sites['entryhook']:
         out.append('  if (nx_hook_entry(c, 0x%xULL)) return;' % entry)
     if fn.has_br_fallback:
@@ -483,6 +510,8 @@ def lift_function(env, entry):
         # script call trampoline (main 0x7100263bf0): the caller's return address is not a function entry, so it is taken as the return.
         out.append('  default: if (jt == lr0) return; call_indirect(c, jt); return; }')
     out.append('}')
+    if 'nofn' in env.opt and not _FN_READERS.search('\n'.join(out[fn_line + 1:])):
+        del out[fn_line]                             # 'nofn': nothing in this function reads c->fn (see _FN_READERS)
     text = '\n'.join(out)
     if env.opt:
         modded = env.holds_plain(entry, end)
@@ -524,6 +553,7 @@ def make_env(spec):
     env.pads = spec['pads']
     env.catchers = set(spec['catchers'])
     env.cfa_cs = set(spec.get('cfa_cs', ()))
+    env.leaves = frozenset(spec.get('leaves', ()))
     env.full = True
     return env
 
@@ -560,13 +590,16 @@ def _worker_scan(entries):
     env = _worker_env
     env.wanted = collections.OrderedDict()
     total = bad = 0
+    leaves = {}
     for a, end in entries:
         if end is not None:
             env.ends[a] = end
-        _, n, b, _ = lift_function(env, a)
+        t, n, b, _ = lift_function(env, a)
         total += n
         bad += len(b)
-    return total, bad, list(env.wanted)
+        if 'leaflr' in env.opt:
+            leaves[a] = is_lr_leaf(env, a, t)
+    return total, bad, list(env.wanted), leaves
 
 
 def _worker_text(entries):
@@ -661,13 +694,15 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
         # find entries inside earlier found ones (code without unwind tables); those shrink and are scanned again, so no stretch of
         # code is lifted into more than one function.
         found, listed = set(), set()
+        leaf_of = {}                       # 'leaflr': entry -> is_lr_leaf, from the latest scan of each function
         while pending:
             pending.sort()
             parts = [[(a, env.ends.get(a) if a in found else None) for a in pending[i:i + 400]] for i in range(0, len(pending), 400)]
             new = set()
-            for n, b, wanted in mapper(_worker_scan, parts):
+            for n, b, wanted, lv in mapper(_worker_scan, parts):
                 total += n
                 bad += b
+                leaf_of.update(lv)
                 new.update(w for w in wanted if w not in known and env.text_lo <= w < env.text_hi)
             all_funcs += [a for a in pending if a not in listed]
             listed.update(pending)
@@ -692,7 +727,10 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
         # they are most of what discovery finds (5,509 branches to one stub in Fortune's Weave's main).
         nonabi = sorted(a for a in found | set(env.sites['midhook']) | set(env.sites['entryhook']) if env.plt_symbol(a) is None)
         # workers must know the new entries too (their extents are by the next start): rebuild the spec
-        if len(all_funcs) != len(starts) or nonabi:
+        # 'leaflr': a function scanned before nonabi was known may be a piece; is_lr_leaf left those out only once it was known
+        leaves = sorted(a for a, v in leaf_of.items() if v and a not in set(nonabi)) if 'leaflr' in env.opt else []
+        if len(all_funcs) != len(starts) or nonabi or leaves:
+            spec['leaves'] = leaves
             spec['nonabi'] = nonabi
             spec['ends'] = {a: env.ends.get(a, env.extent(a)) for a in all_funcs}
             if pool:
