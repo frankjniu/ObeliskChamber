@@ -56,7 +56,8 @@ std::atomic<uint64_t> g_barge_count{0};
 // [kernel] lock_stats = <seconds> (env NXRT_KERNEL_LOCK_STATS, default 0 = off): per guest mutex word, how often ArbitrateLock was entered,
 // how often it found the mutex free already (after lock_spin_us or the race), queued and for how long, how often an unlock handed it over to
 // a sleeping waiter, how often a thread came for it while it was handed over and its new owner had not run yet (the convoys mutex_barge
-// removes), and how many unlocks barged; the 10 words with the most time blocked, every <seconds>. Counted under g_k.
+// removes), how many unlocks barged, and lock_spin_us polls (time, how many ended with the owner's release); the 10 words with the most
+// time blocked plus polled, every <seconds>. Counted under g_k.
 struct LockStat {
     uint64_t calls = 0, free_at_entry = 0, blocked = 0, blocked_ticks = 0, main_blocked = 0, main_ticks = 0, handovers = 0, convoys = 0,
              barges = 0, spins = 0, spin_free = 0, spin_ticks = 0, main_spin_ticks = 0;
@@ -319,14 +320,18 @@ void lock_report_loop(int64_t seconds) {
             all.barges += l.barges, all.spins += l.spins, all.spin_free += l.spin_free, all.spin_ticks += l.spin_ticks;
             all.main_spin_ticks += l.main_spin_ticks;
         }
-        std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second->blocked_ticks > b.second->blocked_ticks; });
+        std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {   // blocked plus polled: a lock main only polls for still ranks
+            return a.second->blocked_ticks + a.second->spin_ticks > b.second->blocked_ticks + b.second->spin_ticks;
+        });
         auto line = [&](const char* what, const LockStat& l) {
             NXLOG_I("kernel", "locks in %llds: %s: ArbitrateLock %llu (found free %llu), blocked %llu for %.2f ms (main %llu for %.2f ms), "
-                    "handed to a sleeper %llu, convoys %llu, barged %llu", static_cast<long long>(seconds), what,
+                    "handed to a sleeper %llu, convoys %llu, barged %llu; lock_spin_us polls %llu (owner released %llu) %.2f ms (main %.2f ms)",
+                    static_cast<long long>(seconds), what,
                     static_cast<unsigned long long>(l.calls), static_cast<unsigned long long>(l.free_at_entry),
                     static_cast<unsigned long long>(l.blocked), l.blocked_ticks * ms_per_tick, static_cast<unsigned long long>(l.main_blocked),
                     l.main_ticks * ms_per_tick, static_cast<unsigned long long>(l.handovers), static_cast<unsigned long long>(l.convoys),
-                    static_cast<unsigned long long>(l.barges));
+                    static_cast<unsigned long long>(l.barges), static_cast<unsigned long long>(l.spins), static_cast<unsigned long long>(l.spin_free),
+                    l.spin_ticks * ms_per_tick, l.main_spin_ticks * ms_per_tick);
         };
         line("all mutexes", all);
         NXLOG_I("kernel", "locks in %llds: lock_spin_us polls %llu (the owner released during it %llu) for %.2f ms (main %.2f ms)",
