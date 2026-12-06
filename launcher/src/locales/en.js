@@ -271,6 +271,7 @@ export const en = {
     'play.saves.importedKept': "Saves imported. Your previous saves are in {name}.",
     'play.saves.files': "{count} files, {size}",
     'play.saves.note': "Before Play, the launcher backs up the saves when one is due: the first time, after an update or a new Set up, and once a day. It keeps the newest 5 of those (Settings > Launcher).",
+    'play.saves.elsewhere': "Saves were also found in {path}, where earlier versions kept them. To play them here, use Import saves and pick that folder.",
     'play.saves.reason.first': "first backup",
     'play.saves.reason.update': "after an update",
     'play.saves.reason.setup': "after Set up",

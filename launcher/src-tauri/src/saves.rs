@@ -12,6 +12,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -55,6 +56,55 @@ pub struct Info {
     pub backups_dir: String,
     /// Newest first.
     pub backups: Vec<Backup>,
+    /// Windows: saves in the game's default folder (%APPDATA%\FortunesWeaveRecompPC\save) while the save folder is another one, as
+    /// left by a build that kept them there: Import brings them over.
+    pub elsewhere: Option<String>,
+}
+
+/// A restore or an import is replacing the save folder: Play waits (main.rs play), and a second one is refused.
+static REPLACING: AtomicBool = AtomicBool::new(false);
+pub fn replacing() -> bool {
+    REPLACING.load(Ordering::SeqCst)
+}
+struct Replacing;
+impl Replacing {
+    fn take() -> Result<Replacing, String> {
+        REPLACING.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).map(|_| Replacing).map_err(|_| "The saves are already being replaced: wait for that first.".to_string())
+    }
+}
+impl Drop for Replacing {
+    fn drop(&mut self) {
+        REPLACING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Whether any ObeliskChamber.exe runs on this PC (started by another launcher window, Steam or by hand: this launcher's own status
+/// does not see those). When it cannot be told, false.
+pub fn game_running_anywhere() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("tasklist.exe")
+            .args(["/NH", "/FO", "CSV", "/FI", "IMAGENAME eq ObeliskChamber.exe"])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .output();
+        return out.map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("\"obeliskchamber.exe\"")).unwrap_or(false);
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("pgrep").args(["-f", "ObeliskChamber.exe"]).output().map(|o| o.status.success()).unwrap_or(false)
+    }
+}
+
+/// Neither folder may hold the other: a restore would move the backups away with the saves.
+fn apart(root: &Path, game_dir: &Path) -> Result<(), String> {
+    let b = backups_dir(game_dir);
+    let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let (r, b) = (canon(root), canon(&b));
+    if r.starts_with(&b) || b.starts_with(&r) {
+        return Err(format!("The save folder ({}) and the backups ({}) overlap: set Save folder in Settings to a folder of its own.", root.display(), b.display()));
+    }
+    Ok(())
 }
 
 fn now() -> u64 {
@@ -75,6 +125,10 @@ pub fn save_root(game_dir: &Path) -> Option<PathBuf> {
     if !cfg!(windows) {
         if let Some(rest) = v.strip_prefix("Z:").or_else(|| v.strip_prefix("z:")) {
             return Some(PathBuf::from(rest));
+        }
+        // another drive of the Wine prefix (C:/users/...): not a path here
+        if v.len() >= 2 && v.as_bytes()[1] == b':' && v.as_bytes()[0].is_ascii_alphabetic() {
+            return None;
         }
     }
     let p = PathBuf::from(v);
@@ -158,7 +212,14 @@ pub fn list(game_dir: &Path) -> Vec<Backup> {
 
 pub fn info(game_dir: &Path) -> Info {
     let root = save_root(game_dir);
+    let elsewhere = std::env::var_os("APPDATA")
+        .filter(|_| cfg!(windows))
+        .map(|a| PathBuf::from(a).join("FortunesWeaveRecompPC").join("save"))
+        .filter(|d| !users(d).is_empty())
+        .filter(|d| root.as_ref().is_some_and(|r| fs::canonicalize(r).ok() != fs::canonicalize(d).ok()))
+        .map(|d| d.to_string_lossy().into_owned());
     Info {
+        elsewhere,
         root_exists: root.as_ref().is_some_and(|r| r.is_dir()),
         root: root.map(|r| r.to_string_lossy().into_owned()),
         backups_dir: backups_dir(game_dir).to_string_lossy().into_owned(),
@@ -172,6 +233,7 @@ pub fn backup(game_dir: &Path, reason: &str, version: &str) -> Result<Backup, St
     if !root.is_dir() {
         return Err(format!("There are no saves yet ({} does not exist).", root.display()));
     }
+    apart(&root, game_dir)?;
     let (files, bytes) = measure(&root);
     if files == 0 {
         return Err("There are no saves yet: the save folder is empty.".into());
@@ -207,7 +269,9 @@ fn prune(game_dir: &Path) {
     let dir = backups_dir(game_dir);
     for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
-        if n.starts_with('.') && n.ends_with(".tmp") {
+        // left by a backup cut short; one younger than an hour may still be running (another launcher window)
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok()).is_some_and(|a| a.as_secs() > 3600);
+        if n.starts_with('.') && n.ends_with(".tmp") && old {
             let _ = fs::remove_dir_all(e.path());
         }
     }
@@ -223,7 +287,8 @@ pub fn due(game_dir: &Path, exe: &Path, version: &str) -> Option<&'static str> {
     let built = fs::metadata(exe).and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
     if last.version != version {
         Some("update")
-    } else if built > last.made_at {
+    } else if built > last.made_at && built <= now() + 60 {
+        // (an exe dated in the future, by a clock that was off, would make a backup at every Play and push the good ones out)
         Some("setup")
     } else if now().saturating_sub(last.made_at) >= DAILY {
         Some("daily")
@@ -254,7 +319,14 @@ fn replace_root(root: &Path, from: &Path) -> Result<(), String> {
     fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
     let leaf = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "save".into());
     let new = parent.join(format!(".{leaf}.oc-new"));
-    let old = parent.join(format!(".{leaf}.oc-old"));
+    // the current saves are moved aside under a name of their own: one left by an earlier replace that failed may still be the only
+    // copy of something, so it is never reused or deleted here
+    let mut old = parent.join(format!(".{leaf}.oc-old-{}", now()));
+    let mut n = 2;
+    while old.exists() {
+        old = parent.join(format!(".{leaf}.oc-old-{}-{n}", now()));
+        n += 1;
+    }
     let _ = fs::remove_dir_all(&new);
     if let Err(e) = copy_tree(from, &new) {
         let _ = fs::remove_dir_all(&new);
@@ -262,17 +334,16 @@ fn replace_root(root: &Path, from: &Path) -> Result<(), String> {
     }
     let had = root.exists();
     if had {
-        let _ = fs::remove_dir_all(&old);
         fs::rename(root, &old).map_err(|e| {
             let _ = fs::remove_dir_all(&new);
             format!("Could not move the current saves aside (is a file in it open?): {e}")
         })?;
     }
     if let Err(e) = fs::rename(&new, root) {
-        if had {
-            let _ = fs::rename(&old, root);
-        }
         let _ = fs::remove_dir_all(&new);
+        if had && fs::rename(&old, root).is_err() {
+            return Err(format!("Could not put the saves in place ({e}), nor the old ones back: they are in {}. Move that folder back to {} by hand.", old.display(), root.display()));
+        }
         return Err(format!("Could not put the saves in place: {e}"));
     }
     if had {
@@ -291,15 +362,25 @@ fn safety(game_dir: &Path, reason: &str, version: &str) -> Result<Option<Backup>
 }
 
 /// Puts the backup `name` back as the save folder, after a safety copy of the current saves. Returns that copy.
+fn may_replace() -> Result<Replacing, String> {
+    let g = Replacing::take()?;
+    if game_running_anywhere() {
+        return Err("ObeliskChamber.exe is running: close the game first, then change the saves.".into());
+    }
+    Ok(g)
+}
+
 pub fn restore(game_dir: &Path, name: &str, version: &str) -> Result<Option<Backup>, String> {
-    if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\']) || name == ".." {
+    if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\', ':']) {
         return Err("No such backup.".into());
     }
+    let _g = may_replace()?;
     let src = backups_dir(game_dir).join(name).join("save");
     if !src.join("account").is_dir() && measure(&src).0 == 0 {
         return Err("That backup holds no saves.".into());
     }
     let root = save_root(game_dir).ok_or("The save folder is not known: set Save folder in Settings.")?;
+    apart(&root, game_dir)?;
     let kept = safety(game_dir, "before-restore", version)?;
     replace_root(&root, &src)?;
     Ok(kept)
@@ -342,6 +423,8 @@ pub fn import(game_dir: &Path, picked: &Path, version: &str) -> Result<Option<Ba
         "No saves found there. Pick the save folder of the other install (the folder that holds account), or that install's folder if its saves are in save inside it.",
     )?;
     let root = save_root(game_dir).ok_or("The save folder is not known: set Save folder in Settings.")?;
+    apart(&root, game_dir)?;
+    let _g = may_replace()?;
     let same = |a: &Path, b: &Path| match (fs::canonicalize(a), fs::canonicalize(b)) {
         (Ok(x), Ok(y)) => x == y,
         _ => false,

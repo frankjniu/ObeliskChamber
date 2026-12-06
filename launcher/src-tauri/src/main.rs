@@ -517,6 +517,9 @@ fn play(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), String> 
     if state.progress.lock().unwrap().state == "running" {
         return Err("Setup is running. Wait for it or pause it first.".into());
     }
+    if saves::replacing() {
+        return Err("The saves are being restored or imported: wait for that, then play.".into());
+    }
     let cfg = load_config(&app);
     let p = paths(&cfg)?;
     if !setup::complete(&p) {

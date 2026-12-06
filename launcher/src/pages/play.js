@@ -74,6 +74,7 @@ function savesHtml(sv, running, busy) {
         <select id="saves-pick" aria-label="${esc(t('play.saves.pick'))}" ${dis}>${opts}</select>
         <button class="btn" id="saves-restore" data-help="${esc(t('play.saves.restoreHint'))}" ${dis}>${icon('history')}${esc(t('play.saves.restore'))}</button>
       </div>` : ''}
+      ${sv.elsewhere ? `<div class="banner info">${icon('info')}<div>${esc(t('play.saves.elsewhere', { path: sv.elsewhere }))}</div></div>` : ''}
       <p class="faint">${esc(t('play.saves.note'))}</p>
     </div>`;
 }
