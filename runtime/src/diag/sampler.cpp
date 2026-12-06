@@ -130,7 +130,7 @@ void loop() {
             if (GetThreadContext(h, &tc)) {
                 bool faulted = false;
                 batch[i].n = static_cast<uint8_t>(detail::capture_stack_guarded(h, &tc, batch[i].frames, kDepth, &faulted));
-                s.walk_faults += faulted ? 1 : 0;   // the sample is dropped: a walk through a half-built frame
+                s.walk_faults += faulted ? 1 : 0;   // a walk through a half-built frame: the sample keeps the frames before it
                 batch[i].waiting = after_syscall(tc.Rip) ? 1 : 0;
                 ok[i] = batch[i].n > 0;
             }
@@ -283,7 +283,7 @@ void prof_sampler_stop() {
         std::fclose(s.f);
         s.f = nullptr;
     }
-    NXLOG_I("prof", "sampling profiler: samples written to %s (%llu stack walks faulted and were dropped)", s.out.c_str(),
+    NXLOG_I("prof", "sampling profiler: samples written to %s (%llu stack walks faulted and were cut short)", s.out.c_str(),
             static_cast<unsigned long long>(s.walk_faults));
 }
 

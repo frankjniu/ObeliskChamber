@@ -15,12 +15,14 @@ thread_local bool t_guarded_walk = false;   // capture_stack_guarded is walking 
 // (its callers walk the faulting thread's own stack).
 // noinline: capture_stack_guarded's __try covers faults inside calls; inlined, the leaf read of [rsp] below would be a plain load in
 // the __try body, which clang only catches with asynchronous exceptions.
-__declspec(noinline) size_t walk(const CONTEXT* ctx, uint64_t* frames, size_t max, uint64_t lo, uint64_t hi) {
+// *done is the count so far, kept up to date so a caught fault keeps the frames already read.
+__declspec(noinline) size_t walk(const CONTEXT* ctx, uint64_t* frames, size_t max, uint64_t lo, uint64_t hi, volatile size_t* done) {
     CONTEXT c = *ctx;
     size_t n = 0;
     while (n < max && c.Rip) {
         if (c.Rsp < lo || c.Rsp >= hi) break;
         frames[n++] = c.Rip;
+        *done = n;
         const uint64_t rsp = c.Rsp;
         DWORD64 image_base = 0;
         RUNTIME_FUNCTION* rf = RtlLookupFunctionEntry(c.Rip, &image_base, nullptr);
@@ -63,29 +65,52 @@ bool stack_bounds(HANDLE thread, uint64_t* limit, uint64_t* base) {
 
 }  // namespace
 
-size_t capture_stack(const CONTEXT* ctx, uint64_t* frames, size_t max) { return walk(ctx, frames, max, 0, ~0ull); }
+size_t capture_stack(const CONTEXT* ctx, uint64_t* frames, size_t max) {
+    volatile size_t done = 0;
+    return walk(ctx, frames, max, 0, ~0ull, &done);
+}
+
+namespace {
+
+// The __except filter. A read of another thread's stack guard page (a garbage frame register) clears the guard, and that thread's
+// stack could then no longer grow: the guard goes back on the page before the walk gives up.
+int walk_filter(const EXCEPTION_POINTERS* ep) {
+    const DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (code == STATUS_GUARD_PAGE_VIOLATION && ep->ExceptionRecord->NumberParameters >= 2) {
+        const uintptr_t page = ep->ExceptionRecord->ExceptionInformation[1] & ~static_cast<uintptr_t>(0xFFF);
+        DWORD old = 0;
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(reinterpret_cast<void*>(page), &mbi, sizeof mbi))
+            VirtualProtect(reinterpret_cast<void*>(page), 0x1000, mbi.Protect | PAGE_GUARD, &old);
+        return EXCEPTION_EXECUTE_HANDLER;
+    }
+    return code == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH;
+}
+
+}  // namespace
 
 size_t capture_stack_guarded(HANDLE thread, const CONTEXT* ctx, uint64_t* frames, size_t max, bool* faulted) {
     *faulted = false;
     uint64_t limit = 0, base = 0;
-    if (!stack_bounds(thread, &limit, &base)) return 0;
-    // StackLimit is the lowest committed page: the stack pointer of a thread stopped mid-growth can sit just under it
-    const uint64_t lo = ctx->Rsp >= limit - 0x10000 && ctx->Rsp < base ? ctx->Rsp : base;   // not on its own stack: no frames
-    if (lo >= base) {
-        frames[0] = ctx->Rip;   // the instruction only: the stack it is on (a fiber's, a switched one) is unknown
-        return max > 0 ? 1 : 0;
+    if (max == 0) return 0;
+    // StackLimit is the lowest committed page; below it is the guard page, never read (a read would clear the guard)
+    const bool own = stack_bounds(thread, &limit, &base) && ctx->Rsp >= limit && ctx->Rsp < base;
+    if (!own) {
+        frames[0] = ctx->Rip;   // the instruction only: the bounds are unknown, or it is on another stack (a fiber's, a switched one)
+        return 1;
     }
+    const uint64_t lo = ctx->Rsp;
+    volatile size_t done = 0;
     size_t n = 0;
     t_guarded_walk = true;
     // A frame-based handler for what the bounds can't rule out (a frame register holding garbage). The runtime's fault handlers pass
     // a fault on this thread on (stack_walk_faulting), so this one gets it before the crash filter. No C++ objects here: SEH and C++
     // unwinding don't mix.
     __try {
-        n = walk(ctx, frames, max, lo, base);
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION || GetExceptionCode() == STATUS_GUARD_PAGE_VIOLATION
-                    ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        n = walk(ctx, frames, max, lo, base, &done);
+    } __except (walk_filter(GetExceptionInformation())) {
         *faulted = true;
-        n = 0;
+        n = done;   // the frames read before the fault
     }
     t_guarded_walk = false;
     return n;
