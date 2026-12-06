@@ -336,6 +336,7 @@ void retire() {
             continue;
         }
         g_gauge_deferred.sub(1);
+        nxrt::HitchTimer ht(nxrt::kHpRenderRetire);   // the hitch line: pool frees and the like run here unless the reaper takes them
         fn();
     }
 }
