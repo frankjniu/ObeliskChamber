@@ -87,6 +87,8 @@ struct Slot {
     uint32_t parts = 0;                   // timed: split boundaries stamped (kSplitStamps at most)
     uint64_t cpu_t0 = 0;
     uint64_t sets_live = 0;               // descriptor sets allocated from this slot's pools since the last reset (vk.descriptor_sets)
+    // [nvn] set_batch: sets allocated ahead per layout, handed out by alloc_set (freed with the pools; the vectors keep their capacity)
+    std::unordered_map<VkDescriptorSetLayout, std::vector<VkDescriptorSet>> spare_sets;
     uint32_t gp_n = 0;                    // GPU pass profiler: timestamps written by the submission
     std::vector<std::pair<std::string, uint32_t>> gp_labels;   // label and argument of each interval (stamp i closes interval i)
     uint64_t frame = 0;                   // [prof] gpu_stats: presents counted when the submission was recorded (the frame it belongs to)
@@ -773,6 +775,7 @@ Slot& acquire_slot() {
         s.split_used.clear();
     }
     for (VkDescriptorPool p : s.dpools) vkResetDescriptorPool(g->dev->device(), p, 0);
+    for (auto& kv : s.spare_sets) kv.second.clear();                     // [nvn] set_batch: the reset freed these too
     vk_gauge_descriptor_sets().sub(static_cast<int64_t>(s.sets_live));   // the reset freed them
     s.sets_live = 0;
     s.dpool_cur = 0;
@@ -903,13 +906,51 @@ void Frame::defer(std::function<void()> fn) {
     g_gauge_deferred.add(1);
 }
 
+// [nvn] set_batch = N (tuning, default 0 = off): a set for a layout with none left over is allocated together with N - 1 more of that
+// layout in one vkAllocateDescriptorSets; later misses of the layout in the same submission take those. The draw path allocates one set
+// per descriptor-set cache miss, so the driver call is paid once per N. Sets left over at the end of the submission are freed with the
+// pools unused (at most N - 1 per layout). 2 to 64.
+static uint32_t set_batch() {
+    static const uint32_t n = [] {
+        const int64_t v = nxrt::config_get_int("nvn", "set_batch", 0);
+        return static_cast<uint32_t>(v < 2 ? 0 : v > 64 ? 64 : v);
+    }();
+    return n;
+}
+
 VkDescriptorSet Frame::alloc_set(VkDescriptorSetLayout layout) {
     Slot& s = *static_cast<Slot*>(slot);
+    const uint32_t batch = set_batch();
+    std::vector<VkDescriptorSet>* spare = nullptr;
+    if (batch) {
+        spare = &s.spare_sets[layout];
+        if (!spare->empty()) {
+            const VkDescriptorSet set = spare->back();
+            spare->pop_back();
+            return set;
+        }
+    }
     for (int attempt = 0; attempt < 2; ++attempt) {
         if (s.dpool_cur >= s.dpools.size()) {
             VkDescriptorPool p = new_dpool();
             if (!p) return VK_NULL_HANDLE;
             s.dpools.push_back(p);
+        }
+        if (batch) {   // all or nothing: when the pool can't hold the whole batch, one set is tried below
+            VkDescriptorSetLayout layouts[64];
+            VkDescriptorSet sets[64];
+            for (uint32_t i = 0; i < batch; ++i) layouts[i] = layout;
+            VkDescriptorSetAllocateInfo bi = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            bi.descriptorPool = s.dpools[s.dpool_cur];
+            bi.descriptorSetCount = batch;
+            bi.pSetLayouts = layouts;
+            if (vkAllocateDescriptorSets(g->dev->device(), &bi, sets) == VK_SUCCESS) {
+                g->ctr.descriptor_sets.fetch_add(batch, std::memory_order_relaxed);
+                s.sets_live += batch;
+                vk_gauge_descriptor_sets().add(batch);
+                spare->insert(spare->end(), sets + 1, sets + batch);
+                return sets[0];
+            }
         }
         VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         ai.descriptorPool = s.dpools[s.dpool_cur];
