@@ -276,6 +276,13 @@ pub fn game_command(exe: &Path, dir: &Path, launcher_dir: &Path, runner: &[Strin
 }
 
 /// `launcher_dir`: the folder the package's upscalers/ is in (the AppImage's folder, not its mount).
+/// Whether Play makes the automatic save backup (saves.rs) before the game starts: the launcher's setting, set by main.rs's play before
+/// each start (also when the game starts after a pipeline build).
+static AUTO_BACKUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+pub fn set_auto_backup(on: bool) {
+    AUTO_BACKUP.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn start(app: &AppHandle, exe: &Path, game_dir: &Path, launcher_dir: &Path, minimize: bool, runner_setting: &str) -> Result<(), String> {
     if busy(app) {
         return Err("The game is already running.".into());
@@ -290,6 +297,15 @@ pub fn start(app: &AppHandle, exe: &Path, game_dir: &Path, launcher_dir: &Path, 
     let launcher_dir = launcher_dir.to_path_buf();
     set_status(app, Status { state: "running".into(), message: "Starting ObeliskChamber.exe...".into(), ..Default::default() });
     std::thread::spawn(move || {
+        // a copy of the saves first, when one is due (the first Play, a new launcher, Set up built the game again, a day passed): it
+        // never stops the game from starting
+        if AUTO_BACKUP.load(std::sync::atomic::Ordering::Relaxed) {
+            match crate::saves::auto_backup(&dir, &exe, env!("CARGO_PKG_VERSION")) {
+                Ok(Some(b)) => eprintln!("saves: backed up as {} ({} files)", b.name, b.files),
+                Ok(None) => {}
+                Err(e) => eprintln!("saves: no backup before play: {e}"),
+            }
+        }
         let mut cmd = game_command(&exe, &dir, &launcher_dir, &runner);
         let started = SystemTime::now();
         let mut child = match cmd.spawn() {
