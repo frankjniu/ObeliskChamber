@@ -82,6 +82,15 @@ def main():
     assert not touches_cs_unsaved(vsave, vec=True)
     vread = fn('  v_f3v(&c->v[0], &c->v[8], &c->v[1], F_MUL, 0, 4);', '  return;')
     assert touches_cs_unsaved(vread, vec=True) and not touches_cs_unsaved(vread), 'v8 only with vec'
+    assert touches_cs_unsaved(fn('  {  uint64_t a = c->x[0] + (uint64_t)16LL; wr64(a, c->x[19]); wr64(a + 8, c->x[20]);  }',
+                                 '  return;')), 'outlined store of the caller x19 / x20 to memory (base x0) is not a save'
+    assert not touches_cs_unsaved(fn('  {  c->x[31] += (uint64_t)-32LL; uint64_t a = c->x[31] + (uint64_t)0LL; wr64(a, c->x[19]); }',
+                                     '  c->x[19] = c->x[0];', '  return;')), 'pre-index save on sp'
+    vnum = fn('  {  uint64_t a = c->x[0]; v_ldn(c, a, 7, 2, 2, 1);  }', '  return;')
+    assert touches_cs_unsaved(vnum, vec=True) and not touches_cs_unsaved(vnum), 'ld2 into v7, v8 picks v8 by number'
+    assert touches_cs_unsaved(BASIC.replace('  c->fn = 0x7100000100ULL;', '  c->fn = 0x7100000100ULL;\n  nx_site_inline(c, 0x7100000100ULL);')), \
+        'inline site before the first save'
+    assert not touches_cs_unsaved(BASIC.replace('  return;', '  nx_site_inline(c, 0x7100000120ULL);\n  return;')), 'site after the save'
     print('opt_nvlocal_test: ok')
 
 

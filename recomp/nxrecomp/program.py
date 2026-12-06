@@ -422,39 +422,52 @@ def is_lr_leaf(env, entry, text):
 # those registers: a cold part of a split function or a MachineOutliner function (OUTLINED_FUNCTION_n, reached by bl or b) runs in
 # its caller's frame and reads or sets the caller's callee-saved registers. Such a function keeps the plain code, and so does every
 # function that calls or tail calls it, so the context holds the caller's registers there. The test is on the plain lifted text, in
-# text order: the first mention of each register must be a store of it to memory (the prologue's stp / str / stp d8, d9). A plain
-# write first (a restore-only outlined epilogue, a noreturn function that never saves) also counts: it costs only speed.
+# text order: the first mention of each register must be a save, a store of it to the guest stack (base sp or x29: the prologue's
+# stp / str / stp d8, d9). A store to any other base (an outlined `stp x19, x20, [x0, #16]`), a plain write first (a restore-only
+# outlined epilogue, a noreturn function that never saves), V registers picked by number (v_ldn / v_stn / v_tbl) and an inline site
+# or mid hook before the first save (a callout may read the caller's registers) all count as touches: a false one costs only speed.
+_CS_SAVE_BLOCK = re.compile(r'\{[^{}]*\buint64_t a = c->x\[(?:29|31)\][^{}]*\}')
 _CS_SAVE_X = re.compile(r'wr64\(a(?: \+ \d+)?, c->x\[(19|2[0-8])\]\)')
 _CS_SAVE_V = re.compile(r'wrv\(a(?: \+ \d+)?, &c->v\[(8|9|1[0-5])\], (?:8|16)\)')
 _CS_ANY_X = re.compile(r'c->x\[(19|2[0-8])\]')
 _CS_ANY_V = re.compile(r'c->v\[(8|9|1[0-5])\]')
+_CS_VNUM = re.compile(r'\bv_(ldn|stn)\(c, [^,]+, (\d+), (\d+),|\bv_tbl\(c, (\d+), (\d+), (\d+),')
+_CS_CALLOUT = re.compile(r'\bnx_site_(?:inline|midhook)\(')
 
 
 def touches_cs_unsaved(text, vec=False):
-    """True when, for some register of x19..x28 (and v8..v15 with vec), its first mention in the plain lifted text is not a save."""
-    pairs = [(_CS_ANY_X, _CS_SAVE_X)] + ([(_CS_ANY_V, _CS_SAVE_V)] if vec else [])
-    for anyre, savere in pairs:
-        saved_at = {}
-        for m in savere.finditer(text):
-            n = m.group(1)
-            saved_at.setdefault(n, m.start())
-        seen = set()
-        for m in anyre.finditer(text):
-            n = m.group(1)
-            if n in seen:
-                continue
-            seen.add(n)
-            first_save = saved_at.get(n)
-            # the save's own mention of the register lies inside the save match, after its start
-            if first_save is None or m.start() < first_save:
-                return True
+    """True when, for some register of x19..x28 (and v8..v15 with vec), its first mention in the plain lifted text is not a save
+    to the guest stack, or an inline site / mid hook comes before the function's first save (see the comment above)."""
+    saves = {}                                       # ('x' | 'v', n) -> position of its first stack save
+    for b in _CS_SAVE_BLOCK.finditer(text):
+        for rx, kind in ((_CS_SAVE_X, 'x'), (_CS_SAVE_V, 'v')):
+            for m in rx.finditer(b.group(0)):
+                saves.setdefault((kind, int(m.group(1))), b.start() + m.start())
+    touches = [(m.start(), ('x', int(m.group(1)))) for m in _CS_ANY_X.finditer(text)]
+    if vec:
+        touches += [(m.start(), ('v', int(m.group(1)))) for m in _CS_ANY_V.finditer(text)]
+        for m in _CS_VNUM.finditer(text):
+            if m.group(1):
+                regs = [(int(m.group(2)) + i) % 32 for i in range(int(m.group(3)))]
+            else:
+                regs = [int(m.group(4))] + [(int(m.group(5)) + i) % 32 for i in range(int(m.group(6)))]
+            touches += [(m.start(), ('v', r)) for r in regs if 8 <= r <= 15]
+    first_save = min(saves.values()) if saves else None
+    for m in _CS_CALLOUT.finditer(text):
+        if first_save is None or m.start() < first_save:
+            return True
+    for pos, key in touches:
+        at = saves.get(key)
+        # a save's own mention of the register lies inside the save, after the position recorded for it
+        if at is None or pos < at:
+            return True
     return False
 
 
 def lift_function(env, entry):
     """-> (text, instruction count, [(pc, word, reason)], [(pad, entry)])."""
     img = env.img
-    env.last_cs_alien = False                        # PLT stubs and inline replacements below keep the ABI
+    env.last_cs_alien = False                        # PLT stubs and native replacements keep the ABI (with NX_ORIG: the original's)
     if env.full and env.plt_entry(entry):
         sym, shndx, value = env.plt_entry(entry)
         if shndx:                                    # symbol defined inside this module
@@ -650,7 +663,7 @@ def _worker_scan(entries):
         if 'leaflr' in env.opt:
             leaves[a] = is_lr_leaf(env, a, t)
         if 'nvlocal' in env.opt:
-            alien[a] = env.last_cs_alien
+            alien[a] = (env.last_cs_alien, [int(x, 16) for x in _DIRECT_CALL.findall(t)])
     return total, bad, list(env.wanted), leaves, alien
 
 
@@ -784,7 +797,18 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
         # 'leaflr': a function scanned before nonabi was known may be a piece; is_lr_leaf left those out only once it was known
         nonabi_set = set(nonabi)
         leaves = sorted(a for a, v in leaf_of.items() if v and a not in nonabi_set) if 'leaflr' in env.opt else []
-        cs_alien = sorted(a for a, v in alien_of.items() if v) if 'nvlocal' in env.opt else []
+        cs_alien = []
+        if 'nvlocal' in env.opt:
+            # also a function that branches into a piece of another listed function (a cold part returning into its hot part through
+            # a nonabi entry): the piece reads the hot part's x19..x28, so the hot part (this function's caller) must keep the plain code
+            fde = sorted(a for a in all_funcs if a not in found)
+            def piece_of_other(t, a):
+                i = bisect.bisect_right(fde, t) - 1
+                return i >= 0 and fde[i] != t and fde[i] != a and t < env.ends.get(fde[i], fde[i])
+            cs_alien = sorted(a for a, (v, calls) in alien_of.items()
+                              if v or any(t in nonabi_set and piece_of_other(t, a) for t in calls))
+            log('nvlocal: %d functions touch x19..x28 / v8..v15 unsaved or branch into another function; they and their callers stay plain'
+                % len(cs_alien))
         if len(all_funcs) != len(starts) or nonabi or leaves or cs_alien:
             spec['leaves'] = leaves
             spec['cs_alien'] = cs_alien
