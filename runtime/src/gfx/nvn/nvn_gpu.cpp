@@ -89,6 +89,7 @@ struct Slot {
     uint64_t sets_live = 0;               // descriptor sets allocated from this slot's pools since the last reset (vk.descriptor_sets)
     // [nvn] set_batch: sets allocated ahead per layout, handed out by alloc_set (freed with the pools; the vectors keep their capacity)
     std::unordered_map<VkDescriptorSetLayout, std::vector<VkDescriptorSet>> spare_sets;
+    size_t batch_full_pool = SIZE_MAX;    // [nvn] set_batch: the pool a whole batch no longer fit in (single sets only from there on)
     uint32_t gp_n = 0;                    // GPU pass profiler: timestamps written by the submission
     std::vector<std::pair<std::string, uint32_t>> gp_labels;   // label and argument of each interval (stamp i closes interval i)
     uint64_t frame = 0;                   // [prof] gpu_stats: presents counted when the submission was recorded (the frame it belongs to)
@@ -776,6 +777,7 @@ Slot& acquire_slot() {
     }
     for (VkDescriptorPool p : s.dpools) vkResetDescriptorPool(g->dev->device(), p, 0);
     for (auto& kv : s.spare_sets) kv.second.clear();                     // [nvn] set_batch: the reset freed these too
+    s.batch_full_pool = SIZE_MAX;
     vk_gauge_descriptor_sets().sub(static_cast<int64_t>(s.sets_live));   // the reset freed them
     s.sets_live = 0;
     s.dpool_cur = 0;
@@ -936,7 +938,7 @@ VkDescriptorSet Frame::alloc_set(VkDescriptorSetLayout layout) {
             if (!p) return VK_NULL_HANDLE;
             s.dpools.push_back(p);
         }
-        if (batch) {   // all or nothing: when the pool can't hold the whole batch, one set is tried below
+        if (batch && s.dpool_cur != s.batch_full_pool) {   // all or nothing: when the pool can't hold the whole batch, one set is tried below
             VkDescriptorSetLayout layouts[64];
             VkDescriptorSet sets[64];
             for (uint32_t i = 0; i < batch; ++i) layouts[i] = layout;
@@ -951,6 +953,7 @@ VkDescriptorSet Frame::alloc_set(VkDescriptorSetLayout layout) {
                 spare->insert(spare->end(), sets + 1, sets + batch);
                 return sets[0];
             }
+            s.batch_full_pool = s.dpool_cur;   // nearly full: no more batch attempts in this pool (each would fail first)
         }
         VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         ai.descriptorPool = s.dpools[s.dpool_cur];

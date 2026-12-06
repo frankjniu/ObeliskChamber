@@ -5887,7 +5887,8 @@ bool mark_dirty(const RecordReader& r) {
         ++g_rs.binds;
         if (bind_is_same(r)) {
             ++g_rs.binds_same;
-            if (same_binds_on()) return same_binds_skip_on();
+            // under [nvn] trace a program bind still runs (apply_bind_program keeps the compute stage's missing blocks for the dispatch notes)
+            if (same_binds_on()) return same_binds_skip_on() && !(g_trace && r.op() == Op::BindProgram);
         }
     }
     switch (r.op()) {
