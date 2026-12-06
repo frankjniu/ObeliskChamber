@@ -6555,7 +6555,6 @@ void replay_begin_submit(Frame& f) {
         g_wm_ranges.clear();
         mirror_begin_submit(f, on);
     }
-    tex_prefetch_pump(f);                    // [gfx] astc_load_prefetch: ASTC textures registered during a load are filled in its long frames
     if (astc_gpu_work()) astc_gpu_pump(f);   // [gfx] astc_gpu: textures queued over an earlier present's budget (once per present; no pass is open yet)
     S.window_origin = window_origin_mode();
     S.depth_mode = depth_mode();

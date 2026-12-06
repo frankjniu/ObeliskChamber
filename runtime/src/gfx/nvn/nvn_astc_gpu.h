@@ -120,6 +120,8 @@ enum class AstcGpu { Done, Deferred, Failed };
 AstcGpu astc_gpu_upload(Texture* t, Frame& f, PreparedTexture& prep, gfx::Buffer& staged);
 // Render thread: something for astc_gpu_pump to do (queued textures, or a scratch buffer to release); one atomic load.
 bool astc_gpu_work();
+// Render thread: no transcode is queued (a texture brought in now is transcoded in this present if the budget allows; [nvn] load_uploads_gpu).
+bool astc_gpu_queue_empty();
 // Render thread, no pass open: once per present, records queued transcodes within the budget.
 void astc_gpu_pump(Frame& f);
 // Render thread: adds every texture with a transcode still to land (queued, or a pass in flight on the async queue). Their regions were
