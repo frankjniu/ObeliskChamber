@@ -45,9 +45,13 @@ std::atomic<uint64_t> g_sync_wakes{0};
 // waiter came through ArbitrateLock (not a condition variable: that waiter returns owning the mutex, as the SDK expects) and is not of a
 // higher priority than the unlocking thread clears the word and wakes that waiter instead; ArbitrateLock then returns without the mutex and
 // the waiter retries its compare-and-swap in guest code, as it already does after [kernel] lock_spin_us (the SDK's lock loop re-reads the
-// word after the SVC). Two or more waiters keep the hand-over, so no waiter is left asleep behind a word without the wait bit. The textbook
-// fix for lock convoys (barging locks, as in Windows' own SRW locks and Linux futex mutexes): idea only, no code taken.
+// word after the SVC). Two or more waiters keep the hand-over, so no waiter is left asleep behind a word without the wait bit. A waiter is
+// barged past at most once per word in a row: when it has to queue again on the same word, the next unlock hands the mutex to it, so a
+// thread that unlocks and relocks in a loop cannot starve it (the hand-off after a failed wake-up of Linux's mutexes). The unlock inside
+// WaitProcessWideKey never barges: that thread goes to sleep and is not coming back for the mutex. Barging locks are the textbook fix for
+// lock convoys (Windows' SRW locks, Linux futex mutexes): ideas only, no code taken.
 std::atomic<bool> g_barge{false};
+std::atomic<uint64_t> g_barge_count{0};
 
 // [kernel] lock_stats = <seconds> (env NXRT_KERNEL_LOCK_STATS, default 0 = off): per guest mutex word, how often ArbitrateLock was entered,
 // how often it found the mutex free already (after lock_spin_us or the race), queued and for how long, how often an unlock handed it over to
@@ -55,7 +59,7 @@ std::atomic<bool> g_barge{false};
 // removes), and how many unlocks barged; the 10 words with the most time blocked, every <seconds>. Counted under g_k.
 struct LockStat {
     uint64_t calls = 0, free_at_entry = 0, blocked = 0, blocked_ticks = 0, main_blocked = 0, main_ticks = 0, handovers = 0, convoys = 0,
-             barges = 0;
+             barges = 0, spins = 0, spin_free = 0, spin_ticks = 0, main_spin_ticks = 0;
 };
 std::atomic<std::unordered_map<uint64_t, LockStat>*> g_lock_stats{nullptr};
 std::unordered_map<uint64_t, const KThread*> g_handed;   // word -> thread an unlock handed it to, until that thread runs (lock_stats only)
@@ -92,8 +96,9 @@ KThread* pick_best(std::vector<KThread*>& v, uint64_t KThread::*field, uint64_t 
     return best;
 }
 
-// Hands the mutex word at addr to its best waiter (or clears it). g_k held. `unlocker` is the thread that released it.
-void unlock_mutex(uint64_t addr, const KThread& unlocker) {
+// Hands the mutex word at addr to its best waiter (or clears it). g_k held. `unlocker` is the thread that released it; `may_barge` false
+// from WaitProcessWideKey.
+void unlock_mutex(uint64_t addr, const KThread& unlocker, bool may_barge) {
     KThread* next = pick_best(g_mutex_waiters, &KThread::wait_mutex, addr);
     if (!next) {
         store32(addr, 0);
@@ -105,9 +110,12 @@ void unlock_mutex(uint64_t addr, const KThread& unlocker) {
     remove_from(g_mutex_waiters, next);
     auto* ls = g_lock_stats.load(std::memory_order_relaxed);
     // mutex_barge: one waiter, from ArbitrateLock (wait_key 0; a condition variable's waiter has its key there), no more urgent than us
-    if (g_barge.load(std::memory_order_relaxed) && !more && next->wait_key == 0 && next->prio >= unlocker.prio) {
+    // and not barged past on this word already in this wait
+    if (may_barge && g_barge.load(std::memory_order_relaxed) && !more && next->wait_key == 0 && !next->no_barge && next->prio >= unlocker.prio) {
         store32(addr, 0);
+        next->barged_addr = addr;
         wake_thread(*next);    // result 0 (kOk) without the mutex: the guest retries
+        g_barge_count.fetch_add(1, std::memory_order_relaxed);
         if (ls) (*ls)[addr].barges++;
         return;
     }
@@ -308,7 +316,8 @@ void lock_report_loop(int64_t seconds) {
             const LockStat& l = kv.second;
             all.calls += l.calls, all.free_at_entry += l.free_at_entry, all.blocked += l.blocked, all.blocked_ticks += l.blocked_ticks;
             all.main_blocked += l.main_blocked, all.main_ticks += l.main_ticks, all.handovers += l.handovers, all.convoys += l.convoys;
-            all.barges += l.barges;
+            all.barges += l.barges, all.spins += l.spins, all.spin_free += l.spin_free, all.spin_ticks += l.spin_ticks;
+            all.main_spin_ticks += l.main_spin_ticks;
         }
         std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second->blocked_ticks > b.second->blocked_ticks; });
         auto line = [&](const char* what, const LockStat& l) {
@@ -320,6 +329,9 @@ void lock_report_loop(int64_t seconds) {
                     static_cast<unsigned long long>(l.barges));
         };
         line("all mutexes", all);
+        NXLOG_I("kernel", "locks in %llds: lock_spin_us polls %llu (the owner released during it %llu) for %.2f ms (main %.2f ms)",
+                static_cast<long long>(seconds), static_cast<unsigned long long>(all.spins), static_cast<unsigned long long>(all.spin_free),
+                all.spin_ticks * ms_per_tick, all.main_spin_ticks * ms_per_tick);
         for (size_t i = 0; i < rows.size() && i < 10; i++) line(module_describe(rows[i].first).c_str(), *rows[i].second);
     }
 }
@@ -452,17 +464,30 @@ std::string sync_wait_report() {
 uint32_t arbitrate_lock(uint32_t owner, uint64_t addr, uint32_t tag) {
     if (addr & 3) return kInvalidAddress;
     const WaitTuning& wt = wait_tuning();
+    int64_t spin_t0 = 0, spin_t1 = 0;
+    bool spun_free = false;
     if (wt.lock_spin && (wt.lock_names.empty() || self().lock_spin_ok)) {
-        const int64_t end = qpc_now() + wt.lock_spin;
+        const int64_t start = qpc_now(), end = start + wt.lock_spin;
         for (uint32_t i = 0; load32(addr) == (owner | kHandleWaitMask); i++) {
             if ((i & 15) == 15 && qpc_now() >= end) break;
             YieldProcessor();
+        }
+        if (g_lock_stats.load(std::memory_order_relaxed)) {        // [kernel] lock_stats: the poll's time, added under g_k below
+            spin_t0 = start, spin_t1 = qpc_now();
+            spun_free = load32(addr) != (owner | kHandleWaitMask);
         }
     }
     Guard g;
     KThread& me = self();
     auto* ls = g_lock_stats.load(std::memory_order_relaxed);
-    if (ls) (*ls)[addr].calls++;
+    if (ls) {
+        LockStat& l = (*ls)[addr];
+        l.calls++;
+        if (spin_t0) {
+            l.spins++, l.spin_free += spun_free, l.spin_ticks += static_cast<uint64_t>(spin_t1 - spin_t0);
+            if (is_main(me)) l.main_spin_ticks += static_cast<uint64_t>(spin_t1 - spin_t0);
+        }
+    }
     if (load32(addr) != (owner | kHandleWaitMask)) {                // the owner already released it: the caller retries in guest code
         if (ls) (*ls)[addr].free_at_entry++;
         return kOk;
@@ -474,6 +499,8 @@ uint32_t arbitrate_lock(uint32_t owner, uint64_t addr, uint32_t tag) {
     me.wake = false;
     me.wait_mutex = addr;
     me.wait_key = 0;        // mutex_barge: 0 marks a waiter that came through ArbitrateLock (a condition variable's waiter has its key)
+    me.no_barge = me.barged_addr == addr;   // barged past on this word before it came back: the next unlock hands it over
+    me.barged_addr = 0;
     me.wait_tag = tag;
     g_mutex_waiters.push_back(&me);
     const int64_t t0 = ls ? qpc_now() : 0;
@@ -493,7 +520,7 @@ uint32_t arbitrate_unlock(uint64_t addr) {
     if (addr & 3) return kInvalidAddress;
     wait_tuning();          // reads the config (and logs) before g_k is taken
     Guard g;
-    unlock_mutex(addr, self());
+    unlock_mutex(addr, self(), true);
     return kOk;
 }
 
@@ -501,6 +528,8 @@ void sync_set_mutex_barge(bool on) {
     wait_tuning();          // so the config read cannot overwrite this later
     g_barge.store(on, std::memory_order_relaxed);
 }
+
+uint64_t sync_barge_count() { return g_barge_count.load(std::memory_order_relaxed); }
 
 uint32_t wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t tag, int64_t timeout_ns) {
     if (mutex & 3 || key & 3) return kInvalidAddress;
@@ -517,7 +546,7 @@ uint32_t wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t tag, int64
     me.wait_result = 0;
     g_cv_waiters.push_back(&me);
     store32(key, 1);
-    unlock_mutex(mutex, me);
+    unlock_mutex(mutex, me, false);
     const bool woken = timeout_ns != 0 && block_on_wake(me, timeout_ns, 2);
     if (g_lock_stats.load(std::memory_order_relaxed)) {
         auto h = g_handed.find(mutex);

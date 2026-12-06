@@ -1159,7 +1159,9 @@ NXTEST(mutex_barge_single_waiter_retries) {
     });
     CHECK_MSG(wait_until([&m] { return (load_word(&m.word) & kWaitMask) != 0; }), "the waiter never set the wait bit");
     sleep_ms(30);
+    const uint64_t barges0 = ks::sync_barge_count();
     mutex_unlock(m);
+    CHECK_EQ(ks::sync_barge_count(), barges0 + 1);           // the unlock barged (a hand-over would leave the count alone)
     CHECK_MSG(wait_until([&got] { return got.load(); }), "the waiter never took the mutex after a barged unlock");
     CHECK_EQ(load_word(&m.word), w);                         // it took the free word itself: its tag, no wait bit
     rel = true;
@@ -1180,6 +1182,43 @@ NXTEST(mutex_barge_exclusion_and_condvars) {
     CHECK_EQ(pp.a_rounds, kRounds);
     CHECK_EQ(pp.b_rounds, kRounds);
     CHECK_EQ(pp.turn, 0);
+    CHECK_EQ(g_guest_errors.load(), 0);
+    ks::sync_set_mutex_barge(false);
+    end();
+}
+
+// A thread that unlocks and relocks in a loop must not starve a waiter of lower priority: after one barge the waiter's next wait on the
+// same mutex gets the hand-over.
+NXTEST(mutex_barge_does_not_starve_a_waiter) {
+    begin();
+    ks::sync_set_mutex_barge(true);
+    GMutex m;
+    std::atomic<bool> started{false}, got{false}, looper_done{false}, got_while_looping{false};
+    std::atomic<int64_t> loops{0};
+    const uint32_t looper = guest_spawn(40, 0, [&] {
+        const auto t0 = Clock::now();
+        started = true;
+        while (!got.load() && ms_since(t0) < 5000) {   // relock right after each unlock until the waiter got the mutex (5 s cap)
+            mutex_lock(m);
+            loops++;
+            mutex_unlock(m);
+        }
+        looper_done = true;
+    });
+    CHECK_MSG(wait_until([&started] { return started.load(); }), "the looping thread never started");
+    sleep_ms(20);
+    const uint32_t waiter = guest_spawn(50, 1, [&] {
+        mutex_lock(m);
+        got_while_looping = !looper_done.load();
+        got = true;
+        mutex_unlock(m);
+    });
+    join_guest("mutex_barge_does_not_starve_a_waiter", waiter);
+    join_guest("mutex_barge_does_not_starve_a_waiter", looper);
+    CHECK(got.load());
+    CHECK_MSG(got_while_looping.load(), "the waiter only got the mutex after the looping thread gave up (starved)");
+    CHECK(looper_done.load());
+    CHECK_EQ(load_word(&m.word), 0u);
     CHECK_EQ(g_guest_errors.load(), 0);
     ks::sync_set_mutex_barge(false);
     end();
