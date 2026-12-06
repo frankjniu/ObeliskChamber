@@ -129,7 +129,7 @@ void loop() {
             tc.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
             if (GetThreadContext(h, &tc)) {
                 bool faulted = false;
-                batch[i].n = static_cast<uint8_t>(detail::capture_stack_guarded(&tc, batch[i].frames, kDepth, &faulted));
+                batch[i].n = static_cast<uint8_t>(detail::capture_stack_guarded(h, &tc, batch[i].frames, kDepth, &faulted));
                 s.walk_faults += faulted ? 1 : 0;   // the sample is dropped: a walk through a half-built frame
                 batch[i].waiting = after_syscall(tc.Rip) ? 1 : 0;
                 ok[i] = batch[i].n > 0;

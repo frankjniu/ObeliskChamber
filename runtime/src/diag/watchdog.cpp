@@ -98,7 +98,13 @@ void collect_threads(std::vector<ThreadDump>& out) {
         uint64_t frames[kMaxFrames];
         size_t n = 0;
         const bool got = GetThreadContext(h, &tc) != 0;
-        if (got) n = detail::capture_stack(&tc, frames, kMaxFrames);
+        bool walk_faulted = false;   // a frame the walk could not read: the dump keeps the instruction pointer at least
+        if (got) n = detail::capture_stack_guarded(h, &tc, frames, kMaxFrames, &walk_faulted);
+        if (got && n == 0) {   // faulted (walk_faulted) or no bounds: the instruction pointer at least
+            frames[0] = tc.Rip;
+            n = 1;
+        }
+        (void)walk_faulted;
         bool have_guest = false;
         uint64_t glr = 0, gsp = 0, gfp = 0;
         if (got && d.rec.ctx) {
