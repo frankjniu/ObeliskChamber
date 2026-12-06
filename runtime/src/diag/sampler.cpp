@@ -64,7 +64,7 @@ struct State {
     double hz = 0;
     double hitch_ms = 0;                 // [prof] hitch_ms: only samples of frames older than this, labelled by frame
     uint64_t total = 0, waiting = 0;
-    uint64_t walk_faults = 0;            // stack walks that faulted (capture_stack_guarded): samples dropped
+    uint64_t walk_faults = 0;            // stack walks that faulted (capture_stack_guarded): samples cut short
     FILE* f = nullptr;
     std::unordered_map<uint64_t, std::string> cache;
 };
