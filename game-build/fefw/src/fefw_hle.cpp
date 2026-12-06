@@ -256,7 +256,7 @@ void cull_verify(const char* name, int which, int mine, uint64_t vol, uint64_t b
 // division, and AArch64's FMAX / FMIN, CMGE and FCVTZS rules for NaN, zeros and out-of-range values. Checked with
 // recomp/tests/hle_cull_screen_test.cpp against the lifted functions.
 //
-// FEFW_HLE_CULL_SCREEN (environment): unset or 0 = the lifted originals (default), 1 = the native tests, 2 = both, compared (the lifted
+// FEFW_HLE_CULL_SCREEN (environment): unset or 1 = the native tests (default since 0.4.0), 0 = the lifted originals, 2 = both, compared (the lifted
 // answer is returned; differences go to cull_verify.log as for FEFW_HLE_CULL, with "volume" = the object and "box" = the box or the
 // rectangle block). Workers run these tests too: a depth tile rewritten between the two runs can log a difference that is not one, so
 // read a handful of differences against millions of calls with that in mind. The first call with the switch on writes one line to
@@ -399,7 +399,7 @@ int cull_screen_mode() {
     int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
     if (v < 0) {
         const char* e = getenv("FEFW_HLE_CULL_SCREEN");
-        v = e && e[0] >= '0' && e[0] <= '2' && !e[1] ? e[0] - '0' : 0;
+        v = e && e[0] >= '0' && e[0] <= '2' && !e[1] ? e[0] - '0' : 1;   // on by default (0.4.0); 0 = the lifted originals
         __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
     }
     return v;
@@ -449,7 +449,7 @@ void cull_screen_call(Ctx* c, void (*orig)(Ctx*), const char* name, int which, i
     }
     static int announced = 0;
     if (!__atomic_exchange_n(&announced, 1, __ATOMIC_RELAXED))
-        fprintf(stderr, "fefw_hle: FEFW_HLE_CULL_SCREEN=%d: native screen-space culling tests %s\n", mode, mode == 2 ? "compared" : "on");
+        fprintf(stderr, "fefw_hle: FEFW_HLE_CULL_SCREEN %d: native screen-space culling tests %s\n", mode, mode == 2 ? "compared" : "on");
     const uint64_t obj = c->x[0], arg = c->x[1];
     const int r = Native(obj, arg);
     if (r < 0 || mode == 2) {
@@ -481,7 +481,7 @@ extern "C" int nx_hle_cull_depth_tiles_raw(uint64_t depth_object, uint64_t rect)
 // The two loops that run the culling tests above over the scene's objects, written natively so their bookkeeping stays in host registers
 // instead of the lifted code's guest register file and stack frame (main-thread profile, Dec 1 2026: about 1.2 % of the main thread's
 // non-wait time in the loops themselves, besides the tests they call). Every test is still called through the object's own table, so
-// the lifted or native test runs as before; only the loop around it is ours. FEFW_HLE_CULL_LOOPS=1 turns it on (off by default).
+// the lifted or native test runs as before; only the loop around it is ours. FEFW_HLE_CULL_LOOPS=0 turns it off (on by default since 0.4.0).
 //  - Object visibility job (one batch of 64 objects per claim from a shared counter): for each object, run every enabled culler's test;
 //    an object that passes them all and has at least two parts is handed on to the part-selection routine (lifted) when it is large
 //    enough or flagged to skip the size check. Writes, per object, how many parts it handed on (0: none) into the job's result array.
@@ -535,9 +535,9 @@ int cull_loops_mode() {
     int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
     if (v < 0) {
         const char* e = getenv("FEFW_HLE_CULL_LOOPS");
-        v = e && e[0] == '1' && !e[1] ? 1 : 0;
+        v = e && e[0] == '0' && !e[1] ? 0 : 1;   // on by default (0.4.0); 0 = the lifted originals
         __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
-        if (v) fprintf(stderr, "fefw_hle: FEFW_HLE_CULL_LOOPS=1: native culling loops on\n");
+        if (v) fprintf(stderr, "fefw_hle: FEFW_HLE_CULL_LOOPS: native culling loops on\n");
     }
     return v;
 }
@@ -673,8 +673,8 @@ extern "C" void nx_hle_cull_range(Ctx* c, void (*orig)(Ctx*)) {
 // refresh the object's cached flags), written natively. Each pass calls one table slot of each of the object's components, after first
 // deciding whether the object has anything to do: that decision walks up the parent chain, and the walk is where most of the passes' own
 // time goes (main-thread profile, Dec 1 2026: about 2.6 % of the main thread's non-wait time in the three passes themselves). The
-// components and the other game routines they call stay lifted and are called as before. FEFW_HLE_OBJECT_PASSES=1 turns it on (off by
-// default).
+// components and the other game routines they call stay lifted and are called as before. FEFW_HLE_OBJECT_PASSES=0 turns it off (on
+// by default since 0.4.0).
 namespace {
 
 // Object fields (byte offsets).
@@ -696,9 +696,9 @@ int object_passes_mode() {
     int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
     if (v < 0) {
         const char* e = getenv("FEFW_HLE_OBJECT_PASSES");
-        v = e && e[0] == '1' && !e[1] ? 1 : 0;
+        v = e && e[0] == '0' && !e[1] ? 0 : 1;   // on by default (0.4.0); 0 = the lifted originals
         __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
-        if (v) fprintf(stderr, "fefw_hle: FEFW_HLE_OBJECT_PASSES=1: native world object passes on\n");
+        if (v) fprintf(stderr, "fefw_hle: FEFW_HLE_OBJECT_PASSES: native world object passes on\n");
     }
     return v;
 }
@@ -811,8 +811,8 @@ extern "C" void nx_hle_object_pass_c(Ctx* c, void (*orig)(Ctx*)) {
 // box test follow PhysX's own source, NVIDIA PhysX SDK, BSD-3-Clause: physx/source/geomutils/src/GuAABBTreeQuery.h and
 // GuBVHTestsSIMD.h), written natively with SSE in the lane order and precision of the game's build: separate products and sums, fused
 // where the game's code fuses them (cull_fma), the AArch64 rules for NaN in min and max. The per-hit callback stays lifted and is called
-// as before. Main-thread profile (Dec 1 2026): about 1.2 % of the main thread's non-wait time in this walk. FEFW_HLE_PHYSX_RAYCAST=1
-// turns it on (off by default). Checked against the lifted function on 25,000 random trees (up to 3,000 boxes, chains deep enough to
+// as before. Main-thread profile (Dec 1 2026): about 1.2 % of the main thread's non-wait time in this walk. FEFW_HLE_PHYSX_RAYCAST=0
+// turns it off (on by default since 0.4.0). Checked against the lifted function on 25,000 random trees (up to 3,000 boxes, chains deep enough to
 // grow the stack, NaN and infinite coordinates and lengths, callbacks that stop the walk or shorten the ray, some onto a box's face),
 // in each of the three ways the game code is built: every callback's arguments, the result, the final distance and every byte the
 // walk can reach matched, and seven planted mistakes were each caught. The inflated walk (swept shapes): 15,000 trees in each mode,
@@ -825,9 +825,9 @@ int physx_switch(int* mode, const char* name, const char* what) {
     int v = __atomic_load_n(mode, __ATOMIC_RELAXED);
     if (v < 0) {
         const char* e = getenv(name);
-        v = e && e[0] == '1' && !e[1] ? 1 : 0;
+        v = e && e[0] == '0' && !e[1] ? 0 : 1;   // on by default (0.4.0); 0 = the lifted originals
         __atomic_store_n(mode, v, __ATOMIC_RELAXED);
-        if (v) fprintf(stderr, "fefw_hle: %s=1: native PhysX %s on\n", name, what);
+        if (v) fprintf(stderr, "fefw_hle: %s: native PhysX %s on\n", name, what);
     }
     return v;
 }
@@ -1013,8 +1013,8 @@ extern "C" void nx_hle_physx_raycast(Ctx* c, void (*orig)(Ctx*)) {
     if (!physx_raycast_mode()) return orig(c);
     c->x[0] = physx_raycast<false>(c);
 }
-// The same walk for a swept shape: every box grown by the inflation at x6 (PhysX's AABBTreeRaycast<true>). FEFW_HLE_PHYSX_SWEEP=1
-// turns it on (off by default).
+// The same walk for a swept shape: every box grown by the inflation at x6 (PhysX's AABBTreeRaycast<true>). FEFW_HLE_PHYSX_SWEEP=0
+// turns it off (on by default since 0.4.0).
 extern "C" void nx_hle_physx_raycast_inflated(Ctx* c, void (*orig)(Ctx*)) {
     if (!physx_sweep_mode()) return orig(c);
     c->x[0] = physx_raycast<true>(c);
@@ -1029,7 +1029,7 @@ extern "C" void nx_hle_physx_raycast_inflated(Ctx* c, void (*orig)(Ctx*)) {
 // 20,000 random bone sets (up to 40 bones; NaN, infinities, zero and parallel axes, weights at the threshold) in each of the three ways
 // the game code is built: every byte written matched, except that where a result is NaN only its NaN bits may differ (x86 and AArch64
 // choose NaN bits differently; a NaN stays a NaN); six planted mistakes were each caught. Microbenchmark (g++ -O2 -mfma, 40 bones):
-// 118 ns a bone lifted, 6.5 ns native. FEFW_HLE_G3D_BONES=1 turns it on (off by default).
+// 118 ns a bone lifted, 6.5 ns native. FEFW_HLE_G3D_BONES=0 turns it off (on by default since 0.4.0).
 namespace {
 
 int g3d_bones_mode() {
@@ -1037,9 +1037,9 @@ int g3d_bones_mode() {
     int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
     if (v < 0) {
         const char* e = getenv("FEFW_HLE_G3D_BONES");
-        v = e && e[0] == '1' && !e[1] ? 1 : 0;
+        v = e && e[0] == '0' && !e[1] ? 0 : 1;   // on by default (0.4.0); 0 = the lifted originals
         __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
-        if (v) fprintf(stderr, "fefw_hle: FEFW_HLE_G3D_BONES=1: native g3d bone axes on\n");
+        if (v) fprintf(stderr, "fefw_hle: FEFW_HLE_G3D_BONES: native g3d bone axes on\n");
     }
     return v;
 }
