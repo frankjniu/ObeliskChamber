@@ -115,6 +115,7 @@ struct TexGpu {
     // CPU-streamed textures (tex_ensure_current): uploads for CPU writes that came at most kStreamGap presents apart, in a row
     uint32_t cpu_streak = 0, cpu_upload_at = 0;
     bool streamed = false;                              // rewritten by the CPU frame after frame: not write-watched, read again once per present
+    bool prefetched = false;                            // [gfx] astc_load_prefetch: filled during a load, not yet used by a draw
     uint32_t streamed_at = 0;                           // present count of the last read in that mode
     bool untiled = false;                               // the last upload went through gpu_untile (cheap enough to repeat every frame)
     // the nvn.tex.* gauges (tex_census): what the image costs, what its ASTC source would cost on a GPU that samples ASTC, and when a
@@ -3204,6 +3205,12 @@ void tex_ensure_current(Texture* t, Frame& f) {
         t->cpu_dirty.store(true);
     }
     const bool dirty = t->cpu_dirty.load();
+    if (g->prefetched) {   // [gfx] astc_load_prefetch: the first use after a fill made during the load
+        g->prefetched = false;
+        // the CPU wrote the storage after that fill: the image shows nothing of the new content yet (a stand-in until its transcode
+        // lands, as at any first upload), rather than the bytes filled during the load
+        if (dirty && !g->gpu_written) g->uploaded = false;
+    }
     if (g->uploaded && !dirty) return;           // the image already holds the storage's content
     nxrt::HitchTimer ht_upload(nxrt::kHpRenderUpload);   // the hitch line: an upload (or its GPU untile) on the render thread
     if (dirty && g->uploaded && stream_on && t->cpu_coherent) {   // an upload for a CPU write (not the first one)
@@ -4334,7 +4341,106 @@ void mark_texture_cpu_dirty(Texture* t) {
 }
 
 void texture_bound(Texture* t) { texprep::on_bound(t); }
-void texture_registered(Texture* t) { texprep::on_registered(t); }
+// ---- [gfx] astc_load_prefetch ------------------------------------------------------------------------------------------------------
+// Off by default. ASTC textures put into a texture pool during a load (present intervals over kPrefetchLoadMs) get their image made and
+// filled in the load's own long frames, instead of at their first draw after it. On a fast GPU the GPU transcodes of a new area's textures
+// (about 900 in area 1) landed in the first seconds of play: at 4K DLAA 145-190 frames over 1.5x the median in area 1's first 5 s, against
+// a handful later (desktop, Dec 5-6 2026, 5 runs a side). Lowering the post-load budget ([gfx] astc_gpu_load_ms 0-6) only moved that work
+// into the next scene (save 009's street after the load: mean -1.4 to -3.6%, 1% low down to -12%). Here the work goes into frames that are
+// long anyway. A texture the CPU writes again after its fill and before its first draw shows a stand-in at that draw, as at any first
+// upload (tex_ensure_current), never the bytes filled during the load. Registrations during play are left to their first draw.
+namespace {
+constexpr double kPrefetchLoadMs = 100.0;   // the same line as nvn_astc_gpu.cpp's kLoadFrameMs
+constexpr size_t kPrefetchMax = 16384;      // registrations held at once (more are left to their first draw)
+struct Prefetch {
+    std::mutex mu;
+    std::vector<Ref<Texture>> q;             // registered, not yet looked at (any thread adds)
+    // render thread only
+    uint64_t last_present = 0, last_ns = 0;
+    bool in_load = false;
+    uint64_t filled = 0, skipped = 0, left = 0, overflow = 0;
+};
+Prefetch& PF() {
+    static Prefetch* p = new Prefetch;   // never destroyed
+    return *p;
+}
+bool prefetch_on() {
+    static const bool on = nxrt::config_get_bool("gfx", "astc_load_prefetch", false);
+    return on;
+}
+double prefetch_ms() {   // [gfx] astc_load_prefetch_ms: render-thread time a load frame gives the fills
+    static const double ms = std::clamp(nxrt::config_get_double("gfx", "astc_load_prefetch_ms", 30.0), 1.0, 1000.0);
+    return ms;
+}
+bool prefetch_candidate(const Texture* t) {
+    return t && t->fmt && t->fmt->astc && !t->destroyed.load() && t->mem && !t->vpool && !t->is_display && !t->overflow && !t->cpu_no_access &&
+           t->b.samples <= 1 && !target_is_multisample(t->b.target) && t->fmt->aspect == kAspectColor;
+}
+}  // namespace
+
+void texture_registered(Texture* t) {
+    texprep::on_registered(t);
+    if (!prefetch_on() || !prefetch_candidate(t)) return;
+    Prefetch& p = PF();
+    std::lock_guard<std::mutex> lk(p.mu);
+    if (p.q.size() < kPrefetchMax) p.q.push_back(Ref<Texture>::share(t));
+    else ++p.overflow;
+}
+
+// Render thread, no pass open on f.cb; once per present (later calls in the same present return at once).
+void tex_prefetch_pump(Frame& f) {
+    if (!prefetch_on()) return;
+    Prefetch& p = PF();
+    const uint64_t present = counters().presents.load(std::memory_order_relaxed);
+    if (present == p.last_present) return;
+    p.last_present = present;
+    const uint64_t now = ft::now_ns();
+    const double dt = p.last_ns ? static_cast<double>(now - p.last_ns) * 1e-6 : 0.0;
+    p.last_ns = now;
+    std::vector<Ref<Texture>> take;
+    {
+        std::lock_guard<std::mutex> lk(p.mu);
+        take.swap(p.q);
+    }
+    if (dt <= kPrefetchLoadMs) {   // play: what was registered now is drawn soon; the draw prepares it, as without the switch
+        if (p.in_load) {
+            p.in_load = false;
+            p.left += take.size();
+            NXLOG_I(kTag, "load prefetch: %llu ASTC textures filled during the load, %llu skipped (no image, already filled or a render target), "
+                          "%llu left to their first draw when play resumed, %llu over the registration limit ([gfx] astc_load_prefetch)",
+                    static_cast<unsigned long long>(p.filled), static_cast<unsigned long long>(p.skipped),
+                    static_cast<unsigned long long>(p.left), static_cast<unsigned long long>(p.overflow));
+            p.filled = p.skipped = p.left = p.overflow = 0;
+        }
+        return;
+    }
+    p.in_load = true;
+    if (resid_pressure_percent() >= 90) {   // video memory is short: images made now would only be demoted again
+        p.skipped += take.size();
+        return;
+    }
+    const uint64_t budget_ns = static_cast<uint64_t>(prefetch_ms() * 1e6);
+    size_t i = 0;
+    for (; i < take.size(); ++i) {
+        if (ft::now_ns() - now >= budget_ns) break;
+        Texture* t = take[i].get();
+        if (!prefetch_candidate(t)) { ++p.skipped; continue; }
+        TexGpu* g = tex_or_null(t);
+        if (!g || g->failed || g->depth || g->uploaded || g->gpu_written || g->sparse || g->streamed || g->scale != 1.0f) { ++p.skipped; continue; }
+        tex_ensure_current(t, f);
+        if (g->uploaded) {
+            g->prefetched = true;
+            tex_transition(t, f, tex_sampled_layout(t));
+            ++p.filled;
+        } else {
+            ++p.skipped;
+        }
+    }
+    if (i < take.size()) {   // over this frame's time: the rest waits for the next load frame
+        std::lock_guard<std::mutex> lk(p.mu);
+        p.q.insert(p.q.begin(), std::make_move_iterator(take.begin() + static_cast<std::ptrdiff_t>(i)), std::make_move_iterator(take.end()));
+    }
+}
 
 // Copies every level of a render target back into the game's storage (block-linear, tiled with tegra::tile). Only when the GPU
 // image holds the newest data: it exists, it was written by the GPU (or uploaded) and the CPU did not write since. Pitch-linear,
