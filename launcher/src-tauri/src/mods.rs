@@ -63,6 +63,8 @@ pub struct ModEntry {
     pub gamebanana_id: Option<String>,
     pub page_url: Option<String>,
     pub source_updated: Option<u64>,
+    /// The GameBanana file installed (source.json file_id), for Update.
+    pub source_file_id: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -102,6 +104,9 @@ pub struct DllRun {
     #[serde(rename = "mod")]
     pub mod_folder: String,
     pub dll: String,
+    /// The DLL's size and last write time (seconds since 1970) when the game loaded it; 0 from a runtime that did not record them.
+    pub size: u64,
+    pub mtime: u64,
     /// load_error, not_code_mod, declined_early, loaded (not started yet), declined_init, started
     pub state: String,
     /// load_error: the Windows error code
@@ -133,6 +138,8 @@ pub struct LastRun {
     pub missing_sites: Vec<MissingSites>,
     /// When the file was written (seconds since 1970), from its modification time.
     pub at: u64,
+    /// ObeliskChamber.exe was built again (Set up) after that run: its notes about hook sites may no longer hold.
+    pub rebuilt: bool,
 }
 
 fn mtime(p: &Path) -> Option<std::time::SystemTime> {
@@ -154,8 +161,19 @@ pub fn last_run(game_dir: &Path) -> Option<LastRun> {
     for d in &mut run.dlls {
         let dll = mods.join(&d.mod_folder).join("exefs").join(&d.dll);
         let bad = d.mod_folder.split('/').any(|c| c.is_empty() || c == "." || c == "..") || d.dll.contains(['/', '\\']);
-        d.changed = bad || mtime(&dll).map_or(true, |m| m > written);
+        let now = fs::metadata(&dll).ok();
+        d.changed = bad
+            || match &now {
+                None => true,
+                // the size and write time the game saw: a DLL replaced by hand keeps the archive's date, often an older one
+                Some(md) if d.size > 0 || d.mtime > 0 => {
+                    let secs = md.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |x| x.as_secs());
+                    md.len() != d.size || secs.abs_diff(d.mtime) > 2
+                }
+                Some(md) => md.modified().map_or(true, |m| m > written),
+            };
     }
+    run.rebuilt = mtime(&game_dir.join("ObeliskChamber.exe")).is_some_and(|m| m > written);
     Some(run)
 }
 
@@ -165,10 +183,13 @@ pub fn crashed_in(report: &str, run: &LastRun) -> Option<(String, String)> {
     if module.is_empty() {
         return None;
     }
-    run.dlls
-        .iter()
-        .find(|d| matches!(d.state.as_str(), "loaded" | "started") && d.dll.eq_ignore_ascii_case(module))
-        .map(|d| (d.mod_folder.clone(), d.dll.clone()))
+    // a declining DLL stays loaded too (its threads may still run); two mods with a DLL of that name: no guess
+    let mut hits = run.dlls.iter().filter(|d| d.state != "load_error" && d.state != "not_code_mod" && d.dll.eq_ignore_ascii_case(module));
+    let hit = hits.next()?;
+    if hits.next().is_some() {
+        return None;
+    }
+    Some((hit.mod_folder.clone(), hit.dll.clone()))
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -469,6 +490,7 @@ pub fn list(game_dir: &Path) -> Snapshot {
             gamebanana_id: source.get("gamebanana_id").and_then(|v| v.as_str()).map(String::from),
             page_url: source.get("page_url").and_then(|v| v.as_str()).filter(|u| u.starts_with("https://")).map(String::from),
             source_updated: source.get("updated_at").and_then(|v| v.as_u64()),
+            source_file_id: source.get("file_id").and_then(|v| v.as_str()).map(String::from),
             folder: f.folder,
         });
         romfs_of.push(if has_romfs && romfs_on && !f.off_by_name { paths } else { Vec::new() });
@@ -790,5 +812,32 @@ mod tests {
         assert_eq!(crashed_in("HOST EXCEPTION 0xC0000005\n  in fefw_rt.dll+0x10\n", &run), None);
         assert_eq!(crashed_in("HOST EXCEPTION 0xC0000005\n  in off.dll+0x10\n", &run), None, "a DLL that never loaded");
         assert_eq!(crashed_in("HOST EXCEPTION 0xC0000005\n  in 0x7ff8\n", &run), None);
+        let mut two = run.clone();
+        two.dlls.push(DllRun { mod_folder: "Other".into(), dll: "photostudio.dll".into(), state: "declined_init".into(), ..Default::default() });
+        assert_eq!(crashed_in(report, &two), None, "two mods with that DLL name");
+    }
+
+    #[test]
+    fn a_dll_replaced_with_an_older_date_or_a_rebuilt_exe_is_seen() {
+        let g = tmp();
+        mk(&g, "Cam/exefs", &["cam.dll"]); // 1 byte
+        let dll = g.join("mods/Cam/exefs/cam.dll");
+        let secs = mtime(&dll).unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let status = |size: u64| {
+            format!(r#"{{"phase": "started", "dll_mods": true, "dlls": [{{"mod": "Cam", "dll": "cam.dll", "size": {size}, "mtime": {secs}, "state": "started", "hooks": 1}}], "missing_sites": [{{"mod": "Cam", "count": 1}}]}}"#)
+        };
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(g.join(STATUS_FILE), status(1)).unwrap();
+        let r = last_run(&g).unwrap();
+        assert!(!r.dlls[0].changed && !r.rebuilt);
+        // the same date, another size (a file unpacked with the archive's date)
+        fs::write(g.join(STATUS_FILE), status(7)).unwrap();
+        assert!(last_run(&g).unwrap().dlls[0].changed);
+        // Set up built the game again after that run
+        fs::write(g.join(STATUS_FILE), status(1)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        fs::write(g.join("ObeliskChamber.exe"), b"MZ").unwrap();
+        assert!(last_run(&g).unwrap().rebuilt);
+        let _ = fs::remove_dir_all(&g);
     }
 }

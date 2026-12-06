@@ -1,12 +1,12 @@
 # The launcher (launcher/): its front end must bundle, its Rust side must compile, and its unit tests must pass, on Windows (the
 # released ObeliskChamber-launcher.exe) and on Linux (the AppImage). build-runtime.yml builds fefw_rt.dll only and never touches
 # the launcher, so without this a launcher change that breaks the build or a test shows up only at release time.
-# Runs only when the launcher (or this file) changes.
+# Runs only when the launcher (or this file) changes: on pull requests, and on master once merged.
 name: Launcher
 
 on:
   push:
-    branches: ['claude/**', 'master']
+    branches: ['master']
     paths: ['launcher/**', '.github/workflows/launcher.yml']
   pull_request:
     paths: ['launcher/**', '.github/workflows/launcher.yml']

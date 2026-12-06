@@ -64,6 +64,8 @@ struct Mod {
 struct DllStatus {
     std::string mod;             // the mod's folder name, as installed_mods() names it
     std::string dll;             // the DLL's file name
+    uint64_t size = 0;           // its size and last write time (seconds since 1970) when loaded: the launcher compares them with the
+    uint64_t mtime = 0;          // file's now, so a DLL replaced since (whatever its date) does not show this run's result
     const char* state = "";      // load_error, not_code_mod, declined_early, loaded, declined_init, started
     unsigned long error = 0;     // load_error: Windows' error code
     int code = 0;                // declined_early / declined_init: what nxmod_early / nxmod_init returned
@@ -480,7 +482,8 @@ void write_status(const char* phase) {
         for (size_t i = 0; i < st().status.size(); ++i) {
             const DllStatus& d = st().status[i];
             j += (i ? ",\n    " : "\n    ");
-            j += "{\"mod\": " + json_str(d.mod) + ", \"dll\": " + json_str(d.dll) + ", \"state\": " + json_str(d.state) +
+            j += "{\"mod\": " + json_str(d.mod) + ", \"dll\": " + json_str(d.dll) + ", \"size\": " + std::to_string(d.size) +
+                 ", \"mtime\": " + std::to_string(d.mtime) + ", \"state\": " + json_str(d.state) +
                  ", \"error\": " + std::to_string(d.error) + ", \"code\": " + std::to_string(d.code) +
                  ", \"hooks\": " + std::to_string(d.hooks) + ", \"bad_hooks\": " + std::to_string(d.bad_hooks) + "}";
         }
@@ -571,7 +574,17 @@ void load_one(const std::string& mod, const std::filesystem::path& mod_dir, cons
     {
         std::lock_guard<std::mutex> lk(st().mu);
         rec = st().status.size();
-        st().status.push_back({mod, u8(file.filename())});
+        DllStatus d;
+        d.mod = mod;
+        d.dll = u8(file.filename());
+        WIN32_FILE_ATTRIBUTE_DATA fa{};
+        if (GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &fa)) {
+            d.size = (static_cast<uint64_t>(fa.nFileSizeHigh) << 32) | fa.nFileSizeLow;
+            const uint64_t ft = (static_cast<uint64_t>(fa.ftLastWriteTime.dwHighDateTime) << 32) | fa.ftLastWriteTime.dwLowDateTime;
+            constexpr uint64_t kTo1970 = 116444736000000000ull;   // 100 ns intervals from 1601 to 1970
+            d.mtime = ft > kTo1970 ? (ft - kTo1970) / 10000000ull : 0;
+        }
+        st().status.push_back(std::move(d));
     }
     const auto set_state = [rec](const char* state, unsigned long error = 0, int code = 0) {
         std::lock_guard<std::mutex> lk(st().mu);

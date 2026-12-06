@@ -94,10 +94,10 @@ export async function render(el, ctx) {
       else if (d.state === 'load_error') out.push(line(true, 'circle-x', p('mods.runLoadError', { reason: loadReason(d.error) })));
       else if (d.state === 'not_code_mod') out.push(line(false, 'info', p('mods.runNotCodeMod')));
       else if (d.state === 'declined_early' || d.state === 'declined_init') out.push(line(true, 'circle-alert', p('mods.runDeclined', { code: d.code })));
-      if (d.bad_hooks) out.push(line(true, 'hammer', p('mods.runBadHooks', { count: d.bad_hooks })));
+      if (d.bad_hooks && !run.rebuilt) out.push(line(true, 'hammer', p('mods.runBadHooks', { count: d.bad_hooks })));
     }
     const miss = run.missing_sites.find((x) => x.mod === m.folder);
-    if (miss && !needsBuild(m)) out.push(line(true, 'hammer', t('mods.runMissingSites', { count: miss.count })));
+    if (miss && !run.rebuilt && !needsBuild(m)) out.push(line(true, 'hammer', t('mods.runMissingSites', { count: miss.count })));
     return out.join('');
   }
 
@@ -118,10 +118,20 @@ export async function render(el, ctx) {
       toast(errText(e), 'error');
     }
     const files = d ? [...d.files].sort((a, b) => (b.added_at || 0) - (a.added_at || 0)) : [];
-    const newest = files[0];
-    const isNewer = d && (d.item.updated_at > (m.source_updated || 0) || (newest && newest.added_at > (m.source_updated || 0)));
+    // newer than what is installed: by the installed file (source.json file_id) when the page still lists it, else by the date the
+    // installed version had (a page's own date also moves when only its text is edited, so it is not used when the file is known)
+    const inst = m.source_file_id ? files.find((f) => f.id === m.source_file_id) : null;
+    const newerFiles = inst
+      ? files.filter((f) => f.id !== inst.id && (f.added_at || 0) > (inst.added_at || 0))
+      : m.source_file_id
+        ? files.filter((f) => f.id !== m.source_file_id) // the installed file is gone from the page
+        : d && d.item.updated_at > (m.source_updated || 0)
+          ? files
+          : [];
+    const newest = newerFiles[0];
+    const isNewer = !!newest;
     if (d && !isNewer) toast(t('mods.upToDate', { name: m.name }), 'ok');
-    if (d && isNewer && files.length > 1) {
+    if (d && isNewer && newerFiles.length > 1) {
       // several files (versions, variants, optional parts): the player picks on the details page
       busy = false;
       endOp();
@@ -130,7 +140,6 @@ export async function render(el, ctx) {
       detail = { item: d.item, data: d, loading: false, error: '' };
       return draw();
     }
-    if (d && isNewer && !newest) toast(t('mods.noFiles'), 'error');
     if (d && isNewer && newest) {
       try {
         dl = { file_id: newest.id };
