@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cctype>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -672,6 +673,8 @@ struct State {
     std::array<Font, 3> fonts{Font{"__nintendo_ext_003.bffnt.zst"}, Font{"__nintendo_ext_003_Small.bffnt.zst"},
                               Font{"__nintendo_ext_003_Large.bffnt.zst"}};
     uint64_t frames = 0;
+    int64_t scan_ms = 0;       // [fefw] prompt_scan_ms: look for the sheets every this many ms of wall time; 0 = every 30th frame
+    std::chrono::steady_clock::time_point last_scan{};
     std::array<std::string, kTargetCount> want;
     play::PromptStyle last_style = play::PromptStyle::Auto;
     uint32_t writes = 0;
@@ -803,6 +806,7 @@ void prompts_install(play::GameHost* host) {
     s.enabled = config_get_bool("fefw", "prompt_glyphs", true);
     s.dump_dir = config_get_str("fefw", "prompt_dump", "");
     s.pager_dpad = config_get_str("fefw", "pager_dpad", "small");
+    s.scan_ms = config_get_int("fefw", "prompt_scan_ms", 0);
     for (char& c : s.pager_dpad) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (s.pager_dpad != "off") NXLOG_I(kTag, "the left / right position glyphs of these font sizes show a D-pad with a pad: %s ([fefw] pager_dpad)", s.pager_dpad.c_str());
     if (!s.enabled) NXLOG_I(kTag, "off ([fefw] prompt_glyphs = 0): the game's Switch glyphs stay");
@@ -828,8 +832,19 @@ void prompts_frame() {
         for (Font& f : s.fonts) n += load_font(f, romfs) ? 1 : 0;
         if (!n) { s.enabled = false; NXLOG_W(kTag, "no extension font read: the game's glyphs stay"); return; }
     }
-    // the sheets are uploaded once the game first draws with them; look every half second (only textures of their size and format)
-    if (s.frames++ % 30 == 0) scan(s);
+    // the sheets are uploaded once the game first draws with them; look every half second (only textures of their size and format).
+    // [fefw] prompt_scan_ms (A/B, default 0 = every 30th frame, half a second at 60 fps): every scan walks the whole texture registry three
+    // times, 0.8% of the main thread's non-wait time on the laptop's uncapped route (Dec 6 2026 profile) where 30 frames are 0.13-0.2 s;
+    // 500 keeps the half second at any frame rate.
+    bool due;
+    if (s.scan_ms > 0) {
+        const auto now = std::chrono::steady_clock::now();
+        due = s.frames++ == 0 || now - s.last_scan >= std::chrono::milliseconds(s.scan_ms);
+        if (due) s.last_scan = now;
+    } else {
+        due = s.frames++ % 30 == 0;
+    }
+    if (due) scan(s);
     const play::Settings& set = s.host->settings();
     const play::PromptStyle style = play::prompts_effective_style();
     if (style != s.last_style) {
