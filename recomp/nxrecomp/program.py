@@ -153,7 +153,7 @@ class Env:
         self.eh_starts = set()        # entries of functions that have an LSDA
         self._syms = None
         # function-level optimisation of the output (opt.py): the game config's `opt`, or NXRECOMP_OPT (comma-separated: flags, xregs,
-        # vregs; 'none' for none). Functions whose flags are live at their entry or after a call keep the context flags (noted here).
+        # vregs, nvlocal ...; 'none' for none). Functions whose flags are live at their entry or after a call keep the context flags (noted here).
         o = os.environ.get('NXRECOMP_OPT')
         self.opt = frozenset(x for x in (o.split(',') if o is not None else self.cfg.opt) if x and x != 'none')
         self.opt_flag_notes = []
@@ -353,6 +353,24 @@ def loop_barriers(lines):
     return out
 
 
+# Imports that read or write a caller's x19..x28 outside the AAPCS64 (setjmp / longjmp, ucontext, fibers): a caller of one keeps the
+# plain code under 'nvlocal', so the context holds its own registers when the import looks at them.
+_NON_ABI_IMPORT = re.compile(r'setjmp|longjmp|getcontext|setcontext|swapcontext|makecontext|Fiber', re.I)
+_DIRECT_CALL = re.compile(r'\bf_([0-9a-f]+)\(c\);')
+
+
+def calls_non_abi_import(env, text):
+    """True when the lifted text calls a PLT stub of an import _NON_ABI_IMPORT names."""
+    for mt in _DIRECT_CALL.finditer(text):
+        name = env.plt_symbol(int(mt.group(1), 16))
+        if name is not None:
+            if isinstance(name, bytes):
+                name = name.decode('latin-1')
+            if _NON_ABI_IMPORT.search(name):
+                return True
+    return False
+
+
 def lift_function(env, entry):
     """-> (text, instruction count, [(pc, word, reason)], [(pad, entry)])."""
     img = env.img
@@ -462,6 +480,10 @@ def lift_function(env, entry):
             env.opt_flag_notes.append((entry, bool(info.get('flag_entry')), bool(info.get('flag_after_call'))))
         if 'tregs' in env.opt and not info.get('skipped') and not modded:
             text, _ = opt.temps_local(text, env.nonabi)
+        # 'nvlocal' (experimental): x19..x28 in locals; boundary functions keep the plain code (opt.callee_saved_local)
+        if 'nvlocal' in env.opt and not info.get('skipped') and not modded and not two and not fn.has_br_fallback \
+                and entry not in env.nonabi and not calls_non_abi_import(env, text):
+            text, _ = opt.callee_saved_local(text, env.nonabi)
     if two:
         text += '\n%svoid f_%x(Ctx *__restrict NX_NOESC c) { %s }' % (sec, entry, 'nx_catch_call(c, u_%x);' % entry if entry in env.catchers else 'u_%x(c, 0);' % entry)
     return text, len(lines), bad, [(lp, entry) for lp in pads]

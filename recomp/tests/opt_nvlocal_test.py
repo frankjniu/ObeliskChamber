@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""opt.callee_saved_local ('nvlocal'): x19..x28 in locals that never meet the context after entry, and the functions it leaves as
+they are (boundaries). Run: python recomp/tests/opt_nvlocal_test.py"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from nxrecomp import opt  # noqa: E402
+
+HEAD = 'void f_7100000100(Ctx *__restrict NX_NOESC c) {'
+PIECE = 0x7100000180
+
+
+def fn(*body):
+    return '\n'.join([HEAD, '  c->fn = 0x7100000100ULL;'] + list(body) + ['}'])
+
+
+BASIC = fn('  {  uint64_t a = c->x[31] + (uint64_t)16LL; wr64(a, c->x[19]); wr64(a + 8, c->x[20]);  }',
+           '  c->x[19] = (uint64_t)(c->x[0]);',
+           '  f_7100000200(c);',
+           '  c->x[0] = (uint64_t)(c->x[19] + 8ULL);',
+           '  f_7100000300(c);',
+           '  {  uint64_t a = c->x[31] + (uint64_t)16LL; c->x[19] = rd64(a); c->x[20] = rd64(a + 8);  }',
+           '  return;')
+
+
+def main():
+    out, n = opt.callee_saved_local(BASIC)
+    lines = out.split('\n')
+    assert n == 2, out
+    assert lines[1] == '  c->fn = 0x7100000100ULL;' and lines[2] == '  uint64_t gx19 = c->x[19], gx20 = c->x[20];', out
+    body = '\n'.join(lines[3:])
+    assert 'c->x[19]' not in body and 'c->x[20]' not in body, out          # never stored, never reloaded after a call
+    assert 'gx19 = rd64(a)' in body and 'c->x[0] = (uint64_t)(gx19 + 8ULL);' in body, out
+
+    def same(text, why):
+        assert opt.callee_saved_local(text, frozenset({PIECE})) == (text, 0), why
+
+    same(fn('  c->x[19] = (uint64_t)(c->x[0]);', '  c->x[0] = c->x[19];', '  return;'), 'leaf')
+    same(fn('  c->x[0] = c->x[1];', '  f_7100000200(c);', '  return;'), 'no x19..x28')
+    same(BASIC.replace('  f_7100000300(c);', '  guest_svc(c, 0x1);'), 'SVC')
+    same(BASIC.replace('  f_7100000300(c);', '  nx_site_inline(c, 0x7100000120ULL);'), 'site callout')
+    same(BASIC.replace('  f_7100000300(c);', '  if (nx_site_midhook(c, 0x7100000120ULL)) return;'), 'mid hook')
+    same(BASIC.replace('  c->fn = 0x7100000100ULL;', '  c->fn = 0x7100000100ULL;\n  if (nx_hook_entry(c, 0x7100000100ULL)) return;'),
+         'entry hook')
+    same(BASIC.replace('  f_7100000300(c);', '  v_casp(c, &c->x[20], c->x[0]);'), 'address of x20 taken')
+    same(BASIC.replace('  f_7100000300(c);', '  f_%x(c); return;' % PIECE), 'branch into a piece of the function')
+    same(BASIC + '\nL_dispatch: switch (jt) {', 'br fallback')                # not a function shape: left as is
+    print('opt_nvlocal_test: ok')
+
+
+if __name__ == '__main__':
+    main()
