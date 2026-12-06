@@ -527,7 +527,9 @@ def callee_saved_local(text, nonabi=frozenset(), vec=False):
     not skip.
 
     vec ('nvlocalv', with 'nvlocal'): v8..v15 the same way, as V128 locals. AAPCS64 makes only their low halves (d8..d15)
-    callee-saved; the upper halves are undefined after a call, so the caller's own copy is as good as any. The unwinder restores
+    callee-saved; the upper halves are undefined after a call, so the caller's own copy is as good as any. Not Unicorn-exact in the
+    upper halves: a function's own `ldp d8, d9` restore zeroes them in its local only, so after its return the context still holds
+    the entry upper halves (the oracles compare v8..v15 on their low 64 bits when 'nvlocalv' is set). The unwinder restores
     d8..d15 at a landing pad from the save slots like x19..x28 (unwind.cpp land()), so the same boundary argument holds. Not in a
     function with a helper that picks V registers by number at run time (v_tbl / v_ldn / v_stn read the context). The helpers that
     take &gv<n> are inline or static functions whose pointer parameters clang proves non-capturing, so the locals stay out of reach of
