@@ -1139,3 +1139,48 @@ NXTEST(handoffs_survive_cpu_contention) {
     hogs.stop();
     end();
 }
+
+// ---- [kernel] mutex_barge --------------------------------------------------------------------------------------------------
+// With barging an unlock that has exactly one ArbitrateLock waiter, no more urgent than the unlocker, clears the word and wakes the
+// waiter, which retries in guest code. The same protocol tests must hold, and a condition variable's waiter must still get the mutex
+// handed over (it returns from WaitProcessWideKey owning it).
+
+NXTEST(mutex_barge_single_waiter_retries) {
+    begin();
+    ks::sync_set_mutex_barge(true);
+    GMutex m;
+    std::atomic<bool> got{false}, rel{false};
+    mutex_lock(m);
+    const uint32_t w = guest_spawn(50, 1, [&m, &got, &rel] {   // lower priority than the test thread: its unlock barges
+        mutex_lock(m);
+        got = true;
+        while (!rel.load()) sleep_ms(1);
+        mutex_unlock(m);
+    });
+    CHECK_MSG(wait_until([&m] { return (load_word(&m.word) & kWaitMask) != 0; }), "the waiter never set the wait bit");
+    sleep_ms(30);
+    mutex_unlock(m);
+    CHECK_MSG(wait_until([&got] { return got.load(); }), "the waiter never took the mutex after a barged unlock");
+    CHECK_EQ(load_word(&m.word), w);                         // it took the free word itself: its tag, no wait bit
+    rel = true;
+    join_guest("mutex_barge_single_waiter_retries", w);
+    CHECK_EQ(load_word(&m.word), 0u);
+    CHECK_EQ(g_guest_errors.load(), 0);
+    ks::sync_set_mutex_barge(false);
+    end();
+}
+
+NXTEST(mutex_barge_exclusion_and_condvars) {
+    begin();
+    ks::sync_set_mutex_barge(true);
+    const uint64_t total = run_mutex_exclusion("mutex_barge_exclusion_and_condvars", 8, 20000);
+    CHECK_EQ(total, 8ull * 20000ull);
+    constexpr int kRounds = 20000;
+    const PingPong pp = run_pingpong("mutex_barge_exclusion_and_condvars", kRounds);
+    CHECK_EQ(pp.a_rounds, kRounds);
+    CHECK_EQ(pp.b_rounds, kRounds);
+    CHECK_EQ(pp.turn, 0);
+    CHECK_EQ(g_guest_errors.load(), 0);
+    ks::sync_set_mutex_barge(false);
+    end();
+}

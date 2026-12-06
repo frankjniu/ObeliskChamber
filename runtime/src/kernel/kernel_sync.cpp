@@ -23,6 +23,7 @@
 #include "nxrt/gauge.h"
 #include "nxrt/kernel.h"
 #include "nxrt/log.h"
+#include "nxrt/module.h"
 
 namespace nxrt::kernel {
 namespace detail {
@@ -36,6 +37,29 @@ std::vector<KThread*> g_cv_waiters;      // waiting on a process-wide key
 std::vector<KThread*> g_addr_waiters;    // WaitForAddress
 
 std::atomic<uint64_t> g_sync_wakes{0};
+
+// [kernel] mutex_barge (env NXRT_KERNEL_MUTEX_BARGE, default false; A/B): ArbitrateUnlock hands a guest mutex over only when that is needed.
+// Horizon's unlock writes the best waiter's tag into the word and wakes it: the waiter owns the mutex from then on, asleep, until the host
+// has woken it (5-10 us and more). When the thread that unlocked comes back for the same mutex soon after (main re-entering one critical
+// section in a loop) it finds it owned by a thread that has not run yet, and queues behind it: a convoy. With barging, an unlock whose only
+// waiter came through ArbitrateLock (not a condition variable: that waiter returns owning the mutex, as the SDK expects) and is not of a
+// higher priority than the unlocking thread clears the word and wakes that waiter instead; ArbitrateLock then returns without the mutex and
+// the waiter retries its compare-and-swap in guest code, as it already does after [kernel] lock_spin_us (the SDK's lock loop re-reads the
+// word after the SVC). Two or more waiters keep the hand-over, so no waiter is left asleep behind a word without the wait bit. The textbook
+// fix for lock convoys (barging locks, as in Windows' own SRW locks and Linux futex mutexes): idea only, no code taken.
+std::atomic<bool> g_barge{false};
+
+// [kernel] lock_stats = <seconds> (env NXRT_KERNEL_LOCK_STATS, default 0 = off): per guest mutex word, how often ArbitrateLock was entered,
+// how often it found the mutex free already (after lock_spin_us or the race), queued and for how long, how often an unlock handed it over to
+// a sleeping waiter, how often a thread came for it while it was handed over and its new owner had not run yet (the convoys mutex_barge
+// removes), and how many unlocks barged; the 10 words with the most time blocked, every <seconds>. Counted under g_k.
+struct LockStat {
+    uint64_t calls = 0, free_at_entry = 0, blocked = 0, blocked_ticks = 0, main_blocked = 0, main_ticks = 0, handovers = 0, convoys = 0,
+             barges = 0;
+};
+std::atomic<std::unordered_map<uint64_t, LockStat>*> g_lock_stats{nullptr};
+std::unordered_map<uint64_t, const KThread*> g_handed;   // word -> thread an unlock handed it to, until that thread runs (lock_stats only)
+bool is_main(const KThread& t) { return t.occ_group == 1 || t.name == "main"; }
 
 struct Guard {
     Guard() {
@@ -68,8 +92,8 @@ KThread* pick_best(std::vector<KThread*>& v, uint64_t KThread::*field, uint64_t 
     return best;
 }
 
-// Hands the mutex word at addr to its best waiter (or clears it). g_k held.
-void unlock_mutex(uint64_t addr) {
+// Hands the mutex word at addr to its best waiter (or clears it). g_k held. `unlocker` is the thread that released it.
+void unlock_mutex(uint64_t addr, const KThread& unlocker) {
     KThread* next = pick_best(g_mutex_waiters, &KThread::wait_mutex, addr);
     if (!next) {
         store32(addr, 0);
@@ -79,8 +103,20 @@ void unlock_mutex(uint64_t addr) {
     for (KThread* t : g_mutex_waiters)
         if (t != next && t->wait_mutex == addr) more++;
     remove_from(g_mutex_waiters, next);
+    auto* ls = g_lock_stats.load(std::memory_order_relaxed);
+    // mutex_barge: one waiter, from ArbitrateLock (wait_key 0; a condition variable's waiter has its key there), no more urgent than us
+    if (g_barge.load(std::memory_order_relaxed) && !more && next->wait_key == 0 && next->prio >= unlocker.prio) {
+        store32(addr, 0);
+        wake_thread(*next);    // result 0 (kOk) without the mutex: the guest retries
+        if (ls) (*ls)[addr].barges++;
+        return;
+    }
     store32(addr, next->wait_tag | (more ? kHandleWaitMask : 0));
     wake_thread(*next);
+    if (ls) {
+        (*ls)[addr].handovers++;
+        g_handed[addr] = next;
+    }
 }
 
 // Monotonic nanoseconds from the registered console's tick frequency, split so the multiplication cannot overflow.
@@ -144,6 +180,7 @@ bool name_listed(const std::vector<std::string>& v, const char* name) {
     return false;
 }
 void stats_report_loop(int64_t seconds);
+void lock_report_loop(int64_t seconds);
 // Physical cores of processor group 0 (SMT siblings counted once). 0 when the call fails.
 int physical_core_count() {
     DWORD len = 0;
@@ -202,6 +239,15 @@ const WaitTuning& wait_tuning() {      // first called before g_k is taken (conf
             g_stats.store(new std::unordered_map<const KThread*, WaitStats>, std::memory_order_release);
             std::thread(stats_report_loop, v.stats_s).detach();
         }
+        if (config_get_bool("kernel", "mutex_barge", false)) {
+            g_barge.store(true, std::memory_order_relaxed);
+            NXLOG_I("kernel", "[kernel] mutex_barge: an unlock with one ArbitrateLock waiter clears the word and wakes it instead of handing the mutex over");
+        }
+        if (const int64_t ls = config_get_int("kernel", "lock_stats", 0); ls > 0) {
+            g_lock_stats.store(new std::unordered_map<uint64_t, LockStat>, std::memory_order_release);
+            std::thread(lock_report_loop, ls).detach();
+            NXLOG_I("kernel", "[kernel] lock_stats: per guest mutex counts every %lld s", static_cast<long long>(ls));
+        }
         return v;
     }();
     return w;
@@ -243,6 +289,38 @@ void stats_report_loop(int64_t seconds) {
         NXLOG_I("kernel", "wakes in %llds: event and session signals woke %llu waiters", static_cast<long long>(seconds),
                 static_cast<unsigned long long>(w - prev_w));
         prev_w = w;
+    }
+}
+
+void lock_report_loop(int64_t seconds) {
+    const double ms_per_tick = 1e3 / static_cast<double>(wait_tuning().hz);
+    for (;;) {
+        Sleep(static_cast<DWORD>(seconds * 1000));
+        std::unordered_map<uint64_t, LockStat> snap;
+        AcquireSRWLockExclusive(&g_k);
+        snap.swap(*g_lock_stats.load(std::memory_order_acquire));
+        g_handed.clear();
+        ReleaseSRWLockExclusive(&g_k);
+        std::vector<std::pair<uint64_t, const LockStat*>> rows;
+        LockStat all;
+        for (auto& kv : snap) {
+            rows.emplace_back(kv.first, &kv.second);
+            const LockStat& l = kv.second;
+            all.calls += l.calls, all.free_at_entry += l.free_at_entry, all.blocked += l.blocked, all.blocked_ticks += l.blocked_ticks;
+            all.main_blocked += l.main_blocked, all.main_ticks += l.main_ticks, all.handovers += l.handovers, all.convoys += l.convoys;
+            all.barges += l.barges;
+        }
+        std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second->blocked_ticks > b.second->blocked_ticks; });
+        auto line = [&](const char* what, const LockStat& l) {
+            NXLOG_I("kernel", "locks in %llds: %s: ArbitrateLock %llu (found free %llu), blocked %llu for %.2f ms (main %llu for %.2f ms), "
+                    "handed to a sleeper %llu, convoys %llu, barged %llu", static_cast<long long>(seconds), what,
+                    static_cast<unsigned long long>(l.calls), static_cast<unsigned long long>(l.free_at_entry),
+                    static_cast<unsigned long long>(l.blocked), l.blocked_ticks * ms_per_tick, static_cast<unsigned long long>(l.main_blocked),
+                    l.main_ticks * ms_per_tick, static_cast<unsigned long long>(l.handovers), static_cast<unsigned long long>(l.convoys),
+                    static_cast<unsigned long long>(l.barges));
+        };
+        line("all mutexes", all);
+        for (size_t i = 0; i < rows.size() && i < 10; i++) line(module_describe(rows[i].first).c_str(), *rows[i].second);
     }
 }
 
@@ -342,6 +420,7 @@ void sync_reset() {
     g_mutex_waiters.clear();
     g_cv_waiters.clear();
     g_addr_waiters.clear();
+    g_handed.clear();
 }
 
 }  // namespace detail
@@ -382,20 +461,45 @@ uint32_t arbitrate_lock(uint32_t owner, uint64_t addr, uint32_t tag) {
     }
     Guard g;
     KThread& me = self();
-    if (load32(addr) != (owner | kHandleWaitMask)) return kOk;      // the owner already released it: the caller retries in guest code
+    auto* ls = g_lock_stats.load(std::memory_order_relaxed);
+    if (ls) (*ls)[addr].calls++;
+    if (load32(addr) != (owner | kHandleWaitMask)) {                // the owner already released it: the caller retries in guest code
+        if (ls) (*ls)[addr].free_at_entry++;
+        return kOk;
+    }
+    if (ls) {
+        auto h = g_handed.find(addr);
+        if (h != g_handed.end() && h->second != &me) (*ls)[addr].convoys++;   // its owner was handed it and has not run yet
+    }
     me.wake = false;
     me.wait_mutex = addr;
+    me.wait_key = 0;        // mutex_barge: 0 marks a waiter that came through ArbitrateLock (a condition variable's waiter has its key)
     me.wait_tag = tag;
     g_mutex_waiters.push_back(&me);
+    const int64_t t0 = ls ? qpc_now() : 0;
     block_on_wake(me, -1, 1);
+    if (auto* ls2 = g_lock_stats.load(std::memory_order_relaxed)) {   // g_k was released while asleep: the report may have swapped the map
+        const uint64_t dt = t0 ? static_cast<uint64_t>(std::max<int64_t>(0, qpc_now() - t0)) : 0;
+        LockStat& l = (*ls2)[addr];
+        l.blocked++, l.blocked_ticks += dt;
+        if (is_main(me)) l.main_blocked++, l.main_ticks += dt;
+        auto h = g_handed.find(addr);
+        if (h != g_handed.end() && h->second == &me) g_handed.erase(h);
+    }
     return me.wait_result;
 }
 
 uint32_t arbitrate_unlock(uint64_t addr) {
     if (addr & 3) return kInvalidAddress;
+    wait_tuning();          // reads the config (and logs) before g_k is taken
     Guard g;
-    unlock_mutex(addr);
+    unlock_mutex(addr, self());
     return kOk;
+}
+
+void sync_set_mutex_barge(bool on) {
+    wait_tuning();          // so the config read cannot overwrite this later
+    g_barge.store(on, std::memory_order_relaxed);
 }
 
 uint32_t wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t tag, int64_t timeout_ns) {
@@ -413,8 +517,13 @@ uint32_t wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t tag, int64
     me.wait_result = 0;
     g_cv_waiters.push_back(&me);
     store32(key, 1);
-    unlock_mutex(mutex);
-    if (timeout_ns == 0 || !block_on_wake(me, timeout_ns, 2)) {
+    unlock_mutex(mutex, me);
+    const bool woken = timeout_ns != 0 && block_on_wake(me, timeout_ns, 2);
+    if (g_lock_stats.load(std::memory_order_relaxed)) {
+        auto h = g_handed.find(mutex);
+        if (h != g_handed.end() && h->second == &me) g_handed.erase(h);
+    }
+    if (!woken) {
         // Timed out (not handed the mutex): leave the condition variable or the mutex queue a signal moved us to, return without
         // the mutex (the SDK re-locks it itself: TimedWait -> InternalCriticalSection::Enter).
         remove_from(g_cv_waiters, &me);

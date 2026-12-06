@@ -175,6 +175,7 @@ int sched_current_core();
 // stalls and half the frame rate with every core busy); a class above the background keeps the hand-overs immediate.
 void sched_set_process_priority(bool interactive);
 void sched_apply(KThread& t);            // (re)applies affinity + priority of t to its host thread
+void sync_set_mutex_barge(bool on);     // [kernel] mutex_barge at run time (tests; the game reads the key once)
 std::string sync_wait_report();          // the guest threads blocked in WaitForAddress / process-wide keys / mutex hand-overs, with the word each waits on (watchdog dump; never blocks)
 void yield_host();                       // the calling thread offers its processor to another ready thread (SwitchToThread), unless the starvation guard aged it
 void starvation_guard_start();           // ages guest threads the host leaves ready but never runs (starvation_guard.cpp, [sched] starvation_guard)
