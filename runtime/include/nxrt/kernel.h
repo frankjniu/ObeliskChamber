@@ -115,10 +115,6 @@ struct KThread : KObject {
     uint32_t wait_result = 0;
     uint64_t wait_mutex = 0, wait_key = 0, wait_addr = 0;
     uint32_t wait_tag = 0;
-    // [kernel] mutex_barge (kernel_sync.cpp): the mutex word an unlock last barged past this thread, and whether this thread's current
-    // ArbitrateLock wait follows such a barge on the same word (then the next unlock hands the mutex over: one barge per wait at most)
-    uint64_t barged_addr = 0;
-    bool no_barge = false;
     void* cv_storage[1] = {nullptr};    // CONDITION_VARIABLE is pointer sized: this thread's own wake-up (kernel_sync.cpp)
     std::weak_ptr<KThread> self;
     // [kernel] spin_threads / lock_spin_threads (kernel_sync.cpp): this thread spins on its wake flag before it sleeps / polls a held mutex
@@ -179,8 +175,6 @@ int sched_current_core();
 // stalls and half the frame rate with every core busy); a class above the background keeps the hand-overs immediate.
 void sched_set_process_priority(bool interactive);
 void sched_apply(KThread& t);            // (re)applies affinity + priority of t to its host thread
-void sync_set_mutex_barge(bool on);     // [kernel] mutex_barge at run time (tests; the game reads the key once)
-uint64_t sync_barge_count();             // unlocks that barged since the start (tests)
 std::string sync_wait_report();          // the guest threads blocked in WaitForAddress / process-wide keys / mutex hand-overs, with the word each waits on (watchdog dump; never blocks)
 void yield_host();                       // the calling thread offers its processor to another ready thread (SwitchToThread), unless the starvation guard aged it
 void starvation_guard_start();           // ages guest threads the host leaves ready but never runs (starvation_guard.cpp, [sched] starvation_guard)
