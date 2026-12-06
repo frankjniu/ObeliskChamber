@@ -384,17 +384,24 @@ def calls_non_abi_import(env, text):
     return False
 
 
+def calls_import(env, text):
+    """True when the lifted text calls any PLT stub (a BL to an import is emitted as f_<stub>(c), never as host_import)."""
+    return any(env.plt_symbol(int(mt.group(1), 16)) is not None for mt in _DIRECT_CALL.finditer(text))
+
+
 # 'nofn' (experimental, off by default): the `c->fn = <entry>;` store every lifted function makes at entry is read only by the
 # runtime's diagnostics: SVC logs (kernel/svc.cpp, svc_thread.cpp), the MRS / MSR warnings and the failing-STXR report
 # (core/abi_glue.cpp), and the HLE wrappers that save and restore it around a guest callback. A function that can reach one of
 # those itself keeps the store; elsewhere the diagnostics name the last function that kept it (a caller), not the exact one.
-_FN_READERS = re.compile(r'\bguest_svc\(|\bguest_mrs\(|\bguest_msr\(|\bstx\w*\(c|nx::stx|host_import\(|\bh_\w+\(c')
+# Host imports reached by a BL show up as f_<stub>(c) and are found with calls_import; call_indirect may land in an HLE thunk.
+_FN_READERS = re.compile(r'\bguest_svc\(|\bguest_mrs\(|\bguest_msr\(|\bstx\w*\(c|nx::stx|host_import\(|\bh_\w+\(c|\bcall_indirect\(')
 # 'leaflr' (experimental, off by default): a BL to a lifted function that reads x30 nowhere skips the `c->x[30] = <pc + 4>;` store.
 # Such a callee makes no call (a call writes x30 and so saves it first), has no indirect-branch fallback (lr0) and no site or hook
 # (callouts may read the context), and nothing in it names x30. LR is caller-saved and the caller's own code never reads it after
 # a BL (it restores x30 from its frame before returning), so the store is dead. Left out: pieces reached by plain branches
 # (nonabi: entry hooks among them, which may read LR), functions with landing pads, inline_replace and overrides, PLT stubs. The
-# crash handler's register dump then shows the caller's LR for a fault inside such a leaf. Idea after XenonRecomp / rexglue, which
+# crash handler's register dump, the watchdog's guest LR and the x30+CFI backtrace then start from a stale x30 for a fault or hang
+# inside such a leaf (the return address of the caller's last non-leaf call, or the caller's own return address). Idea after XenonRecomp / rexglue, which
 # drop every LR write (unsafe here: the game has landing pads), narrowed to the provably dead case.
 _LR_READERS = re.compile(r'\b(?:f|fi|u)_[0-9a-f]+\(c|\bh_\w+\(c|call_indirect\(|host_import\(|guest_svc\(|nx_site_|nx_hook_entry\('
                          r'|nx_catch_call|\blr0\b|c->x\[30\]|\bgx30\b')
@@ -510,8 +517,10 @@ def lift_function(env, entry):
         # script call trampoline (main 0x7100263bf0): the caller's return address is not a function entry, so it is taken as the return.
         out.append('  default: if (jt == lr0) return; call_indirect(c, jt); return; }')
     out.append('}')
-    if 'nofn' in env.opt and not _FN_READERS.search('\n'.join(out[fn_line + 1:])):
-        del out[fn_line]                             # 'nofn': nothing in this function reads c->fn (see _FN_READERS)
+    if 'nofn' in env.opt:
+        rest = '\n'.join(out[fn_line + 1:])
+        if not _FN_READERS.search(rest) and not calls_import(env, rest):
+            del out[fn_line]                             # 'nofn': nothing in this function reads c->fn (see _FN_READERS)
     text = '\n'.join(out)
     if env.opt:
         modded = env.holds_plain(entry, end)
@@ -728,7 +737,8 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
         nonabi = sorted(a for a in found | set(env.sites['midhook']) | set(env.sites['entryhook']) if env.plt_symbol(a) is None)
         # workers must know the new entries too (their extents are by the next start): rebuild the spec
         # 'leaflr': a function scanned before nonabi was known may be a piece; is_lr_leaf left those out only once it was known
-        leaves = sorted(a for a, v in leaf_of.items() if v and a not in set(nonabi)) if 'leaflr' in env.opt else []
+        nonabi_set = set(nonabi)
+        leaves = sorted(a for a, v in leaf_of.items() if v and a not in nonabi_set) if 'leaflr' in env.opt else []
         if len(all_funcs) != len(starts) or nonabi or leaves:
             spec['leaves'] = leaves
             spec['nonabi'] = nonabi

@@ -49,8 +49,10 @@ the registers of the innermost plain frame, which is what the C++ unwinder and t
 `c->fn = <entry>;` store at function entry where nothing in the function reaches a reader of it (SVCs, MRS / MSR, exclusive
 stores, host imports and HLE calls keep it); the runtime's diagnostics then name the nearest function that kept it. `leaflr` drops
 `c->x[30] = <pc + 4>;` before a BL whose callee is a lifted function that never reads x30 (no calls, no `br` fallback, no sites or
-hooks, no landing pads, not reached by a plain branch); a crash dump inside such a leaf shows the caller's LR. Measured on the Dec 5
-lifter harness together with `nvlocal`: 29.8 to 29.0 ms (`nofn`); `leaflr` is narrower than the harness's drop-every-LR upper bound.
+hooks, no landing pads, not reached by a plain branch); for a fault or hang inside such a leaf, crash dumps, the watchdog's guest LR
+and backtraces start from a stale x30 (the caller's last non-leaf call, or the caller's own return address), so they can lose the
+caller. Neither mode has a game A/B yet; only an end-to-end oracle run with `leaflr` set exercises the BL change (fncheck and
+difftest build their own environment with no leaf set).
 
 ## How it is built
 
