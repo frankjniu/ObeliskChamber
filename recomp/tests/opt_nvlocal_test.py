@@ -48,6 +48,17 @@ def main():
     same(BASIC.replace('  f_7100000300(c);', '  v_casp(c, &c->x[20], c->x[0]);'), 'address of x20 taken')
     same(BASIC.replace('  f_7100000300(c);', '  f_%x(c); return;' % PIECE), 'branch into a piece of the function')
     same(BASIC.replace('  return;', '  return;\nL_dispatch: switch (jt) {\n  default: call_indirect(c, jt); return; }'), 'br fallback')
+    # 'nvlocalv': v8..v15 as V128 locals, unless a helper picks V registers by number at run time
+    vt = fn('  { float t = c->v[8].f[0]; vzero(&c->v[8]); c->v[8].f[0] = t; }',
+            '  f_7100000200(c);',
+            '  v_f3v(&c->v[0], &c->v[8], &c->v[9], F_MUL, 0, 4);',
+            '  return;')
+    out, n = opt.callee_saved_local(vt, vec=True)
+    assert n == 2 and '  V128 gv8 = c->v[8], gv9 = c->v[9];' in out and 'c->v[8]' not in out.split('V128 gv8')[1].split(';', 1)[1], out
+    assert '&gv8' in out and 'v_f3v(&c->v[0], &gv8, &gv9' in out, out
+    assert opt.callee_saved_local(vt) == (vt, 0), 'vec off: no x19..x28, nothing to do'
+    vs = vt.replace('  return;', '  v_tbl(c, 0, 8, 2, 1, 1, 0);\n  return;')
+    assert opt.callee_saved_local(vs, vec=True) == (vs, 0), 'v_tbl reads the context'
     print('opt_nvlocal_test: ok')
 
 

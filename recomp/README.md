@@ -42,7 +42,8 @@ hooks, an SVC or a `br` fallback, functions whose CFI takes the CFA from x19..x2
 imports keep the plain code, so the context always holds
 the registers of the innermost plain frame, which is what the C++ unwinder and those functions read. Idea from XenonRecomp's
 `non_volatile_as_local` (hedge-dev, MIT). Test: `recomp/tests/opt_nvlocal_test.py`; the end-to-end oracle's exception programs
-(`12_eh_basic` .. `14_eh_calls`) are the check for the unwinder argument.
+(`12_eh_basic` .. `14_eh_calls`) are the check for the unwinder argument. `nvlocalv` (with `nvlocal`) does the same for v8..v15
+(d8..d15 callee-saved), except in functions with `v_tbl` / `v_ldn` / `v_stn`, which read V registers from the context by number.
 
 `nofn` and `leaflr` (same variable, experimental, off by default; `program.py`) drop two fixed stores per call. `nofn` drops the
 `c->fn = <entry>;` store at function entry where nothing in the function reaches a reader of it (SVCs, MRS / MSR, exclusive

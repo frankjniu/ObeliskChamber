@@ -522,11 +522,11 @@ def lift_function(env, entry):
         if 'tregs' in env.opt and not info.get('skipped') and not modded:
             text, _ = opt.temps_local(text, env.nonabi)
         # 'nvlocal' (experimental): x19..x28 in locals; boundary functions keep the plain code (opt.callee_saved_local)
-        # (not with 'xregs': both would declare gx19..gx28)
+        # (not with 'xregs' / 'vregs': both would declare gx19..gx28 / gv8..gv15); 'nvlocalv' adds v8..v15
         if 'nvlocal' in env.opt and 'xregs' not in env.opt and not info.get('skipped') and not modded and not two \
                 and not fn.has_br_fallback and entry not in env.nonabi and entry not in env.cfa_cs \
                 and not calls_non_abi_import(env, text):
-            text, _ = opt.callee_saved_local(text, env.nonabi)
+            text, _ = opt.callee_saved_local(text, env.nonabi, vec='nvlocalv' in env.opt and 'vregs' not in env.opt)
     if two:
         text += '\n%svoid f_%x(Ctx *__restrict NX_NOESC c) { %s }' % (sec, entry, 'nx_catch_call(c, u_%x);' % entry if entry in env.catchers else 'u_%x(c, 0);' % entry)
     return text, len(lines), bad, [(lp, entry) for lp in pads]
