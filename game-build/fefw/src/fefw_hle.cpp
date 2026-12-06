@@ -1100,9 +1100,10 @@ extern "C" void nx_hle_g3d_bone_axes(Ctx* c, void (*orig)(Ctx*)) {
 // writes the level, and whether it changed, to each user's state. Lifted, the eight projections and divisions go through the scalar
 // helpers one lane at a time; this is our own C++ with the same operations in the same order and precision (fused where the game fuses
 // them: cull_fma) and AArch64's comparison rules for NaN (a64_min / a64_max, and the conditions written out below). The game aborts on a
-// model mode or state mode it does not know; so does this, with a message. Checked against the lifted function on 30,000 random groups
+// model mode or state mode it does not know: such a group goes to the game's own code before anything is written. Checked against the lifted function on 30,000 random groups
 // (parts, both modes, NaN, infinities and w = 0 corners, thresholds equal to the size or distance) in each of the three ways the game
-// code is built: every byte written matched, except NaN bits; 14 planted mistakes were each caught. Microbenchmark (g++ -O2 -mfma,
+// code is built (with flag bytes and unknown modes too): every byte written matched, except NaN bits, and the groups the game aborts on
+// went to the game in both; 16 planted mistakes were each caught. Microbenchmark (g++ -O2 -mfma,
 // 4 parts, 3 users): 85 -> 31 ns a group in screen mode, 2.6x in distance mode. FEFW_HLE_LOD_PICK=1 turns it on (off by default).
 namespace {
 
@@ -1204,18 +1205,38 @@ inline bool lod_state_skipped(uint64_t st) {
     return (gld<uint8_t>(st + 20) & 1) || (gld<uint8_t>(st + 21) & 1) || (gld<uint8_t>(st + 22) & 1) || gld<uint32_t>(st + 8) == 3;
 }
 
+// True when the game would abort on this group: a model mode other than 0 / 1 (screen / distance) reached by a user, or a state mode
+// other than 0..3 that is not written immediately. Checked before anything is written, so the caller can hand the call to the game.
+bool lod_would_abort(uint64_t self, uint64_t cam, uint64_t grp, uint64_t mdl) {
+    const bool immediate = gld<uint8_t>(cam + 58) != 1 || gld<uint8_t>(mdl + 97) != 1;
+    const uint64_t states = gld<uint64_t>(grp + 192);
+    const bool bad_kind = gld<uint32_t>(mdl + 32) > 1;
+    for (uint64_t u = gld<uint64_t>(self + 104), e = gld<uint64_t>(self + 112); u != e; u += 96) {
+        const uint64_t st = states + static_cast<int64_t>(gld<int32_t>(u + 80)) * 24;
+        if (lod_state_skipped(st)) continue;
+        if (bad_kind && gld<uint8_t>(lod_camera(gld<uint64_t>(self)) + 56) == 1) return true;
+        if (!immediate && gld<uint32_t>(st + 8) > 3) return true;
+    }
+    for (uint64_t p = gld<uint64_t>(self + 128), e = gld<uint64_t>(self + 136); p != e; p += 8) {
+        const uint64_t st = states + static_cast<int64_t>(gld<int32_t>(p + 4)) * 24;
+        if (!lod_state_skipped(st) && !immediate && gld<uint32_t>(st + 8) > 3) return true;
+    }
+    return false;
+}
+
 // x0 = the LOD manager, x1 = the group's index (groups of 224 bytes at [x0 + 56]).
 // Group: +0 up to four parts of 32 bytes (handle, then a range of s32 sub-box indices), +128 part count, +144 / +160 box min / max,
 // +176 model index, +180 camera slot, +184..186 flags (+185 cleared on return), +192 user states (24 bytes each).
 // Manager: +104 / +112 LOD users (96 bytes: 4 x 4 projection at +0, point at +64, state index at +80), +128 / +136 pairs of state
 // indices (s32 source, s32 target) that copy a level, +8 the parts' handle table.
-void lod_pick(Ctx* c) {
+void lod_pick(Ctx* c, void (*orig)(Ctx*)) {
     const uint64_t self = c->x[0];
     const uint64_t cam = lod_camera(gld<uint64_t>(self));
     const uint64_t grp = gld<uint64_t>(self + 56) + c->x[1] * 224;
     if (gld<uint8_t>(grp + 185) == 1 && !(gld<uint8_t>(grp + 186) & 1) && gld<uint8_t>(grp + 184) == 1) {
         const uint64_t models = gld<uint64_t>(kLodModels);
         const uint64_t mdl = gld<uint64_t>(models) + static_cast<int64_t>(gld<int32_t>(grp + 176)) * 112;
+        if (lod_would_abort(self, cam, grp, mdl)) return orig(c);   // nothing written yet: the game's own code aborts its way
         const __m128 ext = lod_load4(mdl + 80);
         const bool from_model = gld<uint8_t>(mdl + 96) & 1;
         LodBox box = {_mm_setr_ps(FLT_MAX, FLT_MAX, FLT_MAX, 0.0f), _mm_setr_ps(-FLT_MAX, -FLT_MAX, -FLT_MAX, 0.0f)};
@@ -1317,7 +1338,7 @@ void lod_pick(Ctx* c) {
 
 extern "C" void nx_hle_lod_pick(Ctx* c, void (*orig)(Ctx*)) {
     if (!lod_pick_mode()) return orig(c);
-    lod_pick(c);
+    lod_pick(c, orig);
 }
 
 // ---- Small allocations: nn::mem::StandardAllocator ----------------------------------------------------------------------------------------
