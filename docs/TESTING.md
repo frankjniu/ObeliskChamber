@@ -59,7 +59,7 @@ Then the case's checks read what the run left behind, the result is compared wit
 when it fails: passing on a rerun is "flaky", not "pass".
 
 Output: `work\tests\runs\<time>_<suite>\` with `report.md` (read this), `summary.json` (for tools) and one folder per case: the log,
-`run_events.jsonl`, `frames.csv`, `env.txt` (every variable the run had), the ini copy, the save copy, the screenshots and the script's
+`run_events.jsonl`, `frames.csv`, `prof_samples.folded` (only when the case turns on the sampling profiler), `env.txt` (every variable the run had), the ini copy, the save copy, the screenshots and the script's
 `tt\result.json`.
 
 ## Suites
