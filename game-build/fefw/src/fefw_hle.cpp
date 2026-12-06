@@ -1341,6 +1341,117 @@ extern "C" void nx_hle_lod_pick(Ctx* c, void (*orig)(Ctx*)) {
     lod_pick(c, orig);
 }
 
+// ---- nn::g3d per-bone rotation from Euler angles (FEFW_HLE_G3D_EULER) ---------------------------------------------------------------------
+// Another nn::g3d loop that the worker threads run inside the per-frame object update job the main thread waits for (about 3.5 % of that
+// job in the profile of Dec 1 2026): for each bone that has one, it copies the bone's scale and translation to the output and builds the
+// 3 x 3 rotation rows from three Euler angles, with the library's own sine and cosine (range reduced to [-pi, pi], folded into
+// [-pi/2, pi/2], then two polynomials whose coefficients it reads from the library's tables). The game's build does this four lanes at a
+// time; lifted, each lane operation goes through the scalar helpers. This is our own C++ of the same operations in the same order and
+// precision (fused where the game fuses them: v_fma). Checked against the lifted function on 20,000 random bone sets (up to 60 bones;
+// angles at the fold points, huge, NaN and infinite; skipped and out-of-range indices; random coefficient tables) in each of the three
+// ways the game code is built and with SSE4.1: every byte written matched, except that where a result is NaN only its NaN bits may
+// differ; 10 planted mistakes were each caught (two more were equivalent rewrites). Microbenchmark (g++ -O2 -mfma, 60 bones): 102 ns a
+// bone lifted, 6.9 ns native. FEFW_HLE_G3D_EULER=1 turns it on (off by default).
+namespace {
+
+int g3d_euler_mode() {
+    static int mode = -1;
+    int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char* e = getenv("FEFW_HLE_G3D_EULER");
+        v = e && e[0] == '1' ? 1 : 0;   // off by default; 1 = native
+        __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
+        if (v) fprintf(stderr, "fefw_hle: FEFW_HLE_G3D_EULER: native g3d Euler rotation on\n");
+    }
+    return v;
+}
+
+constexpr uint64_t kG3dCosTable = 0x710216a1c8ull, kG3dSinTable = 0x710216a1d0ull;   // addresses of the pointers to the two tables
+
+// FRINTN on four lanes (to nearest, ties to even; NaN stays NaN).
+inline __m128 v_rint(__m128 x) {
+#if defined(__SSE4_1__)
+    return _mm_round_ps(x, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+#else
+    const __m128 sign = _mm_set1_ps(-0.0f), big = _mm_set1_ps(8388608.0f);
+    const __m128 ax = _mm_andnot_ps(sign, x);
+    const __m128 r = _mm_or_ps(_mm_sub_ps(_mm_add_ps(ax, big), big), _mm_and_ps(sign, x));
+    return _mm_or_ps(_mm_and_ps(_mm_cmplt_ps(ax, big), r), _mm_andnot_ps(_mm_cmplt_ps(ax, big), x));   // |x| >= 2^23 and NaN: unchanged
+#endif
+}
+inline __m128 v_sel(__m128 m, __m128 a, __m128 b) { return _mm_or_ps(_mm_and_ps(m, a), _mm_andnot_ps(m, b)); }
+
+// x0 = the skeleton (bone count u16 at +100, indices u32 at [+88] with bit 31 = none, sources of 48 bytes at [+72]), x1 = the output
+// (bones of 96 bytes at [+24]). Source: +0 flags (bits 23-27 used), +4 three floats copied to +16, +16 three copied to +80, +32 the angles.
+void g3d_euler_rows(Ctx* c) {
+    const uint64_t skel = c->x[0];
+    const uint64_t n = static_cast<uint64_t>(gld<uint16_t>(skel + 100)) << 2;
+    if (!n) return;
+    const uint64_t ts = gld<uint64_t>(kG3dSinTable), tc = gld<uint64_t>(kG3dCosTable);
+    float ks[5], kc[5];
+    for (int k = 0; k < 5; ++k) ks[k] = gld<float>(ts + 4 * k), kc[k] = gld<float>(tc + 4 * k);
+    const __m128 one = _mm_set1_ps(1.0f);
+    const __m128 inv_2pi = _mm_castsi128_ps(_mm_set1_epi32(0x3e22f983)), neg_2pi = _mm_castsi128_ps(_mm_set1_epi32(static_cast<int>(0xc0c90fdbu)));
+    const __m128 half_pi = _mm_castsi128_ps(_mm_set1_epi32(0x3fc90fdb)), pi = _mm_castsi128_ps(_mm_set1_epi32(0x40490fdb));
+    const __m128 neg_half_pi = _mm_castsi128_ps(_mm_set1_epi32(static_cast<int>(0xbfc90fdbu)));
+    const __m128 neg_pi = _mm_castsi128_ps(_mm_set1_epi32(static_cast<int>(0xc0490fdbu)));
+    const uint64_t idx_base = gld<uint64_t>(skel + 88), out_base = gld<uint64_t>(c->x[1] + 24);
+    uint64_t src = gld<uint64_t>(skel + 72);
+    for (uint64_t off = 0; off != n; off += 4, src += 48) {
+        uint32_t idx = gld<uint32_t>(idx_base + off);
+        if (idx >> 31) continue;
+        idx &= 0x7fff;
+        if (idx == 0x7fff) continue;
+        const uint64_t dst = out_base + static_cast<uint64_t>(idx) * 96;
+        const uint32_t head = gld<uint32_t>(dst);
+        const __m128 scale = _mm_setr_ps(gld<float>(src + 4), gld<float>(src + 8), gld<float>(src + 12), 0.0f);
+        const __m128 trans = _mm_setr_ps(gld<float>(src + 16), gld<float>(src + 20), gld<float>(src + 24), 0.0f);
+        const uint32_t flags = gld<uint32_t>(src);
+        _mm_storeu_ps(reinterpret_cast<float*>(dst + 16), scale);
+        gst<uint32_t>(dst, (head & ~0x0f800000u) | (flags & 0x0f800000u));
+        _mm_storeu_ps(reinterpret_cast<float*>(dst + 80), trans);
+
+        __m128 a = _mm_setr_ps(gld<float>(src + 32), gld<float>(src + 36), gld<float>(src + 40), 0.0f);
+        a = v_fma(neg_2pi, v_rint(_mm_mul_ps(a, inv_2pi)), a);
+        const __m128 over = _mm_cmpgt_ps(a, half_pi);
+        a = v_sel(over, _mm_sub_ps(pi, a), a);
+        const __m128 under = _mm_cmpgt_ps(neg_half_pi, a);
+        a = v_sel(under, _mm_sub_ps(neg_pi, a), a);
+        const __m128 keep_cos = _mm_andnot_ps(under, _mm_xor_ps(over, _mm_castsi128_ps(_mm_set1_epi32(-1))));
+        const __m128 a2 = _mm_mul_ps(a, a);
+        __m128 p = v_fma(a2, _mm_set1_ps(-ks[0]), _mm_set1_ps(ks[1]));
+        p = v_fma(a2, p, _mm_set1_ps(-ks[2]));
+        p = v_fma(a2, p, _mm_set1_ps(ks[3]));
+        p = v_fma(a2, p, _mm_set1_ps(-ks[4]));
+        p = v_fma(a2, p, one);
+        const __m128 sn = _mm_mul_ps(a, p);
+        __m128 q = v_fma(a2, _mm_set1_ps(-kc[0]), _mm_set1_ps(kc[1]));
+        q = v_fma(a2, q, _mm_set1_ps(-kc[2]));
+        q = v_fma(a2, q, _mm_set1_ps(kc[3]));
+        q = v_fma(a2, q, _mm_set1_ps(-kc[4]));
+        q = v_fma(a2, q, one);
+        const __m128 cs = v_sel(keep_cos, q, _mm_xor_ps(q, _mm_set1_ps(-0.0f)));
+        alignas(16) float s[4], co[4];
+        _mm_store_ps(s, sn), _mm_store_ps(co, cs);
+        const float sx = s[0], sy = s[1], sz = s[2], cx = co[0], cy = co[1], cz = co[2];
+        const __m128 row0 = _mm_mul_ps(_mm_setr_ps(cy, cy, sy, 0.0f), _mm_setr_ps(cz, sz, -1.0f, 0.0f));
+        const __m128 t = _mm_mul_ps(_mm_setr_ps(sy, sy, cy, 0.0f), _mm_setr_ps(cz, sz, 1.0f, 0.0f));
+        const __m128 u = _mm_setr_ps(sz, cz, 0.0f, 0.0f);
+        const __m128 row1 = _mm_add_ps(_mm_mul_ps(t, _mm_set1_ps(sx)), _mm_mul_ps(_mm_mul_ps(u, _mm_set1_ps(cx)), _mm_setr_ps(-1.0f, 1.0f, 0.0f, 0.0f)));
+        const __m128 row2 = _mm_add_ps(_mm_mul_ps(t, _mm_set1_ps(cx)), _mm_mul_ps(_mm_mul_ps(u, _mm_set1_ps(sx)), _mm_setr_ps(1.0f, -1.0f, 0.0f, 0.0f)));
+        _mm_storeu_ps(reinterpret_cast<float*>(dst + 32), row0);
+        _mm_storeu_ps(reinterpret_cast<float*>(dst + 48), row1);
+        _mm_storeu_ps(reinterpret_cast<float*>(dst + 64), row2);
+    }
+}
+
+}  // namespace
+
+extern "C" void nx_hle_g3d_euler_rows(Ctx* c, void (*orig)(Ctx*)) {
+    if (!g3d_euler_mode()) return orig(c);
+    g3d_euler_rows(c);
+}
+
 // ---- Small allocations: nn::mem::StandardAllocator ----------------------------------------------------------------------------------------
 // The SDK's StandardAllocator::Allocate / Free / Reallocate / GetSizeOf, replaced in the sdk module itself (config.py inline_replace), so
 // every caller, the game's and the SDK's own, reaches this code at the cost of a direct call. FEFW_HLE_SMALL_ALLOC=1 turns it on (off by
