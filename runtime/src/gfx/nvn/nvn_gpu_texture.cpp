@@ -2646,20 +2646,10 @@ void tex_load_uploads(Frame& f) {
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget_ms);
     std::unordered_set<const Texture*> reg;
     pool_registered_textures(reg);
-    // [nvn] load_uploads_gpu (default false): also the ASTC textures without a prepared result, when the GPU transcodes ASTC ([gfx]
-    // astc_gpu): their transcode runs here, in the loading screen's presents (whose transcode budget is at least load_uploads_gpu_ms,
-    // nvn_astc_gpu.cpp), instead of at their first draw after the load. On a fast GPU a new area's transcodes (about 900 textures in area
-    // 1) landed in the first seconds of play: at 4K DLAA 145-190 frames over 1.5x the median in area 1's first 5 s (desktop, Dec 5-6 2026,
-    // 5 runs a side), and a lower post-load budget ([gfx] astc_gpu_load_ms) only moved that work into the next scene. A texture is only
-    // taken while no transcode is queued, so one over the budget queues alone and no stand-ins for undrawn textures go to the front of the
-    // background queue.
-    static const bool gpu_ahead = nxrt::config_get_bool("nvn", "load_uploads_gpu", false);
     uint64_t n = 0;
     for (const Texture* ct : reg) {
         Texture* t = const_cast<Texture*>(ct);
-        if (!tex_early_upload_ok(t)) continue;
-        if (!texprep::has_result(t) &&
-            (!gpu_ahead || !t->fmt || !t->fmt->astc || !astc_gpu_enabled(false) || !astc_gpu_queue_empty())) continue;
+        if (!tex_early_upload_ok(t) || !texprep::has_result(t)) continue;
         tex_ensure_current(t, f);
         tex_transition(t, f, tex_sampled_layout(t));
         ++n;
