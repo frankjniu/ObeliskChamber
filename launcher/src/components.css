@@ -456,6 +456,9 @@ body[data-screen="title"] .page > p.faint { font-size: var(--font-size-xs); marg
 .mod-title .chips { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 .mod-meta { font-size: var(--font-size-sm); overflow-wrap: anywhere; }
 .mod-desc { margin: 0; }
+/* what a code mod did the last time the game ran (mods.rs last_run) */
+.mod-run { margin: 0; font-size: var(--font-size-sm); display: flex; gap: 0.35em; align-items: flex-start; overflow-wrap: anywhere; }
+.mod-run.warn { color: var(--color-warn); }
 .mod-card.mod-off { opacity: 0.6; }
 .mod-card.mod-off:focus-within { opacity: 1; }
 .clash summary { cursor: pointer; }

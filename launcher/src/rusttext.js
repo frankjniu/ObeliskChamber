@@ -67,6 +67,8 @@ export function statusText(s) {
   if (x) return t('play.lostTrack', { error: x[1] });
   x = /^ObeliskChamber\.exe exited with code (-?\d+) \(0x([0-9A-Fa-f]+)\)\.$/.exec(m);
   if (x) return t('play.exitedCode', { code: x[1], hex: x[2].toUpperCase() });
+  x = /^The game stopped inside the code mod (.+) \((.+)\)\. Switch its exefs part off on the Mods page and play again; if the game then runs, the mod may not work with this version\.$/.exec(m);
+  if (x) return t('play.crashedInMod', { mod: x[1], dll: x[2] });
   // the pipeline build before play (pipelines.rs)
   if (m === 'Building pipelines...') return t('play.buildStarting');
   if (m === 'Stopping the pipeline build...') return t('play.buildStopping');
