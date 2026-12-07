@@ -187,7 +187,9 @@ private:
     std::vector<int16_t> tail_pcm_;      // the faded tail while the voice plays it
     std::atomic<bool> tail_busy_{false};
     std::mutex submit_mu_;
-    std::atomic<uint64_t> gap_fades_{0}; // tails faded into a gap (logged at close)
+    std::atomic<uint64_t> gap_fades_{0}; // tails faded into a gap (logged from write() and at close)
+    uint64_t gap_fades_logged_ = 0;      // write() thread
+    ULONGLONG next_fade_log_ms_ = 0;
 };
 
 bool XAudio2Sink::open(uint32_t sample_rate, uint32_t channels) {
@@ -385,6 +387,14 @@ uint32_t XAudio2Sink::write(const int16_t* pcm, uint32_t frames) {
     follow_device();
     uint32_t accepted = 0;
     if (fades_ && pcm && frames) {
+        // The count is logged when it changed, at most every 10 s (a close isn't reached when the game exits).
+        const uint64_t faded = gap_fades_.load(std::memory_order_relaxed);
+        const ULONGLONG now = GetTickCount64();
+        if (faded != gap_fades_logged_ && now >= next_fade_log_ms_) {
+            gap_fades_logged_ = faded;
+            next_fade_log_ms_ = now + 10000;
+            NXLOG_I("audio", "xaudio2: gap fades: %llu gaps faded out so far", static_cast<unsigned long long>(faded));
+        }
         std::lock_guard<std::mutex> sl(submit_mu_);
         // The boost goes on before the hold, so the tail the callback plays into a gap has it too.
         boosted_in_.assign(pcm, pcm + static_cast<size_t>(frames) * channels_);
