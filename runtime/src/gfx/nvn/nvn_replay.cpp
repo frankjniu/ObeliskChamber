@@ -4278,14 +4278,6 @@ Entry* entry(const ShaderInfo* fs) {
     e.tried = true;
     std::vector<uint32_t> words;
     if (!shader_cache().read_compute_variant(fs->hash, words)) return nullptr;   // no variant (nearly every shader): nothing to say
-    {   // the pool arrays (bindless textures and samplers) go to the pool set, as the fragment module's did when it was loaded
-        ShaderReflection again = fs->refl;
-        std::string err;
-        if (!move_pool_arrays(words, again, &err)) {
-            NXLOG_W(kTag, "lighting compute: %.8s: the compute variant's pool arrays cannot move to the pool set (%s); it draws as before", fs->hash.c_str(), err.c_str());
-            return nullptr;
-        }
-    }
     e.cs = std::make_unique<ShaderInfo>(*fs);
     e.cs->stage = ShaderStage::Compute;
     e.cs->spirv = std::move(words);
