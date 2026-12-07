@@ -212,7 +212,7 @@ struct Gpu {
         std::vector<VkQueueFamilyProperties> qf(nq);
         vkGetPhysicalDeviceQueueFamilyProperties(pd, &nq, qf.data());
         for (uint32_t i = 0; i < nq; ++i)
-            if (qf[i].queueFlags & VK_QUEUE_COMPUTE_BIT) { family = i; break; }
+            if ((qf[i].queueFlags & (VK_QUEUE_COMPUTE_BIT | VK_QUEUE_GRAPHICS_BIT)) == (VK_QUEUE_COMPUTE_BIT | VK_QUEUE_GRAPHICS_BIT)) { family = i; break; }   // fragment shaders draw
         // every core 1.0-1.3 feature the GPU has (the translated shaders use float64, int64, subgroups, ...). Unlike the game, robust buffer
         // access stays on: random indices then read zeros and drop writes out of range in both modules, instead of undefined results
         VkPhysicalDeviceVulkan11Features f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
@@ -439,7 +439,9 @@ public:
             for (const ShaderIo& io : m.refl.inputs)
                 if (io.array != 1 || io.type == ScalarType::Other || io.type == ScalarType::Bool || io.components < 1 || io.components > 4)
                     return "fragment input at location " + std::to_string(io.location) + " is not a plain scalar or vector";
+            std::map<uint32_t, int> locs;
             for (const ShaderIo& io : m.refl.outputs) {
+                if (++locs[io.location] > 1) return "two fragment outputs at location " + std::to_string(io.location) + " (dual-source blending)";
                 if (io.array != 1 || io.type == ScalarType::Other || io.type == ScalarType::Bool || io.component != 0 || io.location >= 8)
                     return "fragment output at location " + std::to_string(io.location) + " is not a plain colour target";
             }
@@ -519,6 +521,7 @@ public:
                 if (!make_target(f, r)) { why = "colour target creation failed"; release(); return false; }
             }
             vs_words = stub_vs(m, seed);
+            back_facing = seed % 2 == 0;   // even seeds draw the triangle back-facing, so gl_FrontFacing takes both values
         }
         if (!cap || !cap->bufs.count("cb0")) point_storage_descriptors(m, res);   // a captured c[0] is the runtime's (descriptor words 0)
         if (cap) cap_missed = cap->bufs.size() > cap_used ? cap->bufs.size() - cap_used : 0;
@@ -566,6 +569,7 @@ private:
     }
 
     std::vector<uint32_t> vs_words;   // fragment shaders: the vertex shader of this run (verify_stub_vs.h)
+    bool back_facing = false;          // fragment shaders: this run's triangle faces away
 
     // Our vertex shader for `m`: every fragment input gets per-vertex values from the seed (floats mostly 0..1, as texture coordinates,
     // some -4..4; integers 0..63), the same in A and B since they are keyed by location and component.
@@ -577,14 +581,16 @@ private:
             o.component = io.component;
             o.components = io.components;
             o.kind = io.type == ScalarType::Sint ? verifyvs::Kind::Sint : io.type == ScalarType::Uint ? verifyvs::Kind::Uint : verifyvs::Kind::Float;
-            std::mt19937 rng(seed * 2654435761u ^ fnv("in" + std::to_string(io.location) + "." + std::to_string(io.component)));
-            std::uniform_real_distribution<float> uv(0.0f, 1.0f), wide(-4.0f, 4.0f);
-            for (auto& vtx : o.value)
-                for (uint32_t& c : vtx) {
-                    if (o.kind != verifyvs::Kind::Float) { c = rng() % 64; continue; }
+            // one generator per component slot (location, component), so a vec4 in A and two vec2 in B get the same values
+            for (uint32_t c = 0; c < io.components; ++c) {
+                std::mt19937 rng(seed * 2654435761u ^ fnv("in" + std::to_string(io.location) + "." + std::to_string(io.component + c)));
+                std::uniform_real_distribution<float> uv(0.0f, 1.0f), wide(-4.0f, 4.0f);
+                for (auto& vtx : o.value) {
+                    if (o.kind != verifyvs::Kind::Float) { vtx[c] = rng() % 64; continue; }
                     const float v = rng() % 4 ? uv(rng) : wide(rng);
-                    std::memcpy(&c, &v, 4);
+                    std::memcpy(&vtx[c], &v, 4);
                 }
+            }
             outs.push_back(o);
         }
         return verifyvs::build(outs);
@@ -694,6 +700,8 @@ private:
         st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
         st[1].module = fs;
         st[1].pName = m.refl.entry.empty() ? "main" : m.refl.entry.c_str();
+        VkPipelineShaderStageRequiredSubgroupSizeCreateInfo sgs{};   // the runtime's 32-lane rule applies to graphics stages too (nvn_pipeline.h)
+        gpu::require_guest_subgroup(st[1], sgs, gpu::subgroup_shader(m.words), g.feat, g.limits);
         const uint32_t n = color_count(m);
         std::vector<VkFormat> formats(n, VK_FORMAT_UNDEFINED);
         for (const Resource& r : res) if (r.attachment) formats[r.location] = r.image.format;
@@ -708,11 +716,15 @@ private:
         VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
         rs.polygonMode = VK_POLYGON_MODE_FILL;
         rs.cullMode = VK_CULL_MODE_NONE;
+        // the triangle winds clockwise in framebuffer space: front-facing with CLOCKWISE
+        rs.frontFace = back_facing ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
         rs.lineWidth = 1.0f;
         VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
         ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
         std::vector<VkPipelineColorBlendAttachmentState> blend(n);
-        for (auto& b : blend) b = {VK_FALSE, {}, {}, {}, {}, {}, {}, 0xf};
+        for (auto& b : blend) b = {VK_FALSE, {}, {}, {}, {}, {}, {}, 0};
+        for (const ShaderIo& io : m.refl.outputs)   // only the channels the shader writes: the rest keep the pattern
+            blend[io.location].colorWriteMask = (1u << std::min(4u, io.components)) - 1u;
         VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
         cb.attachmentCount = n;
         cb.pAttachments = blend.data();
@@ -1004,10 +1016,9 @@ Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string
     }
     // subgroup shaders the GPU cannot run 32 wide run at its own width: a pass then does not cover the game's 32-lane path
     auto native_width = [&](const Module& m) {
-        if (m.refl.stage != ShaderStage::Compute) return false;   // the runtime's subgroup rule is for compute pipelines here
         const gpu::SubgroupShader sg = gpu::subgroup_shader(m.words);
         VkPipelineShaderStageCreateInfo st = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        st.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        st.stage = m.refl.stage == ShaderStage::Fragment ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_COMPUTE_BIT;
         VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rs{};
         return sg.used && !gpu::require_guest_subgroup(st, rs, sg, v.g.feat, v.g.limits);
     };
