@@ -8,11 +8,15 @@ build no longer clone Ryujinx and patch it at build time. This is the first step
   header it carried is `../spirv/Khronos/spirv.cs`.
 - Ryujinx's SPIR-V back end (`CodeGen/Spirv`: structured IR to SPIR-V) is gone; our own back end is `../backend` (`Nx.Shaders.Backend`),
   compiled into this assembly because it reads the translator's IR types. `Translation/TranslatorContext.cs` calls it.
+- Ryujinx's structurizer (`StructuredIr`: StructuredProgram, StructuredProgramContext, PhiFunctions, GotoElimination, AstOptimizer;
+  IR basic blocks to the if/loop AST) is gone; ours is `../structure` (`Nx.Shaders.Structure`), also compiled in. The AST node types
+  and the resource definitions in `StructuredIr` are still Ryujinx's.
 
-Both replacements write byte-identical output to the code they replaced, checked on the game corpus on a PC (12,009 of 12,009 modules
-identical in a byte comparison of the two `spirv` folders) and in any build on the 45 synthetic programs of `--warp-tests` and the 222 code blocks of `corpus/sascha_dksh`
+Each replacement writes byte-identical output to the code it replaced, checked on the game corpus on a PC (12,009 of 12,009 modules
+identical in a byte comparison of the two `spirv` folders; the structurizer's PC check is pending) and in any build on the 45 synthetic programs of `--warp-tests` and the 222 code blocks of `corpus/sascha_dksh`
 (`scripts/dksh_to_corpus.py`, then `--batch`, also with `--no-float64`, `--host moltenvk`, `--no-divergent-barriers`, `--debug-mode`).
-What is left of Ryujinx here: the decoder and instruction emitters for Maxwell, the IR and its passes, and the structured IR.
+What is left of Ryujinx here: the decoder and instruction emitters for Maxwell, the IR and its passes, the AST node types and the
+resource definitions.
 
 | Folder | Upstream | Changes |
 |---|---|---|
@@ -43,7 +47,7 @@ again, and a `translator_regress.py` run (`../README.md`, "After a translator up
 | `spirv-pixld-declarations-spirv` | `CodeGen/Spirv/Declarations.cs` (now `../backend/Interface.cs`) | PIXLD: SampleRateShading capability and `ClipDistance[7]` |
 | `spirv-pixld-instemit` | `Instructions/InstEmit.cs` | PIXLD.MY_INDEX reads the sample index, other modes write 0 (upstream left the register unwritten: undefined in SPIR-V) |
 | `ampere-uniform-registers` | `Decoders/RegisterConsts.cs` | SSA room for the Ampere uniform registers UR0-62 and UP0-6, kept as Flag registers 4..75 |
-| `spirv-call-args` | `StructuredIr/AstOptimizer.cs` | call arguments stay locals (GenerateCall crashed on texel-fetch scale calls); atomics with an unused result are kept; atomics and calls are not propagated into their use (they ran twice) |
+| `spirv-call-args` | `StructuredIr/AstOptimizer.cs` (now `../structure/Cleanup.cs`) | call arguments stay locals (GenerateCall crashed on texel-fetch scale calls); atomics with an unused result are kept; atomics and calls are not propagated into their use (they ran twice) |
 | `spirv-g2s-c0-base` | `Translation/Optimizations/GlobalToStorage.cs` | a global address made of two constant-buffer values prefers the c[0] (driver) addend as the storage descriptor |
 | `ampere-resource-slots` | `Translation/ResourceManager.cs` | NVN2's 32 constant banks (push constants in c[0x18]) and up to 32 storage buffers |
 | `ampere-bindless-pool` | `Translation/Optimizations/BindlessElimination.cs` | bindless handles not pinned to one constant-buffer word index the texture and sampler pools, whatever produced them |

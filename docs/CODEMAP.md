@@ -809,9 +809,9 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `Emitter.cs` (335) Our SPIR-V back end: the emitter, one per shader.
 - `Interface.cs` (382) Our SPIR-V back end: the shader's interface (inputs, outputs, built-ins, the gl_PerVertex blocks) and the IR-to-SPIR-V built-in map.
-- `Memory.cs` (209) Our SPIR-V back end: loads, stores and atomics on buffers, local and shared memory and interface variables.
+- `Memory.cs` (219) Our SPIR-V back end: loads, stores and atomics on buffers, local and shared memory and interface variables.
 - `Operations.cs` (462) Our SPIR-V back end: one IR operation to SPIR-V.
-- `Resources.cs` (285) Our SPIR-V back end: resource declarations (constant and storage buffers, local and shared memory, textures, samplers, storage images) and a function's parameters and locals.
+- `Resources.cs` (291) Our SPIR-V back end: resource declarations (constant and storage buffers, local and shared memory, textures, samplers, storage images) and a function's parameters and locals.
 - `SpirvBackend.cs` (418) Our SPIR-V back end: structured IR (Ryujinx's StructuredProgramInfo) to a SPIR-V 1.3 module, written with our writer (../spirv).
 - `Textures.cs` (467) Our SPIR-V back end: texture sampling, fetches, gathers and queries, and storage image loads, stores and atomics.
 
@@ -854,6 +854,13 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## tools/shaders/spirv/Khronos
 
 - `spirv.cs` (1624) Permission is hereby granted, free of charge, to any person obtaining a copy of this software and/or associated documentation files (the "Materials"), to deal in the Materials w...
+
+## tools/shaders/structure
+
+- `Builder.cs` (290) Our structurizer: builds one function's AST while the basic blocks are visited in order.
+- `Cleanup.cs` (157) Our structurizer: the last pass over a function's AST.
+- `GotoElimination.cs` (394) Our structurizer: removes the gotos Builder left, last first, by the method of Erosa and Hendren, "Taming Control Flow: A Structured Approach to Eliminating Goto Statements" (IC...
+- `Structurizer.cs` (374) Our structurizer: the translator's IR (basic blocks of operations, per function) to the structured AST our SPIR-V back end (../backend) reads: nested if/else/else-if and do-whil...
 
 ## tools/test
 

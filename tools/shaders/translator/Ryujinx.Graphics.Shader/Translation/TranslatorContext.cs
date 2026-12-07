@@ -324,7 +324,7 @@ namespace Ryujinx.Graphics.Shader.Translation
             FeatureFlags usedFeatures,
             byte clipDistancesWritten)
         {
-            StructuredProgramInfo sInfo = StructuredProgram.MakeStructuredProgram(
+            StructuredProgramInfo sInfo = Nx.Shaders.Structure.Structurizer.Build(
                 funcs,
                 attributeUsage,
                 definitions,

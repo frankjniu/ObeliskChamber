@@ -332,7 +332,7 @@ namespace Nx.Shaders.Backend
 
         // ---- calls and control transfers ---------------------------------------------------------------------------------------
 
-        /// <summary>Arguments are always locals (AstOptimizer keeps them so), passed by pointer.</summary>
+        /// <summary>Arguments are always locals (the structurizer keeps them so), passed by pointer.</summary>
         private static Value Call(Emitter e, AstOperation op)
         {
             AstOperand target = (AstOperand)op.GetSource(0);
