@@ -4,44 +4,20 @@ using Ryujinx.Graphics.Shader.StructuredIr;
 using Ryujinx.Graphics.Shader.Translation;
 using System;
 using System.Collections.Generic;
-using System.Threading;
 using static Spv.Specification;
 
 namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 {
-    using SpvInstruction = Spv.Generator.Instruction;
-    using SpvInstructionPool = Spv.Generator.GeneratorPool<Spv.Generator.Instruction>;
-    using SpvLiteralInteger = Spv.Generator.LiteralInteger;
-    using SpvLiteralIntegerPool = Spv.Generator.GeneratorPool<Spv.Generator.LiteralInteger>;
+    using SpvInstruction = Nx.Shaders.Spirv.Instruction;
+    using SpvLiteralInteger = Nx.Shaders.Spirv.LiteralInteger;
 
     static class SpirvGenerator
     {
-        // Resource pools for Spirv generation. Note: Increase count when more threads are being used.
-        private const int GeneratorPoolCount = 1;
-        private static readonly ObjectPool<SpvInstructionPool> _instructionPool;
-        private static readonly ObjectPool<SpvLiteralIntegerPool> _integerPool;
-        private static readonly Lock _poolLock = new();
-
-        static SpirvGenerator()
-        {
-            _instructionPool = new(() => new SpvInstructionPool(), GeneratorPoolCount);
-            _integerPool = new(() => new SpvLiteralIntegerPool(), GeneratorPoolCount);
-        }
-
         private const HelperFunctionsMask NeedsInvocationIdMask = HelperFunctionsMask.SwizzleAdd;
 
         public static byte[] Generate(StructuredProgramInfo info, CodeGenParameters parameters)
         {
-            SpvInstructionPool instPool;
-            SpvLiteralIntegerPool integerPool;
-
-            lock (_poolLock)
-            {
-                instPool = _instructionPool.Allocate();
-                integerPool = _integerPool.Allocate();
-            }
-
-            CodeGenContext context = new(info, parameters, instPool, integerPool);
+            CodeGenContext context = new(info, parameters);   // our module writer (tools/shaders/spirv): no shared pools, one module per call
 
             context.AddCapability(Capability.Shader);
 
@@ -148,15 +124,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                 Generate(context, info, funcIndex);
             }
 
-            byte[] result = context.Generate();
-
-            lock (_poolLock)
-            {
-                _instructionPool.Release(instPool);
-                _integerPool.Release(integerPool);
-            }
-
-            return result;
+            return context.Generate();
         }
 
         private static void Generate(CodeGenContext context, StructuredProgramInfo info, int funcIndex)

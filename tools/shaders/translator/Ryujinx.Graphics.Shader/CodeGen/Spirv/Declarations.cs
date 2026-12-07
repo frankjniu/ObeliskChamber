@@ -1,12 +1,12 @@
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using Ryujinx.Graphics.Shader.StructuredIr;
 using Ryujinx.Graphics.Shader.Translation;
-using Spv.Generator;
+using Nx.Shaders.Spirv;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using static Spv.Specification;
-using SpvInstruction = Spv.Generator.Instruction;
+using SpvInstruction = Nx.Shaders.Spirv.Instruction;
 
 namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 {

@@ -1,4 +1,4 @@
-using Spv.Generator;
+using Nx.Shaders.Spirv;
 
 namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 {

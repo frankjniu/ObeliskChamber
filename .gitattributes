@@ -3,5 +3,4 @@
 
 # Ryujinx shader translator (Ryubing, MIT), vendored: not our code for language stats or line counts.
 tools/shaders/translator/Ryujinx.Graphics.Shader/** linguist-vendored
-tools/shaders/translator/Spv.Generator/** linguist-vendored
 tools/shaders/translator/Ryujinx.Common/** linguist-vendored

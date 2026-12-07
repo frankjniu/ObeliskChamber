@@ -14,7 +14,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../Ryujinx.Common/Ryujinx.Common.csproj" />
-    <ProjectReference Include="../Spv.Generator/Spv.Generator.csproj" />
+    <ProjectReference Include="../../spirv/NxSpirv.csproj" />
     <!-- Ampere (SM86) SASS decoder: the SassInst model the Ampere front end consumes. -->
     <ProjectReference Include="../../ampere/decoder/AmpereDecoder.csproj" />
   </ItemGroup>

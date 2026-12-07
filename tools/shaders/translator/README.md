@@ -3,11 +3,14 @@
 The Maxwell/Ampere-to-SPIR-V translator the harness (`../harness`) builds on, copied into this repository so Set up and the release
 build no longer clone Ryujinx and patch it at build time. This is the first step to replacing it piece by piece.
 
+**Replaced so far:** Ryujinx's `Spv.Generator` (the SPIR-V module writer the back end emits through) is gone; the back end now emits
+through our own writer, `../spirv` (`Nx.Shaders.Spirv`), whose output is byte-identical to Spv.Generator's (checked on the corpus with a byte comparison and
+the 45 synthetic warp programs of `--warp-tests` in any build). The Khronos SPIR-V header it carried is `../spirv/Khronos/spirv.cs`.
+
 | Folder | Upstream | Changes |
 |---|---|---|
 | `Ryujinx.Graphics.Shader/` | `src/Ryujinx.Graphics.Shader` | the former patches below, applied in place; our own csproj (adds the Ampere front end in `../ampere/frontend` and the Ampere decoder) |
-| `Spv.Generator/` | `src/Spv.Generator` | none |
-| `Ryujinx.Common/` | 6 of the 147 files of `src/Ryujinx.Common` | only the files the translator uses (`BitUtils`, `BitfieldExtensions`, `EmbeddedResources`, `IArray`, `ObjectPool`, `StructArrayHelpers`); `EmbeddedResources` keeps only its text and stream readers (the byte readers need `StreamUtils` and `MemoryOwner`); our own small csproj with no NuGet packages |
+| `Ryujinx.Common/` | 5 of the 147 files of `src/Ryujinx.Common` | only the files the translator uses (`BitUtils`, `BitfieldExtensions`, `EmbeddedResources`, `IArray`, `StructArrayHelpers`; `ObjectPool` went with Spv.Generator's pools); `EmbeddedResources` keeps only its text and stream readers (the byte readers need `StreamUtils` and `MemoryOwner`); our own small csproj with no NuGet packages |
 
 **Upstream:** Ryubing (the community continuation of Ryujinx), `git.ryujinx.app/ryubing/ryujinx`, commit
 `a82350bb774f70fcbd41c9987bf67a3775409963`. **Licence:** MIT, Copyright (c) Ryujinx Team and Contributors: `LICENSE.txt` here (also

@@ -9,8 +9,8 @@ using static Spv.Specification;
 
 namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 {
-    using SpvInstruction = Spv.Generator.Instruction;
-    using SpvLiteralInteger = Spv.Generator.LiteralInteger;
+    using SpvInstruction = Nx.Shaders.Spirv.Instruction;
+    using SpvLiteralInteger = Nx.Shaders.Spirv.LiteralInteger;
 
     static class Instructions
     {

@@ -1,10 +1,10 @@
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using Ryujinx.Graphics.Shader.StructuredIr;
 using Ryujinx.Graphics.Shader.Translation;
-using Spv.Generator;
+using Nx.Shaders.Spirv;
 using System;
 using System.Collections.Generic;
-using Instruction = Spv.Generator.Instruction;
+using Instruction = Nx.Shaders.Spirv.Instruction;
 
 namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 {
@@ -86,9 +86,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 
         public CodeGenContext(
             StructuredProgramInfo info,
-            CodeGenParameters parameters,
-            GeneratorPool<Instruction> instPool,
-            GeneratorPool<LiteralInteger> integerPool) : base(SpirvVersionPacked, instPool, integerPool)
+            CodeGenParameters parameters) : base(SpirvVersionPacked)
         {
             WasNonUniformAccessDeclared = false;
 

@@ -834,6 +834,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `mx_translate.c` (1971) Maxwell shader machine code -> GLSL. See mx_translate.h for the conventions shared with nvn_gl.c.
 - `mx_translate.h` (110) Maxwell (Tegra X1 GPU) shader machine code -> GLSL 4.60 (NVIDIA, compatibility profile, ARB_bindless_texture).
 
+## tools/shaders/spirv/Khronos
+
+- `spirv.cs` (1624) Permission is hereby granted, free of charge, to any person obtaining a copy of this software and/or associated documentation files (the "Materials"), to deal in the Materials w...
+
 ## tools/test
 
 - `run_suite.ps1` (20) Runs tools/test/testrun.py with the repository's Python (tools\.venv when it exists, else py -3 / python), passing every argument on.
