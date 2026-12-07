@@ -1510,6 +1510,9 @@ bool wait_serial(uint64_t serial, uint64_t timeout_ns) {
     if (!g || !serial) return true;
     if (serial_done(serial)) return true;
     if (timeout_ns == 0) return false;
+    // [nvn] submit_batch: on the render thread a serial still in the batch would never signal (want_flush only wakes this same thread), so
+    // a compute-result read back during a replay (out_fetch) waited its 5 s up to 8 times. Submitted first, as wait_serial_blocking does.
+    if (on_render_thread() && serial > g->flushed) flush_batch();
     want_flush(serial);
     NXFT("sync.wait");
     nxrt::HitchTimer ht(nxrt::kHpGameSyncWait);

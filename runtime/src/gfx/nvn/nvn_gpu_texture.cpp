@@ -2596,9 +2596,10 @@ void tex_defrag_tick(Frame& f) {
     }
     // owners: the live textures by their image record (a TexGpu shared by several texture objects can't move: movable() wants refs == 1)
     std::unordered_map<const TexGpu*, Texture*> by_gpu;
+    std::vector<Ref<Texture>> keep;   // by_gpu's textures stay alive through the moves (#149)
     {
         std::unordered_set<const Texture*> reg;
-        pool_registered_textures(reg);
+        pool_registered_textures(reg, &keep);
         by_gpu.reserve(reg.size());
         for (const Texture* ct : reg)
             if (ct->gpu) by_gpu.emplace(ct->gpu, const_cast<Texture*>(ct));
@@ -2645,7 +2646,10 @@ void tex_load_uploads(Frame& f) {
     if (budget_ms <= 0 || !nxrt::frame_limiter_unpaced()) return;
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget_ms);
     std::unordered_set<const Texture*> reg;
-    pool_registered_textures(reg);
+    // keep: the game thread loading the next scene re-registers pool slots meanwhile and could free a texture of reg under this loop
+    // (#149: tex_first_upload_deferrable read a freed texture's format 10 hours into a session)
+    std::vector<Ref<Texture>> keep;
+    pool_registered_textures(reg, &keep);
     uint64_t n = 0;
     for (const Texture* ct : reg) {
         Texture* t = const_cast<Texture*>(ct);
@@ -2677,7 +2681,8 @@ void tex_defrag_test(Frame& f) {
     static size_t cursor = 0;
     static uint32_t logged_at = 0;
     std::unordered_set<const Texture*> reg;
-    pool_registered_textures(reg);
+    std::vector<Ref<Texture>> keep;   // reg's textures stay alive through the moves (#149)
+    pool_registered_textures(reg, &keep);
     std::vector<Texture*> cand;
     cand.reserve(reg.size());
     for (const Texture* ct : reg) {
@@ -2709,7 +2714,8 @@ void tex_residency_tick(Frame& f) {
     if (counters().textures_failed.load(std::memory_order_relaxed) > 0) {
         const uint32_t pnow = static_cast<uint32_t>(counters().presents.load(std::memory_order_relaxed));
         std::unordered_set<const Texture*> reg;
-        pool_registered_textures(reg);
+        std::vector<Ref<Texture>> keep;   // reg's textures stay alive while they are remade (#149)
+        pool_registered_textures(reg, &keep);
         int n = 0;
         for (const Texture* ct : reg) {
             const TexGpu* g = ct->gpu;
@@ -2780,7 +2786,8 @@ void tex_residency_tick(Frame& f) {
     const int max_n = trim ? 64 : 400;
     const bool cooldown = resid_pressure_pacing() && pct < 96;
     std::unordered_set<const Texture*> reg;
-    pool_registered_textures(reg);
+    std::vector<Ref<Texture>> keep;   // reg's textures (and so cand's) stay alive through the demotions (#149)
+    pool_registered_textures(reg, &keep);
     // A texture whose GPU transcode is still queued or in flight keeps its levels: the transcode's regions and copies were planned for
     // them, and a demoted image (same TexGpu, fewer levels, a new drop) would take them on the wrong mips or out of bounds.
     std::unordered_set<const Texture*> transcoding;
