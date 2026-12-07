@@ -524,6 +524,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `adpcm.h` (77) Our own audio renderer (replacing the Ryujinx.Audio port in src/services/audren step by step;
 - `delay.h` (151) Our own audio renderer: the delay effect (echo with feedback, channel spread and a one-pole low pass in the loop) for 1, 2, 4 or 6 channels, and the delay line the reverbs share.
+- `limiter.h` (75) Our own audio renderer: the limiter (peak detector and gain smoother with attack/release coefficients, plus a look-ahead delay) for 1, 2, 4 or 6 channels.
 - `mix.h` (172) Our own audio renderer: the per-buffer mixing steps of the console DSP.
 - `reverb.h` (188) Our own audio renderer: the standard reverb effect (early reflections tapped off a pre-delay line, then a 4-line feedback delay network with decaying all-pass stages and a high-...
 - `reverb3d.h` (214) Our own audio renderer: the I3DL2 reverb (the "3D" reverb with room, reflections and late-reverb levels in millibels, decay and damping in seconds and ratios, density and diffus...
