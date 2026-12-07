@@ -785,7 +785,8 @@ constexpr auto kAfterWait = std::chrono::seconds(4);
 uint64_t g_prompt_snap[16] = {};   // the processes over the list when the prompt was first seen
 int g_prompt_snap_n = 0;
 int g_guard_logs = 0;              // the guard's per-pick lines: the first 32 of a run
-int g_prompt = kPromptNone, g_prompt_ignored = 0;
+std::atomic<int> g_prompt{kPromptNone};   // also read by the save code on the game's save thread (optmenu_prompt_up)
+int g_prompt_ignored = 0;
 constexpr uint64_t kReportWindow = 0x22a10c0, kReportClose = 0x1618dc0;
 constexpr uint64_t kReportStores[] = {0x16da9f4, 0x16daf54};
 constexpr auto kWindowWait = std::chrono::seconds(5);      // then the window is closed by hand ...
@@ -921,7 +922,10 @@ bool under_prompt(::Ctx* c, uint64_t item) {
             }
         }
     }
-    if (g_prompt == kPromptNone) g_prompt_ignored = 0, g_prompt_proc = 0, g_prompt_snap_n = 0;
+    if (g_prompt == kPromptNone) {
+        g_prompt_ignored = 0, g_prompt_proc = 0, g_prompt_snap_n = 0;
+        if (g_list.prompt_done) g_list.prompt_done();      // the prompt and its steps are gone: the owner checks what it armed
+    }
     return g_prompt != kPromptNone;
 }
 void list_acall(::Ctx* c) {
@@ -961,11 +965,12 @@ void list_acall(::Ctx* c) {
     c->x[0] = answer;
 }
 
-// B on a row: the list's owner hears of it, then the game's own slot (it answers "close"). Under a prompt it is the prompt's B: the owner
-// hears of it too (what the row armed is forgotten) and the list stays.
+// B on a row: the list's owner hears of it, then the game's own slot (it answers "close"). Under a prompt it is the prompt's B and the
+// list stays; the owner is not told then: a B pressed while the game is still saving (or mashed while the prompt opens) forgot the
+// picked slot and the save went to the slot in use. What the prompt's No or B cancelled is found when the prompt is gone
+// (OptList::prompt_done).
 void list_bcall(::Ctx* c) {
     const uint64_t item = c->x[0];
-    if (list_row(item) >= 0 && g_list.back) g_list.back();
     if (list_row(item) >= 0 && under_prompt(c, item)) {
         static bool told = false;
         if (!told) {
@@ -979,6 +984,7 @@ void list_bcall(::Ctx* c) {
         g_prompt = kPromptNone;
         g_prompt_ignored = 0;
     }
+    if (list_row(item) >= 0 && g_list.back) g_list.back();     // the list is closing
     pass(c, g_ivt[2 + kISlotBCall]);
 }
 // Y on the list (OptList::y): the game's menus give Y nothing here, so the button is read from the pads the game reads (the hid service's
@@ -1664,6 +1670,8 @@ int mod_open_list(::Ctx* c, uint64_t item, const ::NxModList* list) {
 // The pick list closes as B on a row closes it (the menu's handler with the answer 3), when it is open. For a pick whose prompt decided
 // something the list must not stay over.
 // A Load from the pick list is going ahead: the game ends with our menus open, so give back the details box block they hold.
+bool optmenu_prompt_up() { return g_prompt != kPromptNone; }
+
 void optmenu_release_help() {
     if (!help_fix_on() || g_help_holds.empty()) return;
     int32_t n = 0;
