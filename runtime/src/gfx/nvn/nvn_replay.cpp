@@ -2658,7 +2658,7 @@ VkDescriptorSet build_set(const ProgLayout& pl, uint32_t set) {
                             bi = {br.buffer, br.offset, std::min<VkDeviceSize>({bind.size ? bind.size : 65536, br.avail, 65536})};
                         } else if (br.ok) {
                             // unaligned binding: copy into the upload ring
-                            const VkDeviceSize n = std::min<VkDeviceSize>(bind.size ? bind.size : 65536, 65536);
+                            const VkDeviceSize n = std::min<VkDeviceSize>({bind.size ? bind.size : 65536, br.avail, 65536});   // not past the pool (as above)
                             UploadAlloc u = F->upload(n, std::max<VkDeviceSize>(align, 256));
                             if (u) {
                                 std::memcpy(u.ptr, host_ptr(bind.addr), n);
@@ -5529,6 +5529,14 @@ void do_copy_buffer_texture(const P_CopyBufTex& p, bool to_texture) {
     SubRes s = sub_of(p.view, p.has_view);
     const VkExtent3D ext = tex_extent(t, s.level);
     P_CopyRegion r = p.has_region ? p.region : P_CopyRegion{0, 0, 0, static_cast<int32_t>(ext.width), static_cast<int32_t>(ext.height), static_cast<int32_t>(ext.depth)};
+    if (tex_scale(t) != 1.0f) {
+        // clipped to the image, as the texture-to-texture copy does: below scale 1 the NVN region runs past the smaller image (out of
+        // bounds for Vulkan; AMD and Intel may fault). The copy still uses NVN texel coordinates (the warning above).
+        const VkExtent3D ie = tex_image_extent(t, s.level);
+        r.w = std::max(0, std::min<int32_t>(r.x + r.w, static_cast<int32_t>(ie.width)) - r.x);
+        r.h = std::max(0, std::min<int32_t>(r.y + r.h, static_cast<int32_t>(ie.height)) - r.y);
+        if (r.w <= 0 || r.h <= 0) return;
+    }
     if (const uint32_t drop = tex_level_drop(t)) {   // an image stored without its top level: that level has no texels to copy
         if (s.level < drop) { NVN_LOG_ONCE("copy-dropped-level", "a buffer copy names the level a texture is stored without ([gfx] texture_detail): skipped"); return; }
         s.level -= drop;
