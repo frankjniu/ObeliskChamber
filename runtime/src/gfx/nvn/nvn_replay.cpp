@@ -5213,7 +5213,7 @@ void note_dispatch(const ShaderInfo* cs, const ProgLayout* pl, uint32_t x, uint3
 // captured: the verifier seeds them. Measurement only: the files are written on the render thread (a stutter at each capture), and
 // they hold the game's data, so they stay on the tester's disk and are never committed or shipped.
 void verify_capture_dispatch(const ShaderInfo& cs, const ProgLayout& pl, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
-    struct Cfg { std::vector<std::string> list; std::string dir; int count = 4; };
+    struct Cfg { std::vector<std::string> list; std::string dir; int count = 4, skip = 0; };
     static const Cfg cfg = [] {
         Cfg c;
         const std::string s = nxrt::config_get_str("nvn", "verify_capture", "");
@@ -5222,29 +5222,28 @@ void verify_capture_dispatch(const ShaderInfo& cs, const ProgLayout& pl, uint32_
             if (j == std::string::npos) j = s.size();
             std::string h = s.substr(k, j - k);
             h.erase(std::remove_if(h.begin(), h.end(), [](unsigned char ch) { return std::isspace(ch); }), h.end());
+            for (char& ch : h) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));   // the hashes are lower case
             if (!h.empty()) c.list.push_back(h);
             k = j + 1;
         }
         c.dir = nxrt::config_get_str("nvn", "verify_capture_dir", "verify_capture");
         c.count = static_cast<int>(std::clamp<int64_t>(nxrt::config_get_int("nvn", "verify_capture_count", 4), 1, 64));
-        if (!c.list.empty()) NXLOG_I("nvn", "verify_capture on: %zu hash prefixes, %d dispatches each, into %s", c.list.size(), c.count, c.dir.c_str());
+        c.skip = static_cast<int>(std::clamp<int64_t>(nxrt::config_get_int("nvn", "verify_capture_skip", 0), 0, 1000000));
+        if (!c.list.empty())
+            NXLOG_I("nvn", "verify_capture on: %zu hash prefixes, %d dispatches each after the first %d, into %s", c.list.size(), c.count, c.skip, c.dir.c_str());
         return c;
     }();
     if (cfg.list.empty()) return;
     bool hit = false;
     for (const std::string& pre : cfg.list) hit |= cs.hash.compare(0, pre.size(), pre) == 0;
     if (!hit) return;
-    static std::mutex mu;                                   // dispatches may be recorded on more than one replay thread
-    static std::unordered_map<std::string, int> taken;
-    int idx;
-    {
-        std::lock_guard<std::mutex> lk(mu);
-        int& n = taken[cs.hash];
-        if (n >= cfg.count) return;
-        idx = n++;
-    }
+    static std::unordered_map<std::string, int> seen;      // render thread only (S, g_cs_c0 are its globals)
+    const int nth = seen[cs.hash]++;
+    if (nth < cfg.skip || nth >= cfg.skip + cfg.count) return;
+    const int idx = nth - cfg.skip;
     namespace fs = std::filesystem;
     std::error_code ec;
+    if (idx == 0) fs::remove_all(fs::path(cfg.dir) / cs.hash, ec);   // an earlier session's captures (other translation, count) never mix in
     const fs::path dir = fs::path(cfg.dir) / cs.hash / std::to_string(idx);
     fs::create_directories(dir, ec);
     if (ec) { NXLOG_W("nvn", "verify_capture: cannot create %s: %s", dir.string().c_str(), ec.message().c_str()); return; }
@@ -5252,7 +5251,7 @@ void verify_capture_dispatch(const ShaderInfo& cs, const ProgLayout& pl, uint32_
         std::ofstream f(dir / "dispatch.txt");
         f << x << ' ' << y << ' ' << z << ' ' << (indirect ? 1 : 0) << '\n';
     }
-    std::ofstream list(dir / "bindings.tsv");
+    std::ofstream list(dir / "bindings.tsv.tmp");   // renamed when complete: the verifier skips a capture without bindings.tsv
     list << "key\tfile\tbytes\n";
     constexpr uint64_t kMaxBytes = 1u << 20;   // the verifier's storage buffer size
     int files = 0;
@@ -5289,6 +5288,8 @@ void verify_capture_dispatch(const ShaderInfo& cs, const ProgLayout& pl, uint32_
         f.write(reinterpret_cast<const char*>(src), static_cast<std::streamsize>(bytes));
         list << verify_meaning_key(b, false) << '\t' << file << '\t' << bytes << '\n';
     }
+    list.close();
+    fs::rename(dir / "bindings.tsv.tmp", dir / "bindings.tsv", ec);
     NXLOG_I("nvn", "verify_capture: %s dispatch %d (%u x %u x %u%s): %d buffers", cs.hash.c_str(), idx, x, y, z, indirect ? ", indirect" : "", files);
 }
 

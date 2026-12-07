@@ -369,8 +369,11 @@ std::vector<Capture> load_captures(const fs::path& root, const std::string& hash
     const fs::path dir = root / hash;
     if (!fs::is_directory(dir, ec)) return out;
     std::vector<fs::path> subs;
-    for (const auto& e : fs::directory_iterator(dir, ec)) if (e.is_directory()) subs.push_back(e.path());
-    std::sort(subs.begin(), subs.end());
+    for (const auto& e : fs::directory_iterator(dir, ec))
+        if (e.is_directory() && fs::exists(e.path() / "bindings.tsv")) subs.push_back(e.path());   // complete captures only
+    std::sort(subs.begin(), subs.end(), [](const fs::path& a, const fs::path& b) {
+        return std::atoi(a.filename().string().c_str()) < std::atoi(b.filename().string().c_str());
+    });
     for (const fs::path& d : subs) {
         Capture c;
         c.name = d.filename().string();
@@ -440,7 +443,9 @@ public:
     }
 
     // Outputs of `m` after one dispatch with the inputs of `seed`. False with `why` on a failure (unsupported() was checked first).
+    size_t cap_missed = 0;   // captured buffers of the last run that no binding took (keys that did not match)
     bool run(const Module& m, bool by_slot, uint32_t seed, uint32_t groups, const Capture* cap, Outputs& out, std::string& why) {
+        size_t cap_used = 0;
         std::vector<Resource> res;
         auto release = [&] { for (Resource& r : res) r.buf.free(g), r.image.free(g); };
         for (const DescriptorBinding& b : m.refl.bindings) {
@@ -465,9 +470,12 @@ public:
                     return false;
                 }
                 if (cap) {   // the captured bytes over the seeded ones (a shorter capture leaves the rest seeded)
-                    const auto it = cap->bufs.find(r.key);
-                    if (it != cap->bufs.end())
+                    // the runtime names storage buffers by their c[0] offset (never by slot): look them up that way whatever by_slot is
+                    const auto it = cap->bufs.find(meaning_key(b, false));
+                    if (it != cap->bufs.end()) {
                         std::memcpy(r.init.data(), it->second.data(), std::min<size_t>(it->second.size() & ~size_t{3}, static_cast<size_t>(bytes)));
+                        ++cap_used;
+                    }
                 }
                 std::memcpy(r.buf.map, r.init.data(), bytes);
             } else {
@@ -478,11 +486,12 @@ public:
                 r.nan_ok = f == VK_FORMAT_R32G32B32A32_SFLOAT || f == VK_FORMAT_R32_SFLOAT;
             }
         }
-        if (!cap) point_storage_descriptors(m, res);   // a capture holds the c[0] the runtime wrote (descriptor words 0, exact bindings)
+        if (!cap || !cap->bufs.count("cb0")) point_storage_descriptors(m, res);   // a captured c[0] is the runtime's (descriptor words 0)
+        if (cap) cap_missed = cap->bufs.size() > cap_used ? cap->bufs.size() - cap_used : 0;
         uint32_t gx = groups, gy = groups, gz = 1;
-        if (cap && cap->x && cap->y && cap->z) {   // the game's counts, capped so one dispatch stays short (and under the TDR)
+        if (cap && cap->x && cap->y && cap->z) {   // the game's counts, capped at 4,096 groups so one dispatch stays short on small GPUs
             gx = std::min(cap->x, 65535u), gy = std::min(cap->y, 65535u), gz = std::min(cap->z, 65535u);
-            while (static_cast<uint64_t>(gx) * gy * gz > (1u << 16)) (gz > 1 ? gz : gy > 1 ? gy : gx) /= 2;
+            while (static_cast<uint64_t>(gx) * gy * gz > 4096u) (gz > 1 ? gz : gy > 1 ? gy : gx) /= 2;
         }
         const bool ok = dispatch(m, res, gx, gy, gz, why);
         if (ok)
@@ -807,6 +816,7 @@ Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string
     // --capture: every captured dispatch of this shader, each with every seed (the seeds then fill only what was not captured:
     // textures, images, buffers the capture lacks)
     const std::vector<Capture> caps = args.capture.empty() ? std::vector<Capture>{} : load_captures(args.capture, hash);
+    size_t missed = 0;
     const int runs = caps.empty() ? args.seeds : args.seeds * static_cast<int>(caps.size());
     for (int s = 0; s < runs; ++s) {
         const Capture* cap = caps.empty() ? nullptr : &caps[static_cast<size_t>(s) / static_cast<size_t>(args.seeds)];
@@ -819,6 +829,7 @@ Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string
         std::string d = first_difference(oa, oa2, &n);
         if (!d.empty()) { r.status = "nondeterministic"; r.detail = "A: " + where + ": " + d; return r; }
         changed += changed_words(oa);
+        if (cap) missed = std::max(missed, v.cap_missed);
         if (!fb) continue;
         if (!v.run(b, by_slot, seed, args.groups, cap, ob, why) || !v.run(b, by_slot, seed, args.groups, cap, ob2, why)) { r.detail = "B: " + why; return r; }
         d = first_difference(ob, ob2, &n);
@@ -832,12 +843,13 @@ Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string
     }
     if (changed == 0) {
         r.status = "untested";
-        r.detail = "no output word changed in " + std::to_string(args.seeds) + " seeds" + (caps.empty() ? "" : " x " + std::to_string(caps.size()) + " captures");
+        r.detail = "no output word changed in " + std::to_string(args.seeds) + " seeds" + (caps.empty() ? "" : " x " + std::to_string(caps.size()) + " captures") +
+                   (missed ? "; " + std::to_string(missed) + " captured buffers matched no binding" : "");
         return r;
     }
     r.status = "pass";
     r.detail = std::to_string(args.seeds) + " seeds" + (caps.empty() ? std::string() : " x " + std::to_string(caps.size()) + " captures") + ", " + std::to_string(changed) + " output words written" + (by_slot ? ", buffers matched by slot" : "") +
-               (native ? ", native subgroup size (not 32)" : "");
+               (native ? ", native subgroup size (not 32)" : "") + (missed ? "; " + std::to_string(missed) + " captured buffers matched no binding" : "");
     return r;
 }
 
