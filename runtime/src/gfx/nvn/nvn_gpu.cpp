@@ -1633,29 +1633,7 @@ void present(Window* window, int index) {
         NXFT("present.backpressure");
         nxrt::HitchTimer ht(nxrt::kHpGameBackpressure);
         std::unique_lock<std::mutex> lk(g->pmu);
-        const auto room = [] { return g->presents_pending < ahead; };
-        // [nvn] present_wait_pump (A/B, off): this thread may own the game window. A driver can send it a message from inside the present
-        // the render thread is in (exclusive fullscreen, alt-tab), and a plain wait never handles it: both threads would wait for each other
-        // (a suspected cause of freezes with the render thread inside the NVIDIA driver). On: waited in 8 ms slices, handling the messages
-        // sent to this thread's windows between them (PM_QS_SENDMESSAGE: posted input stays queued for SDL).
-        static const bool pump = nxrt::config_get_bool("nvn", "present_wait_pump", false);
-        if (!pump) {
-            g->pcv.wait(lk, room);
-        } else {
-            while (!g->pcv.wait_for(lk, std::chrono::milliseconds(8), room)) {
-                lk.unlock();
-                if (HIWORD(GetQueueStatus(QS_SENDMESSAGE)) & QS_SENDMESSAGE) {
-                    MSG m;
-                    PeekMessageW(&m, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);   // delivers the sent messages
-                    static std::atomic<uint64_t> handled{0};
-                    const uint64_t n = handled.fetch_add(1, std::memory_order_relaxed) + 1;
-                    if (n <= 3 || (n & (n - 1)) == 0)
-                        NXLOG_W(kTag, "present: handled a message sent to the window while waiting for the render thread (%llu so far)",
-                                static_cast<unsigned long long>(n));
-                }
-                lk.lock();
-            }
-        }
+        g->pcv.wait(lk, [] { return g->presents_pending < ahead; });
         ++g->presents_pending;
     }
     Ref<Window> keep = Ref<Window>::share(window);
