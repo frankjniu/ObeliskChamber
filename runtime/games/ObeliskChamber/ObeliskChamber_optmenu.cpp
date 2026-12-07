@@ -35,6 +35,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -647,14 +648,14 @@ constexpr uint64_t kItemMenu = 0x8, kISlotShownOff = 6 * 8;   // item: its menu;
 // menu's first row on screen at the moment it would draw (a scroll inside a generation moves it).
 // The pick list (list_update) has the same row update and so the same need: it keeps its own positions.
 struct RowPos {
-    std::vector<std::pair<uint64_t, uint32_t>> pos;
+    std::unordered_map<uint64_t, uint32_t> pos;   // item -> its line on the page
     uint64_t menu = 0;
     uint32_t lines = 0;
     int told = 0;
     bool warned = false;
 };
 RowPos g_opt_pos, g_list_pos;
-void rows_positions(::Ctx* c, uint64_t menu, RowPos& rp, const char* what) {
+void rows_positions(::Ctx* c, uint64_t menu, RowPos& rp, const char* what, const char* without) {
     rp.pos.clear();
     rp.menu = 0;
     uint64_t b = 0, e = 0;
@@ -663,7 +664,7 @@ void rows_positions(::Ctx* c, uint64_t menu, RowPos& rp, const char* what) {
         !mem::is_mapped(b, e - b) || !rd(menu + kMenuLines, &lines) || lines == 0 || lines > 64) {
         if (!rp.warned) {
             rp.warned = true;
-            NXLOG_W(kTag, "%s rows: the menu's rows or line count do not read as expected: rows are not drawn again after a preset step", what);
+            NXLOG_W(kTag, "%s rows: the menu's rows or line count do not read as expected: %s", what, without);
         }
         return;
     }
@@ -672,7 +673,7 @@ void rows_positions(::Ctx* c, uint64_t menu, RowPos& rp, const char* what) {
         uint64_t it = 0, vt = 0, shown_fn = 0;
         if (!rd(p, &it) || !it || !rd(it, &vt) || !rd(vt + kISlotShownOff, &shown_fn) || !shown_fn || !fn_lookup(shown_fn)) continue;
         if (!(call(c, shown_fn, {it}) & 1)) continue;
-        rp.pos.emplace_back(it, k++);
+        rp.pos.emplace(it, k++);
     }
     rp.menu = menu, rp.lines = lines;
     uint32_t top = 0;
@@ -685,9 +686,8 @@ void rows_positions(::Ctx* c, uint64_t menu, RowPos& rp, const char* what) {
 bool row_on_screen(uint64_t item, const RowPos& rp) {
     uint32_t top = 0;
     if (!rp.menu || !rd(rp.menu + kMenuTop, &top)) return false;
-    for (const auto& [it, k] : rp.pos)
-        if (it == item) return k >= top && k < top + rp.lines;
-    return false;
+    const auto f = rp.pos.find(item);
+    return f != rp.pos.end() && f->second >= top && f->second < top + rp.lines;
 }
 void rows_redraw_soon() { g_rows_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500); }
 void item_update(::Ctx* c) {
@@ -701,7 +701,7 @@ void item_update(::Ctx* c) {
         ++g_rows_gen;
         uint64_t menu = 0;
         rd(item + kItemMenu, &menu);
-        rows_positions(c, menu, g_opt_pos, "options");
+        rows_positions(c, menu, g_opt_pos, "options", "rows are not drawn again after a preset step");
     }
     uint32_t& seen = g_row_seen[r - kRows];
     if (seen == g_rows_gen) return;
@@ -1033,9 +1033,10 @@ void list_update(::Ctx* c) {
         g_list_pos_gen = g_list_gen, g_list_pos_at = now;
         uint64_t menu = 0;
         rd(item + kItemMenu, &menu);
-        rows_positions(c, menu, g_list_pos, "pick list");
+        rows_positions(c, menu, g_list_pos, "pick list", "every row is drawn again, on screen or not");
     }
-    if (g_list_pos.menu && !row_on_screen(item, g_list_pos)) return;
+    // No row reading as shown (not ready yet, or slot 6 means something else here) is treated as no positions: every row draws.
+    if (g_list_pos.menu && !g_list_pos.pos.empty() && !row_on_screen(item, g_list_pos)) return;
     g_list_seen[i] = g_list_gen;
     call(c, g_ivt2[2 + kISlotRedraw], {item});
 }
@@ -1397,8 +1398,10 @@ void build_ours(::Ctx* c, uint64_t menu, int screen) {
         g_report_at_open = 0, g_report_seen = 0;
         if (g_report_ok) rd(g_base + kReportWindow, &g_report_at_open);
     }
-    if (list) std::fill(std::begin(g_list_seen), std::end(g_list_seen), g_list_gen - 1);   // each row is drawn again once (list_update)
-    else
+    if (list) {
+        std::fill(std::begin(g_list_seen), std::end(g_list_seen), g_list_gen - 1);   // each row is drawn again once (list_update)
+        g_list_pos.menu = 0, g_list_pos.pos.clear(), g_list_pos_at = {};          // the old list's rows are gone: positions read again
+    } else
         for (int i = 0; i < kRowCount; ++i) g_entries[i].page = row_shown(kRows[i]) ? static_cast<uint8_t>(kRows[i].page) : 0xff;   // 0xff: on no tab
     wr<uint64_t>(menu, ptr(list ? &g_mvt2[2] : &g_mvt[2]));
     wr<int32_t>(menu + kMenuTab, list ? std::clamp(g_list.pages, 1, kListPages) - 1 : kPages - 1);   // the last tab's index
