@@ -81,6 +81,8 @@ enum Pending { kPendNone, kPendSave };
 uint64_t g_base = 0;
 bool g_on = true, g_hooked = false, g_failed = false;
 bool g_tc_ok = false;   // [fefw] title_continue: SetCurrent is where it was expected
+bool g_global_ok = false;        // [fefw] reread_global, and the game's Global read is where it was expected
+std::atomic<bool> g_global_stale{false};   // the slot in use changed to another playthrough: Global is read again (global_frame)
 bool g_notes = true;             // [fefw] save_notes
 std::atomic<bool> g_note_open{false};   // a note's keyboard question is open (one at a time)
 constexpr size_t kNoteMax = 40;  // characters
@@ -171,6 +173,7 @@ std::string next_free() {
 void set_active(const std::string& slot) {
     if (slot == g_active) return;
     g_active = slot;
+    g_global_stale = true;      // another playthrough's Global is in memory (a save moved to another slot clears this: apply_pending)
     g_had_save = !g_root.empty() && has_save(slot);
     g_cache_ok = false;
     std::string err;
@@ -572,6 +575,7 @@ void apply_pending() {
     ec.clear();
     NXLOG_I(kTag, "saving to slot %s (a copy of slot %s, %d pending change(s) moved with it): %s", target.c_str(), g_active.c_str(), moved, dst.string().c_str());
     set_active(target);
+    g_global_stale = false;     // the save in memory moved with its Global: memory and the slot agree
     // The list's "(in use)" mark is on the old slot, and after a save to the New Slot row that row holds this save: the rows are fixed
     // while the list is open, so it closes once the save's prompt and steps are gone (rows_close), and opens again right.
     g_close_list = true;
@@ -1275,9 +1279,61 @@ void saveslot_install(uint64_t base) {
     services::set_save_path_hook(&path_hook);      // before the game mounts its save data
 }
 
+// ---- Global follows the slot ([fefw] reread_global) --------------------------------------------------------------------------------------
+// The game reads its Global file (the Extra option and flags, what Continue loads) into memory once, at boot (the main sequence's first
+// step, 0x664a00, the only caller of the save process's reload step 0x882940); Continue, Load, New Game and Return to Title don't read it
+// again. With slots, the boot slot's Global then stayed in memory after a switch and went into the next save of another playthrough, so
+// one slot's Extra settings carried into another (Kai, Dec 6: Extra settings are per slot, like a save of their own).
+// After the slot in use changes to another playthrough, Global is read again from it as that reload step does: the save read (0x87f800,
+// "000/Global" into GameSaveData+0x1d0; it queues to the SAVE_Worker thread and yields until the queue is empty, so it runs on main,
+// never on the worker or in the path hook), then the stream begin, the Global reader and the stream end. Without a Global file the boot
+// state is put back: the Extra option's default (0x9264c0, as boot and character creation do), the pending-load kind 0 and the flags
+// {0, valid, 0}. Only while no save or load runs: the mount count [0x21a68e0] and the save queue's pending count are both 0 (the read
+// shares GameSaveData+0x1d0 with every save). Addresses read from main of update 131072 (Dec 6).
+constexpr uint64_t kSaveMounts = 0x21a68e0, kSaveTaskVar = 0x22a60d0, kGameSaveData = 0x222eb08, kGlobalObj = 0x2231880;
+constexpr uint64_t kSaveReadFile = 0x87f800, kStreamBegin = 0x65ec20, kGlobalRead = 0x8b2490, kStreamEnd = 0x65f880, kExtraDefaults = 0x9264c0;
+constexpr uint64_t kTaskPending = 0x324, kGsdGlobalBuf = 0x1d0;
+bool save_idle() {
+    uint32_t mounts = 1, pending = 1;
+    uint64_t o = 0, task = 0;
+    return rd(g_base + kSaveMounts, &mounts) && mounts == 0 && rd(g_base + kSaveTaskVar, &o) && rd(o, &task) && rd(task + kTaskPending, &pending) &&
+           pending == 0;
+}
+void global_frame() {
+    if (!g_global_stale) return;
+    if (!save_idle()) return;      // next frame
+    ::Ctx* c = kernel::current_ctx();
+    uint64_t gsd = 0, obj = 0;
+    if (!c || !rd(g_base + kGameSaveData, &gsd) || !gsd || !rd(g_base + kGlobalObj, &obj) || !obj || !mem::is_mapped(obj, 8)) return;
+    g_global_stale = false;
+    std::string slot;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        slot = g_active;
+    }
+    static const char kPath[] = "000/Global";
+    static uint64_t view[2];
+    static uint32_t zero = 0;
+    view[0] = reinterpret_cast<uint64_t>(kPath), view[1] = sizeof kPath - 1;
+    const uint64_t buf = gsd + kGsdGlobalBuf;
+    if (call(c, g_base + kSaveReadFile, {reinterpret_cast<uint64_t>(view), buf}) & 1) {
+        zero = 0;
+        call(c, g_base + kStreamBegin, {buf, reinterpret_cast<uint64_t>(&zero)});
+        call(c, g_base + kGlobalRead, {buf});
+        call(c, g_base + kStreamEnd, {buf, 0});
+        NXLOG_I(kTag, "Global of slot %s read into the game", slot.c_str());
+    } else {
+        call(c, g_base + kExtraDefaults, {});
+        wr<uint32_t>(gsd + 0, 0), wr<uint32_t>(gsd + 4, 0);
+        wr<uint8_t>(obj + 0, 0), wr<uint8_t>(obj + 1, 1), wr<uint32_t>(obj + 4, 0);
+        NXLOG_I(kTag, "slot %s has no Global: the game's Global is back to its boot state", slot.c_str());
+    }
+}
+
 // Main thread, once per frame: hooks the entries once the game's data is there and is the build the addresses are for.
 void saveslot_frame() {
     if (g_hooked && g_tc_ok) title_continue_frame();
+    if (g_hooked && g_global_ok) global_frame();
     if (g_hooked || g_failed || !g_on || !g_base) return;
     uint64_t probe = 0;
     if (!rd(g_base + kVtContinue + kSlotACall * 8, &probe) || !probe) return;
@@ -1319,6 +1375,10 @@ void saveslot_frame() {
         patch(kVtPromptYes, kFnInvoke, hle_register("fefw.saveslot.prompt_yes", prompt_yes));
         patch(kVtPromptNo, kFnInvoke, hle_register("fefw.saveslot.prompt_no", prompt_no));
     } else if (g_load_ok) NXLOG_W(kTag, "the game's Continue prompt is not where it was expected: a Load row loads on a second A");
+    g_global_ok = config_get_bool("fefw", "reread_global", true);
+    for (uint64_t f : {kSaveReadFile, kStreamBegin, kGlobalRead, kStreamEnd, kExtraDefaults}) g_global_ok = g_global_ok && fn_lookup(g_base + f);
+    if (!g_global_ok) NXLOG_I(kTag, "Global is not read again when the slot changes ([fefw] reread_global off, or the reader is not where expected)");
+    g_global_stale = false;     // switches before this point came before the game's own boot read
     g_tc_ok = fn_lookup(g_base + kSetCurrent);
     if (!g_tc_ok) NXLOG_W(kTag, "the menu's SetCurrent is not where it was expected: the title's cursor starts on the first entry");
     g_hooked = true;
