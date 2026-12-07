@@ -5,23 +5,47 @@
 // first seen mid-stream (their state can't match the port's until the game restarts them).
 #include "dsp_switch.h"
 
+#include <atomic>
 #include <cstdio>
 #include <mutex>
 #include <string>
 
 #include "bridge.h"
+#include "server_hook.h"
 #include "nxrt/config.h"
 #include "nxrt/log.h"
 
 namespace nxrt::audio_native {
 
+namespace {
+std::atomic<int> g_test_dsp{-1}, g_test_gen{-1};  // set_modes_for_tests
+}  // namespace
+
+void set_modes_for_tests(DspMode dsp, GenMode gen) {
+    g_test_dsp.store(static_cast<int>(dsp));
+    g_test_gen.store(static_cast<int>(gen));
+}
+
 DspMode dsp_mode() {
+    if (const int t = g_test_dsp.load(std::memory_order_relaxed); t >= 0) return static_cast<DspMode>(t);
     static const DspMode mode = [] {
         const std::string v = nxrt::config_get_str("audio", "renderer", "ryujinx");
         if (v == "native") return DspMode::Native;
         if (v == "shadow") return DspMode::Shadow;
         if (v != "ryujinx") nxrt::logf(nxrt::LogLevel::Warn, "audren", "[audio] renderer = %s: unknown, using ryujinx", v.c_str());
         return DspMode::Ryujinx;
+    }();
+    return mode;
+}
+
+GenMode gen_mode() {
+    if (const int t = g_test_gen.load(std::memory_order_relaxed); t >= 0) return static_cast<GenMode>(t);
+    static const GenMode mode = [] {
+        const std::string v = nxrt::config_get_str("audio", "generator", "ryujinx");
+        if (v == "native") return GenMode::Native;
+        if (v == "shadow") return GenMode::Shadow;
+        if (v != "ryujinx") nxrt::logf(nxrt::LogLevel::Warn, "audren", "[audio] generator = %s: unknown, using ryujinx", v.c_str());
+        return GenMode::Ryujinx;
     }();
     return mode;
 }
@@ -55,6 +79,57 @@ void log_shadow(const ar::CommandList& list) {
 }
 
 }  // namespace
+
+void run_native_frame(audren::CommandList& list) {
+    std::lock_guard<std::mutex> hold(g_lock);
+    g_dsp.run_records(list, static_cast<const Frame*>(list.NativeFrame.get())->records);
+}
+
+namespace {
+// Generator shadow results (server_hook.h). Generation runs on the renderer thread only, one session after another.
+std::mutex& g_gen_lock = *new std::mutex;
+GenStats g_gen{}, g_gen_last{};
+uint64_t g_gen_logged = 0;
+}  // namespace
+
+GenStats generator_stats() {
+    std::lock_guard<std::mutex> hold(g_gen_lock);
+    return g_gen;
+}
+
+void note_generator_shadow(bool skipped, int64_t first_diff, uint8_t diff_type, const char* state_where, const ar::CommandList& list) {
+    std::lock_guard<std::mutex> hold(g_gen_lock);
+    g_gen.frames++;
+    if (skipped) g_gen.skipped++;
+    if (first_diff >= 0) {
+        g_gen.list_differs++;
+        g_gen.by_type[diff_type & 63]++;
+    }
+    if (first_diff >= 0 || state_where) g_gen.differ_frames++;
+    if (state_where) {
+        g_gen.state_differs++;
+        g_gen.last_state_where = state_where;
+    }
+    const uint64_t per10s = list.SampleCount ? 10ull * list.SampleRate / list.SampleCount : 2000;
+    if (g_gen.frames - g_gen_logged < per10s) return;
+    g_gen_logged = g_gen.frames;
+    char types[512] = "";
+    size_t used = 0;
+    for (int t = 0; t < 64; t++) {
+        const uint64_t d = g_gen.by_type[t] - g_gen_last.by_type[t];
+        if (d && used < sizeof(types) - 32) used += static_cast<size_t>(std::snprintf(types + used, sizeof(types) - used, " type%d=%llu", t, static_cast<unsigned long long>(d)));
+    }
+    const uint64_t state_d = g_gen.state_differs - g_gen_last.state_differs;
+    nxrt::logf(nxrt::LogLevel::Info, "audren",
+               "generator shadow: %llu frames, %llu lists differed%s%s, %llu states differed%s%s, %llu skipped; since start %llu of %llu frames differed",
+               static_cast<unsigned long long>(g_gen.frames - g_gen_last.frames),
+               static_cast<unsigned long long>(g_gen.list_differs - g_gen_last.list_differs), used ? " (first difference by type:" : "",
+               used ? (std::string(types) + ")").c_str() : "", static_cast<unsigned long long>(state_d), state_d ? ", last in the " : "",
+               state_d ? g_gen.last_state_where : "", static_cast<unsigned long long>(g_gen.skipped - g_gen_last.skipped),
+               static_cast<unsigned long long>(g_gen.differ_frames),
+               static_cast<unsigned long long>(g_gen.frames));
+    g_gen_last = g_gen;
+}
 
 void run_frame(audren::CommandList& list, bool shadow) {
     std::lock_guard<std::mutex> hold(g_lock);

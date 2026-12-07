@@ -37,6 +37,7 @@ struct WaveBufferDesc {
     int32_t loop_count = 0;                 // passes after the first; negative = forever
     bool looping = false;
     bool end_of_stream = false;
+    bool operator==(const WaveBufferDesc&) const = default;
 };
 
 // Per-channel playback state, carried from frame to frame.
@@ -61,6 +62,7 @@ struct SourceParams {
     int32_t channel = 0, channels = 1;  // this channel and the buffer's channel count (PCM is interleaved)
     const int16_t* coefs = nullptr;     // ADPCM coefficients
     size_t ncoefs = 0;
+    bool operator==(const SourceParams&) const = default;
 };
 
 namespace source_detail {

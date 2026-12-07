@@ -25,6 +25,8 @@ class CommandList {
     uint32_t BufferCount = 0;
     std::vector<std::unique_ptr<ICommand>> Commands;
     IHardwareDevice* OutputDevice = nullptr;
+    // [audio] generator = native (our own; not in the C#): our generator's frame (audio_native::Frame); Commands stays empty.
+    std::shared_ptr<void> NativeFrame;
 
     CommandList(Span<float> mixBuffer, uint32_t sampleCount, uint32_t sampleRate, uint32_t mixBufferCount, uint32_t voiceChannelCountMax)
         : SampleCount(sampleCount), SampleRate(sampleRate), Buffers(mixBuffer), BufferCount(mixBufferCount + voiceChannelCountMax) {
@@ -62,7 +64,9 @@ class CommandList {
         StartTime = NowNs();
         // [audio] renderer (our own; not in the C#): native or shadow hands the frame to our DSP (src/services/audio_native).
         const audio_native::DspMode mode = audio_native::dsp_mode();
-        if (mode == audio_native::DspMode::Ryujinx) {
+        if (NativeFrame) {
+            audio_native::run_native_frame(*this);
+        } else if (mode == audio_native::DspMode::Ryujinx) {
             for (auto& command : Commands) {
                 if (command->Enabled) command->Process(*this);
             }

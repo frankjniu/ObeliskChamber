@@ -272,6 +272,7 @@ inline void copy_indices(uint16_t (&dst)[N], const V& src) {
 inline void to_record(ar::ICommand& c, Record& r) {
     using T = ar::CommandType;
     r.node = c.GetNodeId();
+    r.enabled = c.Enabled;
     r.port_type = static_cast<uint8_t>(c.GetCommandType());
     auto source_from = [](SourceCmd& s, const std::vector<ar::WaveBuffer>& wbs, ar::VoiceState* state, uint16_t out) {
         s.count = static_cast<uint32_t>(std::min<size_t>(kWaveBuffers, wbs.size()));
@@ -575,6 +576,20 @@ class NativeDsp {
             sweep(delays_), sweep(reverbs_), sweep(reverbs3d_), sweep(limiters_), sweep(compressors_);
         }
         mem_.set_shadow(false);
+    }
+
+    // Run a frame our generator built (native only: there is no port list to compare with).
+    void run_records(ar::CommandList& list, const std::vector<Record>& records) {
+        mem_.set_shadow(false);
+        stats_.frames++;
+        for (const Record& r : records) {
+            if (!r.enabled) continue;
+            stats_.commands++;
+            execute(r, list, list.Buffers.Data);
+        }
+        if (stats_.frames % 200 == 0) {
+            sweep(delays_), sweep(reverbs_), sweep(reverbs3d_), sweep(limiters_), sweep(compressors_);
+        }
     }
 
     const Stats& stats() const { return stats_; }

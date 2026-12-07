@@ -58,6 +58,7 @@
 #include "Voice/VoiceContext.h"
 #include "Voice/VoiceInfo.h"
 #include "nxrt/log.h"
+#include "../../audio_native/server_hook.h"
 
 namespace nxrt::audren {
 
@@ -74,7 +75,10 @@ inline void gauge_set(std::atomic<int64_t>& total, int64_t& mine, int64_t now) {
 
 class AudioRendererManager;
 
+struct AudioRenderSystemTestAccess;  // tests only (tests/test_audio_native_server.cpp): runs GenerateCommandList one frame at a time
+
 class AudioRenderSystem {
+    friend struct AudioRenderSystemTestAccess;
   private:
     std::mutex _lock;
 
@@ -218,31 +222,71 @@ class AudioRenderSystem {
 
         RendererSystemContext context = GetContext();
 
-        CommandGenerator commandGenerator(commandBuffer, context, _voiceContext, _mixContext, _effectContext, _sinkContext, _splitterContext,
-                                          _performanceManager.get());
+        // [audio] generator (our own; not in the C#): our command generator instead of, or compared with, this one (server_hook.h).
+        const audio_native::GenMode genMode = audio_native::gen_mode();
+        audio_native::ServerRefs nativeRefs{_workBufferMemory, context, _voiceContext, _mixContext, _effectContext, _sinkContext, _splitterContext,
+                                            _performanceManager.get(), _sampleCount};
 
-        _voiceContext.Sort();
-        commandGenerator.GenerateVoices();
+        if (genMode == audio_native::GenMode::Native) {
+            auto frame = std::make_shared<audio_native::Frame>();
+            audio_native::generate(nativeRefs, *commandList, *frame);
+            commandList->NativeFrame = std::move(frame);
+            _voiceDropCount = 0;  // no voice dropping: the PC renders every voice
+        } else {
+            thread_local audio_native::Frame shadowFrame;
+            thread_local audio_native::Snapshot shadowBefore, shadowOurs, shadowPort;
+            const bool shadow = genMode == audio_native::GenMode::Shadow && audio_native::shadow_supported(nativeRefs, *commandList);
+            if (shadow) {
+                shadowBefore.take(nativeRefs);
+                audio_native::generate(nativeRefs, *commandList, shadowFrame);
+                shadowOurs.take(nativeRefs);
+                shadowBefore.restore(nativeRefs);
+            }
 
-        uint32_t voicesEstimatedTime = static_cast<uint32_t>(_voiceDropParameter * static_cast<float>(commandBuffer.EstimatedProcessingTime));
+            CommandGenerator commandGenerator(commandBuffer, context, _voiceContext, _mixContext, _effectContext, _sinkContext, _splitterContext,
+                                              _performanceManager.get());
 
-        commandGenerator.GenerateSubMixes();
-        commandGenerator.GenerateFinalMixes();
-        commandGenerator.GenerateSinks();
+            _voiceContext.Sort();
+            commandGenerator.GenerateVoices();
 
-        uint32_t totalEstimatedTime = static_cast<uint32_t>(_voiceDropParameter * static_cast<float>(commandBuffer.EstimatedProcessingTime));
+            uint32_t voicesEstimatedTime = static_cast<uint32_t>(_voiceDropParameter * static_cast<float>(commandBuffer.EstimatedProcessingTime));
 
-        if (_voiceDropEnabled) {
-            int64_t maxDspTime = GetMaxAllocatedTimeForDsp();
+            commandGenerator.GenerateSubMixes();
+            commandGenerator.GenerateFinalMixes();
+            commandGenerator.GenerateSinks();
 
-            // C# computes this difference in uint (it wraps) and widens it to long afterwards.
-            uint32_t restEstimateTimeUnsigned = totalEstimatedTime - voicesEstimatedTime;
-            int64_t restEstimateTime = static_cast<int64_t>(restEstimateTimeUnsigned);
+            if (genMode == audio_native::GenMode::Shadow) {
+                int64_t firstDiff = -1;
+                uint8_t diffType = 0;
+                const char* stateWhere = nullptr;
+                if (shadow) {
+                    firstDiff = audio_native::first_difference(shadowFrame, *commandList);
+                    if (firstDiff >= 0) {
+                        const size_t at = static_cast<size_t>(firstDiff);
+                        diffType = at < commandList->Commands.size() ? static_cast<uint8_t>(commandList->Commands[at]->GetCommandType())
+                                                                     : static_cast<uint8_t>(shadowFrame.records[at].port_type);
+                    }
+                    shadowPort.take(nativeRefs);
+                    const char* where = nullptr;
+                    if (!shadowOurs.same(shadowPort, where)) stateWhere = where;
+                }
+                audio_native::note_generator_shadow(!shadow, firstDiff, diffType, stateWhere, *commandList);
+            }
 
-            int64_t deltaTimeDsp = std::max<int64_t>(maxDspTime - restEstimateTime, 0);
+            uint32_t totalEstimatedTime = static_cast<uint32_t>(_voiceDropParameter * static_cast<float>(commandBuffer.EstimatedProcessingTime));
 
-            _voiceDropCount = ComputeVoiceDrop(commandBuffer, voicesEstimatedTime, deltaTimeDsp);
-        }
+            if (_voiceDropEnabled) {
+                int64_t maxDspTime = GetMaxAllocatedTimeForDsp();
+
+                // C# computes this difference in uint (it wraps) and widens it to long afterwards.
+                uint32_t restEstimateTimeUnsigned = totalEstimatedTime - voicesEstimatedTime;
+                int64_t restEstimateTime = static_cast<int64_t>(restEstimateTimeUnsigned);
+
+                int64_t deltaTimeDsp = std::max<int64_t>(maxDspTime - restEstimateTime, 0);
+
+                _voiceDropCount = ComputeVoiceDrop(commandBuffer, voicesEstimatedTime, deltaTimeDsp);
+            }
+        }  // [audio] generator != native
 
         _voiceContext.UpdateForCommandGeneration();
 
