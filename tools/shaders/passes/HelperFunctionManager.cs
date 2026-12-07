@@ -5,8 +5,8 @@
 // - SharedAtomicMinS32 / MaxS32 and SharedStore8 / 16: signed atomics and sub-word stores on shared memory as compare-and-swap
 //   loops.
 // - Shuffle / ShuffleUp / ShuffleDown / ShuffleXor: Maxwell SHFL semantics (clamp and segment mask, five-bit lane index, the
-//   valid flag as a second result), and our former portable-warp-shuffle change: the invalid case reads the lane's own value,
-//   and on subgroups wider than 32 (AMD wave64) the lane id and the shuffle index stay within the lane's 32-lane half.
+//   valid flag as a second result), and our former portable-warp-shuffle change: on subgroups wider than 32 the invalid case reads the lane's
+//   own value (on 32-wide ones the computed lane is read and the final select drops it), and on subgroups wider than 32 (AMD wave64) the lane id and the shuffle index stay within the lane's 32-lane half.
 // - TexelFetchScale / TextureSizeUnscale: resolution scaling of texel fetch coordinates and size queries.
 //
 // Derived from Ryujinx's Translation/HelperFunctionManager (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
@@ -121,8 +121,9 @@ namespace Nx.Shaders.Passes
             };
         }
 
-        // fp64 (argument 0 low word, 1 high word) to fp32, rounding to nearest even. Zero keeps its sign; NaN and infinity map
-        // to the fp32 ones; overflow is not handled.
+        // fp64 (argument 0 low word, 1 high word) to fp32, rounding to nearest even. Zero keeps its sign; overflow is not handled.
+        // Kept as it was upstream: exponent 0x7ff is not special-cased, so the implicit bit carries into the sign
+        // (+inf -> -0.0, -inf -> +0.0, NaN -> 0x80000000 plus payload).
         private static Function ConvertDoubleToFloat()
         {
             EmitterContext context = new();
@@ -169,7 +170,8 @@ namespace Nx.Shaders.Passes
             return Finish(context, "ConvertDoubleToFloat", true, 2, 0);
         }
 
-        // fp32 (argument 0) to fp64 (out arguments 1 low word, 2 high word), denormals normalized.
+        // fp32 (argument 0) to fp64 (out arguments 1 low word, 2 high word), Kept as it was upstream: denormals take
+        // shift = 32 - FindMSB and exponent -shift, which looks wrong for them.
         private static Function ConvertFloatToDouble()
         {
             EmitterContext context = new();

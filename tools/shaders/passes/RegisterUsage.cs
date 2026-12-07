@@ -9,7 +9,9 @@
 //
 // Derived from Ryujinx's Translation/RegisterUsage (MIT, Copyright (c) Ryujinx Team and Contributors) with the same results:
 // the same argument order (GPRs, then predicates, then flags, each by index) and the same copies. Kept as it was: a flag's mask
-// bit is its index modulo 64, so the Ampere uniform registers (kept as flags 4..75) above 63 share bits with lower flags.
+// bit is its index modulo 64, so Ampere uniform registers kept as flags above 63 (uniform GPRs 4..66, uniform predicates from 68) share
+// bits with lower flags, and ArgumentOrder would name flag (index - 64) as the argument. Unreachable today: the Ampere front
+// end makes no calls.
 
 using Ryujinx.Graphics.Shader.Decoders;
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
