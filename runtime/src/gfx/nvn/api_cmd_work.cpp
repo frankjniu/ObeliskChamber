@@ -537,6 +537,12 @@ void nvnCommandBufferFenceSync(NVNcommandBuffer* cmd, NVNsync* sync, NVNsyncCond
     p.condition = static_cast<uint32_t>(condition);
     p.flags = static_cast<uint32_t>(flags);
     cb->rec->emit(Op::FenceSync, p);
+    // Whether the game uses command-buffer fences at all: they arm the sync only when the render thread replays them, so a CPU wait on one
+    // between submit and replay is answered too early (nvnQueueSubmitCommands notes the serial, nvnSyncWait logs that case). Log only.
+    cb->rec->fenced.push_back(s);
+    static std::atomic<bool> logged{false};
+    if (!logged.load(std::memory_order_relaxed) && !logged.exchange(true, std::memory_order_relaxed))
+        NXLOG_I("nvn", "nvnCommandBufferFenceSync: the game fences syncs in command buffers");
 }
 
 void nvnCommandBufferWaitSync(NVNcommandBuffer* cmd, const NVNsync* sync) {
