@@ -67,7 +67,10 @@ struct Args {
     int seeds = 8, gpu = -1;
     uint32_t groups = 2;   // work groups per dimension used (x, y; z = 1)
     uint32_t loop_cap = 262144;   // loop-header passes per invocation, all loops together (verify_loopcap.h); 0: off
+    bool finite = false;          // --finite: seeded words are never inf/NaN or huge as floats (an edit exact only on finite inputs)
 };
+
+bool g_finite = false;   // Args::finite, read by fill()
 
 std::string read_text(const fs::path& p) {
     std::ifstream f(p, std::ios::binary);
@@ -149,6 +152,9 @@ void fill(std::vector<uint32_t>& w, std::mt19937& r) {
         else if (kind < 8) { v = static_cast<float>(1 + r() % 64); std::memcpy(&x, &v, 4); }   // float counts
         else if (kind < 9) { v = t(r); std::memcpy(&x, &v, 4); }                               // times, lifetimes
         else { v = f(r); std::memcpy(&x, &v, 4); }
+        // --finite: every image texel and buffer word read as a float is finite and below 65536 in size (inf, NaN and huge values
+        // replaced by the working range); denormals and small integers stay. All seeded image formats are 32-bit per component.
+        if (g_finite && ((x >> 23) & 0xffu) >= 0x8fu) { v = f(r); std::memcpy(&x, &v, 4); }
     }
 }
 
@@ -1348,6 +1354,7 @@ bool parse(int argc, char** argv, Args& a) {
         else if (s == "--all") a.all = true;
         else if (s == "--seeds") a.seeds = std::max(1, std::atoi(next().c_str()));
         else if (s == "--gpu") a.gpu = std::atoi(next().c_str());
+        else if (s == "--finite") a.finite = true;
         else if (s == "--loop-cap") a.loop_cap = static_cast<uint32_t>(std::max(0, std::atoi(next().c_str())));
         else if (s == "--groups") a.groups = static_cast<uint32_t>(std::max(1, std::atoi(next().c_str())));
         else if (s == "--not-used") {   // one hash prefix per line; text after it (or a line starting with #) is a comment
@@ -1378,9 +1385,10 @@ bool parse(int argc, char** argv, Args& a) {
 int main(int argc, char** argv) {
     Args args;
     if (!parse(argc, argv, args)) {
-        std::fprintf(stderr, "usage: nxrt_shader_verify --a <spirv dir> [--b <spirv dir>] (--hashes h1,h2 | --all | --capture dir) [--skip h1,h2] [--not-used list.txt] [--may-vary h1,h2] [--seeds 8] [--groups 2] [--loop-cap 262144 (0: off)] [--gpu N] [--out report.tsv]\n");
+        std::fprintf(stderr, "usage: nxrt_shader_verify --a <spirv dir> [--b <spirv dir>] (--hashes h1,h2 | --all | --capture dir) [--skip h1,h2] [--not-used list.txt] [--may-vary h1,h2] [--seeds 8] [--groups 2] [--loop-cap 262144 (0: off)] [--finite] [--gpu N] [--out report.tsv]\n");
         return 2;
     }
+    g_finite = args.finite;
     Folder fa, fb;
     if (!fa.open(args.a)) { std::fprintf(stderr, "%s is not a folder\n", args.a.c_str()); return 2; }
     if (!args.b.empty() && !fb.open(args.b)) { std::fprintf(stderr, "%s is not a folder\n", args.b.c_str()); return 2; }

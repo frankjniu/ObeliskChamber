@@ -447,7 +447,9 @@ def verify_status(report, h):
 
 
 def verify_exact(verify, spirv_dir, h, module, tmp):
-    """Runs the shader verifier: the translated shader (A) against `module` (B), same seeded inputs. (status, detail)."""
+    """Runs the shader verifier: the translated shader (A) against `module` (B), same seeded inputs. (status, detail).
+    --finite: the game feeds this shader finite textures and constants; the probes edit skips a probe of weight 0, which the plain
+    shader multiplies by 0 (0 x inf = NaN there), so it is exact on finite inputs only (desktop check Dec 7: 11 words NaN vs +inf)."""
     bdir = os.path.join(tmp, 'verify_b')
     os.makedirs(bdir, exist_ok=True)
     with open(os.path.join(bdir, h + '.spv'), 'wb') as f:
@@ -460,7 +462,7 @@ def verify_exact(verify, spirv_dir, h, module, tmp):
                     o.write(line)
     report = os.path.join(tmp, 'verify.tsv')
     try:
-        r = subprocess.run([verify, '--a', spirv_dir, '--b', bdir, '--hashes', h, '--seeds', '8', '--out', report],
+        r = subprocess.run([verify, '--a', spirv_dir, '--b', bdir, '--hashes', h, '--seeds', '8', '--finite', '--out', report],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', timeout=300,
                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except (OSError, subprocess.TimeoutExpired) as e:
