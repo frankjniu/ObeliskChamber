@@ -25,9 +25,9 @@ The edits:
 A shader this was not written for is left alone: the edit is applied only to a module whose SHA-256 is in TESTED (unless
 --allow-untested), and only when every anchor it expects is found. A translator update changes the module's SHA-256; then, when the
 shader verifier (nxrt_shader_verify, runtime/apps/shader_verify.cpp) is at hand, the exact edits alone are made first and run against the
-translated shader on the GPU with the same inputs: only if every output word matches is the full edit written (the not-exact
-sun_shadows rule is a rewrite of the same text the exact edits found, measured on the earlier translation). Otherwise the shader is
-left alone and edit.json says why, so a translator update can no longer drop the edit without a word. Measured on an RTX 3090 Ti at 4K DLAA: the pass went
+translated shader on the GPU with the same seeded finite inputs (--finite): only if every output word matches is that checked module
+written, with the exact edits alone (sun_shadows, not exact, and fake_loops, which the verifier's loop budget can't compare, wait for a
+review of the new translation and a new TESTED hash). Otherwise the shader is left alone and edit.json says why, so a translator update can no longer drop the edit without a word. Measured on an RTX 3090 Ti at 4K DLAA: the pass went
 from 1.85 ms to 1.30 ms and a walk through the town from 88.3 to 90.9 fps, with matching screenshots.
 
 usage: lighting_edit.py --spirv <shader cache>/spirv --out <shader cache>/edited [--spirv-cross exe] [--glslang exe] [--verify exe] [--edits a,b,..]
