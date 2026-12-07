@@ -5239,6 +5239,8 @@ void verify_capture_dispatch(const ShaderInfo& cs, const ProgLayout& pl, uint32_
     if (!hit) return;
     static std::unordered_map<std::string, int> seen;      // render thread only (S, g_cs_c0 are its globals)
     const int nth = seen[cs.hash]++;
+    if (nth == 0) NXLOG_I("nvn", "verify_capture: %s first dispatch", cs.hash.c_str());   // which listed shaders ran at all
+    if (nth + 1 == 1000 || nth + 1 == 10000) NXLOG_I("nvn", "verify_capture: %s %d dispatches", cs.hash.c_str(), nth + 1);
     if (nth < cfg.skip || nth >= cfg.skip + cfg.count) return;
     const int idx = nth - cfg.skip;
     namespace fs = std::filesystem;
