@@ -28,8 +28,9 @@ DspMode dsp_mode() {
 
 namespace {
 
-std::mutex g_lock;
-NativeDsp g_dsp;
+// Never destroyed: the DSP thread may still be rendering while the process exits.
+std::mutex& g_lock = *new std::mutex;
+NativeDsp& g_dsp = *new NativeDsp;
 uint64_t g_logged_frames = 0;
 NativeDsp::Stats g_last{};
 
@@ -44,11 +45,11 @@ void log_shadow(const ar::CommandList& list) {
         const uint64_t d = s.by_type[t] - g_last.by_type[t];
         if (d && used < sizeof(types) - 32) used += static_cast<size_t>(std::snprintf(types + used, sizeof(types) - used, " type%d=%llu", t, static_cast<unsigned long long>(d)));
     }
-    nxrt::logf(nxrt::LogLevel::Info, "audren", "shadow: %llu frames, %llu commands, %llu differed (%llu frames)%s%s, %llu effects first seen mid-stream; since start %llu of %llu commands differed",
+    nxrt::logf(nxrt::LogLevel::Info, "audren", "shadow: %llu frames, %llu commands, %llu differed (%llu frames)%s%s, %llu effects first seen mid-stream, %llu copy merges; since start %llu of %llu commands differed",
                static_cast<unsigned long long>(s.frames - g_last.frames), static_cast<unsigned long long>(s.commands - g_last.commands),
                static_cast<unsigned long long>(s.mismatched_commands - g_last.mismatched_commands),
                static_cast<unsigned long long>(s.mismatched_frames - g_last.mismatched_frames), used ? ":" : "", types,
-               static_cast<unsigned long long>(s.unsynced_effects), static_cast<unsigned long long>(s.mismatched_commands),
+               static_cast<unsigned long long>(s.unsynced_effects), static_cast<unsigned long long>(s.merges), static_cast<unsigned long long>(s.mismatched_commands),
                static_cast<unsigned long long>(s.commands));
     g_last = s;
 }

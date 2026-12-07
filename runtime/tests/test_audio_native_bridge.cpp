@@ -41,8 +41,13 @@ struct World {
     std::optional<ar::LimiterState> limiter;
     std::optional<ar::CompressorState> compressor;
     ar::EffectResultState limiter_result{}, compressor_result{};
-    an::RingInfo aux_info[2]{}, cap_info[3]{};
-    std::vector<int32_t> aux_send = std::vector<int32_t>(1000), aux_ret = std::vector<int32_t>(1000), cap_ring = std::vector<int32_t>(1000);
+    an::RingInfo aux_info[2]{};
+    // Capture as the server lays it out: the game's 0x80-byte header, then the ring, whose first 0x40 bytes the DSP uses as its info.
+    std::vector<int32_t> cap_mem = std::vector<int32_t>(0x80 / 4 + 1000);
+    std::vector<float> fill = std::vector<float>(24);
+    ar::BiquadFilterState taps[3]{};
+    int16_t adpcm_ctx[3] = {0x23, 100, -100};
+    std::vector<int32_t> aux_send = std::vector<int32_t>(1000), aux_ret = std::vector<int32_t>(1000);
     std::vector<uint8_t> sink = std::vector<uint8_t>(N * 2 * 8 + N * 2);
     uint64_t sink_offset = 0;
     ar::DelayParameter dp{};
@@ -119,6 +124,10 @@ struct World {
                 w.end_sample_offset = 1000 * 14;
             }
             w.looping = i == 3;
+            if (v == 1 && i == 2) {  // a loop context given with no size: the port still loads it
+                w.context = reinterpret_cast<uint64_t>(adpcm_ctx);
+                w.context_size = 0;
+            }
             w.loop_count = -1;
         }
         if (v == 1) {
@@ -189,8 +198,8 @@ struct World {
             a.return_buffer_info = reinterpret_cast<uint64_t>(&aux_info[1]);
             add<ar::AuxiliaryBufferCommand>(list).Initialize(0, 2, 16, a, frame % 30 != 29, 1000, reinterpret_cast<uint64_t>(aux_send.data()),
                                                               reinterpret_cast<uint64_t>(aux_ret.data()), N, 0, 0);
-            add<ar::CaptureBufferCommand>(list).Initialize(0, 3, reinterpret_cast<uint64_t>(&cap_info[0]), true, 1000,
-                                                            reinterpret_cast<uint64_t>(cap_ring.data()), N, 0, 0);
+            add<ar::CaptureBufferCommand>(list).Initialize(0, 3, reinterpret_cast<uint64_t>(cap_mem.data()), true, 1000,
+                                                            reinterpret_cast<uint64_t>(cap_mem.data() + 0x80 / 4), N, 0, 0);
         }
         {
             const uint8_t in6[6] = {2, 3, 4, 5, 6, 7}, out6[6] = {18, 19, 20, 21, 22, 23};
@@ -199,6 +208,19 @@ struct World {
                                                                       ar::Span<const float>(coefs4, 4), 0);
         }
         add<ar::CopyMixBufferCommand>(list).Initialize(18, 17, 0);
+        {
+            auto& f = add<ar::FillBufferCommand>(list);
+            f.Enabled = true;
+            f.PreviousMixBufferVolume = ar::Span<float>(fill.data(), fill.size());
+            f.Length = static_cast<int32_t>(r() % 24);
+            f.Value = uni(r, 0, 1);
+        }
+        {
+            const ar::BiquadFilterParameter2 fs[3] = {filter(), filter(), filter()};
+            const bool inited[3] = {!first, !first, frame % 7 != 0};
+            add<ar::MultiTapBiquadFilterCommand>(list).Initialize(0, ar::Span<const ar::BiquadFilterParameter2>(fs, 3),
+                                                                   ar::Span<ar::BiquadFilterState>(taps, 3), 5, 15, ar::Span<const bool>(inited, 3), 0);
+        }
         {
             auto& s = add<ar::CircularBufferSinkCommand>(list);
             s.Enabled = true;
@@ -227,6 +249,7 @@ NXTEST(native_bridge_shadow_matches_the_port_on_game_shaped_frames) {
     CHECK(s.commands >= 300u * 23);
     CHECK_EQ(s.mismatched_commands, 0u);
     CHECK_EQ(s.unsynced_effects, 0u);
+    CHECK_EQ(s.merges, 0u);  // the capture ring and its info block share one copy
     if (s.mismatched_commands)
         for (int t = 0; t < 64; t++)
             if (s.by_type[t]) std::printf("  type %d: %llu mismatches\n", t, static_cast<unsigned long long>(s.by_type[t]));
@@ -254,7 +277,7 @@ NXTEST(native_bridge_native_mode_matches_the_port_run) {
         same = same && std::memcmp(&a.limiter_result, &b.limiter_result, sizeof(a.limiter_result)) == 0;
         same = same && std::memcmp(&a.compressor_result, &b.compressor_result, sizeof(a.compressor_result)) == 0;
         same = same && std::memcmp(a.aux_info, b.aux_info, sizeof(a.aux_info)) == 0 && a.aux_send == b.aux_send;
-        same = same && std::memcmp(a.cap_info, b.cap_info, sizeof(a.cap_info)) == 0 && a.cap_ring == b.cap_ring;
+        same = same && a.cap_mem == b.cap_mem && a.fill == b.fill && std::memcmp(a.taps, b.taps, sizeof(a.taps)) == 0;
         same = same && a.sink == b.sink;
         CHECK(same);
         if (!same) {

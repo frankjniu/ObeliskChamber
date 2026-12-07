@@ -2,7 +2,8 @@
 // Step 1 of replacing the Ryujinx.Audio port with our own renderer: our own DSP (the other headers in this folder) runs the command list
 // that the port's server still builds. Behind [audio] renderer (CONFIG_DEV.md):
 //   ryujinx (default)  the port runs its own commands, as before;
-//   native             our DSP runs every command instead (performance markers and the unused upsampler still go through the port);
+//   native             our DSP runs the commands instead (performance markers, the device sink and the unused upsampler still
+//                      go through the port);
 //   shadow             both run every command: ours first, on private copies of everything it would change (mix buffers, voice and
 //                      filter state, depop buffers, the game's aux/capture/sink memory), then the port's on the real data; after each
 //                      command the two are compared and any difference is counted per command type and logged, and the copies are
@@ -66,7 +67,7 @@ class Memory {
 
     template <class T>
     T* at(T* real, size_t count = 1) {
-        if (!shadow_ || !real) return real;
+        if (!shadow_ || !real || count == 0) return real;  // nothing to copy (a zero-length fill writes nothing)
         return reinterpret_cast<T*>(region(reinterpret_cast<uint8_t*>(real), count * sizeof(T)));
     }
     template <class T>
@@ -74,13 +75,24 @@ class Memory {
         return at(reinterpret_cast<T*>(static_cast<uintptr_t>(guest)), count);
     }
 
+    // Make one copy cover [p, p + n) before smaller pieces of it are asked for (a later, larger request over an existing copy
+    // otherwise has to merge, see region()).
+    void reserve(const void* p, size_t n) {
+        if (shadow_ && p && n) region(static_cast<uint8_t*>(const_cast<void*>(p)), n);
+    }
+
     // Shadow: compare every copy with the real bytes; true when all match. Then drop the copies (the next touch re-copies).
     bool compare_and_drop() {
         bool same = true;
         for (auto& r : regions_) same = same && std::memcmp(r.copy.data(), r.base, r.copy.size()) == 0;
         regions_.clear();
+        retired_.clear();
         return same;
     }
+
+    // Copies replaced by a merge while a pointer into them may still be in use: writes through such a pointer are lost to the
+    // comparison (a false difference, never a write to freed memory). Callers reserve() the whole range first to avoid them.
+    uint64_t merges() const { return merges_; }
 
   private:
     struct Region {
@@ -103,6 +115,8 @@ class Memory {
             Region& r = regions_[i];
             if (r.base >= lo && r.base + r.copy.size() <= hi) {
                 std::memcpy(merged.copy.data() + (r.base - lo), r.copy.data(), r.copy.size());
+                merges_++;
+                retired_.push_back(std::move(r.copy));  // kept alive until the end of the command
                 regions_.erase(regions_.begin() + static_cast<long>(i));
             } else {
                 i++;
@@ -113,6 +127,8 @@ class Memory {
     }
     bool shadow_ = false;
     std::vector<Region> regions_;
+    std::vector<std::vector<uint8_t>> retired_;
+    uint64_t merges_ = 0;
 };
 
 // ---- parameter conversions from the port's wire structs ----
@@ -201,7 +217,7 @@ inline Biquad to_biquad(const ar::BiquadFilterParameter2& p) {
 inline WaveBufferDesc to_desc(const ar::WaveBuffer& w) {
     WaveBufferDesc d;
     d.buffer = w.buffer;
-    d.context = w.context_size >= 6 ? w.context : 0;
+    d.context = w.context;  // the port loads it whenever the address is set, whatever context_size says
     d.buffer_size = w.buffer_size;
     d.start = w.start_sample_offset;
     d.end = w.end_sample_offset;
@@ -253,6 +269,7 @@ class NativeDsp {
         uint64_t frames = 0, commands = 0, mismatched_commands = 0, mismatched_frames = 0;
         uint64_t by_type[64] = {};  // mismatches per command type
         uint64_t unsynced_effects = 0;  // effects first seen without a restart (shadow started mid-stream)
+        uint64_t merges = 0;            // shadow copies merged while in use (see Memory::merges)
     };
 
     // Run one frame. shadow: compare against the port command by command (the port's results stay the real ones).
@@ -280,6 +297,10 @@ class NativeDsp {
             }
         }
         if (frame_differs) stats_.mismatched_frames++;
+        stats_.merges = mem_.merges();
+        if (stats_.frames % 200 == 0) {
+            sweep(delays_), sweep(reverbs_), sweep(reverbs3d_), sweep(limiters_), sweep(compressors_);
+        }
         mem_.set_shadow(false);
     }
 
@@ -291,14 +312,46 @@ class NativeDsp {
         return base + static_cast<size_t>(index) * list.SampleCount;
     }
 
+    // Our state for one of the port's effects, keyed by the address of the port's state. The port frees effects (and sessions) and
+    // can reuse an address for a new one, so: slots not seen for 2 s of frames are dropped (sweep()), and a slot that was restarted
+    // ("invalid" status) while the effect was off, or whose channel count changed, is rebuilt from the current parameters the next
+    // time it runs (`stale`), so stale lines are never read or indexed past their size.
     template <class E>
-    E& effect(std::unordered_map<const void*, E>& map, const void* key, bool restart) {
+    struct Slot {
+        E fx;
+        uint64_t seen = 0;
+        uint16_t channels = 0;
+        bool stale = true;
+    };
+
+    // Applies the game's status the way the port's command does, plus the slot rules above. `reset`/`update` are the effect's.
+    template <class E, class Reset, class Update>
+    E& effect(std::unordered_map<const void*, Slot<E>>& map, const void* key, bool enabled, ar::UsageState status, uint16_t channels,
+              Reset&& reset, Update&& update) {
         auto it = map.find(key);
         if (it == map.end()) {
-            if (!restart) stats_.unsynced_effects++;
-            it = map.emplace(key, E{}).first;
+            if (status != ar::UsageState::Invalid) stats_.unsynced_effects++;
+            it = map.emplace(key, Slot<E>{}).first;
         }
-        return it->second;
+        Slot<E>& slot = it->second;
+        slot.seen = stats_.frames;
+        if (enabled) {
+            if (status == ar::UsageState::Invalid || slot.stale || slot.channels != channels) {
+                reset(slot.fx);
+                slot.stale = false;
+                slot.channels = channels;
+            } else if (status == ar::UsageState::New) {
+                update(slot.fx);
+            }
+        } else if (status == ar::UsageState::Invalid) {
+            slot.stale = true;
+        }
+        return slot.fx;
+    }
+
+    template <class E>
+    void sweep(std::unordered_map<const void*, Slot<E>>& map) {
+        for (auto it = map.begin(); it != map.end();) it = stats_.frames - it->second.seen > 400 ? map.erase(it) : std::next(it);
     }
 
     void source(ar::CommandList& list, float* base, uint16_t out_index, const std::vector<ar::WaveBuffer>& wbs, ar::VoiceState* real,
@@ -324,22 +377,27 @@ class NativeDsp {
                 o[c] = buf(list, base, outs[c]);
                 i[c] = buf(list, base, ins[c]);
             }
+            for (uint16_t c = 0; c < channels && c < 6; c++)
+                if (!o[c] || !i[c]) return;
             f(o, i);
             return;
         }
-        for (uint16_t c = 0; c < channels && c < 6; c++)
-            if (ins[c] != outs[c]) std::memcpy(buf(list, base, outs[c]), buf(list, base, ins[c]), list.SampleCount * sizeof(float));
+        for (uint16_t c = 0; c < channels && c < 6; c++) {
+            float* o = buf(list, base, outs[c]);
+            const float* i = buf(list, base, ins[c]);
+            if (ins[c] != outs[c] && o && i) std::memcpy(o, i, list.SampleCount * sizeof(float));
+        }
     }
 
     void execute(ar::ICommand& c, ar::CommandList& list, float* base);
 
     Memory mem_;
     std::vector<float> mix_;
-    std::unordered_map<const void*, DelayEffect> delays_;
-    std::unordered_map<const void*, ReverbEffect> reverbs_;
-    std::unordered_map<const void*, Reverb3dEffect> reverbs3d_;
-    std::unordered_map<const void*, LimiterEffect> limiters_;
-    std::unordered_map<const void*, CompressorEffect> compressors_;
+    std::unordered_map<const void*, Slot<DelayEffect>> delays_;
+    std::unordered_map<const void*, Slot<ReverbEffect>> reverbs_;
+    std::unordered_map<const void*, Slot<Reverb3dEffect>> reverbs3d_;
+    std::unordered_map<const void*, Slot<LimiterEffect>> limiters_;
+    std::unordered_map<const void*, Slot<CompressorEffect>> compressors_;
     Stats stats_;
 };
 
@@ -463,6 +521,8 @@ inline void NativeDsp::execute(ar::ICommand& c, ar::CommandList& list, float* ba
                 in[k] = buf(list, base, d.InputBufferIndices[k]);
                 out[k] = buf(list, base, d.OutputBufferIndices[k]);
             }
+            for (int k = 0; k < 6; k++)
+                if (!in[k] || !out[k]) return;
             const float coefs[4] = {d.Coefficients[0], d.Coefficients[1], d.Coefficients[2], d.Coefficients[3]};
             downmix_to_stereo(in, out, coefs, n);
             return;
@@ -490,20 +550,22 @@ inline void NativeDsp::execute(ar::ICommand& c, ar::CommandList& list, float* ba
             if (stages == 1) {
                 biquad_tdf2(to_biquad(d.Parameters[0]), *as_ours(s), o, i, n);
             } else {
-                Biquad q[2];
-                BiquadState st[2];
-                for (size_t k = 0; k < stages && k < 2; k++) {
+                // The port's filter state is 8 floats, ours 4: copy each stage in and out.
+                std::vector<Biquad> q(stages);
+                std::vector<BiquadState> st(stages);
+                for (size_t k = 0; k < stages; k++) {
                     q[k] = to_biquad(d.Parameters[k]);
                     st[k] = *as_ours(&s[k]);
                 }
-                biquad_df1_stages(q, st, static_cast<int32_t>(stages), o, i, n);
-                for (size_t k = 0; k < stages && k < 2; k++) *as_ours(&s[k]) = st[k];
+                biquad_df1_stages(q.data(), st.data(), static_cast<int32_t>(stages), o, i, n);
+                for (size_t k = 0; k < stages; k++) *as_ours(&s[k]) = st[k];
             }
             return;
         }
         case T::BiquadFilterAndMix:
         case T::BiquadFilterAndMixFloatCoeff: {
             auto& d = static_cast<ar::BiquadFilterAndMixCommand&>(c);
+            ar::VoiceState* v = mem_.at(&d.State[0]);  // first: the voice's filter states can live inside it
             ar::BiquadFilterState* s = mem_.at(&d.BiquadFilterState[0]);
             ar::BiquadFilterState* prev = mem_.at(&d.PreviousBiquadFilterState[0]);
             if (d.NeedInitialization) *s = ar::BiquadFilterState{};
@@ -515,7 +577,7 @@ inline void NativeDsp::execute(ar::ICommand& c, ar::CommandList& list, float* ba
             const Biquad q = to_biquad(d.Filter());
             if (d.HasVolumeRamp) {
                 const float step = (d.Volume1 - d.Volume0) / static_cast<float>(n);
-                mem_.at(&d.State[0])->last_samples[d.LastSampleIndex] = biquad_mix_ramp(&q, as_ours(s), 1, o, i, d.Volume0, step, n);
+                v->last_samples[d.LastSampleIndex] = biquad_mix_ramp(&q, as_ours(s), 1, o, i, d.Volume0, step, n);
             } else {
                 biquad_mix(&q, as_ours(s), 1, o, i, d.Volume1, n);
             }
@@ -524,6 +586,7 @@ inline void NativeDsp::execute(ar::ICommand& c, ar::CommandList& list, float* ba
         case T::MultiTapBiquadFilterAndMix:
         case T::MultiTapBiquadFilterAndMixFloatCoef: {
             auto& d = static_cast<ar::MultiTapBiquadFilterAndMixCommand&>(c);
+            ar::VoiceState* v = mem_.at(&d.State[0]);  // first, as above
             ar::BiquadFilterState* s[2] = {mem_.at(&d.BiquadFilterState0[0]), mem_.at(&d.BiquadFilterState1[0])};
             ar::BiquadFilterState* prev[2] = {mem_.at(&d.PreviousBiquadFilterState0[0]), mem_.at(&d.PreviousBiquadFilterState1[0])};
             const bool init[2] = {d.NeedInitialization0, d.NeedInitialization1};
@@ -539,7 +602,7 @@ inline void NativeDsp::execute(ar::ICommand& c, ar::CommandList& list, float* ba
             BiquadState st[2] = {*as_ours(s[0]), *as_ours(s[1])};
             if (d.HasVolumeRamp) {
                 const float step = (d.Volume1 - d.Volume0) / static_cast<float>(n);
-                mem_.at(&d.State[0])->last_samples[d.LastSampleIndex] = biquad_mix_ramp(q, st, 2, o, i, d.Volume0, step, n);
+                v->last_samples[d.LastSampleIndex] = biquad_mix_ramp(q, st, 2, o, i, d.Volume0, step, n);
             } else {
                 biquad_mix(q, st, 2, o, i, d.Volume1, n);
             }
@@ -552,10 +615,12 @@ inline void NativeDsp::execute(ar::ICommand& c, ar::CommandList& list, float* ba
             return;
         case T::CopyMixBuffer: {
             auto& d = static_cast<ar::CopyMixBufferCommand&>(c);
-            std::memcpy(buf(list, base, d.OutputBufferIndex), buf(list, base, d.InputBufferIndex), static_cast<size_t>(n) * sizeof(float));
+            float* o = buf(list, base, d.OutputBufferIndex);
+            const float* i = buf(list, base, d.InputBufferIndex);
+            if (o && i) std::memcpy(o, i, static_cast<size_t>(n) * sizeof(float));
             return;
         }
-        case T::FillMixBuffer: {
+        case T::FillBuffer: {
             auto& d = static_cast<ar::FillBufferCommand&>(c);
             float* v = mem_.at(d.PreviousMixBufferVolume.Data, static_cast<size_t>(std::max(d.Length, 0)));
             for (int32_t k = 0; k < d.Length; k++) v[k] = d.Value;
@@ -565,11 +630,8 @@ inline void NativeDsp::execute(ar::ICommand& c, ar::CommandList& list, float* ba
             auto& d = static_cast<ar::DelayCommand&>(c);
             const ar::DelayParameter p = d.Parameter();
             const DelayParams mp = to_params(p);
-            DelayEffect& fx = effect(delays_, d.State.Data, p.status == ar::UsageState::Invalid);
-            if (d.IsEffectEnabled) {
-                if (p.status == ar::UsageState::Invalid) fx.reset(mp);
-                else if (p.status == ar::UsageState::New) fx.update(mp);
-            }
+            DelayEffect& fx = effect(delays_, d.State.Data, d.IsEffectEnabled, p.status, p.channel_count, [&](DelayEffect& e) { e.reset(mp); },
+                                     [&](DelayEffect& e) { e.update(mp); });
             run_effect(list, base, d.IsEffectEnabled && DelayEffect::valid_channels(p.channel_count), p.channel_count, d.InputBufferIndices,
                        d.OutputBufferIndices, [&](float* const* o, const float* const* i) { fx.process(mp, o, i, list.SampleCount); });
             return;
@@ -578,11 +640,8 @@ inline void NativeDsp::execute(ar::ICommand& c, ar::CommandList& list, float* ba
             auto& d = static_cast<ar::ReverbCommand&>(c);
             const ar::ReverbParameter p = d.Parameter();
             const ReverbParams mp = to_params(p);
-            ReverbEffect& fx = effect(reverbs_, d.State.Data, p.status == ar::UsageState::Invalid);
-            if (d.IsEffectEnabled) {
-                if (p.status == ar::UsageState::Invalid) fx.reset(mp, d.IsLongSizePreDelaySupported);
-                else if (p.status == ar::UsageState::New) fx.update(mp);
-            }
+            ReverbEffect& fx = effect(reverbs_, d.State.Data, d.IsEffectEnabled, p.status, p.channel_count,
+                                      [&](ReverbEffect& e) { e.reset(mp, d.IsLongSizePreDelaySupported); }, [&](ReverbEffect& e) { e.update(mp); });
             run_effect(list, base, d.IsEffectEnabled && ReverbEffect::valid_channels(p.channel_count), p.channel_count, d.InputBufferIndices,
                        d.OutputBufferIndices, [&](float* const* o, const float* const* i) { fx.process(mp, o, i, list.SampleCount); });
             return;
@@ -591,11 +650,8 @@ inline void NativeDsp::execute(ar::ICommand& c, ar::CommandList& list, float* ba
             auto& d = static_cast<ar::Reverb3dCommand&>(c);
             const ar::Reverb3dParameter p = d.Parameter();
             const Reverb3dParams mp = to_params(p);
-            Reverb3dEffect& fx = effect(reverbs3d_, d.State.Data, p.parameter_status == ar::UsageState::Invalid);
-            if (d.IsEffectEnabled) {
-                if (p.parameter_status == ar::UsageState::Invalid) fx.reset(mp);
-                else if (p.parameter_status == ar::UsageState::New) fx.update(mp);
-            }
+            Reverb3dEffect& fx = effect(reverbs3d_, d.State.Data, d.IsEffectEnabled, p.parameter_status, p.channel_count,
+                                        [&](Reverb3dEffect& e) { e.reset(mp); }, [&](Reverb3dEffect& e) { e.update(mp); });
             run_effect(list, base, d.IsEffectEnabled && Reverb3dEffect::valid_channels(p.channel_count), p.channel_count, d.InputBufferIndices,
                        d.OutputBufferIndices, [&](float* const* o, const float* const* i) { fx.process(p.channel_count, o, i, list.SampleCount); });
             return;
@@ -618,8 +674,8 @@ inline void NativeDsp::execute(ar::ICommand& c, ar::CommandList& list, float* ba
                 p = d.Parameter(), key = d.State.Data, enabled = d.IsEffectEnabled, ins = &d.InputBufferIndices, outs = &d.OutputBufferIndices;
             }
             const LimiterParams mp = to_params(p);
-            LimiterEffect& fx = effect(limiters_, key, p.status == ar::UsageState::Invalid);
-            if (enabled && p.status == ar::UsageState::Invalid) fx.reset(mp);
+            LimiterEffect& fx = effect(limiters_, key, enabled, p.status, p.channel_count, [&](LimiterEffect& e) { e.reset(mp); },
+                                       [](LimiterEffect&) {});
             const bool on = enabled && LimiterEffect::valid_channels(p.channel_count);
             LimiterStats* stats = nullptr;
             if (on && result) {
@@ -634,11 +690,8 @@ inline void NativeDsp::execute(ar::ICommand& c, ar::CommandList& list, float* ba
             auto& d = static_cast<ar::CompressorCommand&>(c);
             const ar::CompressorParameter p = d.Parameter();
             const CompressorParams mp = to_params(p);
-            CompressorEffect& fx = effect(compressors_, d.State.Data, p.status == ar::UsageState::Invalid);
-            if (d.IsEffectEnabled) {
-                if (p.status == ar::UsageState::Invalid) fx.reset(mp);
-                else if (p.status == ar::UsageState::New) fx.update(mp);
-            }
+            CompressorEffect& fx = effect(compressors_, d.State.Data, d.IsEffectEnabled, p.status, p.channel_count,
+                                          [&](CompressorEffect& e) { e.reset(mp); }, [&](CompressorEffect& e) { e.update(mp); });
             const bool on = d.IsEffectEnabled && CompressorEffect::valid_channels(p.channel_count);
             CompressorStats* stats = nullptr;
             if (on && !d.ResultState.IsEmpty()) {
@@ -664,6 +717,13 @@ inline void NativeDsp::execute(ar::ICommand& c, ar::CommandList& list, float* ba
             auto& d = static_cast<ar::CaptureBufferCommand&>(c);
             float* in = buf(list, base, static_cast<int32_t>(d.InputBufferIndex));
             const RingInfo* cpu = reinterpret_cast<const RingInfo*>(static_cast<uintptr_t>(d.CpuBufferInfoAddress));
+            // The server puts the DSP info block at the ring's start (both at the send address + 0x80): one copy over both.
+            if (d.CountMax && d.OutputBuffer) {
+                const uint64_t lo = std::min<uint64_t>(d.DspBufferInfoAddress, d.OutputBuffer);
+                const uint64_t hi = std::max<uint64_t>(d.DspBufferInfoAddress + sizeof(RingInfo), d.OutputBuffer + uint64_t{d.CountMax} * 4);
+                if (d.DspBufferInfoAddress < d.OutputBuffer + uint64_t{d.CountMax} * 4 && d.OutputBuffer < d.DspBufferInfoAddress + sizeof(RingInfo))
+                    mem_.reserve(reinterpret_cast<void*>(static_cast<uintptr_t>(lo)), static_cast<size_t>(hi - lo));
+            }
             RingInfo* dsp = mem_.at_addr<RingInfo>(d.DspBufferInfoAddress);
             int32_t* ring = d.CountMax && d.OutputBuffer ? mem_.at_addr<int32_t>(d.OutputBuffer, d.CountMax) : nullptr;
             capture_process(in, list.SampleCount, d.IsEffectEnabled, cpu, dsp, ring, d.CountMax, d.WriteOffset, d.UpdateCount);
