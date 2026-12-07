@@ -50,6 +50,10 @@
 
 #include <zstd.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include "nxrt/abi.h"
 #include "nxrt/config.h"
 #include "nxrt/dispatch.h"
@@ -246,15 +250,22 @@ struct SaveInfo {
 SaveInfo read_info(const stdfs::path& file) {
     SaveInfo v;
     uint8_t b[0x60] = {};
-    FILE* f =
 #ifdef _WIN32
-        _wfopen(file.wstring().c_str(), L"rb");
+    // Shared for delete too: the journalled save's commit renames files in this folder on the game's threads while the list reads them
+    // (fs_volume.cpp opens the same way); _wfopen's share mode would make that rename fail.
+    const HANDLE h = CreateFileW(file.wstring().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return v;
+    DWORD got = 0;
+    const bool read_ok = ReadFile(h, b, sizeof b, &got, nullptr) != 0;
+    CloseHandle(h);
+    const size_t n = read_ok ? got : 0;
 #else
-        std::fopen(file.string().c_str(), "rb");
-#endif
+    FILE* f = std::fopen(file.string().c_str(), "rb");
     if (!f) return v;
     const size_t n = std::fread(b, 1, sizeof b, f);
     std::fclose(f);
+#endif
     if (n != sizeof b || b[0] != 0xdd || b[1] != 0xbc || b[2] != 0xef || b[3] != 0xcd) return v;
     v.route = b[0x28], v.part = b[0x29], v.chapter = b[0x2a];
     v.hours = b[0x54] | b[0x55] << 8, v.minutes = b[0x56], v.seconds = b[0x57];
@@ -406,7 +417,8 @@ std::string slot_route_name(const std::string& slot, const std::string& code) {
 }
 // "<name> 1-6": the route is the one in the slot's chapter file for that part and chapter ("Chapter_Kai_1_6"), named as the game names it;
 // without such a file, "Ch. 1-6". Two routes can be at the same part and chapter (Chapter_Kai_1_6 and Chapter_Dit_1_6): the file whose
-// header names the same route as Auto's is the one played last; when none does, or a header doesn't read, the newest such file (#329).
+// header names the same route as Auto's is the one played last (#329). A file whose header reads with another route is never the label;
+// among files whose header doesn't read, the newest; with none, "Ch. 1-6".
 std::string chapter_name(const std::string& slot, const SaveInfo& v) {
     char want[24], buf[64];
     std::snprintf(want, sizeof want, "_%d_%d", v.part, v.chapter);
@@ -424,6 +436,7 @@ std::string chapter_name(const std::string& slot, const SaveInfo& v) {
             pick = who;
             break;
         }
+        if (c.ok) continue;
         std::error_code tec;
         const stdfs::file_time_type t = it->last_write_time(tec);
         if (!tec && (newest.empty() || t > newest_t)) newest = who, newest_t = t;
@@ -460,7 +473,8 @@ std::string describe_by_files(const std::string& slot) {
     for (stdfs::directory_iterator it(dir_of(slot), ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = it->path().filename().string();
         if (name.rfind("Chapter_", 0) != 0) continue;
-        const stdfs::file_time_type t = it->last_write_time(ec);
+        std::error_code tec;      // the loop's own ec would end the scan at a file whose time doesn't read
+        const stdfs::file_time_type t = it->last_write_time(tec);
         if (!chapter.empty() && t <= best) continue;
         best = t;
         char who[24] = {};
