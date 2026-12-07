@@ -6,7 +6,7 @@
 //
 // The rules here (validity checks, the play-state machine, wave-buffer attachment, effect resets, mix sorting, error reporting) follow
 // Ryujinx.Audio's StateUpdater and the server objects' Update methods (Ryujinx, MIT). Our code; checked against the port in
-// tests/test_audio_native_updater.cpp and, in play, by [audio] updater = shadow (server_hook.h).
+// tests/test_audio_native_server.cpp and, in play, by [audio] updater = shadow (update_hook.h).
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -370,7 +370,8 @@ class Updater {
             err = ar::BehaviourParameter::ErrorInfo{};
     }
 
-    // The game's play state (start/stop/pause) to the server's; a stop of a stopped voice changes nothing (not even the previous state).
+    // The game's play state (start/stop/pause) to the server's; a stop of a stopped voice keeps it stopped (the previous state is still
+    // recorded).
     static void play_state(ar::VoiceInfo& v, ar::PlayState user) {
         const ar::server::PlayState old = v.PlayState;
         v.PreviousPlayState = old;

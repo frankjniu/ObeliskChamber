@@ -4,11 +4,13 @@
 //   native  our reader (updater.h) reads the update and writes the reply.
 //   shadow  ours first, on the real state with a private reply buffer, then the state is put back and the port's reader runs on it
 //           as before; the two resulting states and replies are compared and differences counted. The port's result is what the game
-//           sees. One `audren: updater shadow:` line is logged every 10 s of audio.
+//           sees. One `audren: updater shadow:` line is logged every 600 updates. While a shadow update runs, the DSP waits (it
+//           only runs between frames' updates, as before, but a frame can start a little late: testing only).
 #pragma once
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include "updater.h"
@@ -17,6 +19,9 @@ namespace nxrt::audio_native {
 
 enum class UpdMode { Ryujinx, Native, Shadow };
 UpdMode upd_mode();  // dsp_switch.cpp
+// Held by the renderer thread while the DSP runs a frame, and by a shadow update for its whole length (the DSP writes the work buffer
+// without the session's lock, and a shadow update copies and puts back all of it).
+std::mutex& shadow_dsp_gate();  // dsp_switch.cpp
 
 // Everything an update can change, to undo a shadow run and to compare two runs.
 class UpdateSnapshot {
@@ -30,7 +35,8 @@ class UpdateSnapshot {
         perf_entry_ = r.perf ? r.perf->GetEntryCursor() : 0;
         perf_update_ = r.perf ? r.perf->GetUpdateCursor() : 0;
         fx_.clear();
-        for (uint32_t i = 0; i < r.effects.GetCount(); i++) fx_.push_back(Fx::of(r.effects, i));
+        const bool results = r.behaviour.IsEffectInfoVersion2Supported();  // result states exist only then
+        for (uint32_t i = 0; i < r.effects.GetCount(); i++) fx_.push_back(Fx::of(r.effects, i, results));
         sinks_.clear();
         for (uint32_t i = 0; i < r.sinks.GetCount(); i++) sinks_.push_back(Sink::of(*r.sinks.GetSinkSlot(static_cast<int32_t>(i))));
         mixes_ = std::make_unique<ar::MixContext>(r.mixes);
@@ -90,6 +96,7 @@ class UpdateSnapshot {
         uint8_t param[0xA0] = {};
         ar::AuxiliaryBufferAddresses aux{};
         ar::EffectResultState cpu{}, dsp{};
+        bool results = false;
 
         // The effect's Parameter (and aux/capture addresses), by type.
         template <class F>
@@ -115,7 +122,7 @@ class UpdateSnapshot {
                 default: break;
             }
         }
-        static Fx of(ar::EffectContext& c, uint32_t i) {
+        static Fx of(ar::EffectContext& c, uint32_t i, bool results) {
             ar::BaseEffect& e = *c.GetEffect(static_cast<int>(i));
             Fx f;
             f.object = &e, f.type = e.Type, f.enabled = e.IsEnabled, f.unmapped = e.BufferUnmapped, f.usage = e.UsageState;
@@ -125,8 +132,8 @@ class UpdateSnapshot {
                 std::memcpy(f.param, &prm, sizeof(prm));
                 if (aux) f.aux = *aux;
             });
-            f.cpu = c.GetState(static_cast<int>(i));
-            f.dsp = c.GetDspState(static_cast<int>(i));
+            f.results = results;
+            if (results) f.cpu = c.GetState(static_cast<int>(i)), f.dsp = c.GetDspState(static_cast<int>(i));
             return f;
         }
         void put(ar::EffectContext& c, uint32_t i) const {
@@ -137,8 +144,7 @@ class UpdateSnapshot {
                 std::memcpy(&prm, param, sizeof(prm));
                 if (a) *a = aux;
             });
-            c.GetState(static_cast<int>(i)) = cpu;
-            c.GetDspState(static_cast<int>(i)) = dsp;
+            if (results) c.GetState(static_cast<int>(i)) = cpu, c.GetDspState(static_cast<int>(i)) = dsp;
         }
         bool same(const Fx& o) const {
             if (type != o.type || enabled != o.enabled || unmapped != o.unmapped || usage != o.usage || mix != o.mix || order != o.order)

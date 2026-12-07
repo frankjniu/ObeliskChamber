@@ -715,11 +715,12 @@ class AudioRenderSystem {
         }
 
         // Shadow: ours on the real state with private reply buffers, then the state goes back and the port's reader runs as always.
+        // The DSP thread writes the work buffer without _lock, so it is held off for the whole comparison.
+        std::lock_guard<std::mutex> dspGate(audio_native::shadow_dsp_gate());
         thread_local audio_native::UpdateSnapshot before, ours, theirs;
         thread_local std::vector<uint8_t> oursOut, oursPerf;
         oursOut.assign(output.Length, 0);
-        oursPerf.assign(performanceOutput.Length, 0);
-        std::vector<uint8_t> perfBefore(performanceOutput.begin(), performanceOutput.end());
+        oursPerf.assign(performanceOutput.begin(), performanceOutput.end());  // as the port's run starts from
         audio_native::Replaced replaced;
         before.take(refs);
         const ResultCode oursResult = audio_native::update(refs, input, Span<uint8_t>(oursOut), Span<uint8_t>(oursPerf), &replaced);
@@ -729,10 +730,8 @@ class AudioRenderSystem {
         theirs.take(refs);
         const char* where = "";
         const bool stateDiffers = !ours.same(theirs, where);
-        // The port leaves the performance output as it was where it wrote nothing; ours started from zeros.
-        bool replyDiffers = std::memcmp(oursOut.data(), output.Data, output.Length) != 0;
-        for (size_t i = 0; i < performanceOutput.Length && !replyDiffers; i++)
-            replyDiffers = oursPerf[i] != performanceOutput[i] && !(oursPerf[i] == 0 && performanceOutput[i] == perfBefore[i]);
+        const bool replyDiffers = std::memcmp(oursOut.data(), output.Data, output.Length) != 0 ||
+                                  std::memcmp(oursPerf.data(), performanceOutput.Data, performanceOutput.Length) != 0;
         audio_native::note_updater_shadow(oursResult != result, replyDiffers, stateDiffers, where);
         return result;
     }

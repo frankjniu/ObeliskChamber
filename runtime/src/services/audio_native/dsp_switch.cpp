@@ -29,6 +29,11 @@ void set_modes_for_tests(DspMode dsp, GenMode gen) {
 
 void set_updater_mode_for_tests(UpdMode upd) { g_test_upd.store(static_cast<int>(upd)); }
 
+std::mutex& shadow_dsp_gate() {
+    static std::mutex& gate = *new std::mutex;  // never destroyed: the renderer thread may hold it at exit
+    return gate;
+}
+
 UpdMode upd_mode() {
     if (const int t = g_test_upd.load(std::memory_order_relaxed); t >= 0) return static_cast<UpdMode>(t);
     static const UpdMode mode = [] {

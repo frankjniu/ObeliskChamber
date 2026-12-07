@@ -268,8 +268,14 @@ class AudioRendererManager {
 
             const auto generated = std::chrono::steady_clock::now();
 
-            Processor.Signal();
-            Processor.Wait();
+            {
+                // [audio] updater = shadow (our own; not in the C#): a shadow update copies and puts back the whole work buffer, so the
+                // DSP must not run during one (update_hook.h). Other modes take no lock here.
+                std::unique_lock<std::mutex> gate;
+                if (audio_native::upd_mode() == audio_native::UpdMode::Shadow) gate = std::unique_lock<std::mutex>(audio_native::shadow_dsp_gate());
+                Processor.Signal();
+                Processor.Wait();
+            }
 
             // Diagnostics, not in the C#: a frame that took long to generate (waiting for the renderer's lock, which the guest's update holds)
             // or to render and pace is where a sound card would starve.
