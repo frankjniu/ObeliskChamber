@@ -149,6 +149,16 @@ if ($sdkBin -and (Test-Path (Join-Path $sdkBin 'spirv-cross.exe')) -and $glslang
 } else {
     throw "VULKAN_SDK has no Bin\spirv-cross.exe and Bin\glslang.exe: Set up's lighting shader step needs them in the package. Install the Vulkan SDK (or set VULKAN_SDK) and make the package again."
 }
+# The shader checker (target nxrt_shader_verify, built in the runtime DLL's build folder): when a translator update changes the lighting
+# shader, lighting_edit.py redoes only the exact edits and keeps them only if the checker finds every output word the same; without the
+# checker that shader stays plain. Optional: a package without it still works, it just can't keep the edit across translator updates.
+$verifyExe = Get-ChildItem $RtDir -Recurse -Filter 'nxrt_shader_verify.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($verifyExe) {
+    Put $verifyExe.FullName 'tools\shaders\bin\nxrt_shader_verify.exe'
+    Get-ChildItem $verifyExe.DirectoryName -Filter 'astcdec-*-shared.dll' -ErrorAction SilentlyContinue | ForEach-Object { Put $_.FullName "tools\shaders\bin\$($_.Name)" }
+} else {
+    Write-Warning "no nxrt_shader_verify.exe under $RtDir (build target nxrt_shader_verify there): the package's lighting step can't redo the edit after a translator update and will leave that shader plain."
+}
 (Get-Content -Raw "$root\game-build\release\README.txt").Replace('@VERSION@', $Version) | Set-Content -NoNewline (Join-Path $pkg 'README.txt')
 # RecompLauncher reads it from the top of the zip, next to the programs (recomplauncher.json in the checkout; its docs/DEVELOPERS.md)
 Put "$root\recomplauncher.json" 'recomplauncher.json'
