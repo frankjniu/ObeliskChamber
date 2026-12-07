@@ -6,9 +6,15 @@
 #include "../audren_common.h"
 #include "EdgeMatrix.h"
 
+namespace nxrt::audio_native {
+struct GraphAccess;  // our mix graph update (audio_native/graph.h)
+}
+
 namespace nxrt::audren {
 
 class NodeStates {
+    friend struct ::nxrt::audio_native::GraphAccess;  // our addition (not in Ryujinx): runs the sort on the same storage
+
 private:
     // Int stack over a caller-provided span (C# private class Stack).
     class Stack {

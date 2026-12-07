@@ -2,7 +2,7 @@
 // Step 2c of replacing the Ryujinx.Audio port: our own reader for the game's renderer updates (RequestUpdate). It reads the input
 // buffer into the server's state and writes the reply the game reads back, in the same order and with the same results as the port's
 // StateUpdater. The state is still the port's objects (voices, mixes, effects, splitters, sinks, memory pools); a later step replaces
-// those with our own types once nothing of the port reads them.
+// those with our own types once nothing of the port reads them. The splitter and mix graph part is in graph.h.
 //
 // The rules here (validity checks, the play-state machine, wave-buffer attachment, effect resets, mix sorting, error reporting) follow
 // Ryujinx.Audio's StateUpdater and the server objects' Update methods (Ryujinx, MIT). Our code; checked against the port in
@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "../audren/Server/StateUpdater.h"
+#include "graph.h"
 
 namespace nxrt::audio_native {
 
@@ -209,17 +210,15 @@ class Updater {
         return ar::ResultCode::Success;
     }
 
-    // Splitters. Their destination links live in the port's splitter objects until our own server types replace them (the next
-    // step), so the port's splitter update reads this part.
+    // Splitters: their states and destination lists (graph.h).
     ar::ResultCode splitters(ar::SplitterContext& sp) {
         const int64_t start = in_.Consumed();
-        if (!sp.Update(in_)) return ar::ResultCode::InvalidUpdateInfo;
+        if (!splitters_update(sp, in_)) return ar::ResultCode::InvalidUpdateInfo;
         in_.SetConsumed(start + hdr_.splitter_size);
         return ar::ResultCode::Success;
     }
 
-    // Mixes. The mix graph (destinations, splitter edges, the sort) also stays in the port's objects until the next step; the checks,
-    // the use flags and when to re-sort are ours.
+    // Mixes: the checks, the use flags, each mix's update and the sort when the graph changed (graph.h).
     ar::ResultCode mixes(ar::MixContext& mixes, uint32_t buffer_count, ar::EffectContext& fx, ar::SplitterContext& sp) {
         const bool dirty_only = behaviour_.IsMixInParameterDirtyOnlyUpdateSupported();
         uint32_t count = mixes.GetCount(), size = 0;
@@ -241,13 +240,13 @@ class Updater {
                 if (p.is_used) m.ClearEffectProcessingOrder();
                 dirty = true;
             }
-            if (m.IsUsed) dirty |= m.Update(mixes.EdgeMatrix, p, view, sp, behaviour_);
+            if (m.IsUsed) dirty |= mix_update(m, mixes.EdgeMatrix, p, view, sp, behaviour_);
         }
         if (dirty) {
             if (behaviour_.IsSplitterSupported() && sp.UsingSplitter()) {
-                if (!mixes.Sort(sp)) return ar::ResultCode::InvalidMixSorting;
+                if (!mix_sort_by_graph(mixes, sp)) return ar::ResultCode::InvalidMixSorting;
             } else {
-                mixes.Sort();
+                mix_sort_by_distance(mixes);
             }
         }
         in_.SetConsumed(start + mix_bytes);

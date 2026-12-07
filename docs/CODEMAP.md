@@ -528,16 +528,17 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `cmd.h` (187) Our own command list: what one audio frame asks the DSP to do, as plain records.
 - `compressor.h` (109) Our own audio renderer: the compressor (linked across channels: mean-square level, soft knee 3 dB wide around the threshold, attack and release smoothing with a hold band, optio...
 - `delay.h` (151) Our own audio renderer: the delay effect (echo with feedback, channel spread and a one-pole low pass in the loop) for 1, 2, 4 or 6 channels, and the delay line the reverbs share.
-- `dsp_switch.cpp` (185) [audio] renderer (see dsp_switch.h): one NativeDsp for all renderer sessions (its effect state is keyed by the port's state addresses, which differ between sessions), behind a l...
+- `dsp_switch.cpp` (190) [audio] renderer (see dsp_switch.h): one NativeDsp for all renderer sessions (its effect state is keyed by the port's state addresses, which differ between sessions), behind a l...
 - `dsp_switch.h` (30) [audio] renderer: who runs the audio renderer's DSP commands each frame.
 - `generator.h` (662) Step 2b of replacing the Ryujinx.Audio port: our own command generator.
+- `graph.h` (297) Step 3 of replacing the Ryujinx.Audio port: our own update of the mix graph.
 - `limiter.h` (75) Our own audio renderer: the limiter (peak detector and gain smoother with attack/release coefficients, plus a look-ahead delay) for 1, 2, 4 or 6 channels.
 - `mix.h` (171) Our own audio renderer: the per-buffer mixing steps of the console DSP.
 - `reverb.h` (188) Our own audio renderer: the standard reverb effect (early reflections tapped off a pre-delay line, then a 4-line feedback delay network with decaying all-pass stages and a high-...
 - `reverb3d.h` (214) Our own audio renderer: the I3DL2 reverb (the "3D" reverb with room, reflections and late-reverb levels in millibels, decay and damping in seconds and ratios, density and diffus...
 - `server_hook.h` (175) [audio] generator (CONFIG_DEV.md): who builds each frame's command list.
 - `src_tables.h` (311) Our own audio renderer: the coefficient tables of the console DSP's resampler (4-tap "default" and 8-tap "high" quality, three curves each, picked by the rate ratio).
-- `update_hook.h` (205) [audio] updater (CONFIG_DEV.md): who reads the game's renderer updates.
+- `update_hook.h` (211) [audio] updater (CONFIG_DEV.md): who reads the game's renderer updates.
 - `updater.h` (757) Step 2c of replacing the Ryujinx.Audio port: our own reader for the game's renderer updates (RequestUpdate).
 - `voice_source.h` (285) Our own audio renderer: one voice channel's data source.
 
@@ -551,7 +552,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `EdgeMatrix.h` (84) Port of Ryujinx.Audio/Renderer/Common/EdgeMatrix.cs.
 - `NodeIdHelper.h` (17) Port of Ryujinx.Audio/Renderer/Common/NodeIdHelper.cs.
-- `NodeStates.h` (200) Port of Ryujinx.Audio/Renderer/Common/NodeStates.cs.
+- `NodeStates.h` (206) Port of Ryujinx.Audio/Renderer/Common/NodeStates.cs.
 - `WorkBufferAllocator.h` (68) Port of Ryujinx.Audio/Renderer/Common/WorkBufferAllocator.cs.
 
 ## runtime/src/services/audren/Dsp
@@ -632,8 +633,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## runtime/src/services/audren/Server
 
-- `AudioRenderSystem.h` (983) Port of Ryujinx.Audio/Renderer/Server/AudioRenderSystem.cs (Ryubing fork, MIT): one audio renderer session.
-- `AudioRendererManager.h` (399) Port of Ryujinx.Audio/Renderer/Server/AudioRendererManager.cs (Ryubing fork, MIT): the session table of the audio renderer service and the worker thread that drives every open A...
+- `AudioRenderSystem.h` (982) Port of Ryujinx.Audio/Renderer/Server/AudioRenderSystem.cs (Ryubing fork, MIT): one audio renderer session.
+- `AudioRendererManager.h` (405) Port of Ryujinx.Audio/Renderer/Server/AudioRendererManager.cs (Ryubing fork, MIT): the session table of the audio renderer service and the worker thread that drives every open A...
 - `BehaviourInfo.h` (216) Port of Ryujinx.Audio/Renderer/Server/BehaviourInfo.cs (Ryubing fork, MIT).
 - `CommandBuffer.h` (317) Port of Ryujinx.Audio/Renderer/Server/CommandBuffer.cs (Ryubing fork, MIT).
 - `CommandGenerator.h` (973) Port of Ryujinx.Audio/Renderer/Server/CommandGenerator.cs (Ryubing fork, MIT).
@@ -671,7 +672,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## runtime/src/services/audren/Server/Mix
 
 - `ArraySortHelper.h` (170) Port of the .NET ArraySortHelper<T> introspective sort with a Comparison<T> comparer (dotnet/runtime, System.Private.CoreLib, MIT).
-- `MixContext.h` (186) Port of Ryujinx.Audio/Renderer/Server/Mix/MixContext.cs (Ryubing fork, MIT).
+- `MixContext.h` (192) Port of Ryujinx.Audio/Renderer/Server/Mix/MixContext.cs (Ryubing fork, MIT).
 - `MixInfo.h` (208) Port of Ryujinx.Audio/Renderer/Server/Mix/MixInfo.cs (Ryubing fork, MIT).
 
 ## runtime/src/services/audren/Server/Performance
@@ -700,7 +701,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `ISplitterDestinationInParameter.h` (67) Port of Ryujinx.Audio/Renderer/Parameter/ISplitterDestinationInParameter.cs (Ryubing fork, MIT).
 - `SequenceReader.h` (80) Port of the System.Buffers.SequenceReader<byte> use in Ryujinx.Audio (splitter and mix input parsing) over one contiguous span.
-- `SplitterContext.h` (363) Port of Ryujinx.Audio/Renderer/Server/Splitter/SplitterContext.cs (Ryubing fork, MIT).
+- `SplitterContext.h` (369) Port of Ryujinx.Audio/Renderer/Server/Splitter/SplitterContext.cs (Ryubing fork, MIT).
 - `SplitterDestination.h` (219) Port of Ryujinx.Audio/Renderer/Server/Splitter/SplitterDestination.cs (Ryubing fork, MIT).
 - `SplitterDestinationVersion1.h` (127) Port of Ryujinx.Audio/Renderer/Server/Splitter/SplitterDestinationVersion1.cs (Ryubing fork, MIT).
 - `SplitterDestinationVersion2.h` (159) Port of Ryujinx.Audio/Renderer/Server/Splitter/SplitterDestinationVersion2.cs (Ryubing fork, MIT).

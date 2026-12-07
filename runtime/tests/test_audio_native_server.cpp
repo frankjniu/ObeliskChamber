@@ -314,14 +314,17 @@ std::vector<uint8_t> build_update(uint32_t frame) {
         sh.magic = SplitterInParameterHeader::ValidMagic, sh.splitter_count = kSplitters, sh.splitter_destination_count = kDestinations;
         put(body, sh);
         SplitterInParameter s0{};
-        s0.magic = SplitterInParameter::ValidMagic, s0.id = 0, s0.sample_rate = 48000, s0.destination_count = 4;
+        // Frames 115-119: splitter 0 has three destinations (its list is rebuilt shorter).
+        s0.magic = SplitterInParameter::ValidMagic, s0.id = 0, s0.sample_rate = 48000, s0.destination_count = frame >= 115 ? 3 : 4;
         put(body, s0);
-        for (int32_t d : {0, 1, 2, 3}) put(body, d);
+        for (int32_t d = 0; d < s0.destination_count; d++) put(body, d);
         for (int k = 0; k < 3; k++) put(body, uint32_t{0});
         SplitterInParameter s1{};
         s1.magic = SplitterInParameter::ValidMagic, s1.id = 1, s1.sample_rate = 48000, s1.destination_count = 2;
         put(body, s1);
-        for (int32_t d : {4, 5}) put(body, d);
+        // Frames 100-104: splitter 1 lists its destinations in the other order.
+        if (frame >= 100 && frame < 105) for (int32_t d : {5, 4}) put(body, d);
+        else for (int32_t d : {4, 5}) put(body, d);
         for (int k = 0; k < 3; k++) put(body, uint32_t{0});
         for (int32_t d = 0; d < static_cast<int32_t>(kDestinations); d++) {
             SplitterDestinationInParameterVersion2b p{};
@@ -337,7 +340,7 @@ std::vector<uint8_t> build_update(uint32_t frame) {
                 if (d == 2 && frame >= 30) p.biquad_filters[1] = lowpass(1.0f);
                 p.reset_prev_volume = frame == 45;
             } else {
-                p.destination_id = 0;
+                p.destination_id = d == 4 && frame >= 105 && frame < 110 ? 3 : 0;  // for a while sub mix 2 also feeds sub mix 3
                 for (int k = 0; k < 6; k++) p.mix_buffer_volume[k] = (k + d) % 2 ? 0.5f : 0.25f;
                 if (d == 5) p.biquad_filters[0] = lowpass(0.95f);
             }
@@ -364,6 +367,9 @@ std::vector<uint8_t> build_update(uint32_t frame) {
             p.effect_count = kEffects;
             p.destination_mix_id = m == 0 || m == 2 ? Constants::UnusedMixId : 0;
             p.destination_splitter_id = m == 2 ? 1u : Constants::UnusedSplitterId;
+            // The graph changes: sub mix 2 sends straight to the final mix (frames 60-64), sub mix 1 goes through sub mix 3 (110-114).
+            if (m == 2 && frame >= 60 && frame < 65) p.destination_mix_id = 0, p.destination_splitter_id = Constants::UnusedSplitterId;
+            if (m == 1 && frame >= 110 && frame < 115) p.destination_mix_id = 3;
             if (m == 1 || m == 3)
                 for (uint32_t s = 0; s < 2; s++)
                     for (uint32_t t = 0; t < 6; t++) p.mix_buffer_volume[s * 24 + t] = (s + t) % 3 == 0 ? 0.7f : (t < 2 ? 0.3f : 0.0f);
