@@ -6,6 +6,10 @@
 //             per-mnemonic gaps and example mismatches.
 //   --corpus  <corpus dir> [--jobs 4]   decode the whole corpus (every unique block's program range), counts only.
 //   --dump    <code.bin> <ctrl.bin>      print one block.
+//   --census  <corpus dir> [--hashes h1,h2,...] [--out file.tsv]
+//             per block (all NVN2 blocks, or the listed code hash prefixes): instruction counts by class for the native-fp16 question
+//             (packed-half ALU, half packs and conversions, .F16 texture results, fp32 ALU), the console's register count (control +0x4c,
+//             inferred, docs/AMPERE.md section 3) and the 12 most frequent mnemonics. TSV on stdout or --out. Read by fp16_census.py.
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -29,8 +33,10 @@ static class Program
         if (args.Length >= 3 && args[0] == "--verify") return Verify(args[1], args[2], args.Skip(3).ToArray());
         if (args.Length >= 2 && args[0] == "--corpus") return WholeCorpus(args[1], args.Skip(2).ToArray());
         if (args.Length >= 3 && args[0] == "--dump") return Dump(args[1], args[2]);
+        if (args.Length >= 2 && args[0] == "--census") return Census(args[1], args.Skip(2).ToArray());
         Console.Error.WriteLine("usage: sassdecode --verify <oracle dir> <corpus dir> [--every N] [--show OPC] [--examples K] [--jobs N]\n" +
-                                "       sassdecode --corpus <corpus dir> [--jobs N]\n       sassdecode --dump <code.bin> <ctrl.bin>");
+                                "       sassdecode --corpus <corpus dir> [--jobs N]\n       sassdecode --dump <code.bin> <ctrl.bin>\n" +
+                                "       sassdecode --census <corpus dir> [--hashes h1,h2,...] [--out file.tsv]");
         return 2;
     }
 
@@ -142,6 +148,58 @@ static class Program
         });
         Console.WriteLine($"blocks {rows.Count}  program bytes {bytes}  instructions {nInst}  unknown-opcode {nUnknown}  [{sw.Elapsed.TotalSeconds:F1}s]");
         return 0;
+    }
+
+    // ---- --census: instruction classes per block (native fp16 question, docs in the header) ------------------------------------
+    static readonly HashSet<string> HalfAlu = new() { "HADD2", "HMUL2", "HFMA2", "HMNMX2", "HSET2", "HSETP2" };
+    static readonly HashSet<string> Fp32Alu = new() { "FADD", "FMUL", "FFMA", "FMNMX", "FSET", "FSETP", "FSEL", "FCHK", "MUFU" };
+    static readonly HashSet<string> TexOps = new() { "TEX", "TLD", "TLD4", "TXD", "TMML", "TXQ" };
+
+    static int Census(string corpus, string[] a)
+    {
+        string outPath = Opt(a, "--out", "");
+        var want = Opt(a, "--hashes", "").Split(new[] { ',', ' ', ';' }, StringSplitOptions.RemoveEmptyEntries);
+        var rows = File.ReadLines(Path.Combine(corpus, "unique.tsv")).Skip(1).Select(l => l.Split('\t'))
+                       .Where(f => want.Length == 0 || want.Any(w => f[0].StartsWith(w, StringComparison.OrdinalIgnoreCase))).ToList();
+        var sb = new StringBuilder();
+        sb.Append("hash\tstage\tconsole_regs\tinstructions\thalf_alu\thalf_conv\ttex\ttex_f16\tfp32_alu\thalf_share\ttop_mnemonics\n");
+        string[] stages = { "vs", "ps", "gs", "tcs", "tes", "cs" };
+        int done = 0, skipped = 0;
+        foreach (var f in rows)
+        {
+            var code = File.ReadAllBytes(Path.Combine(corpus, "code", f[0] + ".bin"));
+            var ctrl = File.ReadAllBytes(Path.Combine(corpus, "ctrl", f[9] + ".bin"));
+            // NVN2 control sections only (magic 0x98761234, version 201); CUDA kernel descriptors and Switch 1 layouts are skipped
+            if (ctrl.Length < 0xd8 || BitConverter.ToUInt32(ctrl, 0) != 0x98761234u || BitConverter.ToUInt32(ctrl, 4) != 201) { skipped++; continue; }
+            var (start, end) = Program_(code, ctrl);
+            var insts = SassDecoder.DecodeBlock(code, start, end);
+            long halfAlu = 0, halfConv = 0, tex = 0, texF16 = 0, fp32 = 0;
+            var freq = new Dictionary<string, int>();
+            foreach (var i in insts)
+            {
+                string op = i.Opcode;
+                if (op == "NOP") continue;
+                freq[op] = freq.GetValueOrDefault(op) + 1;
+                bool f16 = i.Mods.Contains("F16");
+                if (HalfAlu.Contains(op)) halfAlu++;
+                else if (op == "F2FP" || (op is "F2F" or "I2F" or "F2I") && f16) halfConv++;
+                else if (TexOps.Contains(op)) { tex++; if (f16) texF16++; }
+                else if (Fp32Alu.Contains(op)) fp32++;
+            }
+            long n = freq.Values.Sum();
+            int st = BitConverter.ToUInt16(ctrl, 0x56);
+            uint regs = BitConverter.ToUInt32(ctrl, 0x4c);
+            string top = string.Join(",", freq.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal).Take(12).Select(kv => $"{kv.Key}:{kv.Value}"));
+            double share = n > 0 ? 100.0 * (halfAlu + halfConv) / n : 0;
+            sb.Append($"{f[0]}\t{(st < stages.Length ? stages[st] : st.ToString())}\t{regs}\t{n}\t{halfAlu}\t{halfConv}\t{tex}\t{texF16}\t{fp32}\t{share:F1}\t{top}\n");
+            done++;
+        }
+        if (outPath.Length > 0) File.WriteAllText(outPath, sb.ToString()); else Console.Write(sb.ToString());
+        Console.Error.WriteLine($"census: {done} blocks, {skipped} not NVN2 (skipped), {want.Length} hash prefix(es) asked");
+        if (want.Length > 0)
+            foreach (var w in want.Where(w => !rows.Any(f => f[0].StartsWith(w, StringComparison.OrdinalIgnoreCase))))
+                Console.Error.WriteLine($"census: {w} is not in {corpus}/unique.tsv");
+        return done > 0 ? 0 : 1;
     }
 
     static int Dump(string codePath, string ctrlPath)

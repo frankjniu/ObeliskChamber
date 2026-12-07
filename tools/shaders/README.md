@@ -120,3 +120,19 @@ DebugMode retry); smo 135 valid (87 not translated, 72 of them texture handles, 
   `ampere-bindless-offsets.patch` (offset emulation for pool-indexed textures).
 - Harness: `--texture-pool N` / `--sampler-pool N` (pool array lengths, default 65536 / 4096), `--trace` (single block: stack of
   an exception), CUDA kernels through `CudaKernel.cs` (work group as specialization constants 0..2).
+
+## Native fp16 and register questions (measurement tools)
+
+Two questions decide whether native fp16 or other shader edits are worth building: how much of the hot shaders is half-precision math,
+and how many registers our translation costs against the console's compiler. Nothing here holds or writes game data; the tools read the
+player's own corpus and shader cache where they are and print counts.
+
+- `sassdecode --census <corpus> --hashes 6385c299,ee541a5d,... [--out census.tsv]`: per console block, instruction classes (packed-half
+  ALU, half packs and conversions, `.F16` texture results, fp32 ALU), the console's register count (control +0x4c, inferred) and the most
+  frequent mnemonics. Corpus from `ampere/extract_corpus.py` (docs/AMPERE.md section 8).
+- `fp16_census.py --hashes ... --spirv <cache>/spirv [--edited <cache>/edited] [--sass census.tsv]`: joins that with the translated
+  SPIR-V (instructions, `UnpackHalf2x16` / `PackHalf2x16` calls the front end added) and marks shaders whose half share is 10% or more as
+  candidates for a timing variant. `--self-test` checks the SPIR-V reader.
+- `[nvn] pipeline_stats = <hash prefixes>|all` (runtime/docs/CONFIG_DEV.md) logs the driver's statistics of each pipeline with a listed
+  shader (registers, instructions, as the driver names them) beside the console's register count; `pipeline_stats_report.py <log>` makes
+  the table, `--compare A.log B.log` the differences between two runs (translated vs edited, a pass off vs on). `--self-test` checks the parser.

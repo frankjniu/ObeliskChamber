@@ -61,6 +61,9 @@ struct ShaderControl {
     uint32_t program_start = 0;   // +0x708: 0x30 graphics (SPH there), 0x100 compute
     uint32_t local_size[3] = {};  // +0x748: compute work-group size
     uint32_t shared_size = 0;     // +0x754: compute shared memory bytes (0 = none)
+    // NVN2 only: u32 +0x4c, the registers per thread the console's compiler gave this shader (tools/shaders/docs/AMPERE.md section 3,
+    // *inferred*: 0x6..0xff, typically 0x40-0x80). 0 = not known (Switch 1 layout). Read by [nvn] pipeline_stats only.
+    uint32_t console_regs = 0;
     bool nvn2 = false;            // Switch 2 control section (version word 201 at +4, 0xd8 bytes, Ampere SASS)
     int stage = -1;               // NVN2 only: u16 +0x56 (0 vs, 1 ps, 2 gs, 3 tcs, 4 tes, 5 cs)
     // NVN2 compute only: the slot counts of the program's c[0] resource table (bytes +0xb1 uniform blocks, +0xb2 storage
