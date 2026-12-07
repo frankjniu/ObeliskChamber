@@ -5529,6 +5529,7 @@ void do_copy_buffer_texture(const P_CopyBufTex& p, bool to_texture) {
     SubRes s = sub_of(p.view, p.has_view);
     const VkExtent3D ext = tex_extent(t, s.level);
     P_CopyRegion r = p.has_region ? p.region : P_CopyRegion{0, 0, 0, static_cast<int32_t>(ext.width), static_cast<int32_t>(ext.height), static_cast<int32_t>(ext.depth)};
+    const uint32_t nvn_w = static_cast<uint32_t>(r.w);   // the buffer's row length without a row stride: the NVN width, not the clipped one
     if (tex_scale(t) != 1.0f) {
         // clipped to the image, as the texture-to-texture copy does: below scale 1 the NVN region runs past the smaller image (out of
         // bounds for Vulkan; AMD and Intel may fault). The copy still uses NVN texel coordinates (the warning above).
@@ -5545,7 +5546,7 @@ void do_copy_buffer_texture(const P_CopyBufTex& p, bool to_texture) {
     const uint32_t bw = fi ? fi->block_w : 1, bh = fi ? fi->block_h : 1, bpb = fi ? fi->bytes : 4;
     uint32_t rw = static_cast<uint32_t>(r.w), rh = static_cast<uint32_t>(r.h), rd = std::max<int32_t>(1, r.d);
     VkBufferImageCopy c = {};
-    const uint64_t row_blocks = (rw + bw - 1) / bw;
+    const uint64_t row_blocks = (nvn_w + bw - 1) / bw;
     const uint64_t row_bytes = row_blocks * bpb;
     const uint64_t stride = p.row_stride > 0 ? static_cast<uint64_t>(p.row_stride) : row_bytes;
     c.bufferRowLength = static_cast<uint32_t>(stride / bpb * bw);
