@@ -652,9 +652,17 @@ void keep_hero_name() {
 constexpr const char* kPromptDir = "prompt";   // not a slot name: scan() and the slot copies never see it
 constexpr size_t kPlayIdAt = 0x67;              // the playthrough id in every save file's header (ReportInfo compares it): stream byte 67,
                                                 // the stream starting at 0x24 after the magic and its own header
-// Writes "<root>/prompt/Auto": slot `from`'s Auto with slot `id_of`'s playthrough id, through a temporary file renamed into place, so a
-// reader never sees half a file. g_mu held. False when either file is unreadable or the copy could not be written.
-bool prompt_copy(const std::string& from, const std::string& id_of) {
+// The playthrough id the box compares with: u32 at +8 of the game-state object [0x220ab10] (written by New Game's reset, 0x719360, and by
+// the full load of Auto, 0x71d100; not by Global's read, nor by the prompt's own header read). Read from main of update 131072 (Dec 6).
+constexpr uint64_t kGameState = 0x220ab10, kGameStateId = 8;
+bool play_id_in_memory(uint32_t* out) {
+    uint64_t gs = 0;
+    return g_base && rd(g_base + kGameState, &gs) && gs && rd(gs + kGameStateId, out);
+}
+// Writes "<root>/prompt/Auto": slot `from`'s Auto with playthrough id `id`, through a temporary file renamed into place, so a reader never
+// sees half a file. g_mu held. False when the file is unreadable, already carries `id` (the box shows it as it is), or the copy could not be
+// written.
+bool prompt_copy(const std::string& from, uint32_t id) {
     auto load = [](const stdfs::path& p, std::string* out) {
         std::ifstream f(p, std::ios::binary);
         if (!f) return false;
@@ -662,9 +670,12 @@ bool prompt_copy(const std::string& from, const std::string& id_of) {
         return out->size() >= kPlayIdAt + 4 && static_cast<uint8_t>((*out)[0]) == 0xdd && static_cast<uint8_t>((*out)[1]) == 0xbc &&
                static_cast<uint8_t>((*out)[2]) == 0xef && static_cast<uint8_t>((*out)[3]) == 0xcd;
     };
-    std::string data, own;
-    if (!load(dir_of(from) / "Auto", &data) || !load(dir_of(id_of) / "Auto", &own)) return false;
-    std::memcpy(&data[kPlayIdAt], &own[kPlayIdAt], 4);
+    std::string data;
+    if (!load(dir_of(from) / "Auto", &data)) return false;
+    uint32_t had = 0;
+    std::memcpy(&had, &data[kPlayIdAt], 4);
+    if (had == id) return false;
+    std::memcpy(&data[kPlayIdAt], &id, 4);
     std::error_code ec;
     const stdfs::path dir = root_path() / kPromptDir;
     stdfs::create_directories(dir, ec);
@@ -712,11 +723,12 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
     }
     if (path->size() < 4 || path->compare(0, 4, "/000") != 0 || (path->size() > 4 && (*path)[4] != '/')) return;
     // [fefw] save_prompt_files (on; false: the box shows the save in use, as the game does): the box above the Save list's prompt and
-    // the Load list's Continue prompt (game::menu::ReportInfo, setup 0x16db6a0) reads "000/Auto"'s header for its picture, chapter and play time, but draws nothing
-    // unless the header's playthrough id (4 bytes at kPlayIdAt, the same in every file of one playthrough) matches the game's in memory.
-    // (The Load prompt reads "vNNN/Auto" twice for the load itself, then "000/Auto" for the box: the slot in use.) So for 2 minutes after
-    // a pick, and only until the game writes anything (a save starts with Global, then checks whether Auto exists: that check must see
-    // the slot in use), the box's read goes to a copy of the picked slot's Auto carrying the slot in use's id (prompt_copy). The copy is
+    // the Continue prompt (title and Load list; game::menu::ReportInfo, setup 0x16db6a0) reads "000/Auto"'s header for its picture, chapter
+    // and play time, but draws nothing unless the header's playthrough id (4 bytes at kPlayIdAt, the same in every file of one playthrough)
+    // matches the game's in memory (play_id_in_memory: the last Auto loaded, or New Game's). (The Continue prompt reads "vNNN/Auto" for the
+    // load's header first, then "000/Auto" for the box: the slot in use.) So for 2 minutes after a pick, and only until the game writes
+    // anything (a save starts with Global, then checks whether Auto exists: that check must see the slot in use), the box's read goes to a
+    // copy of the picked slot's Auto carrying the id in memory (prompt_copy), when its own id differs. The copy is
     // only read: the box reads the header into its own stack, and a save is written from the game's memory. Only the first such read
     // after a pick goes there (one read per pick in Kai's Dec 3 runs), and the Continue prompt's Yes and No drop it before the game's own
     // answer runs, so no later read of Auto, such as the load after Yes, gets the copy. Kai's runs (Dec 3) showed the right box on both tabs.
@@ -724,14 +736,14 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
     if (write && (g_prompt_armed || g_prompt_made)) prompt_drop();
     if (save_files && g_prompt_armed && !write && *path == "/000/Auto") {
         g_prompt_armed = false;
-        if (g_box_slot != g_active && Clock::now() - g_pick_at <= std::chrono::minutes(2) && g_written_at < g_pick_at &&
-            has_save(g_box_slot) && has_save(g_active)) {
-            if (prompt_copy(g_box_slot, g_active)) {
+        uint32_t id = 0;
+        if (Clock::now() - g_pick_at <= std::chrono::minutes(2) && g_written_at < g_pick_at && has_save(g_box_slot) && play_id_in_memory(&id)) {
+            if (prompt_copy(g_box_slot, id)) {
                 if (log) NXLOG_I(kTag, "save read %s goes to slot %s's copy (the prompt's box)", path->c_str(), g_box_slot.c_str());
                 *path = std::string("/") + kPromptDir + "/Auto";
                 return;
             }
-            NXLOG_I(kTag, "prompt's box: no copy of slot %s, it shows slot %s", g_box_slot.c_str(), g_active.c_str());
+            if (log) NXLOG_I(kTag, "prompt's box: slot %s as it is", g_box_slot.c_str());
         }
     }
     if (write && path->size() > 4 && path->compare(4, std::string::npos, "/Global") != 0) {      // the game is writing its save
@@ -893,8 +905,10 @@ void on_saved_slot() {
     g_load_slot.clear();
     back_to_saved();
 }
+bool title_prompt(::Ctx* c, uint64_t item);
 void continue_acall(::Ctx* c) {
     on_saved_slot();
+    if (title_prompt(c, c->x[0])) return;
     pass(c, g_base + kContinueA);
 }
 void continue_new_acall(::Ctx* c) {
@@ -1184,6 +1198,34 @@ uint32_t load_pick(::Ctx* c, int i) {
     }
     call(c, g_base + kContinuePrompt, {root, reinterpret_cast<uint64_t>(view), reinterpret_cast<uint64_t>(fn)});
     return kPickDialog;
+}
+// A on the title's Continue: what the game's own ACall (0x16d4ae0) does, the Continue prompt for "000/Auto" (0x881540(root, &path, &fn),
+// root = [item+8]'s +0x98 or [item+8] itself, the same function object, answer 12), but with the path "vNNN/Auto" (NNN the slot in use, so
+// the same file) as the Load list does, so that the next "000/Auto" read is the box's and can get the copy. After left / right the slot in
+// use is another playthrough than the one in memory, and the box came up empty (Kai, Dec 6). Yes and No are the game's own (no slot set:
+// prompt_yes leaves the slot in use, prompt_no only drops the copy). False: not available, the game's own ACall runs.
+bool title_prompt(::Ctx* c, uint64_t item) {
+    static const bool save_files = config_get_bool("fefw", "save_prompt_files", true);
+    if (!save_files || !g_prompt_ok || kind_of(item) != kContinue) return false;
+    uint64_t item_menu = 0, root = 0;
+    if (!rd(item + 0x8, &item_menu) || !item_menu) return false;
+    if (!rd(item_menu + 0x98, &root) || !root) root = item_menu;
+    static char path[16];                 // static: the prompt may keep the pointers past this call
+    static uint64_t view[2], fn[6];
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (g_root.empty() || !has_save(g_active)) return false;
+        std::snprintf(path, sizeof path, "v%s/Auto", g_active.c_str());
+        g_pick_at = Clock::now();
+        prompt_drop();
+        g_box_slot = g_active;
+        g_prompt_armed = true;
+    }
+    view[0] = reinterpret_cast<uint64_t>(path), view[1] = std::strlen(path);
+    fn[0] = g_base + kVtContinueFn, fn[4] = reinterpret_cast<uint64_t>(fn);
+    call(c, g_base + kContinuePrompt, {root, reinterpret_cast<uint64_t>(view), reinterpret_cast<uint64_t>(fn)});
+    c->x[0] = kPickDialog;
+    return true;
 }
 // Slot 6 of the Continue prompt's Yes: the slot the Load list asked about becomes the one in use, then the game's own Yes loads it.
 void prompt_yes(::Ctx* c) {
