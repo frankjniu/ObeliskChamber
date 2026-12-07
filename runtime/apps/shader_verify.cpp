@@ -1159,7 +1159,7 @@ private:
         VkMemoryBarrier2 mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
         mb.srcStageMask = mb.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
         mb.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
-        mb.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_HOST_READ_BIT;
+        mb.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT;   // the copies below; the host read gets its own barrier at the end
         VkDependencyInfo dep = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
         dep.memoryBarrierCount = 1;
         dep.pMemoryBarriers = &mb;
@@ -1174,6 +1174,8 @@ private:
             c.imageExtent = im.extent;
             vkCmdCopyImageToBuffer(cb, im.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, res[i].buf.buf, 1, &c);
         }
+        mb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;   // HOST_READ is valid only with the host stage
+        mb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
         vkCmdPipelineBarrier2(cb, &dep);
         if (vkEndCommandBuffer(cb) != VK_SUCCESS) { vkFreeCommandBuffers(g.dev, g.pool, 1, &cb); why = "vkEndCommandBuffer failed"; return false; }
         VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
