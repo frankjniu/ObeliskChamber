@@ -1324,7 +1324,7 @@ void global_frame() {
         NXLOG_I(kTag, "Global of slot %s read into the game", slot.c_str());
     } else {
         call(c, g_base + kExtraDefaults, {});
-        wr<uint32_t>(gsd + 0, 0), wr<uint32_t>(gsd + 4, 0);
+        wr<uint8_t>(gsd + 0, 0), wr<uint32_t>(gsd + 4, 0);      // +0 is a byte (the game's strb)
         wr<uint8_t>(obj + 0, 0), wr<uint8_t>(obj + 1, 1), wr<uint32_t>(obj + 4, 0);
         NXLOG_I(kTag, "slot %s has no Global: the game's Global is back to its boot state", slot.c_str());
     }
@@ -1378,7 +1378,6 @@ void saveslot_frame() {
     g_global_ok = config_get_bool("fefw", "reread_global", true);
     for (uint64_t f : {kSaveReadFile, kStreamBegin, kGlobalRead, kStreamEnd, kExtraDefaults}) g_global_ok = g_global_ok && fn_lookup(g_base + f);
     if (!g_global_ok) NXLOG_I(kTag, "Global is not read again when the slot changes ([fefw] reread_global off, or the reader is not where expected)");
-    g_global_stale = false;     // switches before this point came before the game's own boot read
     g_tc_ok = fn_lookup(g_base + kSetCurrent);
     if (!g_tc_ok) NXLOG_W(kTag, "the menu's SetCurrent is not where it was expected: the title's cursor starts on the first entry");
     g_hooked = true;
