@@ -228,11 +228,15 @@ class Reverb3dEffect {
     // same order as process(). The feedback network runs per sample exactly as in process(); the outputs are then written four
     // samples at a time, channel by channel in process()'s order (so buffers shared between channels end up the same).
     void process_fast(uint16_t channels, float* const* out, const float* const* in, uint32_t n) {
-#if defined(__FMA__) || defined(__AVX2__) || defined(__FP_FAST_FMAF)
-        // FMA could be contracted into process()'s scalar multiply-adds but never into the SSE2 ones: keep the bits the same.
+#if defined(__FMA__) || defined(__AVX2__) || defined(__FP_FAST_FMAF) || defined(__FAST_MATH__) || defined(_M_FP_FAST)
+        // FMA or fast-math could change process()'s scalar multiply-adds but not the SSE2 ones: keep the bits the same.
         process(channels, out, in, n);
         return;
 #endif
+        // A reflection delay under 3 samples leaves no block of four: process() is as fast then.
+        uint32_t lo = early_tap_[0];
+        for (int e = 1; e < 20; e++) lo = std::min(lo, early_tap_[e]);
+        if (lo < 3) return process(channels, out, in, n);
         switch (channels) {
             case 1: return process_fast_ch<1>(out, in, n);
             case 2: return process_fast_ch<2>(out, in, n);
@@ -261,7 +265,7 @@ class Reverb3dEffect {
     static __m128 tap4(const float* buf, int32_t end0, uint32_t back, uint32_t max, uint32_t s) {
         const int32_t t = end0 + static_cast<int32_t>(s) - static_cast<int32_t>(back) - 1;
         if (t >= 0) return _mm_loadu_ps(buf + t);
-        if (t + 3 < 0) return _mm_loadu_ps(buf + t + static_cast<int32_t>(max) + 1);
+        if (t + 3 < 0) return _mm_loadu_ps(buf + (t + static_cast<int32_t>(max) + 1));
         float v[4];
         for (int k = 0; k < 4; k++) v[k] = buf[t + k < 0 ? t + k + static_cast<int32_t>(max) + 1 : t + k];
         return _mm_loadu_ps(v);

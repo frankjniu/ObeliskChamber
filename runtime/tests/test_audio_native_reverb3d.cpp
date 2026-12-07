@@ -256,3 +256,49 @@ NXTEST(fast_reverb3d_timing) {
         std::printf("  reverb3d timing, %d channels: plain %.0f ns, fast %.0f ns per 240-sample frame (%.2fx)\n", ch, ns[0], ns[1], ns[0] / ns[1]);
     }
 }
+
+// process_fast() against process() over long runs from one reset, so the 400 ms pre-delay line wraps several times (blocks cut at the
+// wrap, taps reading across it), with outputs written into other channels' inputs (out[c] == in[c + 1]) and the effect's state
+// compared through the following frames.
+NXTEST(fast_reverb3d_matches_plain_across_line_wraps) {
+    std::mt19937 r(31);
+    const uint16_t counts[4] = {1, 2, 4, 6};
+    int frames_checked = 0;
+    for (int effect = 0; effect < 16; effect++) {
+        ar::Reverb3dParameter p{};
+        p.channel_count = counts[effect % 4];
+        p.sample_rate = effect % 8 < 4 ? 48000u : 32000u;
+        rnd_params(r, p);
+        if (effect % 3 == 0) p.reflection_delay = static_cast<float>(r() % 200) * 0.00002f;
+        an::Reverb3dEffect a, b;
+        a.reset(mine(p));
+        b.reset(mine(p));
+        const bool cross = effect % 2 == 1;
+        for (int frame = 0; frame < 300; frame++) {  // 72,000 samples: 3.75 wraps at 48 kHz, 5.6 at 32 kHz
+            const uint32_t n = frame % 11 == 5 ? 1 + r() % 239 : N;
+            std::vector<float> ma(kBufs * N);
+            for (auto& v : ma) v = rnd_sample(r) * (frame % 50 < 25 ? 1.0f : 0.0f);  // silent stretches let the tail ring
+            std::vector<float> mb = ma;
+            float *oa[6], *ob[6];
+            const float *ia[6], *ib[6];
+            for (int c = 0; c < p.channel_count; c++) {
+                const int in_i = cross ? c + 1 : c, out_i = cross ? c : 6 + c;
+                oa[c] = ma.data() + out_i * N;
+                ia[c] = ma.data() + in_i * N;
+                ob[c] = mb.data() + out_i * N;
+                ib[c] = mb.data() + in_i * N;
+            }
+            a.process(p.channel_count, oa, ia, n);
+            b.process_fast(p.channel_count, ob, ib, n);
+            int differ = 0;
+            for (size_t i = 0; i < ma.size(); i++) differ += bits(ma[i]) != bits(mb[i]) && !(ma[i] != ma[i] && mb[i] != mb[i]);
+            CHECK_EQ(differ, 0);
+            if (differ) {
+                std::printf("  effect %d (%d channels, %u Hz) differs at frame %d\n", effect, p.channel_count, p.sample_rate, frame);
+                return;
+            }
+            frames_checked++;
+        }
+    }
+    CHECK_EQ(frames_checked, 16 * 300);
+}

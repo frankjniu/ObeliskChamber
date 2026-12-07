@@ -308,8 +308,8 @@ inline void render_source_impl(float* out, int32_t count, uint32_t target_rate, 
 
     const int32_t per_chunk = std::min(trunc_i32(std::trunc((static_cast<float>(kTemp) - fraction) / ratio)), count);
     if constexpr (Fast) {
-#if defined(__FMA__) || defined(__AVX2__) || defined(__FP_FAST_FMAF)
-        // With FMA allowed the compiler may contract the plain path's multiply-adds, which the SSE2 path never does: the bits could
+#if defined(__FMA__) || defined(__AVX2__) || defined(__FP_FAST_FMAF) || defined(__FAST_MATH__) || defined(_M_FP_FAST)
+        // With FMA or fast-math allowed the compiler may contract the plain path's multiply-adds, which the SSE2 path never does: the bits could
         // differ, so use the plain path.
         render_source_impl<false>(out, count, target_rate, p, wbs, st);
         return;
