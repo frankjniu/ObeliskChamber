@@ -405,10 +405,13 @@ std::string slot_route_name(const std::string& slot, const std::string& code) {
     return route_name(code);
 }
 // "<name> 1-6": the route is the one in the slot's chapter file for that part and chapter ("Chapter_Kai_1_6"), named as the game names it;
-// without such a file, "Ch. 1-6".
+// without such a file, "Ch. 1-6". Two routes can be at the same part and chapter (Chapter_Kai_1_6 and Chapter_Dit_1_6): the file whose
+// header names the same route as Auto's is the one played last; when none does, or a header doesn't read, the newest such file (#329).
 std::string chapter_name(const std::string& slot, const SaveInfo& v) {
     char want[24], buf[64];
     std::snprintf(want, sizeof want, "_%d_%d", v.part, v.chapter);
+    std::string pick, newest;
+    stdfs::file_time_type newest_t{};
     std::error_code ec;
     for (stdfs::directory_iterator it(dir_of(slot), ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = it->path().filename().string();
@@ -416,7 +419,19 @@ std::string chapter_name(const std::string& slot, const SaveInfo& v) {
             continue;
         const std::string who = name.substr(8, name.size() - 8 - std::strlen(want));
         if (who.empty() || who.find('_') != std::string::npos) continue;
-        std::snprintf(buf, sizeof buf, "%s %d-%d", utf8_cut(slot_route_name(slot, who), 24).c_str(), v.part, v.chapter);
+        const SaveInfo c = read_info(it->path());
+        if (c.ok && c.route == v.route) {
+            pick = who;
+            break;
+        }
+        std::error_code tec;
+        const stdfs::file_time_type t = it->last_write_time(tec);
+        if (!tec && (newest.empty() || t > newest_t)) newest = who, newest_t = t;
+        else if (newest.empty()) newest = who;
+    }
+    if (pick.empty()) pick = newest;
+    if (!pick.empty()) {
+        std::snprintf(buf, sizeof buf, "%s %d-%d", utf8_cut(slot_route_name(slot, pick), 24).c_str(), v.part, v.chapter);
         return buf;
     }
     std::snprintf(buf, sizeof buf, "Ch. %d-%d", v.part, v.chapter);
