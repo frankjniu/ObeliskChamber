@@ -4251,6 +4251,10 @@ struct Entry {
     uint64_t runs = 0;
 };
 std::unordered_map<const ShaderInfo*, Entry> g_entries;   // render thread only
+VkDescriptorPool g_pool = VK_NULL_HANDLE;
+constexpr uint32_t kSets = 16;                            // a ring of target sets: one per dispatch, rewritten 16 dispatches later
+VkDescriptorSet g_sets[kSets] = {};
+uint32_t g_next = 0;
 constexpr uint32_t kGroupX = 16, kGroupY = 32;            // lighting_edit.py CS_GROUP
 constexpr uint32_t kTargetSet = 3;                        // lighting_edit.py CS_SET
 
@@ -4261,8 +4265,7 @@ bool on() {
             NXLOG_W(kTag, "lighting compute: off: this GPU has no compute shader derivatives (computeDerivativeGroupQuads) ([nvn] lighting_compute)");
             return false;
         }
-        NXLOG_I(kTag, "lighting compute: on ([nvn] lighting_compute): full-screen draws whose fragment shader has a compute variant run as dispatches"
-                "%s", config_get_bool("nvn", "lighting_compute_flip", false) ? " (uv flipped: [nvn] lighting_compute_flip)" : "");
+        NXLOG_I(kTag, "lighting compute: on ([nvn] lighting_compute): full-screen draws whose fragment shader has a compute variant run as dispatches");
         return true;
     }();
     return v;
@@ -4293,23 +4296,38 @@ Entry* entry(const ShaderInfo* fs) {
         return nullptr;
     }
     const VkDevice dev = vkdev();
+    if (!g_pool) {
+        const VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kSets};
+        VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        pi.maxSets = kSets;
+        pi.poolSizeCount = 1;
+        pi.pPoolSizes = &ps;
+        if (vkCreateDescriptorPool(dev, &pi, nullptr, &g_pool) != VK_SUCCESS) { g_pool = VK_NULL_HANDLE; return nullptr; }
+    }
     const VkDescriptorSetLayoutBinding tb = {0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.bindingCount = 1;
     li.pBindings = &tb;
     if (vkCreateDescriptorSetLayout(dev, &li, nullptr, &e.target_layout) != VK_SUCCESS) return nullptr;
+    if (!g_sets[0]) {
+        VkDescriptorSetLayout ls[kSets];
+        for (VkDescriptorSetLayout& l : ls) l = e.target_layout;   // all target layouts are alike: sets from the first serve every entry
+        VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = g_pool;
+        ai.descriptorSetCount = kSets;
+        ai.pSetLayouts = ls;
+        if (vkAllocateDescriptorSets(dev, &ai, g_sets) != VK_SUCCESS) { std::fill(std::begin(g_sets), std::end(g_sets), VK_NULL_HANDLE); return nullptr; }
+    }
     // the variant's pipeline layout: its sets 0..2 and the pool set as prog_layout made them (bind_sets fills those), set 3 the target
     VkDescriptorSetLayout sets[kPoolSet + 1] = {base->sets[0], base->sets[1], base->sets[2], e.target_layout, base->sets[kPoolSet]};
-    const VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 24};   // lighting_edit.py _CsPush: size, uv scale, uv offset
+    const VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 8};
     VkPipelineLayoutCreateInfo pci = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pci.setLayoutCount = base->has_set[kPoolSet] ? kPoolSet + 1 : kPoolSet;
     pci.pSetLayouts = sets;
     pci.pushConstantRangeCount = 1;
     pci.pPushConstantRanges = &pcr;
-    VkPipelineLayout layout = VK_NULL_HANDLE;
-    if (vkCreatePipelineLayout(dev, &pci, nullptr, &layout) != VK_SUCCESS) return nullptr;
     e.pl = *base;
-    e.pl.layout = layout;
+    if (vkCreatePipelineLayout(dev, &pci, nullptr, &e.pl.layout) != VK_SUCCESS) return nullptr;
     e.pl.sets[kTargetSet] = e.target_layout;
     e.pl.has_set[kTargetSet] = false;           // bound here, not by bind_sets
     e.pipe = lighting_compute_pipeline(e.cs.get(), e.pl.layout);
@@ -4369,12 +4387,7 @@ bool run(uint32_t count, uint32_t instances, uint32_t first) {
     prepare_textures(e->pl);    // the textures it samples, as the draw prepared them (already in place: nothing recorded then)
     tex_transition(t, *F, VK_IMAGE_LAYOUT_GENERAL);
     tex_mark_gpu_written(t);
-    bind_sets(e->pl, VK_PIPELINE_BIND_POINT_COMPUTE);   // with g_draw_support from above; may start another command buffer, so first
-    const VkDescriptorSet set = F->alloc_set(e->target_layout);   // the submission's own descriptor pool: freed when the GPU has run it
-    if (!set) {   // the pass is ended already: draw nothing rather than half a frame (logged; not expected)
-        NXLOG_W(kTag, "lighting compute: %.8s: no descriptor set for the target; the lighting is missing this frame", fs->hash.c_str());
-        return true;
-    }
+    const VkDescriptorSet set = g_sets[g_next++ % kSets];
     VkDescriptorImageInfo ii = {VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
     VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     w.dstSet = set;
@@ -4384,14 +4397,10 @@ bool run(uint32_t count, uint32_t instances, uint32_t first) {
     w.pImageInfo = &ii;
     vkUpdateDescriptorSets(vkdev(), 1, &w, 0, nullptr);
     vkCmdBindPipeline(F->cb, VK_PIPELINE_BIND_POINT_COMPUTE, e->pipe);
+    bind_sets(e->pl, VK_PIPELINE_BIND_POINT_COMPUTE);   // with g_draw_support from above
     vkCmdBindDescriptorSets(F->cb, VK_PIPELINE_BIND_POINT_COMPUTE, e->pl.layout, kTargetSet, 1, &set, 0, nullptr);
-    // uv = pixel / size * scale + offset. The variant was made for one orientation of the full-screen triangle's uv against the image rows;
-    // the other window origin flips the viewport (set_viewports_and_scissors), so the uv's y turns over with it. Which origin the variant
-    // matches unflipped is [nvn] lighting_compute_flip (false: the upper-left origin, as the desktop capture is to confirm).
-    struct { uint32_t size[2]; float scale[2]; float offset[2]; } pc = {{ext.width, ext.height}, {1.0f, 1.0f}, {0.0f, 0.0f}};
-    static const bool flip_cfg = config_get_bool("nvn", "lighting_compute_flip", false);
-    if ((S.window_origin == NVN_WINDOW_ORIGIN_MODE_LOWER_LEFT) != flip_cfg) { pc.scale[1] = -1.0f; pc.offset[1] = 1.0f; }
-    vkCmdPushConstants(F->cb, e->pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+    const uint32_t size[2] = {ext.width, ext.height};
+    vkCmdPushConstants(F->cb, e->pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof size, size);
     const bool label = pass_labels_on();
     if (label) label_begin(F->cb, ("lcomp " + fs->hash.substr(0, 8)).c_str());
     vkCmdDispatch(F->cb, (ext.width + kGroupX - 1) / kGroupX, (ext.height + kGroupY - 1) / kGroupY, 1);
@@ -4400,20 +4409,9 @@ bool run(uint32_t count, uint32_t instances, uint32_t first) {
     memory_barrier(F->cb);      // the target's writes before whatever reads it next (the next pass loads it with depth)
     g_dirty = kAllDirty;
     g_bound_pipeline = VK_NULL_HANDLE;
-    if (e->runs++ == 0)
-        NXLOG_I(kTag, "lighting compute: %.8s ran as a dispatch (%ux%u, scale %.3f, %s origin, uv y %s)", fs->hash.c_str(), ext.width, ext.height, P.scale,
-                S.window_origin == NVN_WINDOW_ORIGIN_MODE_LOWER_LEFT ? "lower-left" : "upper-left", pc.scale[1] < 0 ? "flipped" : "as is");
+    if (e->runs++ == 0) NXLOG_I(kTag, "lighting compute: %.8s ran as a dispatch (%ux%u, scale %.3f)", fs->hash.c_str(), ext.width, ext.height, P.scale);
     counters().dispatches.fetch_add(1, std::memory_order_relaxed);
     return true;
-}
-void shutdown() {
-    const VkDevice dev = vkdev();
-    for (auto& [fs, e] : g_entries) {
-        if (e.pipe) vkDestroyPipeline(dev, e.pipe, nullptr);
-        if (e.pl.layout) vkDestroyPipelineLayout(dev, e.pl.layout, nullptr);
-        if (e.target_layout) vkDestroyDescriptorSetLayout(dev, e.target_layout, nullptr);
-    }
-    g_entries.clear();
 }
 }  // namespace lcomp
 
@@ -6992,7 +6990,6 @@ void replay_abort_submit() {
 }
 
 void replay_shutdown() {
-    lcomp::shutdown();   // [nvn] lighting_compute's pipelines and layouts
     if (g_xfb_counter) device().destroy_buffer(g_xfb_counter);
     g_xfb_counter = gfx::Buffer();
     g_xfb_began = g_xfb_active = g_xfb_have_counter = false;
