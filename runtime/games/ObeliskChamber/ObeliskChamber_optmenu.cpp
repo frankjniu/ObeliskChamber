@@ -962,11 +962,11 @@ void list_acall(::Ctx* c) {
     c->x[0] = answer;
 }
 
-// B on a row: the list's owner hears of it, then the game's own slot (it answers "close"). Under a prompt it is the prompt's B and the
-// list stays; the owner is not told then: a B pressed while the game is still saving (or mashed while the prompt opens) forgot the
-// picked slot and the save went to the slot in use. The prompt's own No / B tells the owner (the save code hooks it).
+// B on a row: the list's owner hears of it, then the game's own slot (it answers "close"). Under a prompt it is the prompt's B: the owner
+// hears of it too (it forgets what the row armed, unless the game is already acting on it) and the list stays.
 void list_bcall(::Ctx* c) {
     const uint64_t item = c->x[0];
+    if (list_row(item) >= 0 && g_list.back) g_list.back();
     if (list_row(item) >= 0 && under_prompt(c, item)) {
         static bool told = false;
         if (!told) {
@@ -980,7 +980,6 @@ void list_bcall(::Ctx* c) {
         g_prompt = kPromptNone;
         g_prompt_ignored = 0;
     }
-    if (list_row(item) >= 0 && g_list.back) g_list.back();     // the list is closing
     pass(c, g_ivt[2 + kISlotBCall]);
 }
 // Y on the list (OptList::y): the game's menus give Y nothing here, so the button is read from the pads the game reads (the hid service's

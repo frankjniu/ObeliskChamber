@@ -582,16 +582,19 @@ bool move_save_to(const std::string& target) {
 void apply_pending() {
     const std::string target = g_target;
     g_pending = kPendNone;
-    if (Clock::now() > g_deadline && !optmenu_prompt_up()) {
+    // A prompt still up keeps the pick past kPrompt, for at most a few hours (the list's prompt state can stay set if the menu went
+    // away some other way).
+    const auto now = Clock::now();
+    if (now > g_deadline && (!optmenu_prompt_up() || now > g_deadline + std::chrono::hours(3))) {
         NXLOG_I(kTag, "the slot picked for Save (%s) was not used in time: this save stays in %s", target.c_str(), g_active.c_str());
         return;
     }
     if (!slot_name(target) || target == g_active || g_root.empty()) return;
     if (move_save_to(target)) return;
-    const std::string spare = next_free();
+    const std::string kept = g_active, spare = next_free();
     if (!spare.empty() && spare != g_active && spare != target && move_save_to(spare)) {
         NXLOG_W(kTag, "Save: slot %s could not take this save: it went to the new slot %s instead, and slot %s is as it was", target.c_str(),
-                spare.c_str(), g_active.c_str());
+                spare.c_str(), kept.c_str());
         return;
     }
     NXLOG_W(kTag, "Save: neither slot %s nor a new slot could take this save: it stays in slot %s", target.c_str(), g_active.c_str());
@@ -1100,11 +1103,20 @@ bool rows_close() {
     NXLOG_I(kTag, "Save: saved to slot %s, the list closes (it opens again with its rows as they are now)", g_active.c_str());
     return true;
 }
-// B on the list, or on a prompt over it: a row picked for Save or Load is forgotten.
+bool save_idle();
+// B on the list, or on a prompt over it: a row picked for Load is forgotten, and one picked for Save unless the game is already saving
+// (a B mashed while it saves, before its first file: the save would have gone to the slot in use). A Save prompt's No / B forgets the
+// pick itself (save_no).
 void rows_back() {
     std::lock_guard<std::mutex> lk(g_mu);
-    if (g_pending == kPendSave) NXLOG_I(kTag, "Save: cancelled, slot %s is not saved to", g_target.c_str());
-    g_pending = kPendNone;
+    if (g_pending == kPendSave) {
+        if (g_written_at >= g_pick_at || !save_idle()) {
+            NXLOG_I(kTag, "Save: B while the game saves: slot %s stays picked", g_target.c_str());
+        } else {
+            NXLOG_I(kTag, "Save: cancelled, slot %s is not saved to", g_target.c_str());
+            g_pending = kPendNone;
+        }
+    }
     g_load_slot.clear();
     prompt_drop();
 }
