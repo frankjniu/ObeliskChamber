@@ -305,6 +305,7 @@ struct Volume::Impl {
     stdfs::path root, work, marker, journal_file;
     std::mutex mu;
     std::set<std::string> tomb;   // committed paths deleted since the last commit (journalled volumes)
+    std::set<std::string> failed_tombs;   // the deletions of this mount's last commit whose apply failed (its marker stays)
     bool journal = false, ro = false, ok = false;
 
     bool direct() const { return !journal; }
@@ -650,7 +651,7 @@ uint32_t Volume::open_file(const std::string& path, uint32_t mode, std::shared_p
         h = open_host(host, write, OPEN_EXISTING);
         if (h != INVALID_HANDLE_VALUE) break;
         err = GetLastError();
-        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) break;
+        if (err != ERROR_SHARING_VIOLATION && err != ERROR_LOCK_VIOLATION) break;   // only a hold by another program passes
         Sleep(10);
     }
     if (h == INVALID_HANDLE_VALUE) {
@@ -760,6 +761,30 @@ uint32_t Volume::commit() {
     std::lock_guard<std::mutex> lk(s.mu);
     RootLock lock(to_u8(s.root));
     std::error_code ec;
+    // A decided commit that is not finished (this mount's apply failed, or a crashed process's was kept at start) would be replaced by
+    // this one's marker and the rest of it lost: it is run once more first. Its deletions are then done, so they leave the tombstones
+    // (otherwise this commit's D lines would delete the files it moved in). If it fails again, this commit goes ahead as before.
+    if (stdfs::exists(s.marker, ec)) {
+        std::set<std::string> its_d;
+        {
+            std::ifstream in(s.marker, std::ios::binary);
+            std::string line;
+            while (std::getline(in, line)) {
+                while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+                if (line.size() > 2 && line[0] == 'D') its_d.insert("/" + line.substr(2));
+            }
+        }
+        if (apply_marker(s.marker) >= 0) {
+            for (const std::string& t : its_d) s.tomb.erase(t);
+            s.failed_tombs.clear();
+            NXLOG_I("fs", "commit %s: an earlier decided commit is finished now", to_u8(s.root).c_str());
+        } else {
+            NXLOG_E("fs", "commit %s: an earlier decided commit still can't be finished; this commit replaces it", to_u8(s.root).c_str());
+        }
+    } else if (!s.failed_tombs.empty()) {      // another mount (or the next start) finished it
+        for (const std::string& t : s.failed_tombs) s.tomb.erase(t);
+        s.failed_tombs.clear();
+    }
     if (s.tomb.empty() && !stdfs::exists(s.work, ec)) return 0;
 
     // Phase 1: flush the changed files, write the change list, make it the decided marker with one rename.
@@ -767,8 +792,7 @@ uint32_t Volume::commit() {
     for (const std::string& t : s.tomb) body += "D " + rel_of(t) + "\n";
     int changes = static_cast<int>(s.tomb.size());
     std::vector<std::string> files, dirs;
-    const bool have_work = stdfs::is_directory(s.work, ec);
-    ec.clear();
+    const bool have_work = stdfs::exists(s.work, ec);     // missing: nothing written; an error reading it fails the commit below
     for (stdfs::recursive_directory_iterator it = have_work ? stdfs::recursive_directory_iterator(s.work, ec) : stdfs::recursive_directory_iterator(), end;
          !ec && it != end; it.increment(ec)) {
         std::error_code e2;
@@ -818,8 +842,12 @@ uint32_t Volume::commit() {
     // Phase 2: apply. A crash in here is repaired by the next recover().
     const int applied = apply_marker(s.marker, g_crash_point >= 2 ? g_crash_point - 1 : 0);   // tests: stop after point - 1 steps
     if (g_crash_point >= 2) return rc::kGenericFailure;
-    if (applied < 0) return rc::kGenericFailure;
+    if (applied < 0) {
+        s.failed_tombs = s.tomb;      // the next commit runs the marker again first
+        return rc::kGenericFailure;
+    }
     s.tomb.clear();
+    s.failed_tombs.clear();
     stdfs::remove_all(s.work, ec);
     stdfs::create_directories(s.work, ec);
     NXLOG_I("fs", "commit %s: %d changes", to_u8(s.root).c_str(), changes);
