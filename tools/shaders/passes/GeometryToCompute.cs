@@ -1,5 +1,5 @@
 // Geometry shaders run as compute (for hosts that emulate the geometry stage in compute): one invocation per input primitive
-// and geometry-shader invocation (global id x = primitive's first vertex, y = instance, z = invocation).
+// and geometry-shader invocation (global id x = primitive index (vertices start at x * input vertex count), y = instance, z = invocation).
 // - Per-vertex inputs are read from the vertex stage's output buffer, at the vertex the topology remap table gives for the
 //   primitive's vertex index.
 // - Outputs are kept in the invocation's local-memory vertex record; EmitVertex copies the record to the next slot of the

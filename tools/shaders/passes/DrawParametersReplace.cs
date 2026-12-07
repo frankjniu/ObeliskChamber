@@ -1,4 +1,4 @@
-// Vertex shaders: the NVN driver keeps the draw parameters (base vertex, base instance, draw index) in c[0] words 0x640..0x648.
+// Vertex shaders: the NVN driver keeps the draw parameters (base vertex, base instance, draw index) in c[0] at bytes 0x640..0x648 (words 0x190..0x192).
 // When the host does not write them there (our runtime passes them to Vulkan instead), reads of those words become loads of the
 // matching built-in input. Either way, a shader that reads them is marked as using draw parameters.
 //

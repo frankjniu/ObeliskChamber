@@ -13,17 +13,17 @@ build no longer clone Ryujinx and patch it at build time. This is the first step
   and the resource definitions in `StructuredIr` are still Ryujinx's.
 - Ryujinx's IR optimizations (`Translation/Optimizations`: Optimizer, Utils, ConstantFolding, Simplification, BranchElimination,
   DoubleToFloat, XmadOptimizer, GlobalToStorage, BindlessElimination, BindlessToArray) are gone; ours are `../passes` (`Nx.Shaders.Passes`),
-  also compiled in. The game corpus check for them is pending. GlobalToStorage and the bindless passes were also compared on a scratch set
+  also compiled in. GlobalToStorage and the bindless passes were also compared on a scratch set
   of 101 synthetic programs under 6 setups, since the sample corpus reaches none of their helper or bindless paths.
 - Ryujinx's transforms (`Translation/Transforms`: ITransformPass, TransformPasses, DrawParametersReplace, ForcePreciseEnable,
   VectorComponentSelect, TexturePass, SharedStoreSmallIntCas, SharedAtomicSignedCas, ShufflePass, VertexToCompute,
-  GeometryToCompute) are gone; ours are also in `../passes`. The game corpus check for them is pending. They were also compared on
+  GeometryToCompute) are gone; ours are also in `../passes`. They were also compared on
   a scratch set of 188 synthetic programs (Ampere and hand-encoded Maxwell: texture offsets, four-offset and bindless gathers,
   non-normalized coordinates, gather bias, SNORM buffers, vector indexing, draw parameters, small shared stores and signed shared
   atomics, vertex and geometry shaders as compute; 1,701 translations) under 7 host setups, since the sample corpus reaches few of
   their paths.
 
-Each replacement writes byte-identical output to the code it replaced, checked on the game corpus on a PC (the passes: pending) (12,009 of 12,009 modules
+Each replacement writes byte-identical output to the code it replaced, checked on the game corpus on a PC (12,009 of 12,009 modules
 identical in a byte comparison of the two `spirv` folders, also with `--debug-mode` for the structurizer) and in any build on the 45 synthetic programs of `--warp-tests` and the 222 code blocks of `corpus/sascha_dksh`
 (`scripts/dksh_to_corpus.py`, then `--batch`, also with `--no-float64`, `--host moltenvk`, `--no-divergent-barriers`, `--debug-mode`, `--native-iabs` and a combination).
 What is left of Ryujinx here: the decoder and instruction emitters for Maxwell, the IR and its SSA/CFG builders, the AST node types and the

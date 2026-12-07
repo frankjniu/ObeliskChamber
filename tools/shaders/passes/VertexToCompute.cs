@@ -1,6 +1,7 @@
 // Vertex shaders run as compute (for hosts that emulate geometry or transform feedback stages in compute): the vertex
 // inputs and outputs the fixed-function pipeline would provide are replaced.
-// - Vertex and instance ids and bases come from the vertex info constant buffer and the global invocation id.
+// - Vertex and instance ids: the vertex index comes from the local-memory slot the prologue fills from the index buffer (plus
+//   the base vertex), the instance from the global invocation id; the bases come from the vertex info constant buffer.
 // - Vertex attributes are fetched from per-attribute buffer textures at (attribute offset + vertex id * stride), with the
 //   vertex id by vertex or by instance rate as the buffer is set up; packed RGB10A2 signed attributes are sign-extended
 //   (and normalized) by hand, and components the format lacks read as (0, 0, 0, 1).
