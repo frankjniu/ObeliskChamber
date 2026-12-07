@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """End-to-end oracle: C/C++ test programs -> AArch64 ELF (clang) -> lifted by nxrecomp -> x64 exe (clang-cl + Ninja via
 CMake) -> run; compared with Unicorn executing the original AArch64 code. PASS only if, for every case, every register
-(x0..x30, SP, v0..v31, NZCV, TPIDR*) and every writable byte (data, bss, stack, TLS blocks) is identical.
+(x0..x30, SP, v0..v31, NZCV, TPIDR*) and every writable byte (data, bss, stack, TLS blocks) is identical, except what the lifter
+options NXRECOMP_OPT leave undefined (see ABI_DEAD_*). Under 'nvlocal' that is the whole stack below the final SP, which is where
+every test's own frames were: run the default options too, which still compare every stack byte.
 
     python run_e2e.py [--cases 01_int,03_fp] [--opts O2,O0] [--build D:/path/build] [--jobs N]
 

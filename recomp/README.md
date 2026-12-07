@@ -46,7 +46,8 @@ the registers of the innermost plain frame, which is what the C++ unwinder and t
 `non_volatile_as_local` (hedge-dev, MIT). Test: `recomp/tests/opt_nvlocal_test.py`; the end-to-end oracle's exception programs
 (`12_eh_basic` .. `14_eh_calls`) are the check for the unwinder argument. Not exact below SP: a callee saves the context's x19..x28,
 not its caller's live locals, so the dead save slots it leaves below SP differ; under `nvlocal` the e2e and fncheck oracles compare
-the stack from the final SP up.
+the stack from the final SP up. In e2e that leaves out every test program's own frames, so run it with the default options too:
+those still compare every stack byte.
 
 ## How it is built
 

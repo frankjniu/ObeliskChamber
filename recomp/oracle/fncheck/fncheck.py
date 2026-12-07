@@ -52,7 +52,8 @@ def dead_regs(opt=None):
 def dead_stack(opt=None):
     """True when the guest stack below the final SP is not compared: under 'nvlocal' a callee saves the context's (innermost plain
     frame's) x19..x28 into its frame, not its caller's live locals, so the save slots it leaves below SP after returning hold other
-    bytes than Unicorn's. Memory below SP is dead under the AAPCS64 (no red zone); everything at or above SP is still compared."""
+    bytes than Unicorn's. Memory below SP is dead under the AAPCS64 (no red zone); everything at or above SP is still compared, and
+    so is anything below SP that is not on this thread's recorded stack."""
     opt = _OPT if opt is None else opt
     return 'nvlocal' in opt
 
@@ -154,7 +155,15 @@ def compare(ur, lr, opt=None, limit=8):
     for k in ('fpcr', 'tpidr', 'tpidrro'):
         if a[k] != b[k]:
             d.append('%s: unicorn %#x, lifted %#x' % (k, a[k], b[k]))
-    dead_lo = a['sp'] - STACK_BELOW if dead_stack(opt) and a['sp'] == b['sp'] else None
+    dead_lo = None
+    if dead_stack(opt) and a['sp'] == b['sp']:
+        # only this thread's stack: the recorded pages joined to SP's page going down (a guard page or a gap ends it), at most
+        # STACK_BELOW, so a neighbouring mapping or another thread's stack is still compared
+        dead_lo = a['sp']
+        page = a['sp'] // PAGE * PAGE
+        while page in um.pages and page in lm.pages and a['sp'] - page <= STACK_BELOW:
+            dead_lo = page
+            page -= PAGE
     for addr in sorted(um.pages):
         pu, pl = um.pages[addr], lm.pages.get(addr)
         if pl is None:
