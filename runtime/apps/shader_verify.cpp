@@ -12,7 +12,8 @@
 // is filled from a seeded generator (floats in a working range, mixed with 0, -0, 1, infinities, NaN, denormals and large integers),
 // dispatched, and every storage buffer and storage image is read back. Pass: every 32-bit word equal (in float images any NaN equals any
 // NaN; buffers have no type, so they compare bit for bit). Both modules run twice per seed: output that changes between two runs of one
-// module is "nondeterministic" and is not compared. A shader none of whose output words changed in any seed is "untested", not a pass.
+// module is "nondeterministic" ("varies" when listed in --may-vary) and is not compared; shaders in --not-used are "not-used", not run.
+// A shader none of whose output words changed in any seed is "untested", not a pass.
 //
 // Fragment shaders (second stage): drawn as one triangle over 32x32 R32G32B32A32 colour targets (one per output location, filled with
 // a pattern first) by our own vertex shader (verify_stub_vs.h), which feeds every Location input per-vertex seeded values (interpolated
@@ -60,6 +61,8 @@ namespace {
 struct Args {
     std::string a, b, out, capture;   // capture: [nvn] verify_capture's folder
     std::vector<std::string> hashes, skip;   // hash prefixes to run / to leave out
+    std::vector<std::string> not_used;       // --not-used file: hash prefixes the port never runs (reported "not-used", not run)
+    std::vector<std::string> may_vary;       // --may-vary: hash prefixes whose results legitimately vary run to run ("varies")
     bool all = false;
     int seeds = 8, gpu = -1;
     uint32_t groups = 2;   // work groups per dimension used (x, y; z = 1)
@@ -1347,8 +1350,16 @@ bool parse(int argc, char** argv, Args& a) {
         else if (s == "--gpu") a.gpu = std::atoi(next().c_str());
         else if (s == "--loop-cap") a.loop_cap = static_cast<uint32_t>(std::max(0, std::atoi(next().c_str())));
         else if (s == "--groups") a.groups = static_cast<uint32_t>(std::max(1, std::atoi(next().c_str())));
-        else if (s == "--hashes" || s == "--skip") {
-            std::vector<std::string>& to = s == "--hashes" ? a.hashes : a.skip;
+        else if (s == "--not-used") {   // one hash prefix per line; text after it (or a line starting with #) is a comment
+            std::istringstream f(read_text(next()));
+            std::string line;
+            while (std::getline(f, line)) {
+                const size_t e = line.find_first_of(" \t\r#");
+                const std::string h = line.substr(0, e);
+                if (!h.empty()) a.not_used.push_back(h);
+            }
+        } else if (s == "--hashes" || s == "--skip" || s == "--may-vary") {
+            std::vector<std::string>& to = s == "--hashes" ? a.hashes : s == "--skip" ? a.skip : a.may_vary;
             std::string cur;
             for (const char c : next() + ",") {
                 if (c == ',' || c == ' ') { if (!cur.empty()) to.push_back(cur); cur.clear(); }
@@ -1367,7 +1378,7 @@ bool parse(int argc, char** argv, Args& a) {
 int main(int argc, char** argv) {
     Args args;
     if (!parse(argc, argv, args)) {
-        std::fprintf(stderr, "usage: nxrt_shader_verify --a <spirv dir> [--b <spirv dir>] (--hashes h1,h2 | --all | --capture dir) [--skip h1,h2] [--seeds 8] [--groups 2] [--loop-cap 262144 (0: off)] [--gpu N] [--out report.tsv]\n");
+        std::fprintf(stderr, "usage: nxrt_shader_verify --a <spirv dir> [--b <spirv dir>] (--hashes h1,h2 | --all | --capture dir) [--skip h1,h2] [--not-used list.txt] [--may-vary h1,h2] [--seeds 8] [--groups 2] [--loop-cap 262144 (0: off)] [--gpu N] [--out report.tsv]\n");
         return 2;
     }
     Folder fa, fb;
@@ -1398,7 +1409,17 @@ int main(int argc, char** argv) {
             std::fprintf(out, "%s\tnot-run\tthe device was lost earlier in this run\n", h.c_str());
             continue;
         }
-        const Result r = verify(v, fa, args.b.empty() ? nullptr : &fb, h, args);
+        auto listed = [&](const std::vector<std::string>& l) {
+            for (const std::string& p : l) if (h.compare(0, p.size(), p) == 0) return true;
+            return false;
+        };
+        if (listed(args.not_used)) {
+            ++totals["not-used"];
+            std::fprintf(out, "%s\tnot-used\tlisted in --not-used (the port never runs it)\n", h.c_str());
+            continue;
+        }
+        Result r = verify(v, fa, args.b.empty() ? nullptr : &fb, h, args);
+        if (r.status == "nondeterministic" && listed(args.may_vary)) r.status = "varies";   // known order-dependent results (--may-vary)
         ++totals[r.status];
         std::fprintf(out, "%s\t%s\t%s\n", h.c_str(), r.status.c_str(), r.detail.c_str());
         std::fflush(out);

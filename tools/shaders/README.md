@@ -186,3 +186,9 @@ run: 3 of 3,688 shaders). The verifier gives every invocation one budget of loop
 be (those can still hang). When A and B have different loop shapes the shader is reported `unsupported`, because their loops would stop
 at different points. A pass under a cap that was reached covers only the capped run of the loop. The tool does not report whether the
 budget ran out.
+
+Shaders the port never runs (`--not-used list.txt`, one hash prefix per line, `#` starts a comment): reported `not-used` and not run.
+The console's NVIDIA DLSS module (subsdk0) carries 121 CUDA kernels that the translator turns into compute shaders. Our runtime
+replaces that module, so none of them run in the port. Make the list on the tester's PC from the corpus (`cuda_kernels.tsv`) and keep
+it there with the corpus. Shaders whose results legitimately change from run to run (`--may-vary h1,h2`), such as a float sum built
+by atomics in completion order (ef6da91d) or a suspected race (77e4809e), are reported `varies` instead of `nondeterministic`.
