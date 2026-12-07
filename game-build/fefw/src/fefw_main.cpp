@@ -125,7 +125,7 @@ bool dir_exists(const std::string& p) {
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-// [boot] gpu_thread (C1, a shorter start; off by default). The Vulkan device (with Streamline and its DLSS checks when DLSS is chosen), the
+// [boot] gpu_thread (C1, a shorter start; on by default since 0.4.0, false brings back the old order). The Vulkan device (with Streamline and its DLSS checks when DLSS is chosen), the
 // renderer and the NVN back end are made on their own thread while the main thread loads, registers and links the game's modules and the
 // game starts. The game's first graphics call (nvnBootstrapLoader, nv::InitializeGraphics, the display HLEs: nxrt/boot_gpu.h) waits for
 // them. Play mode starts on the main thread without graphics, and its graphics half (the F1 overlay and the rest, play::attach_graphics)
@@ -680,7 +680,7 @@ int fefw_run(int argc, char** argv) {
                 wd.height = disp.height;
                 if (!nxrt::platform::create_window(wd)) die("cannot create the game window (Vulkan 1.3 driver needed; the reason is in the log)");
             }
-            if (nxrt::config_get_bool("boot", "gpu_thread", false)) {
+            if (nxrt::config_get_bool("boot", "gpu_thread", true)) {
                 GpuBoot& b = g_gpu_boot;
                 b.headless = headless;
                 b.disp = disp;
