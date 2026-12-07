@@ -18,7 +18,9 @@
 // a pattern first) by our own vertex shader (verify_stub_vs.h), which feeds every Location input per-vertex seeded values (interpolated
 // floats, flat integers); the targets are compared like storage images, so a discarded pixel keeps the pattern in both.
 // Vertex shaders are drawn with seeded attributes and their outputs captured by transform feedback (verify_xfb.h). Texture pool arrays
-// (handles the translator could not pin) get 8 distinct seeded textures repeated over every element, and the point sampler.
+// (handles the translator could not pin) get 8 distinct seeded textures repeated over every element, and the point sampler: a pass shows
+// A and B read the same element mod 8, at the translator's bindings (the runtime's move to kPoolSet is not covered). The normal (not
+// update-after-bind) descriptor limits apply, which some drivers (Mesa ANV) may set below 65536.
 // --capture (buffers a game session wrote, [nvn] verify_capture) replaces the seeds for compute shaders.
 // Not yet: geometry and tessellation shaders, depth-only fragment shaders, input/output arrays, depth and multisampled textures, texel
 // buffers, descriptor arrays other than the pools (reported "unsupported"). Nothing from the game is written by this tool except the report (hashes and counts).
@@ -113,8 +115,9 @@ Module load_module(const Folder& f, const std::string& hash) {
 }
 
 std::string meaning_key(const DescriptorBinding& b, bool by_slot) {   // nvn_verify_key.h; the pool arrays by their pool binding
-    if (b.nvn.source == NvnSource::SamplerPoolArray) return "pool.samplers";
-    if (b.nvn.source == NvnSource::TexturePoolArray) return pool_binding_of(b) == int(kPoolTexCube) ? "pool.cube" : "pool.2d";
+    // the length is part of it: the shader clamps the id to its own array, so two lengths read other elements for the same handle
+    if (b.nvn.source == NvnSource::SamplerPoolArray) return "pool.samplers/" + std::to_string(b.count);
+    if (b.nvn.source == NvnSource::TexturePoolArray) return (pool_binding_of(b) == int(kPoolTexCube) ? "pool.cube/" : "pool.2d/") + std::to_string(b.count);
     return verify_meaning_key(b, by_slot);
 }
 
@@ -178,6 +181,7 @@ struct Gpu {
     nxrt::gfx::DeviceLimitsExt limits;
     bool cube_array = false;
     VkPhysicalDeviceLimits vk_limits{};   // descriptor counts, for the texture pool arrays
+    bool nonuniform_images = false;       // shaderSampledImageArrayNonUniformIndexing: the pool arrays are indexed per lane
     bool xfb = false;   // VK_EXT_transform_feedback: vertex shaders can be verified
     uint32_t xfb_buffers = 0, xfb_stride = 0, xfb_stream = 0;   // its limits: buffers, bytes per vertex in a buffer / in stream 0
 
@@ -245,6 +249,7 @@ struct Gpu {
         feat.subgroup_size_control = f13.subgroupSizeControl;
         feat.compute_full_subgroups = f13.computeFullSubgroups;
         cube_array = f2.features.imageCubeArray;
+        nonuniform_images = f12.shaderSampledImageArrayNonUniformIndexing;
         VkPhysicalDeviceSubgroupSizeControlProperties sp = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
         VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &sp};
         vkGetPhysicalDeviceProperties2(pd, &p2);
@@ -507,18 +512,21 @@ public:
             if (m.refl.outputs.empty()) return "fragment shader with no colour output (depth-only)";
         }
         std::map<std::string, int> keys;
-        uint64_t images = 0, samplers = 0;   // descriptors per stage, against the GPU's limits
+        uint64_t images = 0, samplers = 0, resources = color_count(m);   // descriptors per stage (and colour targets), against the GPU's limits
         for (const DescriptorBinding& b : m.refl.bindings) {
             if (is_pool_array(b)) {
                 const int to = pool_binding_of(b);
                 if (to < 0) return "texture pool array with an image shape the pool set does not have";
                 const uint32_t cap = to == int(kPoolSamplers) ? kPoolSamplerCount : kPoolTextureCount;
                 if (b.count == 0 || b.count > cap) return "texture pool array of " + std::to_string(b.count) + " elements";
+                if (!g.nonuniform_images) return "texture pool array (the GPU has no non-uniform sampled image indexing)";
             } else if (b.count != 1) {
                 return "descriptor array";
             }
-            (b.type == DescriptorType::Sampler ? samplers : images) += b.type == DescriptorType::Sampler || b.type == DescriptorType::SampledImage ||
-                                                                       b.type == DescriptorType::CombinedImageSampler ? b.count : 0;
+            // a combined image sampler counts against both limits; every descriptor against maxPerStageResources
+            if (b.type == DescriptorType::Sampler || b.type == DescriptorType::CombinedImageSampler) samplers += b.count;
+            if (b.type == DescriptorType::SampledImage || b.type == DescriptorType::CombinedImageSampler) images += b.count;
+            resources += b.count;
             if (b.type == DescriptorType::Sampler) {
                 // a separate sampler: our point sampler
             } else if (b.type == DescriptorType::CombinedImageSampler || b.type == DescriptorType::SampledImage || b.type == DescriptorType::StorageImage) {
@@ -532,7 +540,7 @@ public:
         }
         const VkPhysicalDeviceLimits& l = g.vk_limits;
         if (images > l.maxPerStageDescriptorSampledImages || images > l.maxDescriptorSetSampledImages ||
-            samplers > l.maxPerStageDescriptorSamplers || samplers > l.maxDescriptorSetSamplers || images + samplers > l.maxPerStageResources)
+            samplers > l.maxPerStageDescriptorSamplers || samplers > l.maxDescriptorSetSamplers || resources > l.maxPerStageResources)
             return "texture pool arrays exceed the GPU's descriptor limits (" + std::to_string(images) + " textures, " + std::to_string(samplers) + " samplers)";
         return {};
     }
