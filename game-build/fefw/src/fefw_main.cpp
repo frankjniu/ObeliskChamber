@@ -21,6 +21,7 @@
 #endif
 #include <windows.h>
 
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -125,7 +126,7 @@ bool dir_exists(const std::string& p) {
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-// [boot] gpu_thread (C1, a shorter start; off by default). The Vulkan device (with Streamline and its DLSS checks when DLSS is chosen), the
+// [boot] gpu_thread (C1, a shorter start; on by default since 0.4.0, false brings back the old order). The Vulkan device (with Streamline and its DLSS checks when DLSS is chosen), the
 // renderer and the NVN back end are made on their own thread while the main thread loads, registers and links the game's modules and the
 // game starts. The game's first graphics call (nvnBootstrapLoader, nv::InitializeGraphics, the display HLEs: nxrt/boot_gpu.h) waits for
 // them. Play mode starts on the main thread without graphics, and its graphics half (the F1 overlay and the rest, play::attach_graphics)
@@ -680,7 +681,20 @@ int fefw_run(int argc, char** argv) {
                 wd.height = disp.height;
                 if (!nxrt::platform::create_window(wd)) die("cannot create the game window (Vulkan 1.3 driver needed; the reason is in the log)");
             }
-            if (nxrt::config_get_bool("boot", "gpu_thread", false)) {
+            bool gpu_thread = nxrt::config_get_bool("boot", "gpu_thread", true);
+            if (gpu_thread && !headless && (disp.window_mode != "windowed" || disp.monitor > 0)) {
+                // [fefw] output = window takes the game's output size from the window at play start. With gpu_thread the switch to
+                // borderless or exclusive and the move to another display only happen once the device exists (play::attach_graphics),
+                // so that size would be the windowed one: keep the old order there.
+                std::string out = nxrt::config_get_str("fefw", "output", "console");
+                for (char& ch : out) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                if (out == "window") {
+                    gpu_thread = false;
+                    NXLOG_I("boot", "gpu_thread: off for this start ([fefw] output = window with a %s window%s: the output size needs the placed window)",
+                            disp.window_mode.c_str(), disp.monitor > 0 ? " on another display" : "");
+                }
+            }
+            if (gpu_thread) {
                 GpuBoot& b = g_gpu_boot;
                 b.headless = headless;
                 b.disp = disp;
