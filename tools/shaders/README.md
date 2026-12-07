@@ -152,7 +152,9 @@ shaders covers their forms; a form only never-drawn shaders hold is the short li
 Runs two translations of the same shader on the GPU with identical seeded inputs and compares every output word (any NaN equals any NaN).
 `--a` is the reference folder (the shader cache's `spirv`), `--b` the candidate (a new translator's output, a SPIR-V pass, `edited`); without
 `--b` it runs A twice and reports shaders whose output is not deterministic. Bindings are matched by their NVN meaning from each folder's
-`results.tsv`, so the two translations may number their bindings differently. First stage: compute shaders with uniform and storage buffers
+`results.tsv`, so the two translations may number their bindings differently. Fragment shaders (second stage, not yet run on a GPU) are drawn as one
+triangle over 32x32 float/int targets by our own vertex shader (runtime/apps/verify_stub_vs.h), which feeds every input seeded per-vertex values; the
+targets compare like storage images. First stage: compute shaders with uniform and storage buffers
 and 2D/3D/cube/array colour textures and storage images; other shapes are reported `unsupported`. Buffers compare bit for bit; float images
 treat any NaN as equal to any NaN. Output, one line per shader:
 

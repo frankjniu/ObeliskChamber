@@ -14,8 +14,12 @@
 // NaN; buffers have no type, so they compare bit for bit). Both modules run twice per seed: output that changes between two runs of one
 // module is "nondeterministic" and is not compared. A shader none of whose output words changed in any seed is "untested", not a pass.
 //
-// Not yet: pixel and vertex shaders, depth and multisampled textures, texel buffers, texture pool arrays (reported "unsupported"), and
-// inputs captured from real draws. Nothing from the game is written by this tool except the report (hashes and counts).
+// Fragment shaders (second stage): drawn as one triangle over 32x32 R32G32B32A32 colour targets (one per output location, filled with
+// a pattern first) by our own vertex shader (verify_stub_vs.h), which feeds every Location input per-vertex seeded values (interpolated
+// floats, flat integers); the targets are compared like storage images, so a discarded pixel keeps the pattern in both.
+// --capture (buffers a game session wrote, [nvn] verify_capture) replaces the seeds for compute shaders.
+// Not yet: vertex and geometry shaders, depth-only fragment shaders, input/output arrays, depth and multisampled textures, texel buffers,
+// texture pool arrays (reported "unsupported"). Nothing from the game is written by this tool except the report (hashes and counts).
 #include <volk.h>
 
 #include <algorithm>
@@ -37,6 +41,7 @@
 #include "nvn_shaders.h"
 #include "nvn_subgroup.h"
 #include "nvn_verify_key.h"
+#include "verify_stub_vs.h"
 
 namespace fs = std::filesystem;
 using namespace nxrt::nvn::be;
@@ -296,6 +301,7 @@ struct Image {
     }
 };
 
+constexpr uint32_t kTargetSize = 32;           // fragment shaders: colour targets this many pixels square
 constexpr uint32_t kTexSize = 16;               // texels per side (layers: 6 for cubes, 2 for arrays, 4 deep for 3D)
 constexpr VkDeviceSize kUniformBytes = 65536;   // c[n] is declared vec4[4096]
 constexpr VkDeviceSize kStorageBytes = 1u << 20;
@@ -346,6 +352,8 @@ struct Resource {
     Image image;
     bool output = false;          // storage buffers and storage images are compared
     bool nan_ok = false;          // float image: any NaN equals any NaN
+    bool attachment = false;      // fragment shaders: a colour target (not a descriptor), compared like a storage image
+    uint32_t location = 0;
 };
 
 // One output of a run: its words, what it held before the dispatch, and the comparison rule.
@@ -426,7 +434,17 @@ public:
 
     // Whether this stage of the verifier can run `m`, before anything is allocated. Empty: yes; else the reason.
     std::string unsupported(const Module& m, bool by_slot) const {
-        if (m.refl.stage != ShaderStage::Compute) return "not a compute shader (this stage of the verifier)";
+        if (m.refl.stage != ShaderStage::Compute && m.refl.stage != ShaderStage::Fragment) return "not a compute or fragment shader (this stage of the verifier)";
+        if (m.refl.stage == ShaderStage::Fragment) {   // drawn with our own vertex shader: every input and output a plain scalar or vector
+            for (const ShaderIo& io : m.refl.inputs)
+                if (io.array != 1 || io.type == ScalarType::Other || io.type == ScalarType::Bool || io.components < 1 || io.components > 4)
+                    return "fragment input at location " + std::to_string(io.location) + " is not a plain scalar or vector";
+            for (const ShaderIo& io : m.refl.outputs) {
+                if (io.array != 1 || io.type == ScalarType::Other || io.type == ScalarType::Bool || io.component != 0 || io.location >= 8)
+                    return "fragment output at location " + std::to_string(io.location) + " is not a plain colour target";
+            }
+            if (m.refl.outputs.empty()) return "fragment shader with no colour output (depth-only)";
+        }
         std::map<std::string, int> keys;
         for (const DescriptorBinding& b : m.refl.bindings) {
             if (b.set == kPoolSet || b.count != 1) return "texture pool array or descriptor array";
@@ -486,6 +504,22 @@ public:
                 r.nan_ok = f == VK_FORMAT_R32G32B32A32_SFLOAT || f == VK_FORMAT_R32_SFLOAT;
             }
         }
+        if (m.refl.stage == ShaderStage::Fragment) {
+            for (const ShaderIo& io : m.refl.outputs) {   // one colour target per output location, filled with a fixed pattern
+                res.emplace_back();
+                Resource& r = res.back();
+                r.key = "rt" + std::to_string(io.location);
+                r.type = DescriptorType::StorageImage;     // compared as an image; never written to a descriptor
+                r.attachment = true;
+                r.location = io.location;
+                r.output = true;
+                const VkFormat f = io.type == ScalarType::Sint ? VK_FORMAT_R32G32B32A32_SINT : io.type == ScalarType::Uint ? VK_FORMAT_R32G32B32A32_UINT
+                                                                                             : VK_FORMAT_R32G32B32A32_SFLOAT;
+                r.nan_ok = f == VK_FORMAT_R32G32B32A32_SFLOAT;
+                if (!make_target(f, r)) { why = "colour target creation failed"; release(); return false; }
+            }
+            vs_words = stub_vs(m, seed);
+        }
         if (!cap || !cap->bufs.count("cb0")) point_storage_descriptors(m, res);   // a captured c[0] is the runtime's (descriptor words 0)
         if (cap) cap_missed = cap->bufs.size() > cap_used ? cap->bufs.size() - cap_used : 0;
         uint32_t gx = groups, gy = groups, gz = 1;
@@ -531,6 +565,66 @@ private:
         }
     }
 
+    std::vector<uint32_t> vs_words;   // fragment shaders: the vertex shader of this run (verify_stub_vs.h)
+
+    // Our vertex shader for `m`: every fragment input gets per-vertex values from the seed (floats mostly 0..1, as texture coordinates,
+    // some -4..4; integers 0..63), the same in A and B since they are keyed by location and component.
+    static std::vector<uint32_t> stub_vs(const Module& m, uint32_t seed) {
+        std::vector<verifyvs::Out> outs;
+        for (const ShaderIo& io : m.refl.inputs) {
+            verifyvs::Out o;
+            o.location = io.location;
+            o.component = io.component;
+            o.components = io.components;
+            o.kind = io.type == ScalarType::Sint ? verifyvs::Kind::Sint : io.type == ScalarType::Uint ? verifyvs::Kind::Uint : verifyvs::Kind::Float;
+            std::mt19937 rng(seed * 2654435761u ^ fnv("in" + std::to_string(io.location) + "." + std::to_string(io.component)));
+            std::uniform_real_distribution<float> uv(0.0f, 1.0f), wide(-4.0f, 4.0f);
+            for (auto& vtx : o.value)
+                for (uint32_t& c : vtx) {
+                    if (o.kind != verifyvs::Kind::Float) { c = rng() % 64; continue; }
+                    const float v = rng() % 4 ? uv(rng) : wide(rng);
+                    std::memcpy(&c, &v, 4);
+                }
+            outs.push_back(o);
+        }
+        return verifyvs::build(outs);
+    }
+
+    bool make_target(VkFormat f, Resource& r) {
+        Image& im = r.image;
+        im.format = f;
+        im.extent = {kTargetSize, kTargetSize, 1};
+        im.layers = 1;
+        VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ii.imageType = VK_IMAGE_TYPE_2D;
+        ii.format = f;
+        ii.extent = im.extent;
+        ii.mipLevels = 1;
+        ii.arrayLayers = 1;
+        ii.samples = VK_SAMPLE_COUNT_1_BIT;
+        ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        if (vkCreateImage(g.dev, &ii, nullptr, &im.img) != VK_SUCCESS) return false;
+        VkMemoryRequirements mr;
+        vkGetImageMemoryRequirements(g.dev, im.img, &mr);
+        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        ai.allocationSize = mr.size;
+        ai.memoryTypeIndex = g.mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (ai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(g.dev, &ai, nullptr, &im.mem) != VK_SUCCESS) return false;
+        if (vkBindImageMemory(g.dev, im.img, im.mem, 0) != VK_SUCCESS) return false;
+        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = im.img;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = f;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (vkCreateImageView(g.dev, &vi, nullptr, &im.view) != VK_SUCCESS) return false;
+        const VkDeviceSize bytes = 16ull * kTargetSize * kTargetSize;
+        r.init.assign(static_cast<size_t>(bytes / 4), 0xa5a5a5a5u);   // a pixel the shader does not write (discard) keeps it in A and B
+        if (!r.buf.make(g, bytes, 0)) return false;
+        std::memcpy(r.buf.map, r.init.data(), bytes);
+        return true;
+    }
+
     bool make_image(const DescriptorBinding& b, VkFormat f, std::mt19937& rng, Resource& r) {
         const ImageShape& s = b.image;
         Image& im = r.image;
@@ -573,6 +667,77 @@ private:
         return true;
     }
 
+    static uint32_t color_count(const Module& m) {
+        uint32_t n = 0;
+        for (const ShaderIo& io : m.refl.outputs) n = std::max(n, io.location + 1);
+        return n;
+    }
+
+    // Our vertex shader (vs_words, made by run()) and the fragment shader, drawing into R32G32B32A32 targets, no depth, no blending.
+    bool graphics_pipeline(const Module& m, const std::vector<Resource>& res, VkPipelineLayout layout, VkPipeline& pipe, std::string& why) {
+        VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE;
+        auto module = [&](const std::vector<uint32_t>& w, VkShaderModule& out) {
+            VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+            smi.codeSize = w.size() * 4;
+            smi.pCode = w.data();
+            return vkCreateShaderModule(g.dev, &smi, nullptr, &out) == VK_SUCCESS;
+        };
+        if (!module(vs_words, vs) || !module(m.words, fs)) {
+            if (vs) vkDestroyShaderModule(g.dev, vs, nullptr);
+            why = "shader module creation failed";
+            return false;
+        }
+        VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}, {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
+        st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+        st[0].module = vs;
+        st[0].pName = "main";
+        st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        st[1].module = fs;
+        st[1].pName = m.refl.entry.empty() ? "main" : m.refl.entry.c_str();
+        const uint32_t n = color_count(m);
+        std::vector<VkFormat> formats(n, VK_FORMAT_UNDEFINED);
+        for (const Resource& r : res) if (r.attachment) formats[r.location] = r.image.format;
+        VkPipelineRenderingCreateInfo rci = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+        rci.colorAttachmentCount = n;
+        rci.pColorAttachmentFormats = formats.data();
+        VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+        vp.viewportCount = vp.scissorCount = 1;
+        VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        rs.polygonMode = VK_POLYGON_MODE_FILL;
+        rs.cullMode = VK_CULL_MODE_NONE;
+        rs.lineWidth = 1.0f;
+        VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        std::vector<VkPipelineColorBlendAttachmentState> blend(n);
+        for (auto& b : blend) b = {VK_FALSE, {}, {}, {}, {}, {}, {}, 0xf};
+        VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+        cb.attachmentCount = n;
+        cb.pAttachments = blend.data();
+        const VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        ds.dynamicStateCount = 2;
+        ds.pDynamicStates = dyn;
+        VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rci};
+        gi.stageCount = 2;
+        gi.pStages = st;
+        gi.pVertexInputState = &vi;
+        gi.pInputAssemblyState = &ia;
+        gi.pViewportState = &vp;
+        gi.pRasterizationState = &rs;
+        gi.pMultisampleState = &ms;
+        gi.pColorBlendState = &cb;
+        gi.pDynamicState = &ds;
+        gi.layout = layout;
+        const VkResult pr = vkCreateGraphicsPipelines(g.dev, VK_NULL_HANDLE, 1, &gi, nullptr, &pipe);
+        vkDestroyShaderModule(g.dev, vs, nullptr);
+        vkDestroyShaderModule(g.dev, fs, nullptr);
+        if (pr != VK_SUCCESS) { pipe = VK_NULL_HANDLE; why = "pipeline creation failed (" + std::to_string(pr) + ")"; return false; }
+        return true;
+    }
+
     bool dispatch(const Module& m, std::vector<Resource>& res, uint32_t gx, uint32_t gy, uint32_t gz, std::string& why) {
         // every object of this dispatch, destroyed on every way out
         struct Objs {
@@ -588,12 +753,14 @@ private:
                 for (VkDescriptorSetLayout l : dsl) if (l) vkDestroyDescriptorSetLayout(d, l, nullptr);
             }
         } o{g.dev};
+        const bool frag = m.refl.stage == ShaderStage::Fragment;
+        const VkShaderStageFlags stage_bit = frag ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_COMPUTE_BIT;
         // descriptor set layouts by set number, from the reflection
         uint32_t max_set = 0;
         for (const DescriptorBinding& b : m.refl.bindings) max_set = std::max(max_set, b.set);
         std::vector<std::vector<VkDescriptorSetLayoutBinding>> per_set(m.refl.bindings.empty() ? 0 : max_set + 1);
         for (const DescriptorBinding& b : m.refl.bindings)
-            per_set[b.set].push_back({b.binding, static_cast<VkDescriptorType>(b.type), 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+            per_set[b.set].push_back({b.binding, static_cast<VkDescriptorType>(b.type), 1, stage_bit, nullptr});
         std::vector<VkDescriptorSetLayout>& dsl = o.dsl;
         dsl.assign(per_set.size(), VK_NULL_HANDLE);
         for (size_t s = 0; s < per_set.size(); ++s) {
@@ -607,24 +774,28 @@ private:
         pli.pSetLayouts = dsl.data();
         VkPipelineLayout& layout = o.layout;
         VKCW(vkCreatePipelineLayout(g.dev, &pli, nullptr, &layout));
-        VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        smi.codeSize = m.words.size() * 4;
-        smi.pCode = m.words.data();
-        VkShaderModule sm;
-        VKCW(vkCreateShaderModule(g.dev, &smi, nullptr, &sm));
-        VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        ci.stage.module = sm;
-        ci.stage.pName = m.refl.entry.empty() ? "main" : m.refl.entry.c_str();
-        // the game's shaders assume 32-lane warps: the runtime's own rule (nvn_subgroup.h), for shaders that use subgroups
-        VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rs{};
-        gpu::require_guest_subgroup(ci.stage, rs, gpu::subgroup_shader(m.words), g.feat, g.limits);
-        ci.layout = layout;
         VkPipeline& pipe = o.pipe;
-        const VkResult pr = vkCreateComputePipelines(g.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &pipe);
-        vkDestroyShaderModule(g.dev, sm, nullptr);
-        if (pr != VK_SUCCESS) { pipe = VK_NULL_HANDLE; why = "pipeline creation failed (" + std::to_string(pr) + ")"; return false; }
+        if (frag) {
+            if (!graphics_pipeline(m, res, layout, pipe, why)) return false;
+        } else {
+            VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+            smi.codeSize = m.words.size() * 4;
+            smi.pCode = m.words.data();
+            VkShaderModule sm;
+            VKCW(vkCreateShaderModule(g.dev, &smi, nullptr, &sm));
+            VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+            ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+            ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            ci.stage.module = sm;
+            ci.stage.pName = m.refl.entry.empty() ? "main" : m.refl.entry.c_str();
+            // the game's shaders assume 32-lane warps: the runtime's own rule (nvn_subgroup.h), for shaders that use subgroups
+            VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rs{};
+            gpu::require_guest_subgroup(ci.stage, rs, gpu::subgroup_shader(m.words), g.feat, g.limits);
+            ci.layout = layout;
+            const VkResult pr = vkCreateComputePipelines(g.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &pipe);
+            vkDestroyShaderModule(g.dev, sm, nullptr);
+            if (pr != VK_SUCCESS) { pipe = VK_NULL_HANDLE; why = "pipeline creation failed (" + std::to_string(pr) + ")"; return false; }
+        }
 
         // descriptors
         std::vector<VkDescriptorPoolSize> sizes = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 64}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 64},
@@ -647,7 +818,7 @@ private:
         std::vector<VkDescriptorBufferInfo> bis(res.size());
         std::vector<VkDescriptorImageInfo> iis(res.size());
         std::vector<VkWriteDescriptorSet> writes;
-        for (size_t i = 0; i < res.size(); ++i) {
+        for (size_t i = 0; i < m.refl.bindings.size(); ++i) {   // the colour targets after them are not descriptors
             const DescriptorBinding& b = m.refl.bindings[i];
             VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             w.dstSet = sets[b.set];
@@ -698,11 +869,38 @@ private:
             c.imageExtent = im.extent;
             vkCmdCopyBufferToImage(cb, res[i].buf.buf, im.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
             barrier(im.img, im.layers, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    res[i].type == DescriptorType::StorageImage ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    res[i].attachment ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                    : res[i].type == DescriptorType::StorageImage ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
-        if (!sets.empty()) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, static_cast<uint32_t>(sets.size()), sets.data(), 0, nullptr);
-        vkCmdDispatch(cb, gx, gy, gz);
+        const VkPipelineBindPoint bp = frag ? VK_PIPELINE_BIND_POINT_GRAPHICS : VK_PIPELINE_BIND_POINT_COMPUTE;
+        vkCmdBindPipeline(cb, bp, pipe);
+        if (!sets.empty()) vkCmdBindDescriptorSets(cb, bp, layout, 0, static_cast<uint32_t>(sets.size()), sets.data(), 0, nullptr);
+        if (frag) {   // one triangle over the targets, which keep their pattern where the shader writes nothing
+            std::vector<VkRenderingAttachmentInfo> ca(color_count(m));
+            for (VkRenderingAttachmentInfo& c : ca) c = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+            for (const Resource& r : res) {
+                if (!r.attachment) continue;
+                VkRenderingAttachmentInfo& c = ca[r.location];
+                c.imageView = r.image.view;
+                c.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                c.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+                c.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            }
+            VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
+            ri.renderArea = {{0, 0}, {kTargetSize, kTargetSize}};
+            ri.layerCount = 1;
+            ri.colorAttachmentCount = static_cast<uint32_t>(ca.size());
+            ri.pColorAttachments = ca.data();
+            vkCmdBeginRendering(cb, &ri);
+            const VkViewport vp = {0, 0, static_cast<float>(kTargetSize), static_cast<float>(kTargetSize), 0, 1};
+            const VkRect2D sc = {{0, 0}, {kTargetSize, kTargetSize}};
+            vkCmdSetViewport(cb, 0, 1, &vp);
+            vkCmdSetScissor(cb, 0, 1, &sc);
+            vkCmdDraw(cb, 3, 1, 0, 0);
+            vkCmdEndRendering(cb);
+        } else {
+            vkCmdDispatch(cb, gx, gy, gz);
+        }
         VkMemoryBarrier2 mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
         mb.srcStageMask = mb.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
         mb.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
@@ -714,7 +912,8 @@ private:
         for (size_t i = 0; i < res.size(); ++i) {
             Image& im = res[i].image;
             if (!im.img || res[i].type != DescriptorType::StorageImage) continue;
-            barrier(im.img, im.layers, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            barrier(im.img, im.layers, res[i].attachment ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL,
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             VkBufferImageCopy c{};
             c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, im.layers};
             c.imageExtent = im.extent;
@@ -805,6 +1004,7 @@ Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string
     }
     // subgroup shaders the GPU cannot run 32 wide run at its own width: a pass then does not cover the game's 32-lane path
     auto native_width = [&](const Module& m) {
+        if (m.refl.stage != ShaderStage::Compute) return false;   // the runtime's subgroup rule is for compute pipelines here
         const gpu::SubgroupShader sg = gpu::subgroup_shader(m.words);
         VkPipelineShaderStageCreateInfo st = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         st.stage = VK_SHADER_STAGE_COMPUTE_BIT;
