@@ -46,7 +46,7 @@ namespace {
 
 struct Args {
     std::string a, b, out;
-    std::vector<std::string> hashes;
+    std::vector<std::string> hashes, skip;   // hash prefixes to run / to leave out
     bool all = false;
     int seeds = 8, gpu = -1;
     uint32_t groups = 2;   // work groups per dimension used (x, y; z = 1)
@@ -813,10 +813,11 @@ bool parse(int argc, char** argv, Args& a) {
         else if (s == "--seeds") a.seeds = std::max(1, std::atoi(next().c_str()));
         else if (s == "--gpu") a.gpu = std::atoi(next().c_str());
         else if (s == "--groups") a.groups = static_cast<uint32_t>(std::max(1, std::atoi(next().c_str())));
-        else if (s == "--hashes") {
+        else if (s == "--hashes" || s == "--skip") {
+            std::vector<std::string>& to = s == "--hashes" ? a.hashes : a.skip;
             std::string cur;
             for (const char c : next() + ",") {
-                if (c == ',' || c == ' ') { if (!cur.empty()) a.hashes.push_back(cur); cur.clear(); }
+                if (c == ',' || c == ' ') { if (!cur.empty()) to.push_back(cur); cur.clear(); }
                 else cur.push_back(c);
             }
         } else {
@@ -832,7 +833,7 @@ bool parse(int argc, char** argv, Args& a) {
 int main(int argc, char** argv) {
     Args args;
     if (!parse(argc, argv, args)) {
-        std::fprintf(stderr, "usage: nxrt_shader_verify --a <spirv dir> [--b <spirv dir>] (--hashes h1,h2 | --all) [--seeds 8] [--groups 2] [--gpu N] [--out report.tsv]\n");
+        std::fprintf(stderr, "usage: nxrt_shader_verify --a <spirv dir> [--b <spirv dir>] (--hashes h1,h2 | --all) [--skip h1,h2] [--seeds 8] [--groups 2] [--gpu N] [--out report.tsv]\n");
         return 2;
     }
     Folder fa, fb;
@@ -845,6 +846,7 @@ int main(int argc, char** argv) {
         const std::string h = e.path().stem().string();
         bool want = args.all;
         for (const std::string& p : args.hashes) want = want || h.compare(0, p.size(), p) == 0;
+        for (const std::string& p : args.skip) want = want && h.compare(0, p.size(), p) != 0;   // a shader that lost the device before
         if (want) hashes.push_back(h);
     }
     std::sort(hashes.begin(), hashes.end());
