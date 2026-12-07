@@ -62,15 +62,20 @@ def matches(h, prefixes):
 
 
 def read_report(path):
-    """{hash: (status, detail)} from a checker report (hash<TAB>status<TAB>detail, header line first)."""
+    """{hash: (status, detail)} from a checker report. Columns are found by the header (hash, status, detail), so a merged
+    report with more columns (hash, stage, status, detail) reads right; a file without a status column is refused."""
     out = {}
     with open(path, encoding='utf-8', errors='replace') as f:
-        for i, line in enumerate(f):
-            p = line.rstrip('\r\n').split('\t')
-            if i == 0 and p and p[0] == 'hash':
-                continue
-            if len(p) >= 2 and p[0]:
-                out[p[0]] = (p[1], p[2] if len(p) > 2 else '')
+        lines = f.read().splitlines()
+    head = lines[0].split('\t') if lines else []
+    if not head or head[0] != 'hash' or 'status' not in head:
+        raise ValueError(f'{path}: no "hash ... status" header line (not a checker report)')
+    si = head.index('status')
+    di = head.index('detail') if 'detail' in head else None
+    for line in lines[1:]:
+        p = line.split('\t')
+        if len(p) > si and p[0]:
+            out[p[0]] = (p[si], p[di] if di is not None and len(p) > di else '')
     return out
 
 
@@ -134,7 +139,10 @@ def run_checker(verify, a, b, todo, out_dir, extra, batch_size, max_relaunch, lo
             how = f'the checker did not finish in {timeout_s} s'
         except OSError as e:
             raise RuntimeError(f'nxrt_shader_verify did not start: {e}')
-        got = read_report(rep) if os.path.isfile(rep) else {}
+        try:
+            got = read_report(rep) if os.path.isfile(rep) else {}
+        except ValueError:
+            got = {}
         rest, unanswered = [], []
         for h in sorted(batch):   # the checker's order
             st = got.get(h)
@@ -253,6 +261,14 @@ def self_test():
         rp = os.path.join(t, 'r.tsv')
         open(rp, 'w').write('hash\tstatus\tdetail\nbbbb2222\tfail\tseed 1: 3 words differ\n')
         assert read_report(rp) == {'bbbb2222': ('fail', 'seed 1: 3 words differ')}
+        open(rp, 'w').write('hash\tstage\tstatus\tdetail\nbbbb2222\tfragment\tpass\t8 seeds\n')   # merged report
+        assert read_report(rp) == {'bbbb2222': ('pass', '8 seeds')}
+        open(rp, 'w').write('bbbb2222\tpass\n')
+        try:
+            read_report(rp)
+            raise AssertionError('a file without a header was read')
+        except ValueError:
+            pass
         # verdicts
         rows.update({'bbbb2222': ('fail', 'x'), 'eeee5555': ('nondeterministic', 'B: seed 2'),
                      'ffff6666': ('error', 'GPU error'), '11112222': ('nondeterministic', 'A: seed 1'),
@@ -333,7 +349,11 @@ def main():
         return 2
     os.makedirs(a.out, exist_ok=True)
     used = read_list(a.used) if a.used else None
-    base = read_report(a.baseline) if a.baseline else None
+    try:
+        base = read_report(a.baseline) if a.baseline else None
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
     rows, changed = pair(module_hashes(a.old), module_hashes(a.new), used, a.only_used)
     print(f'{len(rows) + len(changed):,} shaders: {len(changed):,} changed, '
           f'{sum(1 for r in rows.values() if r[0] == "same"):,} byte-identical', flush=True)
