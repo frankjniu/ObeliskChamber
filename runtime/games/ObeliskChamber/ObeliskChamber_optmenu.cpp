@@ -998,7 +998,7 @@ void list_y(::Ctx* c, uint64_t item, int i, bool prompt) {
 
 // The row's update (slot 18): while the owner says its values may have changed, they are drawn again a few times a second.
 uint32_t g_list_gen = 0, g_list_seen[kListMax] = {}, g_list_pos_gen = 0;
-std::chrono::steady_clock::time_point g_list_gen_at, g_list_pos_at;
+std::chrono::steady_clock::time_point g_list_gen_at, g_list_pos_at, g_list_opened_at;
 void list_update(::Ctx* c) {
     const uint64_t item = c->x[0];
     pass(c, g_update_orig);
@@ -1035,8 +1035,11 @@ void list_update(::Ctx* c) {
         rd(item + kItemMenu, &menu);
         rows_positions(c, menu, g_list_pos, "pick list", "every row is drawn again, on screen or not");
     }
-    // No row reading as shown (not ready yet, or slot 6 means something else here) is treated as no positions: every row draws.
-    if (g_list_pos.menu && !g_list_pos.pos.empty() && !row_on_screen(item, g_list_pos)) return;
+    // No row reading as shown yet (the first frames after the list opens): wait, without marking the row, so that rows k and k + N
+    // are not drawn into one line. Still none after a second (slot 6 means something else here): every row draws, as before.
+    const bool none_shown = g_list_pos.menu && g_list_pos.pos.empty();
+    if (none_shown && now - g_list_opened_at < std::chrono::seconds(1)) return;
+    if (g_list_pos.menu && !none_shown && !row_on_screen(item, g_list_pos)) return;
     g_list_seen[i] = g_list_gen;
     call(c, g_ivt2[2 + kISlotRedraw], {item});
 }
@@ -1401,6 +1404,7 @@ void build_ours(::Ctx* c, uint64_t menu, int screen) {
     if (list) {
         std::fill(std::begin(g_list_seen), std::end(g_list_seen), g_list_gen - 1);   // each row is drawn again once (list_update)
         g_list_pos.menu = 0, g_list_pos.pos.clear(), g_list_pos_at = {};          // the old list's rows are gone: positions read again
+        g_list_opened_at = std::chrono::steady_clock::now();
     } else
         for (int i = 0; i < kRowCount; ++i) g_entries[i].page = row_shown(kRows[i]) ? static_cast<uint8_t>(kRows[i].page) : 0xff;   // 0xff: on no tab
     wr<uint64_t>(menu, ptr(list ? &g_mvt2[2] : &g_mvt[2]));
