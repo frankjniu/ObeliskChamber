@@ -1,3 +1,4 @@
+using Nx.Shaders.Passes;
 using Ryujinx.Graphics.Shader.CodeGen;
 using Ryujinx.Graphics.Shader.CodeGen.Glsl;
 using Ryujinx.Graphics.Shader.Decoders;

@@ -1,3 +1,4 @@
+using Nx.Shaders.Passes;
 using Ryujinx.Graphics.Shader.Instructions;
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using Ryujinx.Graphics.Shader.StructuredIr;
@@ -49,7 +50,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                         block.Operations.AddBefore(node, new Operation(Instruction.Copy, texOp.GetDest(destIndex), OperandHelper.Const(0)));
                     }
 
-                    Utils.DeleteNode(node, texOp);
+                    IrUtil.DeleteNode(node, texOp);
                 }
             }
         }
@@ -167,7 +168,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                     bindlessHandle = shuffleOp.GetSource(0);
                 }
 
-                bindlessHandle = Utils.FindLastOperation(bindlessHandle, block);
+                bindlessHandle = IrUtil.FindLastOperation(bindlessHandle, block);
 
                 // Some instructions do not encode an accurate sampler type:
                 // - Most instructions uses the same type for 1D and Buffer.
@@ -203,8 +204,8 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                     return false;
                 }
 
-                Operand src0 = Utils.FindLastOperation(handleCombineOp.GetSource(0), block);
-                Operand src1 = Utils.FindLastOperation(handleCombineOp.GetSource(1), block);
+                Operand src0 = IrUtil.FindLastOperation(handleCombineOp.GetSource(0), block);
+                Operand src1 = IrUtil.FindLastOperation(handleCombineOp.GetSource(1), block);
 
                 // For cases where we have a constant, ensure that the constant is always
                 // the second operand.
@@ -312,7 +313,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             }
             else if (texOp.Inst.IsImage())
             {
-                Operand src0 = Utils.FindLastOperation(texOp.GetSource(0), block);
+                Operand src0 = IrUtil.FindLastOperation(texOp.GetSource(0), block);
 
                 if (src0.Type == OperandType.ConstantBuffer)
                 {

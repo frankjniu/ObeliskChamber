@@ -1,3 +1,4 @@
+using Nx.Shaders.Passes;
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using System;
 using System.Collections.Generic;
@@ -247,7 +248,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                             }
                             else
                             {
-                                Utils.DeleteNode(node, operation);
+                                IrUtil.DeleteNode(node, operation);
                             }
                         }
                         else
@@ -444,7 +445,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             node.List.AddBefore(node, shiftOp);
             LinkedListNode<INode> newNode = node.List.AddBefore(node, storageOp);
 
-            Utils.DeleteNode(node, operation);
+            IrUtil.DeleteNode(node, operation);
 
             return newNode;
         }
@@ -493,7 +494,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             }
             else
             {
-                Utils.DeleteNode(node, operation);
+                IrUtil.DeleteNode(node, operation);
 
                 return newNode;
             }
@@ -984,7 +985,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
         private static SearchResult FindUniqueBaseAddressCb(GtsContext gtsContext, BasicBlock block, Operand globalAddress, bool needsOffset)
         {
-            globalAddress = Utils.FindLastOperation(globalAddress, block);
+            globalAddress = IrUtil.FindLastOperation(globalAddress, block);
 
             if (globalAddress.Type == OperandType.ConstantBuffer)
             {
@@ -1011,12 +1012,12 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
                 if (src1.Type == OperandType.LocalVariable)
                 {
-                    baseAddr = Utils.FindLastOperation(src1, block);
+                    baseAddr = IrUtil.FindLastOperation(src1, block);
                     offset = src2;
                 }
                 else
                 {
-                    baseAddr = Utils.FindLastOperation(src2, block);
+                    baseAddr = IrUtil.FindLastOperation(src2, block);
                     offset = src1;
                 }
 

@@ -1,3 +1,4 @@
+using Nx.Shaders.Passes;
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using System;
 using System.Collections.Generic;
@@ -126,7 +127,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                     continue;
                 }
 
-                Operand bindlessHandle = Utils.FindLastOperation(texOp.GetSource(0), block);
+                Operand bindlessHandle = IrUtil.FindLastOperation(texOp.GetSource(0), block);
 
                 if (bindlessHandle.AsgOp is not Operation handleAsgOp)
                 {
@@ -139,8 +140,8 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
                 if (handleAsgOp.Inst == Instruction.BitwiseOr)
                 {
-                    Operand src0 = Utils.FindLastOperation(handleAsgOp.GetSource(0), block);
-                    Operand src1 = Utils.FindLastOperation(handleAsgOp.GetSource(1), block);
+                    Operand src0 = IrUtil.FindLastOperation(handleAsgOp.GetSource(0), block);
+                    Operand src1 = IrUtil.FindLastOperation(handleAsgOp.GetSource(1), block);
 
                     if (src0.Type == OperandType.ConstantBuffer && src1.AsgOp is Operation)
                     {

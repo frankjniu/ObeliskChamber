@@ -1,3 +1,4 @@
+using Nx.Shaders.Passes;
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using System.Collections.Generic;
 

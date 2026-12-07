@@ -1,3 +1,4 @@
+using Nx.Shaders.Passes;
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using Ryujinx.Graphics.Shader.Translation.Optimizations;
 using System.Collections.Generic;
@@ -49,7 +50,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Transforms
 
             LinkedListNode<INode> newNode = node.List.AddBefore(node, new Operation(Instruction.Call, 0, (Operand)null, callArgs));
 
-            Utils.DeleteNode(node, operation);
+            IrUtil.DeleteNode(node, operation);
 
             return newNode;
         }

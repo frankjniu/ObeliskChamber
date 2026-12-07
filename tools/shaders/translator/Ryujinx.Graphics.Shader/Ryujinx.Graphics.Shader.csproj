@@ -27,6 +27,8 @@
     <Compile Include="../../backend/*.cs" />
     <!-- Our structurizer: IR basic blocks -> structured AST (uses the translator's IR and AST types). -->
     <Compile Include="../../structure/*.cs" />
+    <!-- Our IR passes (optimizer and helpers; uses the translator's IR types). -->
+    <Compile Include="../../passes/*.cs" />
     <EmbeddedResource Include="CodeGen/Glsl/HelperFunctions/*.glsl"
                       LogicalName="Ryujinx.Graphics.Shader.CodeGen.Glsl.HelperFunctions.%(Filename)%(Extension)" />
   </ItemGroup>
