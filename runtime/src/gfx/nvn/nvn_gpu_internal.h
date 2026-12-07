@@ -308,8 +308,7 @@ void pool_note_cpu_write(Texture* t);
 void pool_scan_counts(uint64_t* full_scans, uint64_t* looks);
 // nvn_pipeline.cpp: t's image and views were remade (tex_rescale) or released: the pool arrays write the ids it sits at again.
 void pool_texture_remade(Texture* t);
-// Every texture registered at some id of a texture pool the replay uses (render thread).
-// The textures registered in the pools now. The set holds plain pointers: a game thread re-registering a pool slot can drop the last
+// Every texture registered at some id of a texture pool the replay uses (render thread). The set holds plain pointers: a game thread re-registering a pool slot can drop the last
 // reference to one of them at any moment (#149: a use-after-free on the render thread at a loading screen). A caller that touches the
 // textures, not only compares pointers, passes keep, which takes a reference to each while the pool lock is held; keep it alive until
 // the textures are no longer used.
