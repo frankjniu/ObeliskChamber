@@ -4278,6 +4278,18 @@ Entry* entry(const ShaderInfo* fs) {
     e.tried = true;
     std::vector<uint32_t> words;
     if (!shader_cache().read_compute_variant(fs->hash, words)) return nullptr;   // no variant (nearly every shader): nothing to say
+    // lighting_edit.py --compute warp8x4: linear derivative groups (OpExecutionMode DerivativeGroupLinearKHR = 5290)
+    bool linear = false;
+    for (size_t i = 5; i < words.size();) {
+        const uint32_t wc = words[i] >> 16;
+        if (wc == 0) break;
+        if ((words[i] & 0xffff) == 16 && wc >= 3 && i + 2 < words.size() && words[i + 2] == 5290) linear = true;
+        i += wc;
+    }
+    if (linear && !device().features().compute_derivative_linear) {
+        NXLOG_W(kTag, "lighting compute: %.8s: the variant uses linear derivative groups, which this GPU lacks; it draws as before", fs->hash.c_str());
+        return nullptr;
+    }
     {   // the pool arrays (bindless textures and samplers) go to the pool set, as the fragment module's did when it was loaded
         ShaderReflection again = fs->refl;
         std::string err;
@@ -4289,8 +4301,8 @@ Entry* entry(const ShaderInfo* fs) {
     e.cs = std::make_unique<ShaderInfo>(*fs);
     e.cs->stage = ShaderStage::Compute;
     e.cs->spirv = std::move(words);
-    e.cs->local_size[0] = kGroupX;
-    e.cs->local_size[1] = kGroupY;
+    e.cs->local_size[0] = linear ? kGroupX * kGroupY : kGroupX;   // either way a group covers kGroupX x kGroupY pixels
+    e.cs->local_size[1] = linear ? 1 : kGroupY;
     e.cs->local_size[2] = 1;
     // stage slot 1 (fragment): each binding resolves from the fragment state, with the compute stage in its set layout
     const ShaderInfo* stages[6] = {nullptr, e.cs.get(), nullptr, nullptr, nullptr, nullptr};
@@ -4325,7 +4337,8 @@ Entry* entry(const ShaderInfo* fs) {
         NXLOG_W(kTag, "lighting compute: %.8s: the compute variant's pipeline failed; it draws as before", fs->hash.c_str());
         return nullptr;
     }
-    NXLOG_I(kTag, "lighting compute: %.8s has a compute variant (%zu words, %ux%u threads a group)", fs->hash.c_str(), e.cs->spirv.size(), kGroupX, kGroupY);
+    NXLOG_I(kTag, "lighting compute: %.8s has a compute variant (%zu words, %ux%u pixels a group, %s)", fs->hash.c_str(), e.cs->spirv.size(), kGroupX, kGroupY,
+            linear ? "8x4 pixels a warp, linear derivative groups" : "2x2 derivative quads");
     return &e;
 }
 

@@ -1040,6 +1040,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     features_.device_fault = x_fault && afault.deviceFault;
     features_.pipeline_executable_info = x_pexe && apexe.pipelineExecutableInfo;
     features_.compute_derivative_quads = x_csd && acsd.computeDerivativeGroupQuads;
+    features_.compute_derivative_linear = x_csd && acsd.computeDerivativeGroupLinear;
     if (!config_get_str("nvn", "pipeline_stats", "").empty())
         NXLOG_I(kTag, "pipeline statistics ([nvn] pipeline_stats): %s", features_.pipeline_executable_info ? "on" :
                 x_pexe ? "the driver lists VK_KHR_pipeline_executable_properties but not its feature: off" :

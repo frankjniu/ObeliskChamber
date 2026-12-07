@@ -566,8 +566,15 @@ CS_FRAG_Z = 0.0                      # gl_FragCoord.z of the full-screen triangl
 CS_SET = 3                           # the target's storage image: set 3 binding 0 (the translated shader leaves set 3 empty; the runtime checks)
 
 
-def fragment_to_compute(src):
+CS_LAYOUTS = ('quads', 'warp8x4')
+# quads: local id = pixel in the 16x32 group, 2x2 derivative quads from the local id (a 32-thread warp covers a 16x2 strip).
+# warp8x4: one row of 512 threads; each 32-thread warp covers an 8x4 block of the group, as the rasterizer hands a fragment warp,
+#   with linear derivative groups (4 consecutive threads = one 2x2 quad: lane & 3 = (x & 1) + 2 (y & 1)). Needs computeDerivativeGroupLinear.
+
+
+def fragment_to_compute(src, layout='quads'):
     """GLSL of the (edited) lighting fragment shader -> GLSL of its compute variant, or raises Skip."""
+    assert layout in CS_LAYOUTS
     out, inputs, outputs = [], [], []
     for line in src.split('\n'):
         t = line.strip()
@@ -607,13 +614,20 @@ def fragment_to_compute(src):
             at = i + 1
     lines[at:at] = [
         '#extension GL_KHR_compute_shader_derivatives : require',
-        f'layout(local_size_x = {CS_GROUP[0]}, local_size_y = {CS_GROUP[1]}, local_size_z = 1) in;',
-        'layout(derivative_group_quadsKHR) in;',
+        (f'layout(local_size_x = {CS_GROUP[0]}, local_size_y = {CS_GROUP[1]}, local_size_z = 1) in;' if layout == 'quads' else
+         f'layout(local_size_x = {CS_GROUP[0] * CS_GROUP[1]}, local_size_y = 1, local_size_z = 1) in;'),
+        'layout(derivative_group_quadsKHR) in;' if layout == 'quads' else 'layout(derivative_group_linearKHR) in;',
         f'layout(set = {CS_SET}, binding = 0, rgba16f) uniform writeonly image2D _cs_target;',
         'layout(push_constant, std430) uniform _CsPush { uvec2 size; vec2 uv_scale; vec2 uv_offset; } _cs_push;',
         'vec4 _cs_fragcoord;', 'bool _cs_discarded = false;']
     o = outputs[0][2]
-    main = ['void main()', '{', '    uvec2 _cs_id = gl_GlobalInvocationID.xy;',
+    if layout == 'quads':
+        pick = ['    uvec2 _cs_id = gl_GlobalInvocationID.xy;']
+    else:   # warp w = 2 across x 8 down 8x4 blocks; in a warp 4 across x 2 down quads; in a quad x = lane & 1, y = (lane >> 1) & 1
+        pick = ['    uint _cs_i = gl_LocalInvocationIndex, _cs_w = _cs_i >> 5u, _cs_q = (_cs_i >> 2u) & 7u;',
+                '    uvec2 _cs_l = uvec2((_cs_w & 1u) * 8u + (_cs_q & 3u) * 2u + (_cs_i & 1u), (_cs_w >> 1u) * 4u + (_cs_q >> 2u) * 2u + ((_cs_i >> 1u) & 1u));',
+                f'    uvec2 _cs_id = gl_WorkGroupID.xy * uvec2({CS_GROUP[0]}u, {CS_GROUP[1]}u) + _cs_l;']
+    main = ['void main()', '{'] + pick + [
             f'    _cs_fragcoord = vec4(vec2(_cs_id) + vec2(0.5), {CS_FRAG_Z!r}, 1.0);']
     for typ, name in inputs:
         # the runtime pushes the scale and offset: y turns over with the viewport ([nvn] lighting_compute_flip)
@@ -624,10 +638,10 @@ def fragment_to_compute(src):
     return '\n'.join(lines) + '\n' + '\n'.join(main) + '\n'
 
 
-def make_compute(h, glsl, out_dir, glslang, tmp):
+def make_compute(h, glsl, out_dir, glslang, tmp, layout='quads'):
     """Writes <out_dir>/<h>.cs.spv from the edited GLSL; returns its sha256, or raises Skip."""
     comp, spv = os.path.join(tmp, 'variant.comp'), os.path.join(tmp, 'variant.spv')
-    open(comp, 'w', encoding='utf-8', newline='\n').write(fragment_to_compute(glsl))
+    open(comp, 'w', encoding='utf-8', newline='\n').write(fragment_to_compute(glsl, layout))
     rc, out = run([glslang, '-V', '--target-env', 'vulkan1.1', '-S', 'comp', comp, '-o', spv])
     if rc != 0 or not os.path.isfile(spv):
         raise Skip(f"glslang could not compile the compute variant: {out.splitlines()[-1] if out else rc}")
@@ -701,7 +715,7 @@ def verify_exact(verify, spirv_dir, h, module, tmp):
     return status, detail
 
 
-def edit_one(h, spirv_dir, out_dir, cross, glslang, allow_untested, keep, edits=None, verify=None, compute=False):
+def edit_one(h, spirv_dir, out_dir, cross, glslang, allow_untested, keep, edits=None, verify=None, compute=None):
     edits = edits or TARGETS[h]
     path = os.path.join(spirv_dir, h + '.spv')
     if not os.path.isfile(path):
@@ -747,8 +761,8 @@ def edit_one(h, spirv_dir, out_dir, cross, glslang, allow_untested, keep, edits=
         cs = ''
         if compute:   # [nvn] lighting_compute's variant, from the GLSL just compiled (make_module left it in tmp)
             try:
-                cs = 'sha256 ' + make_compute(h, open(os.path.join(tmp, 'edited.frag'), encoding='utf-8').read(), out_dir, glslang, tmp)
-                notes = list(notes) + ['compute variant written']
+                cs = 'sha256 ' + make_compute(h, open(os.path.join(tmp, 'edited.frag'), encoding='utf-8').read(), out_dir, glslang, tmp, compute)
+                notes = list(notes) + [f'compute variant written ({compute})']
             except (Skip, OSError) as e:
                 cs = f'not made ({e})'
                 notes = list(notes) + [f'compute variant not made ({e})']
@@ -871,6 +885,18 @@ def self_test():
     assert '{ _cs_discarded = true; return; }' in cs and 'void _cs_main()' in cs and cs.count('void main()') == 1
     assert 'color = a * _cs_fragcoord.x;' in cs and 'vec2 in_uv;' in cs and 'vec4 color;' in cs
     assert 'imageStore(_cs_target, ivec2(_cs_id), color);' in cs and 'set = 3, binding = 0, rgba16f' in cs
+    csw = fragment_to_compute(frag, 'warp8x4')
+    assert 'layout(derivative_group_linearKHR) in;' in csw and 'local_size_x = 512, local_size_y = 1' in csw
+    assert 'gl_WorkGroupID.xy * uvec2(16u, 32u) + _cs_l' in csw and 'imageStore(_cs_target, ivec2(_cs_id), color);' in csw
+    # the warp8x4 mapping covers the 16x32 group once, and each run of 4 lanes is a 2x2 quad (x from bit 0, y from bit 1)
+    cover = set()
+    for i in range(512):
+        w, q = i >> 5, (i >> 2) & 7
+        px, py = (w & 1) * 8 + (q & 3) * 2 + (i & 1), (w >> 1) * 4 + (q >> 2) * 2 + ((i >> 1) & 1)
+        cover.add((px, py))
+        if i & 3 == 0:
+            assert px % 2 == 0 and py % 2 == 0
+    assert cover == {(x, y) for x in range(16) for y in range(32)}
     cs4 = fragment_to_compute(frag.replace('in vec2 in_uv;', 'in vec4 in_uv;'))
     assert 'in_uv = vec4(_cs_fragcoord.xy / vec2(_cs_push.size) * _cs_push.uv_scale + _cs_push.uv_offset, 0.0, 1.0);' in cs4
     for bad in (frag.replace('vec4 color;', 'vec4 color;\nlayout(location = 1) out vec4 more;'),
@@ -896,8 +922,9 @@ def main():
     ap.add_argument('--allow-untested', action='store_true', help="also edit a module whose SHA-256 is not in TESTED (for developers)")
     ap.add_argument('--keep', help="folder to keep the edited GLSL in (for developers; it is derived from the game's shader, do not share it)")
     ap.add_argument('--edits', help="comma list of edits instead of the default (" + ', '.join(EDITS) + "; for A/B tests)")
-    ap.add_argument('--compute', action='store_true', help="also write <hash>.cs.spv, the compute variant [nvn] lighting_compute runs "
-                                                            "(off by default in the runtime)")
+    ap.add_argument('--compute', nargs='?', const='quads', choices=CS_LAYOUTS,
+                    help="also write <hash>.cs.spv, the compute variant [nvn] lighting_compute runs (off by default in the runtime); "
+                         "optional thread layout: quads (default) or warp8x4 (each warp an 8x4 block, linear derivative groups)")
     ap.add_argument('--self-test', action='store_true')
     a = ap.parse_args()
     if a.self_test:
