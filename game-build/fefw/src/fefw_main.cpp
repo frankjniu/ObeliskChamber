@@ -654,7 +654,7 @@ int fefw_run(int argc, char** argv) {
         std::string set;
         for (const char* name : kHleSwitches)
             if (const char* v = std::getenv(name)) set += std::string(set.empty() ? "" : " ") + name + "=" + v;
-        NXLOG_I("boot", "native replacement switches set: %s", set.empty() ? "none (defaults)" : set.c_str());
+        NXLOG_I("boot", "native replacement switches set: %s", set.empty() ? "none (defaults: every native replacement on since 0.4.0)" : set.c_str());
     }
     NXLOG_I("boot", "power: %s", nxrt::cpu::power_line().c_str());
     NXLOG_I("boot", "%s (update %s): exefs '%s', main '%s', romfs '%s'", nxrt::game::info().title, nxrt::game::info().version, exefs.c_str(),
