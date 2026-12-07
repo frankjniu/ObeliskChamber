@@ -36,6 +36,7 @@
 
 #include "nvn_shaders.h"
 #include "nvn_subgroup.h"
+#include "nvn_verify_key.h"
 
 namespace fs = std::filesystem;
 using namespace nxrt::nvn::be;
@@ -45,7 +46,7 @@ namespace {
 // ---- arguments and files ------------------------------------------------------------------------------------------------------------
 
 struct Args {
-    std::string a, b, out;
+    std::string a, b, out, capture;   // capture: [nvn] verify_capture's folder
     std::vector<std::string> hashes, skip;   // hash prefixes to run / to leave out
     bool all = false;
     int seeds = 8, gpu = -1;
@@ -103,28 +104,7 @@ Module load_module(const Folder& f, const std::string& hash) {
     return m;
 }
 
-// What a binding is, independent of the translator's numbering.
-// by_slot: one side has no results.tsv row, so storage buffers are matched by the translator's slot on both sides.
-std::string meaning_key(const DescriptorBinding& b, bool by_slot) {
-    const NvnMeaning& n = b.nvn;
-    const std::string where = "s" + std::to_string(b.set) + "b" + std::to_string(b.binding);
-    char k[96];
-    switch (b.type) {
-    case DescriptorType::UniformBuffer:
-        if (n.source == NvnSource::SupportBuffer) return "support";
-        std::snprintf(k, sizeof k, "cb%d", n.bank);
-        return n.bank >= 0 ? k : where;
-    case DescriptorType::StorageBuffer:
-        if (!by_slot && n.c0_offset >= 0) { std::snprintf(k, sizeof k, "sb@c%d+0x%x", n.bank < 0 ? 0 : n.bank, n.c0_offset); return k; }
-        std::snprintf(k, sizeof k, "sb#%d", n.sb_slot);
-        return n.sb_slot >= 0 ? k : where;
-    default:
-        std::snprintf(k, sizeof k, "%s%d:%d/%s/f%u", b.type == DescriptorType::StorageImage ? "img" : "tex", n.bank, n.word,
-                      sampler_type_text(b.image).c_str(), b.image.format);
-        // a handle the names did not give: the numbers are all that tells two such bindings apart
-        return (n.bank < 0 && !n.default_bank) || n.word < 0 ? std::string(k) + "@" + where : std::string(k);
-    }
-}
+std::string meaning_key(const DescriptorBinding& b, bool by_slot) { return verify_meaning_key(b, by_slot); }   // nvn_verify_key.h
 
 // ---- seeded inputs ----------------------------------------------------------------------------------------------------------------
 
@@ -375,6 +355,43 @@ struct Output {
 };
 using Outputs = std::map<std::string, Output>;
 
+// One captured dispatch ([nvn] verify_capture, nvn_replay.cpp): buffer bytes by meaning key, and the work-group counts (0: unknown,
+// an indirect dispatch; the default --groups then apply).
+struct Capture {
+    std::string name;
+    std::map<std::string, std::vector<uint8_t>> bufs;
+    uint32_t x = 0, y = 0, z = 0;
+};
+
+std::vector<Capture> load_captures(const fs::path& root, const std::string& hash) {
+    std::vector<Capture> out;
+    std::error_code ec;
+    const fs::path dir = root / hash;
+    if (!fs::is_directory(dir, ec)) return out;
+    std::vector<fs::path> subs;
+    for (const auto& e : fs::directory_iterator(dir, ec)) if (e.is_directory()) subs.push_back(e.path());
+    std::sort(subs.begin(), subs.end());
+    for (const fs::path& d : subs) {
+        Capture c;
+        c.name = d.filename().string();
+        std::istringstream dsp(read_text(d / "dispatch.txt"));
+        uint32_t ind = 0;
+        if (!(dsp >> c.x >> c.y >> c.z >> ind)) continue;
+        if (ind) c.x = c.y = c.z = 0;
+        std::istringstream list(read_text(d / "bindings.tsv"));
+        std::string line;
+        std::getline(list, line);   // header
+        while (std::getline(list, line)) {
+            const size_t t1 = line.find('\t'), t2 = t1 == std::string::npos ? t1 : line.find('\t', t1 + 1);
+            if (t2 == std::string::npos) continue;
+            const std::string data = read_text(d / line.substr(t1 + 1, t2 - t1 - 1));
+            c.bufs[line.substr(0, t1)].assign(data.begin(), data.end());
+        }
+        out.push_back(std::move(c));
+    }
+    return out;
+}
+
 struct Result {
     std::string status = "error";   // pass, fail, unsupported, untested, nondeterministic, missing, error
     std::string detail;
@@ -423,7 +440,7 @@ public:
     }
 
     // Outputs of `m` after one dispatch with the inputs of `seed`. False with `why` on a failure (unsupported() was checked first).
-    bool run(const Module& m, bool by_slot, uint32_t seed, uint32_t groups, Outputs& out, std::string& why) {
+    bool run(const Module& m, bool by_slot, uint32_t seed, uint32_t groups, const Capture* cap, Outputs& out, std::string& why) {
         std::vector<Resource> res;
         auto release = [&] { for (Resource& r : res) r.buf.free(g), r.image.free(g); };
         for (const DescriptorBinding& b : m.refl.bindings) {
@@ -447,6 +464,11 @@ public:
                     release();
                     return false;
                 }
+                if (cap) {   // the captured bytes over the seeded ones (a shorter capture leaves the rest seeded)
+                    const auto it = cap->bufs.find(r.key);
+                    if (it != cap->bufs.end())
+                        std::memcpy(r.init.data(), it->second.data(), std::min<size_t>(it->second.size() & ~size_t{3}, static_cast<size_t>(bytes)));
+                }
                 std::memcpy(r.buf.map, r.init.data(), bytes);
             } else {
                 std::string unused;
@@ -456,8 +478,13 @@ public:
                 r.nan_ok = f == VK_FORMAT_R32G32B32A32_SFLOAT || f == VK_FORMAT_R32_SFLOAT;
             }
         }
-        point_storage_descriptors(m, res);
-        const bool ok = dispatch(m, res, groups, why);
+        if (!cap) point_storage_descriptors(m, res);   // a capture holds the c[0] the runtime wrote (descriptor words 0, exact bindings)
+        uint32_t gx = groups, gy = groups, gz = 1;
+        if (cap && cap->x && cap->y && cap->z) {   // the game's counts, capped so one dispatch stays short (and under the TDR)
+            gx = std::min(cap->x, 65535u), gy = std::min(cap->y, 65535u), gz = std::min(cap->z, 65535u);
+            while (static_cast<uint64_t>(gx) * gy * gz > (1u << 16)) (gz > 1 ? gz : gy > 1 ? gy : gx) /= 2;
+        }
+        const bool ok = dispatch(m, res, gx, gy, gz, why);
         if (ok)
             for (const Resource& r : res)
                 if (r.output) {
@@ -537,7 +564,7 @@ private:
         return true;
     }
 
-    bool dispatch(const Module& m, std::vector<Resource>& res, uint32_t groups, std::string& why) {
+    bool dispatch(const Module& m, std::vector<Resource>& res, uint32_t gx, uint32_t gy, uint32_t gz, std::string& why) {
         // every object of this dispatch, destroyed on every way out
         struct Objs {
             VkDevice d;
@@ -666,7 +693,7 @@ private:
         }
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
         if (!sets.empty()) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, static_cast<uint32_t>(sets.size()), sets.data(), 0, nullptr);
-        vkCmdDispatch(cb, groups, groups, 1);
+        vkCmdDispatch(cb, gx, gy, gz);
         VkMemoryBarrier2 mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
         mb.srcStageMask = mb.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
         mb.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
@@ -777,33 +804,39 @@ Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string
     };
     const bool native = native_width(a) || (fb && native_width(b));
     size_t changed = 0;
-    for (int s = 0; s < args.seeds; ++s) {
-        const uint32_t seed = static_cast<uint32_t>(s + 1);
+    // --capture: every captured dispatch of this shader, each with every seed (the seeds then fill only what was not captured:
+    // textures, images, buffers the capture lacks)
+    const std::vector<Capture> caps = args.capture.empty() ? std::vector<Capture>{} : load_captures(args.capture, hash);
+    const int runs = caps.empty() ? args.seeds : args.seeds * static_cast<int>(caps.size());
+    for (int s = 0; s < runs; ++s) {
+        const Capture* cap = caps.empty() ? nullptr : &caps[static_cast<size_t>(s) / static_cast<size_t>(args.seeds)];
+        const uint32_t seed = static_cast<uint32_t>(s % args.seeds + 1);
+        const std::string where = cap ? "capture " + cap->name + " seed " + std::to_string(seed) : "seed " + std::to_string(seed);
         // each module twice: output that differs between two runs of one module is not deterministic and cannot be compared
         Outputs oa, oa2, ob, ob2;
         size_t n = 0;
-        if (!v.run(a, by_slot, seed, args.groups, oa, why) || !v.run(a, by_slot, seed, args.groups, oa2, why)) { r.detail = "A: " + why; return r; }
+        if (!v.run(a, by_slot, seed, args.groups, cap, oa, why) || !v.run(a, by_slot, seed, args.groups, cap, oa2, why)) { r.detail = "A: " + why; return r; }
         std::string d = first_difference(oa, oa2, &n);
-        if (!d.empty()) { r.status = "nondeterministic"; r.detail = "A: " + d; return r; }
+        if (!d.empty()) { r.status = "nondeterministic"; r.detail = "A: " + where + ": " + d; return r; }
         changed += changed_words(oa);
         if (!fb) continue;
-        if (!v.run(b, by_slot, seed, args.groups, ob, why) || !v.run(b, by_slot, seed, args.groups, ob2, why)) { r.detail = "B: " + why; return r; }
+        if (!v.run(b, by_slot, seed, args.groups, cap, ob, why) || !v.run(b, by_slot, seed, args.groups, cap, ob2, why)) { r.detail = "B: " + why; return r; }
         d = first_difference(ob, ob2, &n);
-        if (!d.empty()) { r.status = "nondeterministic"; r.detail = "B: " + d; return r; }
+        if (!d.empty()) { r.status = "nondeterministic"; r.detail = "B: " + where + ": " + d; return r; }
         d = first_difference(oa, ob, &n);
         if (!d.empty()) {
             r.status = "fail";
-            r.detail = "seed " + std::to_string(seed) + ": " + std::to_string(n) + " words differ; first " + d;
+            r.detail = where + ": " + std::to_string(n) + " words differ; first " + d;
             return r;
         }
     }
     if (changed == 0) {
         r.status = "untested";
-        r.detail = "no output word changed in " + std::to_string(args.seeds) + " seeds";
+        r.detail = "no output word changed in " + std::to_string(args.seeds) + " seeds" + (caps.empty() ? "" : " x " + std::to_string(caps.size()) + " captures");
         return r;
     }
     r.status = "pass";
-    r.detail = std::to_string(args.seeds) + " seeds, " + std::to_string(changed) + " output words written" + (by_slot ? ", buffers matched by slot" : "") +
+    r.detail = std::to_string(args.seeds) + " seeds" + (caps.empty() ? std::string() : " x " + std::to_string(caps.size()) + " captures") + ", " + std::to_string(changed) + " output words written" + (by_slot ? ", buffers matched by slot" : "") +
                (native ? ", native subgroup size (not 32)" : "");
     return r;
 }
@@ -815,6 +848,7 @@ bool parse(int argc, char** argv, Args& a) {
         if (s == "--a") a.a = next();
         else if (s == "--b") a.b = next();
         else if (s == "--out") a.out = next();
+        else if (s == "--capture") a.capture = next();
         else if (s == "--all") a.all = true;
         else if (s == "--seeds") a.seeds = std::max(1, std::atoi(next().c_str()));
         else if (s == "--gpu") a.gpu = std::atoi(next().c_str());
@@ -831,7 +865,7 @@ bool parse(int argc, char** argv, Args& a) {
             return false;
         }
     }
-    return !a.a.empty() && (a.all || !a.hashes.empty());
+    return !a.a.empty() && (a.all || !a.hashes.empty() || !a.capture.empty());   // --capture alone: the captured shaders
 }
 
 }  // namespace
@@ -839,7 +873,7 @@ bool parse(int argc, char** argv, Args& a) {
 int main(int argc, char** argv) {
     Args args;
     if (!parse(argc, argv, args)) {
-        std::fprintf(stderr, "usage: nxrt_shader_verify --a <spirv dir> [--b <spirv dir>] (--hashes h1,h2 | --all) [--skip h1,h2] [--seeds 8] [--groups 2] [--gpu N] [--out report.tsv]\n");
+        std::fprintf(stderr, "usage: nxrt_shader_verify --a <spirv dir> [--b <spirv dir>] (--hashes h1,h2 | --all | --capture dir) [--skip h1,h2] [--seeds 8] [--groups 2] [--gpu N] [--out report.tsv]\n");
         return 2;
     }
     Folder fa, fb;
@@ -850,7 +884,8 @@ int main(int argc, char** argv) {
     for (const auto& e : fs::directory_iterator(fa.dir)) {
         if (e.path().extension() != ".spv") continue;
         const std::string h = e.path().stem().string();
-        bool want = args.all;
+        std::error_code cec;
+        bool want = args.all || (args.hashes.empty() && !args.capture.empty() && fs::is_directory(fs::path(args.capture) / h, cec));
         for (const std::string& p : args.hashes) want = want || h.compare(0, p.size(), p) == 0;
         for (const std::string& p : args.skip) want = want && h.compare(0, p.size(), p) != 0;   // a shader that lost the device before
         if (want) hashes.push_back(h);

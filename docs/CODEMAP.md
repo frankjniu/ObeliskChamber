@@ -397,6 +397,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_texture_registry.cpp` (373) Registry of initialized textures by storage range (see nvn_core.h).
 - `nvn_texup.cpp` (206) Background upgrade pool of the BC7 disk cache.
 - `nvn_texup.h` (46) Background upgrade of the ASTC -> BC7 disk cache ([gfx] astc_quality = high;
+- `nvn_verify_key.h` (35) What a shader binding is, independent of the translator's numbering: the key the shader verifier (runtime/apps/shader_verify.cpp)...
 - `texture_upload_readiness.h` (9)
 
 ## runtime/src/gfx/play
