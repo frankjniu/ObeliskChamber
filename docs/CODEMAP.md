@@ -523,6 +523,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## runtime/src/services/audio_native
 
 - `adpcm.h` (77) Our own audio renderer (replacing the Ryujinx.Audio port in src/services/audren step by step;
+- `compressor.h` (109) Our own audio renderer: the compressor (linked across channels: mean-square level, soft knee 3 dB wide around the threshold, attack and release smoothing with a hold band, optio...
 - `delay.h` (151) Our own audio renderer: the delay effect (echo with feedback, channel spread and a one-pole low pass in the loop) for 1, 2, 4 or 6 channels, and the delay line the reverbs share.
 - `limiter.h` (75) Our own audio renderer: the limiter (peak detector and gain smoother with attack/release coefficients, plus a look-ahead delay) for 1, 2, 4 or 6 channels.
 - `mix.h` (172) Our own audio renderer: the per-buffer mixing steps of the console DSP.
