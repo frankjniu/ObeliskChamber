@@ -39,7 +39,8 @@ std::atomic<bool> g_unmarked{false};
 // [gfx] residency_parts (A/B, measurement only): turns single parts of residency off to see which one costs GPU time (the 4K DLAA burst in
 // area 2 goes away with [gfx] residency = 0, Dec 7). Words, any order: `nomarks` (the pool shaders get no stores and no early fragment
 // tests), `noearly` (stores, but no EarlyFragmentTests added), `noreadback` (stores, but the marks are never copied back or cleared).
-// `nomarks` and `noreadback` leave nothing to see what is sampled, so they also stop demotion as an unmarked shader does. Read once.
+// `nomarks` and `noreadback` leave nothing to see what is sampled, so they also stop demotion as an unmarked shader does; `nomarks` alone
+// still copies and clears the (empty) marks, so `nomarks noreadback` is the whole of the shader and readback cost. Read once.
 struct Parts {
     bool marks = true, early = true, readback = true;
 };
@@ -48,9 +49,19 @@ const Parts& parts() {
         Parts r;
         std::string v = config_get_str("gfx", "residency_parts", "all");
         std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        r.marks = v.find("nomarks") == std::string::npos;
-        r.early = v.find("noearly") == std::string::npos;
-        r.readback = v.find("noreadback") == std::string::npos;
+        for (char& ch : v)
+            if (ch == ',' || ch == ';' || ch == '+') ch = ' ';
+        std::string unknown;
+        for (size_t i = 0; i < v.size();) {   // whole words only, so a typo is logged instead of giving an unchanged side
+            const size_t e = std::min(v.find(' ', i), v.size());
+            const std::string word = v.substr(i, e - i);
+            if (word == "nomarks") r.marks = false;
+            else if (word == "noearly") r.early = false;
+            else if (word == "noreadback") r.readback = false;
+            else if (!word.empty() && word != "all") unknown += (unknown.empty() ? "" : " ") + word;
+            i = e + 1;
+        }
+        if (!unknown.empty()) NXLOG_W(kTag, "[gfx] residency_parts: unknown word(s) \"%s\" ignored (nomarks, noearly, noreadback)", unknown.c_str());
         if (!r.marks || !r.early || !r.readback) {
             NXLOG_I(kTag, "[gfx] residency_parts = %s: shader marks %s, early fragment tests %s, readback %s%s", v.c_str(), r.marks ? "on" : "off",
                     r.marks && r.early ? "added" : "not added", r.readback ? "on" : "off", !r.marks || !r.readback ? "; nothing is demoted" : "");
@@ -249,7 +260,7 @@ void residency_begin_submit(Frame& f) {
     const uint32_t now = static_cast<uint32_t>(counters().presents.load(std::memory_order_relaxed));
     if (now - last >= kResidencyPeriod) {
         last = now;
-        if (residency_on() && parts().readback) pool_feedback_tick(f);   // ([gfx] residency_parts = noreadback: never)   // nvn_pipeline.cpp: readbacks done stamp their textures; every pool pair's marks copied and cleared
+        if (residency_on() && parts().readback) pool_feedback_tick(f);   // [gfx] residency_parts = noreadback: never   // nvn_pipeline.cpp: readbacks done stamp their textures; every pool pair's marks copied and cleared
         tex_residency_tick(f);   // nvn_gpu_texture.cpp: failed images retried; demote idle ones under pressure
     }
     // the first submission of each present (a frame has several): restore the demoted textures seen again, within the budget
