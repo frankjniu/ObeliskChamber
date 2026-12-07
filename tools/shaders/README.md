@@ -142,6 +142,11 @@ prewarm key file (every graphics pipeline a draw created, with its shader hashes
 `results.tsv`, and counts per stage how many translated shaders were drawn ever, in the last N sessions, and never. Compute and tessellated
 shaders are not in the key file. `--used-out` lists the drawn hashes, most recent first. Reads files only.
 
+Instruction forms only never-drawn shaders use: `sassdecode --forms <corpus> --out forms.tsv`, then `instruction_forms.py --forms forms.tsv
+--used used.txt [--rare 3]` (used.txt from `shader_usage.py --used-out`). The translator works instruction by instruction, so checking the drawn
+shaders covers their forms; a form only never-drawn shaders hold is the short list to check on purpose. Compute is left out unless
+`--include-compute` (the key file does not record it).
+
 ## Shader verifier (`nxrt_shader_verify`, runtime/apps/shader_verify.cpp)
 
 Runs two translations of the same shader on the GPU with identical seeded inputs and compares every output word (any NaN equals any NaN).

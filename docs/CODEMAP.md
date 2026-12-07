@@ -757,6 +757,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `fp16_census.py` (167) How much half-precision work the hottest shaders hold, on the console and in our translation (native fp16 question).
 - `inspect_subgroups.py` (64) Count subgroup-dependent modules in a translated shader cache.
+- `instruction_forms.py` (139) Instruction forms that only shaders the player never drew use: where an unchecked shader could hold a translation the drawn ones do not test.
 - `lighting_edit.py` (562)
 - `pipeline_stats_report.py` (170) Summarise the `pipeline stats:` log lines of [nvn] pipeline_stats (runtime/src/gfx/nvn/nvn_pipeline_stats.cpp).
 - `redux_or_edit.py` (167)
