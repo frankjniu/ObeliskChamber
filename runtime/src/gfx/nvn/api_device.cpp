@@ -374,6 +374,15 @@ void nvnSyncSetDebugLabel(NVNsync*, const char*) {}
 
 NVNsyncWaitResult nvnSyncWait(const NVNsync* sync, uint64_t timeout_ns) {
     const be::Sync* s = be::host_of<be::Sync>(sync);
+    if (s && s->cmd_fences_recorded.load(std::memory_order_relaxed) > s->cmd_fences_replayed.load(std::memory_order_relaxed)) {
+        // a command-buffer fence on this sync is recorded but not replayed yet: the answer below comes from an older arming (or none) and
+        // may be too early. Log only: whether the game does this decides if those fences should be armed at submit instead.
+        static std::atomic<uint64_t> early{0};
+        const uint64_t n = early.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 3 || (n & (n - 1)) == 0)
+            NXLOG_W(kTag, "nvnSyncWait: waited on a sync whose command-buffer fence is not replayed yet (%s; %llu so far)",
+                    s->armed.load() ? "answered from its previous arming" : "answered as already signaled", static_cast<unsigned long long>(n));
+    }
     if (!s || !s->armed.load()) return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED;
     const uint64_t serial = s->serial.load();
     if (serial == 0 || be::gpu::serial_done(serial)) return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED;
