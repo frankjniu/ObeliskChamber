@@ -10,6 +10,7 @@
 #include <mutex>
 #include <string>
 
+#include "audio_thread.h"
 #include "bridge.h"
 #include "server_hook.h"
 #include "update_hook.h"
@@ -32,6 +33,23 @@ void set_updater_mode_for_tests(UpdMode upd) { g_test_upd.store(static_cast<int>
 std::mutex& shadow_dsp_gate() {
     static std::mutex& gate = *new std::mutex;  // never destroyed: the renderer thread may hold it at exit
     return gate;
+}
+
+namespace {
+std::atomic<int> g_test_thread{-1};  // set_thread_mode_for_tests
+}  // namespace
+
+void set_thread_mode_for_tests(ThreadMode mode) { g_test_thread.store(static_cast<int>(mode)); }
+
+ThreadMode thread_mode() {
+    if (const int t = g_test_thread.load(std::memory_order_relaxed); t >= 0) return static_cast<ThreadMode>(t);
+    static const ThreadMode mode = [] {
+        const std::string v = nxrt::config_get_str("audio", "thread", "ryujinx");
+        if (v == "native") return ThreadMode::Native;
+        if (v != "ryujinx") nxrt::logf(nxrt::LogLevel::Warn, "audren", "[audio] thread = %s: unknown, using ryujinx", v.c_str());
+        return ThreadMode::Ryujinx;
+    }();
+    return mode;
 }
 
 UpdMode upd_mode() {

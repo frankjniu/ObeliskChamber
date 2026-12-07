@@ -25,6 +25,7 @@
 #include "../Integration/IWritableEvent.h"
 #include "../audren_types.h"
 #include "AudioRenderSystem.h"
+#include "../../audio_native/audio_thread.h"
 #include "nxrt/kernel.h"
 #include "nxrt/log.h"
 
@@ -229,7 +230,7 @@ class AudioRendererManager {
         _isRunning.store(true);
 
         // TODO (C#): virtual device mapping (IAudioDevice)
-        Processor.Start(_deviceDriver);
+        Processor.Start(_deviceDriver, audio_native::thread_mode() == audio_native::ThreadMode::Ryujinx);  // ours: no DSP thread in native mode
 
         _workerThread = std::thread([this] { SendCommandsWorker(); });
     }
@@ -248,6 +249,24 @@ class AudioRendererManager {
     void SendCommandsWorker() {
         BoostAudioThread();
         TimerResolutionScope::Acquire();
+
+        // Our addition: [audio] thread = native builds, renders and paces each frame on this one thread (audio_native/audio_thread.h).
+        if (audio_native::thread_mode() == audio_native::ThreadMode::Native) {
+            audio_native::run_audio_thread(
+                Processor, _isRunning,
+                [this] {
+                    std::lock_guard<std::mutex> guard(_sessionLock);
+                    for (AudioRenderSystem* renderer : _sessions) {
+                        if (renderer != nullptr) {
+                            renderer->SendCommands();
+                        }
+                    }
+                },
+                [] { return audio_native::upd_mode() == audio_native::UpdMode::Shadow; });
+            TimerResolutionScope::Release();
+            return;
+        }
+
         NXLOG_I("AudioRenderer", "Starting audio renderer");
         Processor.Wait();
 
