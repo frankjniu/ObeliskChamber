@@ -976,6 +976,9 @@ void newgame_decidable(::Ctx* c) {
 constexpr uint64_t kPendingLoad = 0x87e7e0, kProcEnd = 0x65a7a0, kMainSeq = 0x2209640;
 constexpr uint64_t kContinuePrompt = 0x881540, kVtContinueFn = 0x20c30e8, kContinueFnInvoke = 0x16d4e00;
 constexpr uint64_t kVtPromptYes = 0x20c7050, kVtPromptNo = 0x20c70d0, kPromptYes = 0x16dd880;
+// The + menu Save prompt's No, which is also its B (one function object for both: 0x878e20(root, "MID_Save_Save_Confirm", yes, no,
+// cancel) gets the same one twice). It closes the report window and saves nothing.
+constexpr uint64_t kVtSaveNo = 0x20c6dd0, kSaveNo = 0x16dd210;
 constexpr int kFnInvoke = 6;
 constexpr uint32_t kSeqLoad = 32, kPickRefused = 1, kPickDialog = 12, kPickRedraw = 13, kPickNothing = 0;
 constexpr auto kLoadConfirm = std::chrono::seconds(6);
@@ -1106,18 +1109,6 @@ void rows_back() {
     prompt_drop();
 }
 
-// The game's Save prompt and its steps are gone. Nothing written since the pick: its No or B cancelled the save, so the picked slot is
-// forgotten (the Save prompt's No is not hooked; without this the pick stayed armed, and an autosave or chapter save in the next half
-// hour copied this playthrough over that slot). After Yes the save was written before the prompt's steps were gone, and the pick was
-// used then (apply_pending).
-void rows_prompt_done() {
-    std::lock_guard<std::mutex> lk(g_mu);
-    if (g_pending != kPendSave || g_written_at >= g_pick_at) return;
-    NXLOG_I(kTag, "Save: the prompt was cancelled, slot %s is not saved to", g_target.c_str());
-    g_pending = kPendNone;
-    prompt_drop();
-}
-
 // The + menu's root (the process the game's prompts are made under) from its Save entry.
 uint64_t save_root() {
     uint64_t item_menu = 0, root = 0;
@@ -1207,6 +1198,17 @@ void prompt_yes(::Ctx* c) {
         c->x[0] = answer;
     }
 }
+// No or B on the game's Save prompt: the save is cancelled, so the picked slot is forgotten. Without this the pick stayed armed (only
+// B on the list itself cleared it), and an autosave or chapter save in the next half hour copied this playthrough over that slot.
+void save_no(::Ctx* c) {
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (g_pending == kPendSave) NXLOG_I(kTag, "Save: no, slot %s is not saved to", g_target.c_str());
+        g_pending = kPendNone;
+        prompt_drop();
+    }
+    pass(c, g_base + kSaveNo);
+}
 void prompt_no(::Ctx* c) {
     {
         std::lock_guard<std::mutex> lk(g_mu);
@@ -1276,7 +1278,6 @@ void save_acall(::Ctx* c) {
         list.back = rows_back;
         list.dirty = rows_dirty;
         list.close = rows_close;
-        list.prompt_done = rows_prompt_done;
         if (g_notes) list.y = row_y;
         g_save_item = item;
         g_load_armed = -1;
@@ -1404,6 +1405,10 @@ void saveslot_frame() {
         patch(kVtPromptYes, kFnInvoke, hle_register("fefw.saveslot.prompt_yes", prompt_yes));
         patch(kVtPromptNo, kFnInvoke, hle_register("fefw.saveslot.prompt_no", prompt_no));
     } else if (g_load_ok) NXLOG_W(kTag, "the game's Continue prompt is not where it was expected: a Load row loads on a second A");
+    if (slot_is(kVtSaveNo, kFnInvoke, kSaveNo) && fn_lookup(g_base + kSaveNo))
+        patch(kVtSaveNo, kFnInvoke, hle_register("fefw.saveslot.save_no", save_no));
+    else
+        NXLOG_W(kTag, "the Save prompt's No is not where it was expected: a slot picked for Save stays picked after No until B on the list");
     g_global_ok = config_get_bool("fefw", "reread_global", true);
     for (uint64_t f : {kSaveReadFile, kStreamBegin, kGlobalRead, kStreamEnd, kExtraDefaults}) g_global_ok = g_global_ok && fn_lookup(g_base + f);
     if (!g_global_ok) NXLOG_I(kTag, "Global is not read again when the slot changes ([fefw] reread_global off, or the reader is not where expected)");

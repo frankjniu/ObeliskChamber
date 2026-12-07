@@ -922,10 +922,7 @@ bool under_prompt(::Ctx* c, uint64_t item) {
             }
         }
     }
-    if (g_prompt == kPromptNone) {
-        g_prompt_ignored = 0, g_prompt_proc = 0, g_prompt_snap_n = 0;
-        if (g_list.prompt_done) g_list.prompt_done();      // the prompt and its steps are gone: the owner checks what it armed
-    }
+    if (g_prompt == kPromptNone) g_prompt_ignored = 0, g_prompt_proc = 0, g_prompt_snap_n = 0;
     return g_prompt != kPromptNone;
 }
 void list_acall(::Ctx* c) {
@@ -967,8 +964,7 @@ void list_acall(::Ctx* c) {
 
 // B on a row: the list's owner hears of it, then the game's own slot (it answers "close"). Under a prompt it is the prompt's B and the
 // list stays; the owner is not told then: a B pressed while the game is still saving (or mashed while the prompt opens) forgot the
-// picked slot and the save went to the slot in use. What the prompt's No or B cancelled is found when the prompt is gone
-// (OptList::prompt_done).
+// picked slot and the save went to the slot in use. The prompt's own No / B tells the owner (the save code hooks it).
 void list_bcall(::Ctx* c) {
     const uint64_t item = c->x[0];
     if (list_row(item) >= 0 && under_prompt(c, item)) {

@@ -170,7 +170,6 @@ struct OptList {
     int (*side)(::Ctx* c, int row, int dir) = nullptr;   // left (-1) / right (+1) on a row, on the game thread: nonzero = its value changed
     void (*y)(int row) = nullptr;      // Y on the current row (no prompt over the list), once per press, on the game thread
     bool (*close)() = nullptr;         // asked each frame while no prompt (or step after one) is over the list: true closes it
-    void (*prompt_done)() = nullptr;   // a prompt a pick opened is gone with its steps (answered or cancelled), on the game thread
     uint64_t fn[5] = {};               // internal: the tab label function object
 };
 bool optmenu_open_list(::Ctx* c, uint64_t item, const OptList& list);
