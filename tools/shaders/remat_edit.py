@@ -27,7 +27,10 @@ OpAccessChain, OpInBoundsAccessChain = 65, 66
 OpVectorShuffle, OpCompositeConstruct, OpCompositeExtract = 79, 80, 81
 OpSampledImage, OpPhi, OpLoopMerge, OpLabel = 86, 245, 246, 248
 OpTypePointer = 32
-CONSTANT_OPS = {41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 4161}   # OpConstantTrue..OpSpecConstantOp, OpConstantNull, ...
+CONSTANT_OPS = {1, 41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52}   # OpUndef, OpConstantTrue..OpSpecConstantOp, OpConstantNull, ...
+OpDecorate, OpExtInstImport = 71, 11
+DEC_BUFFER_BLOCK = 3
+GLSL_IMPURE = {35, 51, 76, 77, 78}   # Modf, Frexp (write through a pointer), InterpolateAt* (read an Input)
 # result type + result + only id operands: copied when every operand is uniform-derived
 PURE_ID_OPS = {
     124,                       # OpBitcast
@@ -107,21 +110,46 @@ def edit(w, volatile=True, max_chain=12):
     stats = dict(loops=0, uses=0, copies=0, loads=0)
     vulkan_mm = any((i[0] & 0xffff) == OpMemoryModel and len(i) >= 3 and i[2] == 3 for i in ins)
     if vulkan_mm:
-        volatile = False   # Volatile is not allowed under the Vulkan memory model; copies may then be hoisted again
+        volatile = False   # conservative: under the Vulkan memory model the operand is allowed but means something narrower
     # module-level facts
     ptr_class = {}         # pointer type -> storage class
     global_var_class = {}  # global variable -> storage class
-    module_ids = set()     # constants and global variables: usable anywhere
+    module_ids = set()     # constants and uniform global variables: usable anywhere, copied as they are
+    decorations = {}       # id -> its OpDecorate instructions (a copy gets the same: NoContraction keeps the arithmetic exact)
+    buffer_block = set()   # struct types decorated BufferBlock (writable, though in the Uniform class)
+    pointee = {}
+    glsl_set = set()
     first_fn = next((k for k, i in enumerate(ins) if (i[0] & 0xffff) == OpFunction), len(ins))
-    for i in ins[:first_fn]:
+    last_deco = None
+    for k, i in enumerate(ins[:first_fn]):
         op = i[0] & 0xffff
         if op == OpTypePointer and len(i) >= 4:
             ptr_class[i[1]] = i[2]
+            pointee[i[1]] = i[3]
         elif op == OpVariable and len(i) >= 4:
             global_var_class[i[2]] = i[3]
-            module_ids.add(i[2])
+            if i[3] in UNIFORM_CLASSES:
+                module_ids.add(i[2])
         elif op in CONSTANT_OPS and len(i) >= 3:
             module_ids.add(i[2])
+        elif op == OpDecorate and len(i) >= 3:
+            decorations.setdefault(i[1], []).append(i)
+            if i[2] == DEC_BUFFER_BLOCK:
+                buffer_block.add(i[1])
+            last_deco = k
+        elif op == 72:   # OpMemberDecorate
+            last_deco = k
+        elif op == OpExtInstImport and bytes(struct.pack('<%dI' % (len(i) - 2), *i[2:])).split(b'\0')[0] == b'GLSL.std.450':
+            glsl_set.add(i[1])
+    for v, c in list(global_var_class.items()):   # a Uniform-class block decorated BufferBlock is a writable buffer
+        t = None
+        for i in ins[:first_fn]:
+            if (i[0] & 0xffff) == OpVariable and len(i) >= 4 and i[2] == v:
+                t = pointee.get(i[1])
+        if t in buffer_block:
+            global_var_class[v] = -1
+            module_ids.discard(v)
+    ctx = dict(decorations=decorations, glsl=glsl_set, new_decos=[])
     out_ins = ins[:first_fn]
     k = first_fn
     while k < len(ins):
@@ -130,17 +158,21 @@ def edit(w, volatile=True, max_chain=12):
         while (ins[end][0] & 0xffff) != OpFunctionEnd:
             end += 1
         fn = ins[k:end + 1]
-        new_fn, bound = edit_function(fn, bound, module_ids, global_var_class, volatile, max_chain, stats)
+        new_fn, bound = edit_function(fn, bound, module_ids, global_var_class, volatile, max_chain, stats, ctx)
         out_ins += new_fn
         k = end + 1
+    if ctx['new_decos']:   # the copies' decorations, after the existing ones (annotations stay in their section)
+        at = (last_deco + 1) if last_deco is not None else first_fn
+        out_ins = out_ins[:at] + ctx['new_decos'] + out_ins[at:]
     out = w[:5]
     out[3] = bound
     for i in out_ins:
         out += i
+    stats['decorations'] = len(ctx['new_decos'])
     return out, stats
 
 
-def edit_function(fn, bound, module_ids, global_var_class, volatile, max_chain, stats):
+def edit_function(fn, bound, module_ids, global_var_class, volatile, max_chain, stats, ctx):
     # blocks in layout order
     blocks = []   # [label, [instructions]]
     head = []
@@ -183,6 +215,8 @@ def edit_function(fn, bound, module_ids, global_var_class, volatile, max_chain, 
         if i is None or depth > 64:
             return None
         op = i[0] & 0xffff
+        if op == OpExtInst and (i[3] not in ctx['glsl'] or i[4] in GLSL_IMPURE):
+            return None
         if op == OpLoad:
             p = i[3]
             root = p
@@ -217,6 +251,10 @@ def edit_function(fn, bound, module_ids, global_var_class, volatile, max_chain, 
         nid = nonlocal_bound[0]
         nonlocal_bound[0] += 1
         i[2] = nid
+        for d in ctx['decorations'].get(v, []):
+            nd = list(d)
+            nd[1] = nid
+            ctx['new_decos'].append(nd)
         if (i[0] & 0xffff) == OpLoad:
             stats['loads'] += 1
             if volatile:
@@ -276,6 +314,7 @@ def self_test():
     m = _asm(
         (17, 1),                         # OpCapability Shader
         (14, 0, 1),                      # OpMemoryModel Logical GLSL450
+        (71, 32, 42),                    # OpDecorate %32 NoContraction
         (19, 1), (33, 2, 1), (22, 3, 32), (30, 4, 3), (32, 5, 2, 4), (59, 5, 6, 2), (32, 7, 2, 3),
         (21, 8, 32, 1), (43, 8, 9, 0), (20, 10), (41, 10, 11),
         (54, 1, 12, 0, 2),
@@ -302,6 +341,8 @@ def self_test():
     fadd = body[at + 4]
     assert fadd[3] == fadd[4] == body[at + 3][2] != 32, fadd
     assert out[3] > m[3]
+    decos = [i for i in ins if (i[0] & 0xffff) == OpDecorate]
+    assert len(decos) == 2 and decos[1][1] == body[at + 3][2] and decos[1][2] == 42, decos   # the fmul copy keeps NoContraction
     # a value from a non-uniform source is left alone
     out2, st2 = edit(m, max_chain=2)
     assert st2['copies'] == 0, st2
