@@ -1,0 +1,700 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// shader_verify: runs two translations of the same game shader on the GPU with identical inputs and compares every output word.
+//
+//   nxrt_shader_verify --a <cache>/spirv --b <other>/spirv [--hashes h1,h2|--all] [--seeds 8] [--gpu N] [--out report.tsv]
+//
+// A is the reference (the Ryujinx translation in the shader cache), B the candidate (a new translator, a SPIR-V pass, an edited module). With
+// --b omitted, A runs against itself: that finds shaders whose output is not deterministic (atomics, races), which a comparison must skip.
+//
+// First stage: compute shaders. Each module is reflected (reflect_spirv) and its bindings get their NVN meaning from the folder's
+// results.tsv (apply_harness), so A and B are matched by what a binding *is* (uniform block c[n], the storage buffer at c[0] offset x, the
+// texture whose handle is word w of c[n]), not by set and binding numbers, which another translator may number differently. Every resource
+// is filled from a seeded generator (floats in a working range, mixed with 0, -0, 1, infinities, NaN, denormals and large integers),
+// dispatched, and every storage buffer and storage image is read back. Pass: every 32-bit word equal, any NaN equal to any NaN.
+//
+// Not yet: pixel and vertex shaders, depth and multisampled textures, texel buffers, texture pool arrays (reported "unsupported"), and
+// inputs captured from real draws. Nothing from the game is written by this tool except the report (hashes and counts).
+#include <volk.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <random>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "nvn_shaders.h"
+
+namespace fs = std::filesystem;
+using namespace nxrt::nvn::be;
+
+namespace {
+
+// ---- arguments and files ------------------------------------------------------------------------------------------------------------
+
+struct Args {
+    std::string a, b, out;
+    std::vector<std::string> hashes;
+    bool all = false;
+    int seeds = 8, gpu = -1;
+    uint32_t groups = 2;   // work groups per dimension used (x, y; z = 1)
+};
+
+std::string read_text(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::stringstream s;
+    s << f.rdbuf();
+    return s.str();
+}
+
+bool read_words(const fs::path& p, std::vector<uint32_t>& w) {
+    std::ifstream f(p, std::ios::binary | std::ios::ate);
+    if (!f) return false;
+    const auto n = static_cast<size_t>(f.tellg());
+    if (n < 20 || n % 4) return false;
+    w.resize(n / 4);
+    f.seekg(0);
+    f.read(reinterpret_cast<char*>(w.data()), static_cast<std::streamsize>(n));
+    return w[0] == 0x07230203u;
+}
+
+// One translation folder: <hash>.spv files and results.tsv (resources column).
+struct Folder {
+    fs::path dir;
+    std::unordered_map<std::string, std::string> resources;   // hash -> resources column
+    bool open(const std::string& d) {
+        dir = d;
+        const std::string tsv = read_text(dir / "results.tsv");
+        if (!tsv.empty()) parse_results_tsv(tsv, resources);
+        return fs::is_directory(dir);
+    }
+};
+
+// A module with its reflection and meaning; error set when it cannot be used.
+struct Module {
+    std::vector<uint32_t> words;
+    ShaderReflection refl;
+    std::string error;
+};
+
+Module load_module(const Folder& f, const std::string& hash) {
+    Module m;
+    if (!read_words(f.dir / (hash + ".spv"), m.words)) { m.error = "no module"; return m; }
+    if (!reflect_spirv(m.words.data(), m.words.size(), m.refl, &m.error)) return m;
+    auto it = f.resources.find(hash);
+    if (it != f.resources.end()) {
+        std::vector<HarnessResource> res;
+        if (!parse_harness_resources(it->second, res) || !apply_harness(m.refl, res)) m.error = "results.tsv resources do not match the module";
+    }
+    return m;
+}
+
+// What a binding is, independent of the translator's numbering.
+std::string meaning_key(const DescriptorBinding& b) {
+    const NvnMeaning& n = b.nvn;
+    char k[96];
+    switch (b.type) {
+    case DescriptorType::UniformBuffer:
+        if (n.source == NvnSource::SupportBuffer) return "support";
+        std::snprintf(k, sizeof k, "cb%d", n.bank);
+        return n.bank >= 0 ? k : "s" + std::to_string(b.set) + "b" + std::to_string(b.binding);
+    case DescriptorType::StorageBuffer:
+        if (n.c0_offset >= 0) { std::snprintf(k, sizeof k, "sb@c%d+0x%x", n.bank < 0 ? 0 : n.bank, n.c0_offset); return k; }
+        std::snprintf(k, sizeof k, "sb#%d", n.sb_slot);
+        return n.sb_slot >= 0 ? k : "s" + std::to_string(b.set) + "b" + std::to_string(b.binding);
+    default:
+        std::snprintf(k, sizeof k, "%s%d:%d/%s", b.type == DescriptorType::StorageImage ? "img" : "tex", n.bank, n.word,
+                      sampler_type_text(b.image).c_str());
+        return k;
+    }
+}
+
+// ---- seeded inputs ----------------------------------------------------------------------------------------------------------------
+
+uint32_t edge_word(std::mt19937& r) {
+    static const uint32_t edges[] = {0x00000000u, 0x80000000u, 0x3f800000u, 0xbf800000u, 0x7f800000u, 0xff800000u, 0x7fc00000u,
+                                     0x00000001u, 0x007fffffu, 0x7f7fffffu, 0xffffffffu, 0x7fffffffu, 0x00010000u, 0x3c003c00u};
+    return edges[r() % (sizeof edges / sizeof edges[0])];
+}
+
+void fill(std::vector<uint32_t>& w, std::mt19937& r) {
+    std::uniform_real_distribution<float> f(-4.0f, 4.0f);
+    for (uint32_t& x : w) {
+        const uint32_t kind = r() % 16;
+        if (kind == 0) x = edge_word(r);
+        else if (kind < 4) x = r() % 64;     // small integers: indices, counts, enum values
+        else if (kind < 6) x = r();          // any bits
+        else { const float v = f(r); std::memcpy(&x, &v, 4); }
+    }
+}
+
+bool words_equal(uint32_t a, uint32_t b) {
+    if (a == b) return true;
+    const bool na = (a & 0x7f800000u) == 0x7f800000u && (a & 0x007fffffu);
+    const bool nb = (b & 0x7f800000u) == 0x7f800000u && (b & 0x007fffffu);
+    return na && nb;   // any NaN equals any NaN
+}
+
+// ---- Vulkan ---------------------------------------------------------------------------------------------------------------------------
+
+#define VKC(x) do { const VkResult r_ = (x); if (r_ != VK_SUCCESS) { std::fprintf(stderr, "%s failed: %d\n", #x, r_); return false; } } while (0)
+
+struct Gpu {
+    VkInstance inst = VK_NULL_HANDLE;
+    VkPhysicalDevice pd = VK_NULL_HANDLE;
+    VkDevice dev = VK_NULL_HANDLE;
+    VkQueue queue = VK_NULL_HANDLE;
+    uint32_t family = 0;
+    VkCommandPool pool = VK_NULL_HANDLE;
+    VkPhysicalDeviceMemoryProperties mem{};
+    std::string name;
+
+    bool init(int pick) {
+        VKC(volkInitialize());
+        VkApplicationInfo ai = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
+        ai.pApplicationName = "nxrt_shader_verify";
+        ai.apiVersion = VK_API_VERSION_1_3;
+        VkInstanceCreateInfo ii = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+        ii.pApplicationInfo = &ai;
+        VKC(vkCreateInstance(&ii, nullptr, &inst));
+        volkLoadInstance(inst);
+        uint32_t n = 0;
+        vkEnumeratePhysicalDevices(inst, &n, nullptr);
+        std::vector<VkPhysicalDevice> pds(n);
+        vkEnumeratePhysicalDevices(inst, &n, pds.data());
+        if (pds.empty()) { std::fprintf(stderr, "no Vulkan device\n"); return false; }
+        pd = pds[pick >= 0 && pick < static_cast<int>(n) ? pick : 0];
+        if (pick < 0)   // the first discrete GPU, like the game's default rule
+            for (VkPhysicalDevice p : pds) {
+                VkPhysicalDeviceProperties pp;
+                vkGetPhysicalDeviceProperties(p, &pp);
+                if (pp.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) { pd = p; break; }
+            }
+        VkPhysicalDeviceProperties props;
+        vkGetPhysicalDeviceProperties(pd, &props);
+        name = props.deviceName;
+        vkGetPhysicalDeviceMemoryProperties(pd, &mem);
+        uint32_t nq = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(pd, &nq, nullptr);
+        std::vector<VkQueueFamilyProperties> qf(nq);
+        vkGetPhysicalDeviceQueueFamilyProperties(pd, &nq, qf.data());
+        for (uint32_t i = 0; i < nq; ++i)
+            if (qf[i].queueFlags & VK_QUEUE_COMPUTE_BIT) { family = i; break; }
+        // every core 1.0-1.3 feature the GPU has (the translated shaders use float64, int64, subgroups, ...). Unlike the game, robust buffer
+        // access stays on: random indices then read zeros and drop writes out of range in both modules, instead of undefined results
+        VkPhysicalDeviceVulkan11Features f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+        VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &f11};
+        VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &f12};
+        VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13};
+        vkGetPhysicalDeviceFeatures2(pd, &f2);
+        const float prio = 1.0f;
+        VkDeviceQueueCreateInfo qi = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+        qi.queueFamilyIndex = family;
+        qi.queueCount = 1;
+        qi.pQueuePriorities = &prio;
+        VkDeviceCreateInfo di = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2};
+        di.queueCreateInfoCount = 1;
+        di.pQueueCreateInfos = &qi;
+        VKC(vkCreateDevice(pd, &di, nullptr, &dev));
+        volkLoadDevice(dev);
+        vkGetDeviceQueue(dev, family, 0, &queue);
+        VkCommandPoolCreateInfo ci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        ci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        ci.queueFamilyIndex = family;
+        VKC(vkCreateCommandPool(dev, &ci, nullptr, &pool));
+        return true;
+    }
+
+    uint32_t mem_type(uint32_t bits, VkMemoryPropertyFlags want) const {
+        for (uint32_t i = 0; i < mem.memoryTypeCount; ++i)
+            if ((bits & (1u << i)) && (mem.memoryTypes[i].propertyFlags & want) == want) return i;
+        return UINT32_MAX;
+    }
+};
+
+// A host-visible buffer (small sizes: the verifier needs no device-local speed).
+struct Buffer {
+    VkBuffer buf = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    void* map = nullptr;
+    VkDeviceSize size = 0;
+    bool make(const Gpu& g, VkDeviceSize bytes, VkBufferUsageFlags usage) {
+        size = bytes;
+        VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bi.size = bytes;
+        bi.usage = usage | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        VKC(vkCreateBuffer(g.dev, &bi, nullptr, &buf));
+        VkMemoryRequirements mr;
+        vkGetBufferMemoryRequirements(g.dev, buf, &mr);
+        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        ai.allocationSize = mr.size;
+        ai.memoryTypeIndex = g.mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (ai.memoryTypeIndex == UINT32_MAX) return false;
+        VKC(vkAllocateMemory(g.dev, &ai, nullptr, &mem));
+        VKC(vkBindBufferMemory(g.dev, buf, mem, 0));
+        VKC(vkMapMemory(g.dev, mem, 0, VK_WHOLE_SIZE, 0, &map));
+        return true;
+    }
+    void free(const Gpu& g) {
+        if (buf) vkDestroyBuffer(g.dev, buf, nullptr);
+        if (mem) vkFreeMemory(g.dev, mem, nullptr);
+        buf = VK_NULL_HANDLE, mem = VK_NULL_HANDLE, map = nullptr;
+    }
+};
+
+// A 2D (array) or 3D or cube image with float/int/uint 32-bit channels, filled from words; sampled or storage.
+struct Image {
+    VkImage img = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    VkExtent3D extent{};
+    uint32_t layers = 1;
+    void free(const Gpu& g) {
+        if (view) vkDestroyImageView(g.dev, view, nullptr);
+        if (img) vkDestroyImage(g.dev, img, nullptr);
+        if (mem) vkFreeMemory(g.dev, mem, nullptr);
+        view = VK_NULL_HANDLE, img = VK_NULL_HANDLE, mem = VK_NULL_HANDLE;
+    }
+};
+
+constexpr uint32_t kTexSize = 16;               // texels per side (layers: 6 for cubes, 2 for arrays, 4 deep for 3D)
+constexpr VkDeviceSize kUniformBytes = 65536;   // c[n] is declared vec4[4096]
+constexpr VkDeviceSize kStorageBytes = 1u << 20;
+
+// The image format for a binding, or UNDEFINED when this stage of the verifier does not handle the shape.
+VkFormat format_for(const DescriptorBinding& b, std::string* why) {
+    const ImageShape& s = b.image;
+    if (s.ms) { *why = "multisampled texture"; return VK_FORMAT_UNDEFINED; }
+    if (s.depth) { *why = "depth texture"; return VK_FORMAT_UNDEFINED; }
+    if (s.dim == 5) { *why = "texel buffer"; return VK_FORMAT_UNDEFINED; }
+    if (s.dim == 0) { *why = "1D texture"; return VK_FORMAT_UNDEFINED; }
+    if (s.sampled == 2) {   // storage image: SPIR-V ImageFormat 1 Rgba32f, 21 Rgba32i, 30 Rgba32ui, 3 R32f, 24 R32i, 33 R32ui
+        switch (s.format) {
+        case 1: return VK_FORMAT_R32G32B32A32_SFLOAT;
+        case 21: return VK_FORMAT_R32G32B32A32_SINT;
+        case 30: return VK_FORMAT_R32G32B32A32_UINT;
+        case 3: return VK_FORMAT_R32_SFLOAT;
+        case 24: return VK_FORMAT_R32_SINT;
+        case 33: return VK_FORMAT_R32_UINT;
+        default: *why = "storage image format " + std::to_string(s.format); return VK_FORMAT_UNDEFINED;
+        }
+    }
+    switch (s.component) {
+    case ScalarType::Sint: return VK_FORMAT_R32G32B32A32_SINT;
+    case ScalarType::Uint: return VK_FORMAT_R32G32B32A32_UINT;
+    default: return VK_FORMAT_R32G32B32A32_SFLOAT;
+    }
+}
+
+uint32_t texel_bytes(VkFormat f) {
+    return (f == VK_FORMAT_R32_SFLOAT || f == VK_FORMAT_R32_SINT || f == VK_FORMAT_R32_UINT) ? 4 : 16;
+}
+
+// ---- one run: build the resources of a key set, dispatch one module, read back --------------------------------------------------------
+
+struct Resource {
+    std::string key;
+    DescriptorType type{};
+    std::vector<uint32_t> init;   // the seeded contents
+    Buffer buf;                   // buffers, and the staging copy of images
+    Image image;
+    bool output = false;          // storage buffers and storage images are compared
+};
+
+struct Result {
+    std::string status = "error";   // pass, fail, unsupported, error, nondeterministic
+    std::string detail;
+};
+
+class Verifier {
+public:
+    Gpu g;
+    VkSampler sampler = VK_NULL_HANDLE;
+
+    bool init(int gpu) {
+        if (!g.init(gpu)) return false;
+        VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        si.magFilter = si.minFilter = VK_FILTER_NEAREST;   // point sampling: filtering cannot hide a difference
+        si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        si.maxLod = 0.0f;
+        VKC(vkCreateSampler(g.dev, &si, nullptr, &sampler));
+        return true;
+    }
+
+    // Outputs of `m` after one dispatch with the inputs of `seed`: key -> words. False with `why` when the module cannot run here.
+    bool run(const Module& m, uint32_t seed, uint32_t groups, std::map<std::string, std::vector<uint32_t>>& out, std::string& why) {
+        if (m.refl.stage != ShaderStage::Compute) { why = "not a compute shader (this stage of the verifier)"; return false; }
+        std::vector<Resource> res;
+        for (const DescriptorBinding& b : m.refl.bindings) {
+            if (b.set == kPoolSet || b.count != 1) { why = "texture pool array or descriptor array"; return false; }
+            Resource r;
+            r.key = meaning_key(b);
+            r.type = b.type;
+            std::mt19937 rng(seed * 2654435761u ^ static_cast<uint32_t>(std::hash<std::string>{}(r.key)));   // same key, same contents in A and B
+            if (b.type == DescriptorType::UniformBuffer || b.type == DescriptorType::StorageBuffer) {
+                const VkDeviceSize bytes = b.type == DescriptorType::UniformBuffer ? kUniformBytes : kStorageBytes;
+                r.init.resize(bytes / 4);
+                if (r.key == "support") {   // the translator's own buffer: what the runtime writes (render scale 1, no BGRA)
+                    const SupportBuffer sb = support_buffer_defaults();
+                    std::memcpy(r.init.data(), &sb, sizeof sb);
+                } else {
+                    fill(r.init, rng);
+                }
+                r.output = b.type == DescriptorType::StorageBuffer;
+                if (!r.buf.make(g, bytes, b.type == DescriptorType::UniformBuffer ? VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT : VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) {
+                    why = "buffer allocation failed";
+                    return false;
+                }
+                std::memcpy(r.buf.map, r.init.data(), bytes);
+            } else if (b.type == DescriptorType::CombinedImageSampler || b.type == DescriptorType::SampledImage || b.type == DescriptorType::StorageImage) {
+                const VkFormat f = format_for(b, &why);
+                if (f == VK_FORMAT_UNDEFINED) return false;
+                if (!make_image(b, f, rng, r)) { why = "image creation failed"; return false; }
+                r.output = b.type == DescriptorType::StorageImage;
+            } else {
+                why = "descriptor type " + std::to_string(static_cast<uint32_t>(b.type));
+                return false;
+            }
+            res.push_back(std::move(r));
+        }
+        const bool ok = dispatch(m, res, groups, why);
+        if (ok)
+            for (const Resource& r : res)
+                if (r.output) {
+                    const auto* p = static_cast<const uint32_t*>(r.buf.map);
+                    out[r.key].assign(p, p + r.buf.size / 4);
+                }
+        for (Resource& r : res) r.buf.free(g), r.image.free(g);
+        return ok;
+    }
+
+private:
+    bool make_image(const DescriptorBinding& b, VkFormat f, std::mt19937& rng, Resource& r) {
+        const ImageShape& s = b.image;
+        Image& im = r.image;
+        im.format = f;
+        const bool cube = s.dim == 3, three = s.dim == 2;
+        im.extent = {kTexSize, kTexSize, three ? 4u : 1u};
+        im.layers = cube ? (s.arrayed ? 12u : 6u) : (s.arrayed ? 2u : 1u);
+        VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ii.flags = cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
+        ii.imageType = three ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
+        ii.format = f;
+        ii.extent = im.extent;
+        ii.mipLevels = 1;
+        ii.arrayLayers = im.layers;
+        ii.samples = VK_SAMPLE_COUNT_1_BIT;
+        ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                   (s.sampled == 2 ? VK_IMAGE_USAGE_STORAGE_BIT : VK_IMAGE_USAGE_SAMPLED_BIT);
+        if (vkCreateImage(g.dev, &ii, nullptr, &im.img) != VK_SUCCESS) return false;
+        VkMemoryRequirements mr;
+        vkGetImageMemoryRequirements(g.dev, im.img, &mr);
+        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        ai.allocationSize = mr.size;
+        ai.memoryTypeIndex = g.mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (ai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(g.dev, &ai, nullptr, &im.mem) != VK_SUCCESS) return false;
+        if (vkBindImageMemory(g.dev, im.img, im.mem, 0) != VK_SUCCESS) return false;
+        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = im.img;
+        vi.viewType = cube ? (s.arrayed ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY : VK_IMAGE_VIEW_TYPE_CUBE)
+                    : three ? VK_IMAGE_VIEW_TYPE_3D : (s.arrayed ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D);
+        vi.format = f;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, im.layers};
+        if (vkCreateImageView(g.dev, &vi, nullptr, &im.view) != VK_SUCCESS) return false;
+        // the staging buffer holds the seeded texels on the way in and the result on the way out
+        const VkDeviceSize bytes = static_cast<VkDeviceSize>(texel_bytes(f)) * im.extent.width * im.extent.height * im.extent.depth * im.layers;
+        r.init.resize(bytes / 4);
+        fill(r.init, rng);
+        if (!r.buf.make(g, bytes, 0)) return false;
+        std::memcpy(r.buf.map, r.init.data(), bytes);
+        return true;
+    }
+
+    bool dispatch(const Module& m, std::vector<Resource>& res, uint32_t groups, std::string& why) {
+        // descriptor set layouts by set number, from the reflection
+        uint32_t max_set = 0;
+        for (const DescriptorBinding& b : m.refl.bindings) max_set = std::max(max_set, b.set);
+        std::vector<std::vector<VkDescriptorSetLayoutBinding>> per_set(m.refl.bindings.empty() ? 0 : max_set + 1);
+        for (const DescriptorBinding& b : m.refl.bindings)
+            per_set[b.set].push_back({b.binding, static_cast<VkDescriptorType>(b.type), 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+        std::vector<VkDescriptorSetLayout> dsl(per_set.size());
+        for (size_t s = 0; s < per_set.size(); ++s) {
+            VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+            li.bindingCount = static_cast<uint32_t>(per_set[s].size());
+            li.pBindings = per_set[s].data();
+            VKC(vkCreateDescriptorSetLayout(g.dev, &li, nullptr, &dsl[s]));
+        }
+        VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pli.setLayoutCount = static_cast<uint32_t>(dsl.size());
+        pli.pSetLayouts = dsl.data();
+        VkPipelineLayout layout;
+        VKC(vkCreatePipelineLayout(g.dev, &pli, nullptr, &layout));
+        VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        smi.codeSize = m.words.size() * 4;
+        smi.pCode = m.words.data();
+        VkShaderModule sm;
+        VKC(vkCreateShaderModule(g.dev, &smi, nullptr, &sm));
+        VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+        ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        ci.stage.module = sm;
+        ci.stage.pName = m.refl.entry.empty() ? "main" : m.refl.entry.c_str();
+        // the game's shaders assume 32-lane warps: ask for them where the GPU can (the runtime does the same, nvn_subgroup.h)
+        VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO};
+        rs.requiredSubgroupSize = 32;
+        VkPhysicalDeviceSubgroupSizeControlProperties sp = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
+        VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &sp};
+        vkGetPhysicalDeviceProperties2(g.pd, &p2);
+        if (sp.minSubgroupSize <= 32 && sp.maxSubgroupSize >= 32 && (sp.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT)) ci.stage.pNext = &rs;
+        ci.layout = layout;
+        VkPipeline pipe;
+        const VkResult pr = vkCreateComputePipelines(g.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &pipe);
+        vkDestroyShaderModule(g.dev, sm, nullptr);
+        if (pr != VK_SUCCESS) { why = "pipeline creation failed (" + std::to_string(pr) + ")"; vkDestroyPipelineLayout(g.dev, layout, nullptr); return false; }
+
+        // descriptors
+        std::vector<VkDescriptorPoolSize> sizes = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 64}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 64},
+                                                   {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64}, {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 64},
+                                                   {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 64}};
+        VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        dpi.maxSets = static_cast<uint32_t>(std::max<size_t>(1, dsl.size()));
+        dpi.poolSizeCount = static_cast<uint32_t>(sizes.size());
+        dpi.pPoolSizes = sizes.data();
+        VkDescriptorPool dp;
+        VKC(vkCreateDescriptorPool(g.dev, &dpi, nullptr, &dp));
+        std::vector<VkDescriptorSet> sets(dsl.size());
+        if (!dsl.empty()) {
+            VkDescriptorSetAllocateInfo dai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            dai.descriptorPool = dp;
+            dai.descriptorSetCount = static_cast<uint32_t>(dsl.size());
+            dai.pSetLayouts = dsl.data();
+            VKC(vkAllocateDescriptorSets(g.dev, &dai, sets.data()));
+        }
+        std::vector<VkDescriptorBufferInfo> bis(res.size());
+        std::vector<VkDescriptorImageInfo> iis(res.size());
+        std::vector<VkWriteDescriptorSet> writes;
+        for (size_t i = 0; i < res.size(); ++i) {
+            const DescriptorBinding& b = m.refl.bindings[i];
+            VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            w.dstSet = sets[b.set];
+            w.dstBinding = b.binding;
+            w.descriptorCount = 1;
+            w.descriptorType = static_cast<VkDescriptorType>(b.type);
+            if (b.type == DescriptorType::UniformBuffer || b.type == DescriptorType::StorageBuffer) {
+                bis[i] = {res[i].buf.buf, 0, VK_WHOLE_SIZE};
+                w.pBufferInfo = &bis[i];
+            } else {
+                iis[i] = {sampler, res[i].image.view, b.type == DescriptorType::StorageImage ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                w.pImageInfo = &iis[i];
+            }
+            writes.push_back(w);
+        }
+        if (!writes.empty()) vkUpdateDescriptorSets(g.dev, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+
+        // record: upload images, dispatch, copy storage images back
+        VkCommandBufferAllocateInfo cai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        cai.commandPool = g.pool;
+        cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        cai.commandBufferCount = 1;
+        VkCommandBuffer cb;
+        VKC(vkAllocateCommandBuffers(g.dev, &cai, &cb));
+        VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        vkBeginCommandBuffer(cb, &bi);
+        auto barrier = [&](VkImage img, uint32_t layers, VkImageLayout from, VkImageLayout to) {
+            VkImageMemoryBarrier2 ib = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+            ib.srcStageMask = ib.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            ib.srcAccessMask = ib.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+            ib.oldLayout = from;
+            ib.newLayout = to;
+            ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            ib.image = img;
+            ib.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers};
+            VkDependencyInfo d = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+            d.imageMemoryBarrierCount = 1;
+            d.pImageMemoryBarriers = &ib;
+            vkCmdPipelineBarrier2(cb, &d);
+        };
+        for (size_t i = 0; i < res.size(); ++i) {
+            Image& im = res[i].image;
+            if (!im.img) continue;
+            barrier(im.img, im.layers, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            VkBufferImageCopy c{};
+            c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, im.layers};
+            c.imageExtent = im.extent;
+            vkCmdCopyBufferToImage(cb, res[i].buf.buf, im.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+            barrier(im.img, im.layers, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    res[i].type == DescriptorType::StorageImage ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+        if (!sets.empty()) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, static_cast<uint32_t>(sets.size()), sets.data(), 0, nullptr);
+        vkCmdDispatch(cb, groups, groups, 1);
+        VkMemoryBarrier2 mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        mb.srcStageMask = mb.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        mb.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_HOST_READ_BIT;
+        VkDependencyInfo dep = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dep.memoryBarrierCount = 1;
+        dep.pMemoryBarriers = &mb;
+        vkCmdPipelineBarrier2(cb, &dep);
+        for (size_t i = 0; i < res.size(); ++i) {
+            Image& im = res[i].image;
+            if (!im.img || res[i].type != DescriptorType::StorageImage) continue;
+            barrier(im.img, im.layers, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            VkBufferImageCopy c{};
+            c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, im.layers};
+            c.imageExtent = im.extent;
+            vkCmdCopyImageToBuffer(cb, im.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, res[i].buf.buf, 1, &c);
+        }
+        vkCmdPipelineBarrier2(cb, &dep);
+        vkEndCommandBuffer(cb);
+        VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &cb;
+        const VkResult sr = vkQueueSubmit(g.queue, 1, &si, VK_NULL_HANDLE);
+        const VkResult wr = sr == VK_SUCCESS ? vkQueueWaitIdle(g.queue) : sr;
+        vkFreeCommandBuffers(g.dev, g.pool, 1, &cb);
+        vkDestroyPipeline(g.dev, pipe, nullptr);
+        vkDestroyDescriptorPool(g.dev, dp, nullptr);
+        vkDestroyPipelineLayout(g.dev, layout, nullptr);
+        for (VkDescriptorSetLayout l : dsl) vkDestroyDescriptorSetLayout(g.dev, l, nullptr);
+        if (wr != VK_SUCCESS) {
+            why = "GPU error " + std::to_string(wr) + (wr == VK_ERROR_DEVICE_LOST ? " (device lost: the run stops)" : "");
+            return false;
+        }
+        return true;
+    }
+};
+
+// First difference between two output sets, or empty when equal.
+std::string first_difference(const std::map<std::string, std::vector<uint32_t>>& a, const std::map<std::string, std::vector<uint32_t>>& b,
+                             size_t* differing) {
+    std::string first;
+    *differing = 0;
+    for (const auto& [key, wa] : a) {
+        auto it = b.find(key);
+        if (it == b.end()) { if (first.empty()) first = key + ": not written by B"; ++*differing; continue; }
+        const auto& wb = it->second;
+        for (size_t i = 0; i < std::min(wa.size(), wb.size()); ++i)
+            if (!words_equal(wa[i], wb[i])) {
+                if (first.empty()) {
+                    char t[160];
+                    std::snprintf(t, sizeof t, "%s word %zu: A 0x%08x B 0x%08x", key.c_str(), i, wa[i], wb[i]);
+                    first = t;
+                }
+                ++*differing;
+            }
+    }
+    for (const auto& kv : b)
+        if (!a.count(kv.first)) { if (first.empty()) first = kv.first + ": not written by A"; ++*differing; }
+    return first;
+}
+
+Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string& hash, const Args& args) {
+    Result r;
+    const Module a = load_module(fa, hash);
+    if (!a.error.empty()) { r.detail = "A: " + a.error; return r; }
+    const Module b = fb ? load_module(*fb, hash) : a;
+    if (!b.error.empty()) { r.detail = "B: " + b.error; return r; }
+    for (int s = 0; s < args.seeds; ++s) {
+        std::map<std::string, std::vector<uint32_t>> oa, oa2, ob;
+        std::string why;
+        if (!v.run(a, static_cast<uint32_t>(s + 1), args.groups, oa, why)) {
+            r.status = why.find("GPU error") != std::string::npos || why.find("failed") != std::string::npos ? "error" : "unsupported";
+            r.detail = why;
+            return r;
+        }
+        // A twice: output that differs between two runs of the same module is not deterministic and cannot be compared
+        if (!v.run(a, static_cast<uint32_t>(s + 1), args.groups, oa2, why)) { r.detail = "A second run: " + why; return r; }
+        size_t n = 0;
+        std::string d = first_difference(oa, oa2, &n);
+        if (!d.empty()) { r.status = "nondeterministic"; r.detail = d; return r; }
+        if (!fb) continue;
+        if (!v.run(b, static_cast<uint32_t>(s + 1), args.groups, ob, why)) { r.status = "error"; r.detail = "B: " + why; return r; }
+        d = first_difference(oa, ob, &n);
+        if (!d.empty()) {
+            r.status = "fail";
+            r.detail = "seed " + std::to_string(s + 1) + ": " + std::to_string(n) + " words differ; first " + d;
+            return r;
+        }
+    }
+    r.status = "pass";
+    r.detail = std::to_string(args.seeds) + " seeds";
+    return r;
+}
+
+bool parse(int argc, char** argv, Args& a) {
+    for (int i = 1; i < argc; ++i) {
+        const std::string s = argv[i];
+        auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
+        if (s == "--a") a.a = next();
+        else if (s == "--b") a.b = next();
+        else if (s == "--out") a.out = next();
+        else if (s == "--all") a.all = true;
+        else if (s == "--seeds") a.seeds = std::max(1, std::atoi(next().c_str()));
+        else if (s == "--gpu") a.gpu = std::atoi(next().c_str());
+        else if (s == "--groups") a.groups = static_cast<uint32_t>(std::max(1, std::atoi(next().c_str())));
+        else if (s == "--hashes") {
+            std::string cur;
+            for (const char c : next() + ",") {
+                if (c == ',' || c == ' ') { if (!cur.empty()) a.hashes.push_back(cur); cur.clear(); }
+                else cur.push_back(c);
+            }
+        } else {
+            std::fprintf(stderr, "unknown argument %s\n", s.c_str());
+            return false;
+        }
+    }
+    return !a.a.empty() && (a.all || !a.hashes.empty());
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    Args args;
+    if (!parse(argc, argv, args)) {
+        std::fprintf(stderr, "usage: nxrt_shader_verify --a <spirv dir> [--b <spirv dir>] (--hashes h1,h2 | --all) [--seeds 8] [--groups 2] [--gpu N] [--out report.tsv]\n");
+        return 2;
+    }
+    Folder fa, fb;
+    if (!fa.open(args.a)) { std::fprintf(stderr, "%s is not a folder\n", args.a.c_str()); return 2; }
+    if (!args.b.empty() && !fb.open(args.b)) { std::fprintf(stderr, "%s is not a folder\n", args.b.c_str()); return 2; }
+    // the hashes: the listed prefixes, or every module in A
+    std::vector<std::string> hashes;
+    for (const auto& e : fs::directory_iterator(fa.dir)) {
+        if (e.path().extension() != ".spv") continue;
+        const std::string h = e.path().stem().string();
+        bool want = args.all;
+        for (const std::string& p : args.hashes) want = want || h.compare(0, p.size(), p) == 0;
+        if (want) hashes.push_back(h);
+    }
+    std::sort(hashes.begin(), hashes.end());
+    Verifier v;
+    if (!v.init(args.gpu)) return 1;
+    std::fprintf(stderr, "GPU: %s; %zu shaders; %s\n", v.g.name.c_str(), hashes.size(), args.b.empty() ? "A against itself (determinism)" : "A against B");
+    FILE* out = args.out.empty() ? stdout : std::fopen(args.out.c_str(), "w");
+    if (!out) { std::fprintf(stderr, "cannot write %s\n", args.out.c_str()); return 2; }
+    std::fprintf(out, "hash\tstatus\tdetail\n");
+    std::map<std::string, int> totals;
+    for (const std::string& h : hashes) {
+        const Result r = verify(v, fa, args.b.empty() ? nullptr : &fb, h, args);
+        ++totals[r.status];
+        std::fprintf(out, "%s\t%s\t%s\n", h.c_str(), r.status.c_str(), r.detail.c_str());
+        std::fflush(out);
+        if (r.detail.find("device lost") != std::string::npos) { std::fprintf(stderr, "device lost at %s: stopping\n", h.c_str()); break; }
+    }
+    for (const auto& [k, n] : totals) std::fprintf(stderr, "%s %d\n", k.c_str(), n);
+    if (out != stdout) std::fclose(out);
+    return totals.count("fail") || totals.count("error") ? 1 : 0;
+}

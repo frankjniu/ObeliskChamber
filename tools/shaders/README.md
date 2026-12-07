@@ -136,3 +136,14 @@ player's own corpus and shader cache where they are and print counts.
 - `[nvn] pipeline_stats = <hash prefixes>|all` (runtime/docs/CONFIG_DEV.md) logs the driver's statistics of each pipeline with a listed
   shader (registers, instructions, as the driver names them) beside the console's register count; `pipeline_stats_report.py <log>` makes
   the table, `--compare A.log B.log` the differences between two runs (translated vs edited, a pass off vs on). `--self-test` checks the parser.
+
+## Shader verifier (`nxrt_shader_verify`, runtime/apps/shader_verify.cpp)
+
+Runs two translations of the same shader on the GPU with identical seeded inputs and compares every output word (any NaN equals any NaN).
+`--a` is the reference folder (the shader cache's `spirv`), `--b` the candidate (a new translator's output, a SPIR-V pass, `edited`); without
+`--b` it runs A twice and reports shaders whose output is not deterministic. Bindings are matched by their NVN meaning from each folder's
+`results.tsv`, so the two translations may number their bindings differently. First stage: compute shaders with uniform and storage buffers
+and 2D/3D/cube/array colour textures and storage images; other shapes are reported `unsupported`. Output: one line per shader (`pass`,
+`fail` with the first differing word, `unsupported`, `nondeterministic`, `error`).
+
+    nxrt_shader_verify --a <cache>\spirv --b <candidate>\spirv --hashes ee541a5d,8ab94383 [--seeds 8] [--out verify.tsv]
