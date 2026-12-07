@@ -6,6 +6,7 @@
 #include <memory>
 #include <vector>
 
+#include "../../Integration/Census.h"
 #include "../../Integration/IHardwareDevice.h"
 #include "../../audren_common.h"
 #include "ICommand.h"
@@ -62,6 +63,7 @@ class CommandList {
             if (command->Enabled) command->Process(*this);
         }
         EndTime = NowNs();
+        if (census::Enabled()) census::OnFrame(*this);  // [audio] census (our own; not in the C# source)
     }
 
   private:
