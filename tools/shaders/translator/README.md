@@ -22,12 +22,18 @@ build no longer clone Ryujinx and patch it at build time. This is the first step
   non-normalized coordinates, gather bias, SNORM buffers, vector indexing, draw parameters, small shared stores and signed shared
   atomics, vertex and geometry shaders as compute; 1,701 translations) under 7 host setups, since the sample corpus reaches few of
   their paths.
+- Ryujinx's CFG and SSA construction and call handling (`Translation`: ControlFlowGraph, Dominance, Ssa, RegisterUsage, FunctionMatch,
+  HelperFunctionManager) are gone; ours are also in `../passes`. They were also compared on a scratch set of 426 hand-encoded
+  Maxwell programs (calls with branches, loops, conditional returns and predicate writes; the FSI helper patterns and near misses;
+  unreachable blocks; doubles on a host without fp64; shuffles on 32-wide subgroups; 1,278 translations under 3 setups) and again on the earlier
+  scratch sets, since the sample corpus has no calls and reaches few of their other paths.
 
 Each replacement writes byte-identical output to the code it replaced, checked on the game corpus on a PC (12,009 of 12,009 modules
 identical in a byte comparison of the two `spirv` folders, also with `--debug-mode` for the structurizer) and in any build on the 45 synthetic programs of `--warp-tests` and the 222 code blocks of `corpus/sascha_dksh`
 (`scripts/dksh_to_corpus.py`, then `--batch`, also with `--no-float64`, `--host moltenvk`, `--no-divergent-barriers`, `--debug-mode`, `--native-iabs` and a combination).
-What is left of Ryujinx here: the decoder and instruction emitters for Maxwell, the IR and its SSA/CFG builders, the AST node types and the
-resource definitions, and the GLSL back end (`CodeGen/Glsl`, used only by the harness's `--glsl`).
+What is left of Ryujinx here: the decoder and instruction emitters for Maxwell, the IR types, the translator driver around the
+passes (Translator, TranslatorContext, the emitter context, resource and attribute bookkeeping), the AST node types and the resource
+definitions, and the GLSL back end (`CodeGen/Glsl`, used only by the harness's `--glsl`).
 
 | Folder | Upstream | Changes |
 |---|---|---|
@@ -47,7 +53,7 @@ again, and a `translator_regress.py` run (`../README.md`, "After a translator up
 
 | Former patch | File | Why |
 |---|---|---|
-| `portable-warp-shuffle` | `Translation/HelperFunctionManager.cs` | NVIDIA SHFL clamp and five-bit operands, safe invalid source; 32-lane warps emulated in wider subgroups (AMD wave64) |
+| `portable-warp-shuffle` | `Translation/HelperFunctionManager.cs` (now `../passes/HelperFunctionManager.cs`) | NVIDIA SHFL clamp and five-bit operands, safe invalid source; 32-lane warps emulated in wider subgroups (AMD wave64) |
 | `portable-warp-move` | `Instructions/InstEmitMove.cs` | portable warp lowering (lane id and lane masks on the invocation's own 32-lane half; native on 32-wide subgroups) |
 | `portable-warp-vote` | `Instructions/InstEmitWarp.cs` | portable warp lowering (votes on the invocation's own 32-lane half; native on 32-wide subgroups) |
 | `spirv-else-if` | `CodeGen/Spirv/SpirvGenerator.cs` (now `../backend/SpirvBackend.cs`) | "else if" chains emitted as nested selections; before, every ElseIf/Else after the first If was unreachable (from SuperMarioWonderRecomp `tools/maxwell`, MIT, BelmanteGu) |
