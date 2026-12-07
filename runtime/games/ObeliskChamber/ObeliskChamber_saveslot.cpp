@@ -660,9 +660,10 @@ bool play_id_in_memory(uint32_t* out) {
     return g_base && rd(g_base + kGameState, &gs) && gs && rd(gs + kGameStateId, out);
 }
 // Writes "<root>/prompt/Auto": slot `from`'s Auto with playthrough id `id`, through a temporary file renamed into place, so a reader never
-// sees half a file. g_mu held. False when the file is unreadable, already carries `id` (the box shows it as it is), or the copy could not be
-// written.
-bool prompt_copy(const std::string& from, uint32_t id) {
+// sees half a file. g_mu held. kCopyMade; kCopySameId: the file already carries `id` (no copy: the box can read it as it is); kCopyFailed:
+// the file is unreadable or the copy could not be written.
+enum CopyResult { kCopyFailed, kCopySameId, kCopyMade };
+CopyResult prompt_copy(const std::string& from, uint32_t id) {
     auto load = [](const stdfs::path& p, std::string* out) {
         std::ifstream f(p, std::ios::binary);
         if (!f) return false;
@@ -671,10 +672,10 @@ bool prompt_copy(const std::string& from, uint32_t id) {
                static_cast<uint8_t>((*out)[2]) == 0xef && static_cast<uint8_t>((*out)[3]) == 0xcd;
     };
     std::string data;
-    if (!load(dir_of(from) / "Auto", &data)) return false;
+    if (!load(dir_of(from) / "Auto", &data)) return kCopyFailed;
     uint32_t had = 0;
     std::memcpy(&had, &data[kPlayIdAt], 4);
-    if (had == id) return false;
+    if (had == id) return kCopySameId;
     std::memcpy(&data[kPlayIdAt], &id, 4);
     std::error_code ec;
     const stdfs::path dir = root_path() / kPromptDir;
@@ -684,10 +685,10 @@ bool prompt_copy(const std::string& from, uint32_t id) {
         std::ofstream f(dir / "Auto.tmp", std::ios::binary | std::ios::trunc);
         f.write(data.data(), static_cast<std::streamsize>(data.size()));
         f.close();
-        if (!f) return false;
+        if (!f) return kCopyFailed;
     }
     stdfs::rename(dir / "Auto.tmp", dir / "Auto", ec);
-    return !ec;
+    return ec ? kCopyFailed : kCopyMade;
 }
 // The copy is removed once its one read is past: at the next pick, B, or the game's save. g_mu held.
 void prompt_drop() {
@@ -737,13 +738,19 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
     if (save_files && g_prompt_armed && !write && *path == "/000/Auto") {
         g_prompt_armed = false;
         uint32_t id = 0;
-        if (Clock::now() - g_pick_at <= std::chrono::minutes(2) && g_written_at < g_pick_at && has_save(g_box_slot) && play_id_in_memory(&id)) {
-            if (prompt_copy(g_box_slot, id)) {
+        // id 0: the game-state object is not there yet (the box then compares with 0): the box reads as the game's own does
+        if (Clock::now() - g_pick_at <= std::chrono::minutes(2) && g_written_at < g_pick_at && has_save(g_box_slot) && play_id_in_memory(&id) && id) {
+            const CopyResult r = prompt_copy(g_box_slot, id);
+            if (r == kCopyMade) {
                 if (log) NXLOG_I(kTag, "save read %s goes to slot %s's copy (the prompt's box)", path->c_str(), g_box_slot.c_str());
                 *path = std::string("/") + kPromptDir + "/Auto";
                 return;
             }
-            if (log) NXLOG_I(kTag, "prompt's box: slot %s as it is", g_box_slot.c_str());
+            if (r == kCopySameId && g_box_slot != g_active) {      // the same playthrough as in memory: the picked slot's own file
+                if (log) NXLOG_I(kTag, "save read %s goes to slot %s (the prompt's box)", path->c_str(), g_box_slot.c_str());
+                *path = "/" + g_box_slot + "/Auto";
+                return;
+            }
         }
     }
     if (write && path->size() > 4 && path->compare(4, std::string::npos, "/Global") != 0) {      // the game is writing its save
@@ -887,6 +894,7 @@ void step(::Ctx* c, int dir) {
             const auto it = std::find(all.begin(), all.end(), g_active);
             const size_t n = all.size(), at = it == all.end() ? 0 : static_cast<size_t>(it - all.begin());
             g_pending = kPendNone;
+            prompt_drop();      // a box read armed for the slot before (a title prompt that showed no box) is not this slot's
             set_active(all[(at + n + (dir > 0 ? 1 : n - 1)) % n]);
             changed = true;
             NXLOG_I(kTag, "slot %s in use", g_active.c_str());
