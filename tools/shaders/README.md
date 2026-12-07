@@ -15,6 +15,8 @@ then it is tested on a stand-in corpus of real Maxwell binaries.
 |---|---|
 | `harness/` | C# console `spirv_harness` (single stage or `--batch`), `StaticGpuAccessor.cs` (answers the translator's GPU queries) |
 | `translator/` | Ryujinx's shader translator, vendored from Ryubing with our changes in place (`translator/README.md`) |
+| `backend/` | our SPIR-V back end (structured IR to SPIR-V; replaced Ryujinx's `CodeGen/Spirv`), compiled into the translator |
+| `spirv/` | our SPIR-V module writer (`Nx.Shaders.Spirv`; replaced Ryujinx's `Spv.Generator`) |
 | `smo/` | `mx_translate.c/.h`, `mx_ops.h` (unmodified), `mx_batch.c` (parallel batch driver), `build.ps1` |
 | `scripts/` | `dksh_to_corpus.py`, `corpus_to_mxs.py`, `build_corpus.py` |
 | `oracle/` | `run_oracle.py` and `expected_sascha.json` |

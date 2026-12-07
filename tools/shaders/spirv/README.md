@@ -1,6 +1,6 @@
 # tools/shaders/spirv: our SPIR-V module writer
 
-`Nx.Shaders.Spirv` writes the SPIR-V modules the translator's back end (`../translator/Ryujinx.Graphics.Shader/CodeGen/Spirv`) emits.
+`Nx.Shaders.Spirv` writes the SPIR-V modules our back end (`../backend`) emits.
 It replaced Ryujinx's `Spv.Generator`, the first piece of the translator we own outright (see `../translator/README.md`).
 
 - `Module.cs`: sections in the order of the SPIR-V logical layout, result ids, types and constants shared by content. The rules that

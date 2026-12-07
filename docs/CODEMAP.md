@@ -805,6 +805,16 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `gen_tables.py` (46)
 - `sass_probe.py` (87)
 
+## tools/shaders/backend
+
+- `Emitter.cs` (335) Our SPIR-V back end: the emitter, one per shader.
+- `Interface.cs` (382) Our SPIR-V back end: the shader's interface (inputs, outputs, built-ins, the gl_PerVertex blocks) and the IR-to-SPIR-V built-in map.
+- `Memory.cs` (209) Our SPIR-V back end: loads, stores and atomics on buffers, local and shared memory and interface variables.
+- `Operations.cs` (462) Our SPIR-V back end: one IR operation to SPIR-V.
+- `Resources.cs` (285) Our SPIR-V back end: resource declarations (constant and storage buffers, local and shared memory, textures, samplers, storage images) and a function's parameters and locals.
+- `SpirvBackend.cs` (418) Our SPIR-V back end: structured IR (Ryujinx's StructuredProgramInfo) to a SPIR-V 1.3 module, written with our writer (../spirv).
+- `Textures.cs` (467) Our SPIR-V back end: texture sampling, fetches, gathers and queries, and storage image loads, stores and atomics.
+
 ## tools/shaders/harness
 
 - `Batch.cs` (395) --batch: a supervisor process around --worker processes, so that a translator crash the CLR cannot catch (an access violation in native code, a stack overflow, a FailFast) costs...
@@ -833,6 +843,13 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `mx_ops.h` (854) Maxwell opcode bit patterns, generated from suyu's frontend/maxwell/maxwell.inc (ssbu-recomp's gen_mxops.py).
 - `mx_translate.c` (1971) Maxwell shader machine code -> GLSL. See mx_translate.h for the conventions shared with nvn_gl.c.
 - `mx_translate.h` (110) Maxwell (Tegra X1 GPU) shader machine code -> GLSL 4.60 (NVIDIA, compatibility profile, ARB_bindless_texture).
+
+## tools/shaders/spirv
+
+- `Instruction.cs` (122) One SPIR-V instruction: opcode, result id, result type and operands.
+- `Module.cs` (253) A SPIR-V module being written: the sections of the logical layout (spec 2.4), result ids, and types and constants shared by content.
+- `Operands.cs` (96) Operands of a SPIR-V instruction: result ids (Instruction), literal numbers (LiteralInteger) and literal strings (LiteralString).
+- `Ops.cs` (549) The SPIR-V instructions the translator's back end emits, one method each, operands in the order the SPIR-V specification gives them (unified spec, "Instructions";
 
 ## tools/shaders/spirv/Khronos
 

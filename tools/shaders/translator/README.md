@@ -3,9 +3,16 @@
 The Maxwell/Ampere-to-SPIR-V translator the harness (`../harness`) builds on, copied into this repository so Set up and the release
 build no longer clone Ryujinx and patch it at build time. This is the first step to replacing it piece by piece.
 
-**Replaced so far:** Ryujinx's `Spv.Generator` (the SPIR-V module writer the back end emits through) is gone; the back end now emits
-through our own writer, `../spirv` (`Nx.Shaders.Spirv`), whose output is byte-identical to Spv.Generator's (checked on the corpus with a byte comparison and
-the 45 synthetic warp programs of `--warp-tests` in any build). The Khronos SPIR-V header it carried is `../spirv/Khronos/spirv.cs`.
+**Replaced so far:**
+- Ryujinx's `Spv.Generator` (the SPIR-V module writer) is gone; our own writer is `../spirv` (`Nx.Shaders.Spirv`). The Khronos SPIR-V
+  header it carried is `../spirv/Khronos/spirv.cs`.
+- Ryujinx's SPIR-V back end (`CodeGen/Spirv`: structured IR to SPIR-V) is gone; our own back end is `../backend` (`Nx.Shaders.Backend`),
+  compiled into this assembly because it reads the translator's IR types. `Translation/TranslatorContext.cs` calls it.
+
+Both replacements write byte-identical output to the code they replaced, checked on the game corpus on a PC (byte comparison of the two
+`spirv` folders) and in any build on the 45 synthetic programs of `--warp-tests` and the 222 code blocks of `corpus/sascha_dksh`
+(`scripts/dksh_to_corpus.py`, then `--batch`, also with `--no-float64`, `--host moltenvk`, `--no-divergent-barriers`, `--debug-mode`).
+What is left of Ryujinx here: the decoder and instruction emitters for Maxwell, the IR and its passes, and the structured IR.
 
 | Folder | Upstream | Changes |
 |---|---|---|
@@ -28,12 +35,12 @@ again, and a `translator_regress.py` run (`../README.md`, "After a translator up
 | `portable-warp-shuffle` | `Translation/HelperFunctionManager.cs` | NVIDIA SHFL clamp and five-bit operands, safe invalid source; 32-lane warps emulated in wider subgroups (AMD wave64) |
 | `portable-warp-move` | `Instructions/InstEmitMove.cs` | portable warp lowering (lane id and lane masks on the invocation's own 32-lane half; native on 32-wide subgroups) |
 | `portable-warp-vote` | `Instructions/InstEmitWarp.cs` | portable warp lowering (votes on the invocation's own 32-lane half; native on 32-wide subgroups) |
-| `spirv-else-if` | `CodeGen/Spirv/SpirvGenerator.cs` | "else if" chains emitted as nested selections; before, every ElseIf/Else after the first If was unreachable (from SuperMarioWonderRecomp `tools/maxwell`, MIT, BelmanteGu) |
+| `spirv-else-if` | `CodeGen/Spirv/SpirvGenerator.cs` (now `../backend/SpirvBackend.cs`) | "else if" chains emitted as nested selections; before, every ElseIf/Else after the first If was unreachable (from SuperMarioWonderRecomp `tools/maxwell`, MIT, BelmanteGu) |
 | `spirv-fmz` | `Instructions/InstEmitFloatArithmetic.cs` | FMUL/FFMA honour the FMZ mode: 0 * Inf/NaN gives 0 as on the hardware, not NaN (from SuperMarioWonderRecomp `tools/maxwell`, MIT, BelmanteGu) |
 | `spirv-pixld-iovariable` | `IntermediateRepresentation/IoVariable.cs` | PIXLD: new `IoVariable.SampleId` |
-| `spirv-pixld-iomap-spirv` | `CodeGen/Spirv/IoMap.cs` | PIXLD: SPIR-V built-in SampleId |
+| `spirv-pixld-iomap-spirv` | `CodeGen/Spirv/IoMap.cs` (now `../backend/Interface.cs`) | PIXLD: SPIR-V built-in SampleId |
 | `spirv-pixld-iomap-glsl` | `CodeGen/Glsl/Instructions/IoMap.cs` | PIXLD: GLSL `gl_SampleID` |
-| `spirv-pixld-declarations-spirv` | `CodeGen/Spirv/Declarations.cs` | PIXLD: SampleRateShading capability and `ClipDistance[7]` |
+| `spirv-pixld-declarations-spirv` | `CodeGen/Spirv/Declarations.cs` (now `../backend/Interface.cs`) | PIXLD: SampleRateShading capability and `ClipDistance[7]` |
 | `spirv-pixld-instemit` | `Instructions/InstEmit.cs` | PIXLD.MY_INDEX reads the sample index, other modes write 0 (upstream left the register unwritten: undefined in SPIR-V) |
 | `ampere-uniform-registers` | `Decoders/RegisterConsts.cs` | SSA room for the Ampere uniform registers UR0-62 and UP0-6, kept as Flag registers 4..75 |
 | `spirv-call-args` | `StructuredIr/AstOptimizer.cs` | call arguments stay locals (GenerateCall crashed on texel-fetch scale calls); atomics with an unused result are kept; atomics and calls are not propagated into their use (they ran twice) |
