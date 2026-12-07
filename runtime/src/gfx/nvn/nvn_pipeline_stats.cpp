@@ -140,10 +140,14 @@ void pipeline_stats_report(VkPipeline pipe, const char* kind, const StatsStage* 
             }
         }
         if (line.empty()) line = " | no statistics";
+        // a shader made from the key file before the game loaded it has no control section: the loaded one (same hash) may have it
+        uint32_t console_regs = sh ? sh->control.console_regs : 0u;
+        if (sh && !console_regs)
+            if (const ShaderInfo* full = shader_cache().find_by_hash(sh->hash)) console_regs = full->control.console_regs;
         // edited: the module came from [nvn] edited_shaders (lighting_edit.py), not from the translator
         NXLOG_I(kTag, "pipeline stats: %s %s | exe=%s | stage=%s | shader=%s | edited=%d | console_regs=%u | subgroup=%u%s", kind, combo.c_str(),
                 clean(props[e].name).c_str(), stage_word(props[e].stages), sh ? sh->hash.c_str() : "-", sh && shader_cache().edited_used(sh->hash) ? 1 : 0,
-                sh ? sh->control.console_regs : 0u, props[e].subgroupSize, line.c_str());
+                console_regs, props[e].subgroupSize, line.c_str());
     }
 }
 

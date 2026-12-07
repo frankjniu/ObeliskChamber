@@ -70,11 +70,25 @@ def read(paths, hashes):
     return rows
 
 
-def table(rows):
+def read_console_regs(path):
+    """`sassdecode --census` TSV -> {hash: console registers}: fills the rows the log has as 0 (shaders the runtime made pipelines for
+    before the game loaded them, from the key file, have no control section)."""
+    out = {}
+    with open(path, newline='') as f:
+        for r in csv.DictReader(f, delimiter='\t'):
+            v = (r.get('console_regs') or '').strip()
+            if r.get('hash') and v.isdigit():
+                out[r['hash']] = int(v)
+    return out
+
+
+def table(rows, console=None):
     out = []
     for (kind, shader, stage), r in rows.items():
         name, regs = pc_regs(r['stats'])
         cr = r['console_regs'] or None
+        if not cr and console:
+            cr = next((v for h, v in console.items() if h.startswith(shader) or shader.startswith(h)), None)
         out.append(dict(shader=shader, stage=stage, kind=kind, edited=r['edited'], subgroup=r['subgroup'], console_regs=cr, pc_regs=regs, reg_stat=name or '',
                         ratio=(regs / cr) if regs and cr else None, combo=r['combo'],
                         other='; '.join(f'{k}={v}' for k, v in r['stats'].items() if k != name)))
@@ -145,6 +159,7 @@ def main():
     ap.add_argument('logs', nargs='*')
     ap.add_argument('--hash', default='', help='shader hash prefixes, comma separated')
     ap.add_argument('--csv', help='also write the table as CSV')
+    ap.add_argument('--sass', help='sassdecode --census TSV: console registers for rows the log has as 0')
     ap.add_argument('--compare', nargs=2, metavar=('A', 'B'))
     ap.add_argument('--self-test', action='store_true')
     a = ap.parse_args()
@@ -156,7 +171,7 @@ def main():
         return 0
     if not a.logs:
         ap.error('give one or more logs, --compare A B, or --self-test')
-    t = table(read(a.logs, hashes))
+    t = table(read(a.logs, hashes), read_console_regs(a.sass) if a.sass else None)
     print_table(t)
     if a.csv:
         with open(a.csv, 'w', newline='') as f:
