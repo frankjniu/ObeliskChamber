@@ -158,4 +158,12 @@ treat any NaN as equal to any NaN. Output, one line per shader:
 A pass proves equality on the inputs tried, not on every input: branches that need particular constant values (light types, cascade counts)
 are reached only with inputs captured from real draws (planned).
 
+Planned: real inputs (`[nvn] verify_capture`, not written yet). It is a comma list of compute shader hash prefixes, like `trace_snap_cs`.
+Before the first N dispatches of each listed shader, the runtime would copy the bytes every binding holds into
+`verify_capture/<hash>/<n>/`: buffer ranges, texture texels with format and size, and the dispatch size. It reuses the copy path of
+`trace_snap_after_dispatch` (nvn_replay.cpp), moved to before the dispatch. `--capture <dir>` then replays those bindings in place of the
+seeded inputs, once per captured dispatch, with seeds still filling anything uncaptured. A capture holds the game's data (constants,
+rendered images), so it stays on the tester's disk like `shader_replace_dir`'s files: never committed, never shipped. Pixel and vertex
+shaders follow the same way, after the compute stage has run on the desktop.
+
     nxrt_shader_verify --a <cache>\spirv --b <candidate>\spirv --hashes ee541a5d,8ab94383 [--seeds 8] [--out verify.tsv]
