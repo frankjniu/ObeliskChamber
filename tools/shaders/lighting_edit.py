@@ -557,12 +557,11 @@ def edit_text(text, edits):
 # shader of 512 threads a work group must fit 65,536 registers, so at most 128 (the driver's statistics: 128, no spills). The lighting draw is
 # one full-screen triangle into one RGBA16F target, no blending, no depth or stencil, alone in its pass: the runtime can run this variant as a
 # dispatch in its place ([nvn] lighting_compute, off by default). Implicit-LOD sampling and derivatives stay as they are: the variant asks for
-# derivative groups of 2x2 quads (GL_NV_compute_shader_derivatives; VK_KHR/NV_compute_shader_derivatives with computeDerivativeGroupQuads,
+# derivative groups of 2x2 quads (GL_KHR_compute_shader_derivatives; VK_KHR_compute_shader_derivatives with computeDerivativeGroupQuads,
 # which the runtime checks), the same quads a fragment shader has. Not bit-exact by construction: the interpolated input is rebuilt from the
-# pixel position (uv = (pixel + 0.5) / size * CS_UV_SCALE + CS_UV_OFFSET), so expect last-bit differences; screenshots decide.
+# pixel position (uv = (pixel + 0.5) / size * uv_scale + uv_offset, both pushed by the runtime), so expect last-bit differences;
+# screenshots decide. Every vec2 input gets that mapping: a shader with another kind of vec2 input needs its own (none here).
 CS_GROUP = (16, 32)                  # 512 threads: at most 128 registers on NVIDIA (65,536 a SM); both even, as quad derivatives need
-CS_UV_SCALE = (1.0, 1.0)             # the full-screen triangle's interpolated uv over the target (checked against the vertex shader on the desktop)
-CS_UV_OFFSET = (0.0, 0.0)
 CS_FRAG_Z = 0.0                      # gl_FragCoord.z of the full-screen triangle
 CS_SET = 3                           # the target's storage image: set 3 binding 0 (the translated shader leaves set 3 empty; the runtime checks)
 
@@ -606,18 +605,18 @@ def fragment_to_compute(src):
         if line.startswith('#version') or line.startswith('#extension'):
             at = i + 1
     lines[at:at] = [
-        '#extension GL_NV_compute_shader_derivatives : require',
+        '#extension GL_KHR_compute_shader_derivatives : require',
         f'layout(local_size_x = {CS_GROUP[0]}, local_size_y = {CS_GROUP[1]}, local_size_z = 1) in;',
-        'layout(derivative_group_quadsNV) in;',
+        'layout(derivative_group_quadsKHR) in;',
         f'layout(set = {CS_SET}, binding = 0, rgba16f) uniform writeonly image2D _cs_target;',
-        'layout(push_constant, std430) uniform _CsPush { uvec2 size; } _cs_push;',
+        'layout(push_constant, std430) uniform _CsPush { uvec2 size; vec2 uv_scale; vec2 uv_offset; } _cs_push;',
         'vec4 _cs_fragcoord;', 'bool _cs_discarded = false;']
     o = outputs[0][2]
     main = ['void main()', '{', '    uvec2 _cs_id = gl_GlobalInvocationID.xy;',
             f'    _cs_fragcoord = vec4(vec2(_cs_id) + vec2(0.5), {CS_FRAG_Z!r}, 1.0);']
     for _, name in inputs:
-        main.append(f'    {name} = _cs_fragcoord.xy / vec2(_cs_push.size) * vec2({CS_UV_SCALE[0]!r}, {CS_UV_SCALE[1]!r}) + '
-                    f'vec2({CS_UV_OFFSET[0]!r}, {CS_UV_OFFSET[1]!r});')
+        # the runtime pushes the scale and offset: y turns over with the window origin ([nvn] lighting_compute_flip)
+        main.append(f'    {name} = _cs_fragcoord.xy / vec2(_cs_push.size) * _cs_push.uv_scale + _cs_push.uv_offset;')
     main += ['    _cs_main();',   # every lane runs it (the quads' helpers past the edge too); only pixels of the target are stored
              f'    if (!_cs_discarded && all(lessThan(_cs_id, _cs_push.size))) imageStore(_cs_target, ivec2(_cs_id), {o});', '}']
     return '\n'.join(lines) + '\n' + '\n'.join(main) + '\n'
@@ -864,8 +863,8 @@ def self_test():
                       'layout(location = 0) out vec4 color;', 'void main()', '{', '    vec4 a = texture(g, in_uv) + vec4(dFdx(in_uv.x));',
                       '    if (a.w < 0.0) { discard; }', '    color = a * gl_FragCoord.x;', '}'])
     cs = fragment_to_compute(frag)
-    assert 'layout(derivative_group_quadsNV) in;' in cs and 'local_size_x = 16, local_size_y = 32' in cs
-    assert cs.index('#extension GL_NV_compute_shader_derivatives') > cs.index('#extension GL_EXT_samplerless')
+    assert 'layout(derivative_group_quadsKHR) in;' in cs and 'local_size_x = 16, local_size_y = 32' in cs
+    assert cs.index('#extension GL_KHR_compute_shader_derivatives') > cs.index('#extension GL_EXT_samplerless')
     assert 'texture(g, in_uv)' in cs and 'dFdx(in_uv.x)' in cs                  # implicit LOD and derivatives kept (quad groups)
     assert '{ _cs_discarded = true; return; }' in cs and 'void _cs_main()' in cs and cs.count('void main()') == 1
     assert 'color = a * _cs_fragcoord.x;' in cs and 'vec2 in_uv;' in cs and 'vec4 color;' in cs
