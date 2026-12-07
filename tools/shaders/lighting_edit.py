@@ -18,6 +18,10 @@ The edits:
                loop's back edge, which costs registers (the shader is limited by registers per thread). Four such loops (a sun-
                shadow cascade switch and its inner loop, a second cascade switch, the light-type switch inside the light loop) become plain blocks: each body still
                runs once, in the same order. Exact. Off by default (--edits) until measured.
+  sink_after_lights  Statements before the light loop whose results the light loops neither read nor change (sun shadow
+               cascades, sky and ambient terms) move to just after it, in their own order, at the same block level: the
+               same work on the same inputs, so exact (checked bit-exact on finite inputs against fake_loops, Dec 7). Needs
+               fake_loops first. Off (--edits only): the driver gave the shader more registers with it (167 against 163).
   sun_shadows  The sun shadow filter reads 25 samples per pixel. Five spread-out samples are read first; the full 25 are
                read only where those five disagree (the soft edge of a shadow). Not exact: a shadow thinner than the
                filter that all five miss would change.
@@ -280,7 +284,144 @@ def edit_fake_loops(src):
     return out, f"{len(_FAKE_LOOPS)} dispatch loops made plain blocks"
 
 
-EDITS = {"sun_shadows": edit_sun_shadows, "probes": edit_probes, "fake_loops": edit_fake_loops}
+# ---------------------------------------------------------------------------------------------------------------------
+# edit: work used only after the light loop, done after it
+
+_IDENT = re.compile(r'\b[A-Za-z_]\w*\b')
+# a declaration (`float _5;`, `precise vec3 _5 = ..;`) or an assignment (`_5 = ..;`, `_5.x = ..;`, `_5[1] += ..;`): the name it sets
+_DEF = re.compile(r'^\s*(?:(?:precise|highp|mediump|lowp|const) )*(?:[A-Za-z_]\w* )?([A-Za-z_]\w*)(?:\[[^\]]*\])?(?:\.\w+|\[[^\]]*\])*\s*'
+                  r'(?:;|(?:[-+*/%&|^]|<<|>>)?=(?!=))')
+_HEADER = re.compile(r'^(if \(.*\)|else|else if \(.*\)|do|for \(.*\)|while \(.*\)|switch \(.*\))$')
+# what may not move: leaving the shader or a loop, side effects other than setting a name, derivatives (kept where they were)
+_UNMOVABLE = re.compile(r'\b(discard|return|break|continue|demote\w*|terminateInvocation|imageStore|imageAtomic\w*|atomic\w*|barrier|'
+                        r'memoryBarrier\w*|EmitVertex|EndPrimitive|dFd\w*|fwidth\w*|interpolateAt\w*|subgroup\w*)\b')
+
+
+def _opener(src, i):
+    """Index of the '{' line that opens the block holding src[i]."""
+    d = 0
+    for k in range(i - 1, -1, -1):
+        t = src[k].strip()
+        if t == '}' or t.startswith('} while'):
+            d += 1
+        elif t == '{':
+            if d == 0:
+                return k
+            d -= 1
+    raise Skip("a line outside every block")
+
+
+def _statements(src, a, b):
+    """The statements of the block between lines a and b (exclusive, one block level): [first, last] line pairs. A statement is one
+    line, or a header (if, else, do, ...) or a bare '{' with its block, an if with its else chain, a do with its `} while (..);`."""
+    out, i = [], a
+    while i < b:
+        t = src[i].strip()
+        if t == '{' or _HEADER.match(t):
+            o = i if t == '{' else i + 1
+            _need(o < b and src[o].strip() == '{', "a block header without its '{'")
+            e = _block_end(src, o)
+            while e + 1 < b and _HEADER.match(src[e + 1].strip()) and src[e + 1].strip().startswith('else'):
+                _need(src[e + 2].strip() == '{', "an else without its '{'")
+                e = _block_end(src, e + 2)
+            out.append((i, e))
+            i = e + 1
+        else:
+            _need(t.endswith(';') or not t, "a statement that is not on one line")
+            out.append((i, i))
+            i += 1
+    return out
+
+
+def edit_sink_after_lights(src):
+    """The light loop (a loop over the cluster's light words with the per-light loop inside it) sits in an if; statements of the
+    same block before that if whose results the light loops neither read nor change (the sun shadow cascades, the sky and ambient
+    terms) move to just after it, in their own order. Each moved statement only moves past statements it shares no name with
+    (neither sets what the other reads or sets), and it stays at the same block level, so the same pixels run it with the same
+    inputs: the result is the same. Done after fake_loops (with the dispatch loops in place, they keep those values live anyway)."""
+    _need(not any(l.strip() == close for close, _ in _FAKE_LOOPS for l in src), "the dispatch loops are still there (needs fake_loops first)")
+    closes = [i for i, l in enumerate(src) if l.strip() == '} while (true);']
+    heads = {}
+    for w in closes:
+        o, d = None, 0          # the loop's own '{': walk back over balanced blocks
+        for k in range(w, -1, -1):
+            t = src[k].strip()
+            if t == '}' or t.startswith('} while'):
+                d += 1
+            elif t == '{':
+                d -= 1
+                if d == 0:
+                    o = k
+                    break
+        _need(o is not None and o > 0 and src[o - 1].strip() == 'do', "a `while (true)` loop that does not start with do")
+        heads[w] = o
+    outer = [w for w in closes if any(heads[w] < v < w for v in closes)]
+    _need(len(outer) == 1, f"{len(outer)} loop(s) over the light words with a light loop inside, 1 expected")
+    w = outer[0]
+    lo = heads[w] - 1                      # the `do` line
+    io = _opener(src, lo)                  # the '{' of the if that holds the light loops
+    _need(io > 0 and src[io - 1].strip().startswith('if ('), "the light loop is not inside an if")
+    bo = _opener(src, io - 1)              # the '{' of the block that holds that if
+    be = _block_end(src, bo)
+    stmts = _statements(src, bo + 1, be)
+    ri = [k for k, (f, l) in enumerate(stmts) if f == io - 1]
+    _need(len(ri) == 1, "the if around the light loop is not a statement of its block")
+    ri = ri[0]
+    rf, rl = stmts[ri]
+    region = src[rf:rl + 1]
+    _need(not any(_UNMOVABLE.search(l) and l.strip() not in ('break;', 'continue;') for l in region),
+          "the light loop leaves the shader or has side effects")
+    # its break and continue lines belong to loops inside it
+    stack, pending = [], False
+    for l in region[1:]:
+        t = l.strip()
+        if _LOOP_HEAD.match(t):
+            pending = True
+        elif t == '{':
+            stack.append(pending)
+            pending = False
+        elif t == '}' or t.startswith('} while'):
+            stack.pop()
+        elif t in ('break;', 'continue;'):
+            _need(any(stack), "the light loop's if breaks out of its block")
+    calls_out = {m[1] for m in (re.match(r'^\w+ (\w+)\((.*)\)$', l) for l in src) if m and re.search(r'\b(out|inout)\b', m[2])}
+
+    def names(f, l):
+        defs, uses, unsafe = set(), set(), False
+        for t in src[f:l + 1]:
+            s = t.strip()
+            if _UNMOVABLE.search(s) or any(re.search(rf'\b{c}\(', s) for c in calls_out):
+                unsafe = True
+            if not _HEADER.match(s):
+                m = _DEF.match(s)
+                if m:
+                    defs.add(m[1])
+            uses |= set(_IDENT.findall(s))
+        return defs, uses, unsafe
+
+    rdefs, ruses, _ = names(rf, rl)
+    later = [(rdefs, ruses)]               # what a statement moves past: the light loops' if and the statements that stay
+    sunk = []
+    for k in range(ri - 1, -1, -1):
+        f, l = stmts[k]
+        d, u, unsafe = names(f, l)
+        if not d or unsafe or any(d & u2 or u & d2 or d & d2 for d2, u2 in later):
+            later.append((d, u))
+        else:
+            sunk.insert(0, (f, l))
+    moved = sum(l - f + 1 for f, l in sunk if src[f].strip())
+    _need(any(l > f for f, l in sunk), "nothing but single lines to move after the light loop")
+    gone = {i for f, l in sunk for i in range(f, l + 1)}
+    out = []
+    for i, line in enumerate(src):
+        if i not in gone:
+            out.append(line)
+        if i == rl:
+            out += [src[j] for f, l in sunk for j in range(f, l + 1)]
+    return out, f"{len(sunk)} statement(s) ({moved} lines) moved after the light loop"
+
+
+EDITS = {"sun_shadows": edit_sun_shadows, "probes": edit_probes, "fake_loops": edit_fake_loops, "sink_after_lights": edit_sink_after_lights}
 # the edits whose result is the same, word for word: the ones the shader verifier can check on a translation they were not measured on
 EXACT_EDITS = ("probes", "fake_loops")
 
@@ -583,6 +724,36 @@ def self_test():
     assert note.startswith("4 dispatch loops"), note
     assert text.count('do') == 1 and 'else' not in text and 'continue;' not in text and 'break;' not in text, text
     assert '} while (true);' in text
+    # sink_after_lights on a made-up skeleton: a light-word loop with a light loop inside, in an if
+    sk = ["void main()", "{", "    {",
+          "        float _50 = _1 * 2.0;",                      # used only after the loops: moves
+          "        if (_2)", "        {", "            _51 = _50 + 1.0;", "        }", "        else", "        {", "            _51 = 0.0;", "        }",
+          "        float _52 = _1 + 1.0;",                      # read in the light loop: stays
+          "        _53 = _4 * 3.0;",                            # set again in the light loop: stays
+          "        float _54 = texture(t, vec2(_53)).x;",       # reads what stays and is set in the loop: stays
+          "        int _60 = _3 & 255;",
+          "        if (!(!(_60 != 0)))", "        {",
+          "            do", "            {",
+          "                do", "                {", "                    _70 = _70 + _52;", "                    _53 = _70;",
+          "                    if (_8)", "                    {", "                        break;", "                    }",
+          "                } while (true);",
+          "                if (_9)", "                {", "                    break;", "                }",
+          "            } while (true);",
+          "        }", "        else", "        {", "            _70 = 0.0;", "        }",
+          "        out_0 = (_51 + _70) + _54;", "    }", "}"]
+    out, note = edit_sink_after_lights(sk)
+    assert note.startswith("2 statement(s) (9 lines)"), note
+    assert sorted(out) == sorted(sk) and len(out) == len(sk)
+    at = {l.strip(): i for i, l in enumerate(out)}
+    assert at['_70 = 0.0;'] < at['float _50 = _1 * 2.0;'] < at['_51 = _50 + 1.0;'] < at['out_0 = (_51 + _70) + _54;'], out
+    assert at['float _52 = _1 + 1.0;'] < at['int _60 = _3 & 255;'] and at['_53 = _4 * 3.0;'] < at['float _54 = texture(t, vec2(_53)).x;'] < at['int _60 = _3 & 255;']
+    for bad in (sk[:3] + ["        } while (_534);"] + sk[3:],                            # dispatch loops still there
+                [l.replace('_70 = _70 + _52;', '_70 = _70 + _52 + _51;') for l in sk]):   # the loop reads both: nothing moves
+        try:
+            edit_sink_after_lights(bad)
+            raise AssertionError("sink_after_lights edited a shader it should leave")
+        except Skip:
+            pass
     tmpd = tempfile.mkdtemp(prefix='lighting_edit_test_')
     try:
         rep = os.path.join(tmpd, 'v.tsv')
