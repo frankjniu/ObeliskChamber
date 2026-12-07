@@ -8,15 +8,15 @@ build no longer clone Ryujinx and patch it at build time. This is the first step
   header it carried is `../spirv/Khronos/spirv.cs`.
 - Ryujinx's SPIR-V back end (`CodeGen/Spirv`: structured IR to SPIR-V) is gone; our own back end is `../backend` (`Nx.Shaders.Backend`),
   compiled into this assembly because it reads the translator's IR types. `Translation/TranslatorContext.cs` calls it.
-- Ryujinx's structurizer (`StructuredIr`: StructuredProgram, StructuredProgramContext, PhiFunctions, GotoElimination, AstOptimizer;
+- Ryujinx's structurizer (`StructuredIr`: StructuredProgram, StructuredProgramContext, PhiFunctions, GotoElimination, GotoStatement, AstOptimizer;
   IR basic blocks to the if/loop AST) is gone; ours is `../structure` (`Nx.Shaders.Structure`), also compiled in. The AST node types
   and the resource definitions in `StructuredIr` are still Ryujinx's.
 
 Each replacement writes byte-identical output to the code it replaced, checked on the game corpus on a PC (12,009 of 12,009 modules
-identical in a byte comparison of the two `spirv` folders; the structurizer's PC check is pending) and in any build on the 45 synthetic programs of `--warp-tests` and the 222 code blocks of `corpus/sascha_dksh`
-(`scripts/dksh_to_corpus.py`, then `--batch`, also with `--no-float64`, `--host moltenvk`, `--no-divergent-barriers`, `--debug-mode`).
+identical in a byte comparison of the two `spirv` folders, also with `--debug-mode` for the structurizer) and in any build on the 45 synthetic programs of `--warp-tests` and the 222 code blocks of `corpus/sascha_dksh`
+(`scripts/dksh_to_corpus.py`, then `--batch`, also with `--no-float64`, `--host moltenvk`, `--no-divergent-barriers`, `--debug-mode`, `--native-iabs` and a combination).
 What is left of Ryujinx here: the decoder and instruction emitters for Maxwell, the IR and its passes, the AST node types and the
-resource definitions.
+resource definitions, and the GLSL back end (`CodeGen/Glsl`, used only by the harness's `--glsl`).
 
 | Folder | Upstream | Changes |
 |---|---|---|

@@ -1,5 +1,5 @@
 // Our structurizer: builds one function's AST while the basic blocks are visited in order. A branch forward to a block inside the
-// current construct opens an if; a branch back from a block inside the current construct closes a do-while around its target;
+// current construct opens an if; a block that a later block inside the current construct branches back to opens a do-while;
 // any other branch becomes a goto: a bool "goto flag" set where the branch was and reset where it lands, removed later by
 // GotoElimination. Replaced Ryujinx's StructuredProgramContext (MIT, Copyright (c) Ryujinx Team and Contributors); see
 // Structurizer.cs for what must stay as it was.
@@ -111,8 +111,9 @@ namespace Nx.Shaders.Structure
         public void LeaveBlock(BasicBlock block, Operation branch) => PlaceBranch(block, branch);
 
         /// <summary>
-        /// A predecessor with a higher index is a back edge: the latest one that ends inside the current construct makes this block
-        /// the head of a do-while; when none can, the block is a goto target and resets its flag here.
+        /// A predecessor with a higher index is a back edge. Only the highest one is tried as a do-while (this block its head, that
+        /// predecessor its tail) and only if it ends inside the current construct; if it doesn't, or a second back edge exists,
+        /// this block is also a goto target and resets its flag here.
         /// </summary>
         private void OpenLoops(BasicBlock block)
         {
