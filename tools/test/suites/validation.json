@@ -1,6 +1,6 @@
 {
  "name": "validation",
- "description": "The Vulkan validation layer over the smoke route: counts what it reports (needs the Vulkan SDK on the PC). Slow: frame rates and timings mean nothing here.",
+ "description": "The Vulkan validation layer, with synchronization validation (SyncVal), over the smoke route: counts what it reports (needs the Vulkan SDK on the PC; hazards are logged as SYNC-HAZARD-... errors). Slow: frame rates and timings mean nothing here.",
  "defaults": {
   "route": "smoke_continue.tt",
   "timeout_s": 1200,
@@ -8,7 +8,10 @@
    "max_new_log_errors": null,
    "budgets": {
     "validation_errors": 0
-   }
+   },
+   "log_contains": [
+    "synchronization validation on"
+   ]
   }
  },
  "cases": [
@@ -27,6 +30,37 @@
     "NXRT_GFX_VALIDATION": "true"
    },
    "about": "validation on save 004"
+  },
+  {
+   "name": "validation_async_compute",
+   "save_slot": "000",
+   "env": {
+    "NXRT_GFX_VALIDATION": "true",
+    "NXRT_GFX_ASYNC_COMPUTE": "on",
+    "NXRT_GFX_ASYNC_FAMILY": "compute"
+   },
+   "expect": {
+    "log_contains": [
+     "synchronization validation on",
+     "for frame generation -> on"
+    ]
+   },
+   "about": "save 000 with the ASTC transcodes on the compute family's queue ([gfx] async_compute = on, async_family = compute): hazards between the frame's queue and the async queue"
+  },
+  {
+   "name": "validation_fsr3_fg",
+   "save_slot": "000",
+   "env": {
+    "NXRT_GFX_VALIDATION": "true",
+    "NXRT_DLSS_FRAME_GEN": "fsr3"
+   },
+   "expect": {
+    "log_contains": [
+     "synchronization validation on",
+     "FSR 3 frame generation: first interpolation dispatch done"
+    ]
+   },
+   "about": "save 000 with FSR 3 frame generation (AMD's DLLs on the PC: [dlss] frame_gen_dll or upscalers\\fsr3 next to the exe): hazards between the frame's queue and FFX's queues"
   }
  ]
 }
