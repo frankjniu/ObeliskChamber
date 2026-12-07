@@ -46,6 +46,7 @@
 #include "nvn_subgroup.h"
 #include "nvn_verify_key.h"
 #include "verify_stub_vs.h"
+#include "verify_loopcap.h"
 #include "verify_xfb.h"
 
 namespace fs = std::filesystem;
@@ -61,6 +62,7 @@ struct Args {
     bool all = false;
     int seeds = 8, gpu = -1;
     uint32_t groups = 2;   // work groups per dimension used (x, y; z = 1)
+    uint32_t loop_cap = 65536;   // header passes per loop and invocation (verify_loopcap.h); 0: off
 };
 
 std::string read_text(const fs::path& p) {
@@ -1228,7 +1230,7 @@ size_t changed_words(const Outputs& o) {
 
 Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string& hash, const Args& args) {
     Result r;
-    const Module a = load_module(fa, hash);
+    Module a = load_module(fa, hash);
     if (!a.error.empty()) { r.detail = "A: " + a.error; return r; }
     Module b;
     if (fb) {
@@ -1236,6 +1238,18 @@ Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string
         b = load_module(*fb, hash);
         if (!b.error.empty()) { r.detail = "B: " + b.error; return r; }
     }
+    // seeded words a loop takes as its count would run it for hundreds of millions of passes (a GPU reset): cap every loop, both sides
+    uint32_t loops_left = 0;
+    if (args.loop_cap)
+        for (Module* m : {&a, fb ? &b : nullptr}) {
+            if (!m) continue;
+            std::vector<uint32_t> capped;
+            verifyloopcap::Result lr;
+            std::string lwhy;
+            if (!verifyloopcap::add(m->words, capped, args.loop_cap, lr, lwhy)) { r.detail = std::string(m == &a ? "A" : "B") + ": loop cap: " + lwhy; return r; }
+            m->words.swap(capped);
+            loops_left += lr.skipped;
+        }
     // one side without a results.tsv row: storage buffers are matched by the translator's slot on both sides
     const bool by_slot = fb && a.has_record != b.has_record;
     std::string why = v.unsupported(a, by_slot);
@@ -1308,7 +1322,8 @@ Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string
     }
     r.status = "pass";
     r.detail = std::to_string(args.seeds) + " seeds" + (caps.empty() ? std::string() : " x " + std::to_string(caps.size()) + " captures") + ", " + std::to_string(changed) + " output words written" + (by_slot ? ", buffers matched by slot" : "") +
-               (native ? ", native subgroup size (not 32)" : "") + (missed ? "; " + std::to_string(missed) + " captured buffers matched no binding" : "");
+               (native ? ", native subgroup size (not 32)" : "") + (loops_left ? ", " + std::to_string(loops_left) + " loops not capped" : "") +
+               (missed ? "; " + std::to_string(missed) + " captured buffers matched no binding" : "");
     return r;
 }
 
@@ -1323,6 +1338,7 @@ bool parse(int argc, char** argv, Args& a) {
         else if (s == "--all") a.all = true;
         else if (s == "--seeds") a.seeds = std::max(1, std::atoi(next().c_str()));
         else if (s == "--gpu") a.gpu = std::atoi(next().c_str());
+        else if (s == "--loop-cap") a.loop_cap = static_cast<uint32_t>(std::max(0, std::atoi(next().c_str())));
         else if (s == "--groups") a.groups = static_cast<uint32_t>(std::max(1, std::atoi(next().c_str())));
         else if (s == "--hashes" || s == "--skip") {
             std::vector<std::string>& to = s == "--hashes" ? a.hashes : a.skip;
@@ -1344,7 +1360,7 @@ bool parse(int argc, char** argv, Args& a) {
 int main(int argc, char** argv) {
     Args args;
     if (!parse(argc, argv, args)) {
-        std::fprintf(stderr, "usage: nxrt_shader_verify --a <spirv dir> [--b <spirv dir>] (--hashes h1,h2 | --all | --capture dir) [--skip h1,h2] [--seeds 8] [--groups 2] [--gpu N] [--out report.tsv]\n");
+        std::fprintf(stderr, "usage: nxrt_shader_verify --a <spirv dir> [--b <spirv dir>] (--hashes h1,h2 | --all | --capture dir) [--skip h1,h2] [--seeds 8] [--groups 2] [--loop-cap 65536 (0: off)] [--gpu N] [--out report.tsv]\n");
         return 2;
     }
     Folder fa, fb;
