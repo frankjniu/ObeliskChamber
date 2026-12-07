@@ -329,6 +329,13 @@ VkFormat format_for(const DescriptorBinding& b, std::string* why) {
         case 3: return VK_FORMAT_R32_SFLOAT;
         case 24: return VK_FORMAT_R32_SINT;
         case 33: return VK_FORMAT_R32_UINT;
+        case 0:   // Unknown: written without a format (shaderStorageImageWriteWithoutFormat); the game's real format (8ab94383: R11G11B10)
+                  // would round the stores, a 32-bit format keeps every bit the two translations write, which is what is compared
+            switch (s.component) {
+            case ScalarType::Sint: return VK_FORMAT_R32G32B32A32_SINT;
+            case ScalarType::Uint: return VK_FORMAT_R32G32B32A32_UINT;
+            default: return VK_FORMAT_R32G32B32A32_SFLOAT;
+            }
         default: *why = "storage image format " + std::to_string(s.format); return VK_FORMAT_UNDEFINED;
         }
     }
@@ -443,6 +450,7 @@ public:
                 r.nan_ok = f == VK_FORMAT_R32G32B32A32_SFLOAT || f == VK_FORMAT_R32_SFLOAT;
             }
         }
+        point_storage_descriptors(m, res);
         const bool ok = dispatch(m, res, groups, why);
         if (ok)
             for (const Resource& r : res)
@@ -458,6 +466,29 @@ public:
     }
 
 private:
+    // The translated code finds a storage buffer through its descriptor in c[bank] (the game's GPU address, then the size): it subtracts
+    // the (aligned) base address from the address it accesses, and where it cannot tell the buffer statically it picks the one whose
+    // [base, base + size) holds the address. Random words there put every access out of range (dropped by robust access, so nothing
+    // was written: "untested"). Each descriptor gets an address made from the binding's meaning, so A and B see the same one, and the
+    // size of the buffer bound. Shader-computed offsets from other random words can still fall outside; real inputs fix that (planned).
+    void point_storage_descriptors(const Module& m, std::vector<Resource>& res) {
+        for (const DescriptorBinding& b : m.refl.bindings) {
+            if (b.type != DescriptorType::StorageBuffer || b.nvn.c0_offset < 0) continue;
+            const std::string cb = "cb" + std::to_string(b.nvn.bank < 0 ? 0 : b.nvn.bank);
+            const std::string sb = meaning_key(b, false);
+            for (Resource& r : res) {
+                if (r.key != cb || r.type != DescriptorType::UniformBuffer) continue;
+                const size_t w = static_cast<size_t>(b.nvn.c0_offset) / 4;
+                if (w + 4 > r.init.size()) break;
+                const uint64_t addr = 0x100000000ull + (static_cast<uint64_t>(fnv(sb) & 0xfffu) << 24);   // 16 MB apart, 256-aligned
+                const uint32_t d[4] = {static_cast<uint32_t>(addr), static_cast<uint32_t>(addr >> 32), static_cast<uint32_t>(kStorageBytes), 0};
+                std::memcpy(&r.init[w], d, sizeof d);
+                std::memcpy(static_cast<uint32_t*>(r.buf.map) + w, d, sizeof d);
+                break;
+            }
+        }
+    }
+
     bool make_image(const DescriptorBinding& b, VkFormat f, std::mt19937& rng, Resource& r) {
         const ImageShape& s = b.image;
         Image& im = r.image;
