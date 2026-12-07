@@ -137,6 +137,11 @@ player's own corpus and shader cache where they are and print counts.
   shader (registers, instructions, as the driver names them) beside the console's register count; `pipeline_stats_report.py <log>` makes
   the table, `--compare A.log B.log` the differences between two runs (translated vs edited, a pass off vs on). `--self-test` checks the parser.
 
+Which shaders a player's sessions have drawn with: `shader_usage.py --keys pipeline_keys.bin --results <cache>/results.tsv` joins the
+prewarm key file (every graphics pipeline a draw created, with its shader hashes) and `<keys>.seen` (last session per key) with Set up's
+`results.tsv`, and counts per stage how many translated shaders were drawn ever, in the last N sessions, and never. Compute and tessellated
+shaders are not in the key file. `--used-out` lists the drawn hashes, most recent first. Reads files only.
+
 ## Shader verifier (`nxrt_shader_verify`, runtime/apps/shader_verify.cpp)
 
 Runs two translations of the same shader on the GPU with identical seeded inputs and compares every output word (any NaN equals any NaN).

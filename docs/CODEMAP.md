@@ -759,6 +759,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `lighting_edit.py` (562)
 - `pipeline_stats_report.py` (170) Summarise the `pipeline stats:` log lines of [nvn] pipeline_stats (runtime/src/gfx/nvn/nvn_pipeline_stats.cpp).
 - `redux_or_edit.py` (167)
+- `shader_usage.py` (202) Which translated shaders a player's sessions have drawn with, from files the runtime already keeps.
 
 ## tools/shaders/ampere
 
