@@ -53,6 +53,7 @@
 #include "cmd.h"
 #include "compressor.h"
 #include "delay.h"
+#include "dsp_switch.h"
 #include "limiter.h"
 #include "mix.h"
 #include "reverb.h"
@@ -947,7 +948,12 @@ inline void NativeDsp::effect_cmd(const EffectCmd& c, ar::CommandList& list, flo
             Reverb3dEffect& fx = effect(reverbs3d_, c.key, c.enabled, p.parameter_status, p.channel_count, [&](Reverb3dEffect& e) { e.reset(mp); },
                                         [&](Reverb3dEffect& e) { e.update(mp); });
             run_effect(list, base, c.enabled && Reverb3dEffect::valid_channels(p.channel_count), p.channel_count, c.in, c.out,
-                       [&](float* const* o, const float* const* i) { fx.process(p.channel_count, o, i, n); });
+                       [&](float* const* o, const float* const* i) {
+                           if (fast_dsp())
+                               fx.process_fast(p.channel_count, o, i, n);  // same bits ([audio] fast_dsp)
+                           else
+                               fx.process(p.channel_count, o, i, n);
+                       });
             return;
         }
         case FxKind::LimiterV1:

@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <emmintrin.h>
 #include <vector>
 
 #include "delay.h"
@@ -50,10 +52,28 @@ class DelayLine3d {
     }
     uint32_t count() const { return count_; }
     uint32_t max() const { return max_; }
+    // For process_fast(): the next write slot and the buffer (max + 1 floats).
+    uint32_t end() const { return end_; }
+    const float* data() const { return buf_.data(); }
 
   private:
+    friend class Reverb3dEffect;  // process_fast() keeps the positions in locals for a block
     std::vector<float> buf_;
     uint32_t rate_ = 0, index_ = 0, end_ = 0, count_ = 0, max_ = 0;
+};
+
+// A DelayLine3d's positions held in locals (process_fast()): read() and update() as DelayLine3d's.
+struct LineCursor3d {
+    float* buf;
+    uint32_t index, end, max;
+    float read() const { return buf[index]; }
+    float update(float v) {
+        buf[end++] = v;
+        const float out = buf[index];
+        if (++index >= max) index = 0;
+        if (end >= max) end = 0;
+        return out;
+    }
 };
 
 struct DecayStage3d {
@@ -200,6 +220,185 @@ class Reverb3dEffect {
             }
             if (channels == 1) out[0][s] += v[1];
             if (channels == 6) out[4][s] += (o[4] + centre_.update((v[2] - v[3]) * 0.5f) + x[4] * dry_);
+        }
+    }
+
+    // [audio] fast_dsp: the same bits and state as process(). Works in blocks of up to kBlock samples, short enough that a block's
+    // taps of the pre-delay line read what process() would (see tap_clear(); otherwise one sample runs through process()), so the early reflections are summed four samples at a time with SSE2, each lane adding the same products in the
+    // same order as process(). The feedback network runs per sample exactly as in process(); the outputs are then written four
+    // samples at a time, channel by channel in process()'s order (so buffers shared between channels end up the same).
+    void process_fast(uint16_t channels, float* const* out, const float* const* in, uint32_t n) {
+#if defined(__FMA__) || defined(__AVX2__) || defined(__FP_FAST_FMAF)
+        // FMA could be contracted into process()'s scalar multiply-adds but never into the SSE2 ones: keep the bits the same.
+        process(channels, out, in, n);
+        return;
+#endif
+        switch (channels) {
+            case 1: return process_fast_ch<1>(out, in, n);
+            case 2: return process_fast_ch<2>(out, in, n);
+            case 4: return process_fast_ch<4>(out, in, n);
+            case 6: return process_fast_ch<6>(out, in, n);
+            default: return process(channels, out, in, n);
+        }
+    }
+
+  private:
+    static constexpr uint32_t kBlock = 64;
+
+    static LineCursor3d cursor(DelayLine3d& l) { return {l.buf_.data(), l.index_, l.end_, l.max_}; }
+    static void store(DelayLine3d& l, const LineCursor3d& c) {
+        l.index_ = c.index;
+        l.end_ = c.end;
+    }
+
+    // A block of `b` samples with no write wrap inside it writes slots [end, end + b). Sample s reads slot end + s - back - 1, or
+    // when that is negative end + s + max - back (taps are at most max). The first is written by an earlier sample of the block unless
+    // back + 1 >= b; the second can only be written by sample s + max - back >= s, after process() has read it too. So reading all the
+    // block's taps first gives process()'s values when back + 1 >= b.
+    static bool tap_clear(uint32_t back, uint32_t b, uint32_t max) { return back + 1 >= b && back <= max; }
+
+    // Four samples of a tap starting at sample s of the block (see tap_clear()).
+    static __m128 tap4(const float* buf, int32_t end0, uint32_t back, uint32_t max, uint32_t s) {
+        const int32_t t = end0 + static_cast<int32_t>(s) - static_cast<int32_t>(back) - 1;
+        if (t >= 0) return _mm_loadu_ps(buf + t);
+        if (t + 3 < 0) return _mm_loadu_ps(buf + t + static_cast<int32_t>(max) + 1);
+        float v[4];
+        for (int k = 0; k < 4; k++) v[k] = buf[t + k < 0 ? t + k + static_cast<int32_t>(max) + 1 : t + k];
+        return _mm_loadu_ps(v);
+    }
+    static float tap1(const float* buf, int32_t end0, uint32_t back, uint32_t max, uint32_t s) {
+        int32_t t = end0 + static_cast<int32_t>(s) - static_cast<int32_t>(back) - 1;
+        if (t < 0) t += static_cast<int32_t>(max) + 1;
+        return buf[t];
+    }
+
+    template <int C>
+    void process_fast_ch(float* const* out, const float* const* in, uint32_t n) {
+        using namespace reverb3d_tables;
+        constexpr int kOuts = C == 6 ? 6 : C;  // o[] entries the outputs read
+        const int* early_out = C == 1 ? kEarlyOutMono : C == 2 ? kEarlyOutStereo : C == 4 ? kEarlyOutQuad : kEarlyOutSurround;
+        const uint32_t max = pre_.max();
+        alignas(16) float o[kOuts][kBlock];
+        alignas(16) float x[C][kBlock];
+        alignas(16) float v[4][kBlock];
+        alignas(16) float centre[kBlock];
+        float* oo[6];
+        const float* ii[6];
+        for (uint32_t done = 0; done < n;) {
+            const uint32_t end0 = pre_.end();
+            uint32_t b = std::min<uint32_t>(n - done, kBlock);
+            if (end0 < max) b = std::min(b, max - end0);
+            // Shorten the block so every early tap is clear of its writes (see tap_clear()).
+            uint32_t lo = early_tap_[0];
+            for (int e = 1; e < 20; e++) lo = std::min(lo, early_tap_[e]);
+            b = std::min(b, lo + 1);
+            bool clear = end0 < max && b >= 4;
+            for (int e = 0; clear && e < 20; e++) clear = tap_clear(early_tap_[e], b, max);
+            if (!clear) {
+                // One sample through process(), then try again.
+                for (int c = 0; c < C; c++) {
+                    oo[c] = out[c] + done;
+                    ii[c] = in[c] + done;
+                }
+                process(C, oo, ii, 1);
+                done++;
+                continue;
+            }
+            const float* buf = pre_.data();
+            const int32_t e0 = static_cast<int32_t>(end0);
+            // Inputs (read before any output of the block is written, as process() reads each sample's inputs first).
+            for (int c = 0; c < C; c++) std::memcpy(x[c], in[c] + done, b * sizeof(float));
+            // Early reflections: o[ch] += tap * gain over the taps in process()'s order, then * the reflections gain.
+            const uint32_t b4 = b & ~3u;
+            const __m128 refl = _mm_set1_ps(early_refl_gain_);
+            for (uint32_t s = 0; s < b4; s += 4) {
+                __m128 acc[kOuts];
+                for (int c = 0; c < kOuts; c++) acc[c] = _mm_setzero_ps();
+                for (int i = 0; i < (C == 6 ? 40 : 20); i++) {
+                    const int e = C == 6 ? i / 2 : i;
+                    const int ch = early_out[e];
+                    acc[ch] = _mm_add_ps(acc[ch], _mm_mul_ps(tap4(buf, e0, early_tap_[e], max, s), _mm_set1_ps(kEarlyGain[e])));
+                }
+                for (int c = 0; c < kOuts; c++) _mm_store_ps(o[c] + s, c < C ? _mm_mul_ps(acc[c], refl) : acc[c]);
+            }
+            for (uint32_t s = b4; s < b; s++) {
+                float a[6] = {};
+                for (int i = 0; i < (C == 6 ? 40 : 20); i++) {
+                    const int e = C == 6 ? i / 2 : i;
+                    a[early_out[e]] += tap1(buf, e0, early_tap_[e], max, s) * kEarlyGain[e];
+                }
+                for (int c = 0; c < kOuts; c++) o[c][s] = c < C ? a[c] * early_refl_gain_ : a[c];
+            }
+            // Pre-delay input and the feedback network, per sample as in process() (line positions in locals).
+            LineCursor3d lf[4], l1[4], l2[4], lp = cursor(pre_), lc = cursor(centre_);
+            float r1[4], r2[4], po[4];
+            for (int i = 0; i < 4; i++) {
+                lf[i] = cursor(fdn_[i]);
+                l1[i] = cursor(d1_[i].line);
+                l2[i] = cursor(d2_[i].line);
+                r1[i] = d1_[i].rate;
+                r2[i] = d2_[i].rate;
+                po[i] = prev_out_[i];
+            }
+            float pp = prev_pre_;
+            for (uint32_t s = 0; s < b; s++) {
+                const float tap_out = tap1(buf, e0, reflection_tap_, max, s);
+                float pre_in = 0;
+                for (int c = 0; c < C; c++) pre_in += x[c][s];
+                pp = (pre_in * target_pre_gain_) + (pp * prev_pre_gain_);
+                lp.update(pp);
+                float fo[4], fb[4];
+                for (int i = 0; i < 4; i++) {
+                    const float f = lf[i].read();
+                    const float y = f * direct_[i] + po[i];
+                    po[i] = (f * cur_fdn_[i]) + (y * cur_out_[i]);
+                    fo[i] = y;
+                }
+                fb[0] = fo[2] + fo[1];
+                fb[1] = -fo[0] - fo[3];
+                fb[2] = fo[0] - fo[3];
+                fb[3] = fo[1] - fo[2];
+                for (int i = 0; i < 4; i++) {
+                    // DecayStage3d::update() twice, then the line.
+                    const float in1 = tap_out * late_gain_ + fb[i];
+                    const float p1 = in1 - r1[i] * l1[i].read();
+                    const float t = l1[i].update(p1) + p1 * r1[i];
+                    const float p2 = t - r2[i] * l2[i].read();
+                    v[i][s] = l2[i].update(p2) + p2 * r2[i];
+                    lf[i].update(v[i][s]);
+                }
+                if constexpr (C == 6) centre[s] = lc.update((v[2][s] - v[3][s]) * 0.5f);
+            }
+            prev_pre_ = pp;
+            store(pre_, lp);
+            store(centre_, lc);
+            for (int i = 0; i < 4; i++) {
+                store(fdn_[i], lf[i]);
+                store(d1_[i].line, l1[i]);
+                store(d2_[i].line, l2[i]);
+                prev_out_[i] = po[i];
+            }
+            // Outputs: out = (o + v[line]) + x * dry, channel by channel.
+            const __m128 dry = _mm_set1_ps(dry_);
+            for (int c = 0; c < kOuts; c++) {
+                const int line = C == 6 ? kFdnOutSurround[c] : c;
+                if (line < 0) continue;
+                float* dst = out[c] + done;
+                uint32_t s = 0;
+                for (; s < b4; s += 4)
+                    _mm_storeu_ps(dst + s, _mm_add_ps(_mm_add_ps(_mm_load_ps(o[c] + s), _mm_load_ps(v[line] + s)),
+                                                      _mm_mul_ps(_mm_load_ps(x[c] + s), dry)));
+                for (; s < b; s++) dst[s] = (o[c][s] + v[line][s] + x[c][s] * dry_);
+            }
+            if constexpr (C == 1) {
+                float* dst = out[0] + done;
+                for (uint32_t s = 0; s < b; s++) dst[s] += v[1][s];
+            }
+            if constexpr (C == 6) {
+                float* dst = out[4] + done;
+                for (uint32_t s = 0; s < b; s++) dst[s] += (o[4][s] + centre[s] + x[4][s] * dry_);
+            }
+            done += b;
         }
     }
 

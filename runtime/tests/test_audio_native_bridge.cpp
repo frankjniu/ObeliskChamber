@@ -266,8 +266,10 @@ NXTEST(native_bridge_shadow_matches_the_port_on_game_shaped_frames) {
     CHECK(w.voices[1].played_sample_count > 0);
 }
 
-NXTEST(native_bridge_native_mode_matches_the_port_run) {
+namespace {
+void native_mode_matches_the_port_run(bool fast) {
     // Two identical worlds: one run by the port's commands, one by ours alone (native mode, writing the real data).
+    an::set_fast_dsp_for_tests(fast);
     World a, b;
     an::NativeDsp dsp;
     for (int frame = 0; frame < 200; frame++) {
@@ -289,9 +291,17 @@ NXTEST(native_bridge_native_mode_matches_the_port_run) {
         same = same && a.sink == b.sink;
         CHECK(same);
         if (!same) {
-            std::printf("native mode differs at frame %d\n", frame);
+            std::printf("native mode%s differs at frame %d\n", fast ? " (fast_dsp)" : "", frame);
+            an::set_fast_dsp_for_tests(false);
             return;
         }
     }
     CHECK(a.voices[1].played_sample_count > 0);
+    an::set_fast_dsp_for_tests(false);
 }
+}  // namespace
+
+NXTEST(native_bridge_native_mode_matches_the_port_run) { native_mode_matches_the_port_run(false); }
+
+// [audio] fast_dsp: the same frames with the fast voice sources and Reverb3d.
+NXTEST(native_bridge_native_mode_fast_dsp_matches_the_port_run) { native_mode_matches_the_port_run(true); }
