@@ -6303,11 +6303,7 @@ void run_list(const CmdList& list, int depth) {
             }
             case Op::FenceSync: {
                 const auto& p = r.payload<P_Sync>();
-                if (p.sync) {
-                    p.sync->serial.store(F->serial);
-                    p.sync->armed.store(true);
-                    p.sync->cmd_fences_replayed.fetch_add(1, std::memory_order_relaxed);
-                }
+                if (p.sync) { p.sync->serial.store(F->serial); p.sync->armed.store(true); }
                 break;
             }
             case Op::WaitSync: break;

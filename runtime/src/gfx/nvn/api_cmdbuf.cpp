@@ -455,6 +455,7 @@ void nvnCommandBufferCopyCommands(NVNcommandBuffer* c, int count, const NVNcomma
         cb->rec->record_count += src->record_count;
         cb->rec->draw_count += src->draw_count;
         for (auto& h : src->held) cb->rec->held.push_back(h);
+        cb->rec->fenced.insert(cb->rec->fenced.end(), src->fenced.begin(), src->fenced.end());
     }
 }
 

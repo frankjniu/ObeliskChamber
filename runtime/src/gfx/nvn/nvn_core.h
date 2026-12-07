@@ -315,9 +315,9 @@ struct Sync : Obj {
     Sync() : Obj(kKind) {}
     std::atomic<uint64_t> serial{0};        // the GPU timeline value that signals it (0: not armed)
     std::atomic<bool> armed{false};
-    // Fences on this sync recorded in command buffers (nvnCommandBufferFenceSync) and reached by the replay: those arm it only when the render
-    // thread replays them, so a CPU wait while recorded > replayed is answered too early (log only, see nvnSyncWait).
-    std::atomic<uint32_t> cmd_fences_recorded{0}, cmd_fences_replayed{0};
+    // The serial of the last submission with a command-buffer fence on this sync (nvnCommandBufferFenceSync): such a fence arms the sync only
+    // when the render thread replays it, so a CPU wait before then is answered from an older arming, or none (log only, see nvnSyncWait).
+    std::atomic<uint64_t> cmd_fence_submitted{0};
 };
 
 struct Event : Obj {

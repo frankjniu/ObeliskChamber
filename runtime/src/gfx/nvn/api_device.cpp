@@ -268,7 +268,12 @@ void nvnQueueSubmitCommands(NVNqueue* queue, int count, const NVNcommandHandle* 
             else note_unknown_handle(handles[i], count);
         }
     }
-    be::host_of<be::Queue>(queue)->last_serial.store(be::gpu::submit(lists));
+    const uint64_t serial = be::gpu::submit(lists);
+    be::host_of<be::Queue>(queue)->last_serial.store(serial);
+    // command-buffer fences in these lists arm their syncs only when the replay reaches them: noted for nvnSyncWait's log (lists reached only
+    // through CallCommands are not looked at)
+    for (const auto& l : lists)
+        for (be::Sync* s : l->fenced) s->cmd_fence_submitted.store(serial, std::memory_order_relaxed);
 }
 
 void nvnQueueFlush(NVNqueue* queue) {
@@ -374,14 +379,19 @@ void nvnSyncSetDebugLabel(NVNsync*, const char*) {}
 
 NVNsyncWaitResult nvnSyncWait(const NVNsync* sync, uint64_t timeout_ns) {
     const be::Sync* s = be::host_of<be::Sync>(sync);
-    if (s && s->cmd_fences_recorded.load(std::memory_order_relaxed) > s->cmd_fences_replayed.load(std::memory_order_relaxed)) {
-        // a command-buffer fence on this sync is recorded but not replayed yet: the answer below comes from an older arming (or none) and
-        // may be too early. Log only: whether the game does this decides if those fences should be armed at submit instead.
-        static std::atomic<uint64_t> early{0};
-        const uint64_t n = early.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (n <= 3 || (n & (n - 1)) == 0)
-            NXLOG_W(kTag, "nvnSyncWait: waited on a sync whose command-buffer fence is not replayed yet (%s; %llu so far)",
-                    s->armed.load() ? "answered from its previous arming" : "answered as already signaled", static_cast<unsigned long long>(n));
+    if (s) {
+        // a command-buffer fence on this sync was submitted but the replay has not reached it (the sync is not armed with that submission's
+        // serial yet, and the serial is not done): the answer below comes from an older arming, or none, and may be too early. Log only:
+        // whether the game does this decides if those fences should be armed at submit instead.
+        const uint64_t sub = s->cmd_fence_submitted.load(std::memory_order_relaxed);
+        if (sub && (!s->armed.load() || s->serial.load() < sub) && !be::gpu::serial_done(sub)) {
+            static std::atomic<uint64_t> polls{0}, waits{0};
+            const uint64_t n = (timeout_ns ? waits : polls).fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n <= 3 || (n & (n - 1)) == 0)
+                NXLOG_W(kTag, "nvnSyncWait: a %s on a sync whose command-buffer fence is submitted but not replayed yet (%s; %llu such %s so far)",
+                        timeout_ns ? "wait" : "poll", s->armed.load() ? "answered from its previous arming" : "answered as already signaled",
+                        static_cast<unsigned long long>(n), timeout_ns ? "waits" : "polls");
+        }
     }
     if (!s || !s->armed.load()) return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED;
     const uint64_t serial = s->serial.load();
