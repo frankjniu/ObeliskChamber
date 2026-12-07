@@ -893,11 +893,8 @@ struct RomfsImage::Impl {
             }
         }
         const FileRec& f = l.files[idx];
-        // [fs] romfs_seq_scan (default false): open RomFS files with FILE_FLAG_SEQUENTIAL_SCAN, so the cache manager reads ahead further and drops
-        // pages behind the reader sooner (the game reads most archives front to back at loads). false: FILE_ATTRIBUTE_NORMAL alone, as before.
-        static const bool seq_scan = nxrt::config_get_bool("fs", "romfs_seq_scan", false);
         HANDLE h = CreateFileW(f.host.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | (seq_scan ? FILE_FLAG_SEQUENTIAL_SCAN : 0), nullptr);
+                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (h == INVALID_HANDLE_VALUE) return nullptr;
         auto box = std::make_shared<HandleBox>();
         box->h = h;

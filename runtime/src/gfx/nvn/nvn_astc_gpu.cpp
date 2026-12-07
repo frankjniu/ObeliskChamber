@@ -24,7 +24,6 @@
 #include <thread>
 
 #include "nxrt/config.h"
-#include "nxrt/frame_limiter.h"
 #include "nxrt/ftrace.h"
 #include "nxrt/gauge.h"
 #include "nxrt/host_device.h"
@@ -1115,23 +1114,9 @@ double play_max_ms() {
 }
 constexpr uint64_t kPlayGracePresents = 180;   // the scene's load-in: the first 180 presents after a load are not capped
 
-// [nvn] load_uploads_gpu (default false) and [nvn] load_uploads_gpu_ms (16): the least transcode budget of a present while a loading
-// screen shows (the frame limiter's loading state). [nvn] load_uploads_ms already brings registered ASTC textures whose background job has
-// their blocks into the loading screen's presents (tex_load_uploads), but those presents are short and unpaced, so their budget (astc_gpu_ms
-// scaled by the frame time) is a millisecond or two: most of an area's transcodes queued and drained in the first seconds of play (4K DLAA
-// area 1: 145-190 frames over 1.5x the median in its first 5 s, desktop Dec 2026; lowering astc_gpu_load_ms only moved that work into the
-// next scene). With the floor the queue drains during the loading screen. 0: off; also off with load_uploads_ms = 0.
-double astc_load_ahead_ms() {
-    static const double ms = nxrt::config_get_bool("nvn", "load_uploads_gpu", false) && nxrt::config_get_int("nvn", "load_uploads_ms", 16) > 0
-                                 ? std::clamp(nxrt::config_get_double("nvn", "load_uploads_gpu_ms", 16.0), 0.0, 1000.0)
-                                 : 0.0;
-    return ms;
-}
-
 double budget_now() {
     State& s = S();
     double b = s.budget_ms * s.frame_ms / (1000.0 / 30.0);
-    if (const double la = astc_load_ahead_ms(); la > 0.0 && nxrt::frame_limiter_unpaced()) b = std::max(b, la);   // [nvn] load_uploads_gpu
     if (s.load_until_ns && !s.q.empty() && s.present_ns < s.load_until_ns) return std::max(b, s.load_ms);   // [gfx] astc_gpu_load_ms
     if (const double mx = play_max_ms(); mx > 0.0 && paced_play(kPlayGracePresents)) {
         const double cap = resid_pressure_percent() >= 92 ? mx / 2.0 : mx;
