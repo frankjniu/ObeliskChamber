@@ -21,6 +21,7 @@
 // (handles the translator could not pin) get 8 distinct seeded textures repeated over every element, and the point sampler: a pass shows
 // A and B read the same element mod 8, at the translator's bindings (the runtime's move to kPoolSet is not covered). The normal (not
 // update-after-bind) descriptor limits apply, which some drivers (Mesa ANV) may set below 65536.
+// Every loop runs under one budget of header passes per invocation (verify_loopcap.h, --loop-cap), so seeded counts cannot hang the GPU.
 // --capture (buffers a game session wrote, [nvn] verify_capture) replaces the seeds for compute shaders.
 // Not yet: geometry and tessellation shaders, depth-only fragment shaders, input/output arrays, depth and multisampled textures, texel
 // buffers, descriptor arrays other than the pools (reported "unsupported"). Nothing from the game is written by this tool except the report (hashes and counts).
@@ -62,7 +63,7 @@ struct Args {
     bool all = false;
     int seeds = 8, gpu = -1;
     uint32_t groups = 2;   // work groups per dimension used (x, y; z = 1)
-    uint32_t loop_cap = 65536;   // header passes per loop and invocation (verify_loopcap.h); 0: off
+    uint32_t loop_cap = 262144;   // loop-header passes per invocation, all loops together (verify_loopcap.h); 0: off
 };
 
 std::string read_text(const fs::path& p) {
@@ -1239,17 +1240,23 @@ Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string
         if (!b.error.empty()) { r.detail = "B: " + b.error; return r; }
     }
     // seeded words a loop takes as its count would run it for hundreds of millions of passes (a GPU reset): cap every loop, both sides
-    uint32_t loops_left = 0;
+    verifyloopcap::Result la, lb;
     if (args.loop_cap)
         for (Module* m : {&a, fb ? &b : nullptr}) {
             if (!m) continue;
             std::vector<uint32_t> capped;
-            verifyloopcap::Result lr;
             std::string lwhy;
-            if (!verifyloopcap::add(m->words, capped, args.loop_cap, lr, lwhy)) { r.detail = std::string(m == &a ? "A" : "B") + ": loop cap: " + lwhy; return r; }
+            if (!verifyloopcap::add(m->words, capped, args.loop_cap, m == &a ? la : lb, lwhy)) { r.detail = std::string(m == &a ? "A" : "B") + ": loop cap: " + lwhy; return r; }
             m->words.swap(capped);
-            loops_left += lr.skipped;
         }
+    // two loop shapes stop at different points when the budget runs out: a difference then would say nothing about the translations
+    if (fb && args.loop_cap && (la.capped != lb.capped || la.skipped != lb.skipped)) {
+        r.status = "unsupported";
+        r.detail = "loop shapes differ (A " + std::to_string(la.capped) + " capped, " + std::to_string(la.skipped) + " not; B " +
+                   std::to_string(lb.capped) + ", " + std::to_string(lb.skipped) + ")";
+        return r;
+    }
+    const std::string loop_note = la.capped || la.skipped ? "; loops: " + std::to_string(la.capped) + " capped" + (la.skipped ? ", " + std::to_string(la.skipped) + " NOT capped" : "") : "";
     // one side without a results.tsv row: storage buffers are matched by the translator's slot on both sides
     const bool by_slot = fb && a.has_record != b.has_record;
     std::string why = v.unsupported(a, by_slot);
@@ -1310,19 +1317,19 @@ Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string
         d = first_difference(oa, ob, &n);
         if (!d.empty()) {
             r.status = "fail";
-            r.detail = where + ": " + std::to_string(n) + " words differ; first " + d;
+            r.detail = where + ": " + std::to_string(n) + " words differ; first " + d + loop_note;
             return r;
         }
     }
     if (changed == 0) {
         r.status = "untested";
         r.detail = "no output word changed in " + std::to_string(args.seeds) + " seeds" + (caps.empty() ? "" : " x " + std::to_string(caps.size()) + " captures") +
-                   (missed ? "; " + std::to_string(missed) + " captured buffers matched no binding" : "");
+                   (missed ? "; " + std::to_string(missed) + " captured buffers matched no binding" : "") + loop_note;
         return r;
     }
     r.status = "pass";
     r.detail = std::to_string(args.seeds) + " seeds" + (caps.empty() ? std::string() : " x " + std::to_string(caps.size()) + " captures") + ", " + std::to_string(changed) + " output words written" + (by_slot ? ", buffers matched by slot" : "") +
-               (native ? ", native subgroup size (not 32)" : "") + (loops_left ? ", " + std::to_string(loops_left) + " loops not capped" : "") +
+               (native ? ", native subgroup size (not 32)" : "") + loop_note +
                (missed ? "; " + std::to_string(missed) + " captured buffers matched no binding" : "");
     return r;
 }
@@ -1360,7 +1367,7 @@ bool parse(int argc, char** argv, Args& a) {
 int main(int argc, char** argv) {
     Args args;
     if (!parse(argc, argv, args)) {
-        std::fprintf(stderr, "usage: nxrt_shader_verify --a <spirv dir> [--b <spirv dir>] (--hashes h1,h2 | --all | --capture dir) [--skip h1,h2] [--seeds 8] [--groups 2] [--loop-cap 65536 (0: off)] [--gpu N] [--out report.tsv]\n");
+        std::fprintf(stderr, "usage: nxrt_shader_verify --a <spirv dir> [--b <spirv dir>] (--hashes h1,h2 | --all | --capture dir) [--skip h1,h2] [--seeds 8] [--groups 2] [--loop-cap 262144 (0: off)] [--gpu N] [--out report.tsv]\n");
         return 2;
     }
     Folder fa, fb;

@@ -178,3 +178,11 @@ desktop run 87 of 150 compute shaders came out `untested`. A capture holds the g
 tester's disk like `shader_replace_dir`'s files: never committed, never shipped. Pixel and vertex shaders would follow the same way.
 
     nxrt_shader_verify --a <cache>\spirv --b <candidate>\spirv --hashes ee541a5d,8ab94383 [--seeds 8] [--out verify.tsv]
+
+Loop budget (`--loop-cap N`, default 262144, `0` turns it off): a seeded constant-buffer word that a loop reads as its count (a light
+count, a skinning weight count) can make the loop run hundreds of millions of times, and the driver then resets the GPU (Dec 7 desktop
+run: 3 of 3,688 shaders). The verifier gives every invocation one budget of loop-header passes, shared by all its loops
+(`runtime/apps/verify_loopcap.h`), the same on both sides. A result's detail says how many loops were capped and how many could not
+be (those can still hang). When A and B have different loop shapes the shader is reported `unsupported`, because their loops would stop
+at different points. A pass under a cap that was reached covers only the capped run of the loop. The tool does not report whether the
+budget ran out.
