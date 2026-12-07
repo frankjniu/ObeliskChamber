@@ -48,7 +48,7 @@ again, and a `translator_regress.py` run (`../README.md`, "After a translator up
 | `spirv-pixld-instemit` | `Instructions/InstEmit.cs` | PIXLD.MY_INDEX reads the sample index, other modes write 0 (upstream left the register unwritten: undefined in SPIR-V) |
 | `ampere-uniform-registers` | `Decoders/RegisterConsts.cs` | SSA room for the Ampere uniform registers UR0-62 and UP0-6, kept as Flag registers 4..75 |
 | `spirv-call-args` | `StructuredIr/AstOptimizer.cs` (now `../structure/Cleanup.cs`) | call arguments stay locals (GenerateCall crashed on texel-fetch scale calls); atomics with an unused result are kept; atomics and calls are not propagated into their use (they ran twice) |
-| `spirv-g2s-c0-base` | `Translation/Optimizations/GlobalToStorage.cs` | a global address made of two constant-buffer values prefers the c[0] (driver) addend as the storage descriptor |
+| `spirv-g2s-c0-base` | `Translation/Optimizations/GlobalToStorage.cs` (now `../passes/GlobalToStorage.cs`) | a global address made of two constant-buffer values prefers the c[0] (driver) addend as the storage descriptor |
 | `ampere-resource-slots` | `Translation/ResourceManager.cs` | NVN2's 32 constant banks (push constants in c[0x18]) and up to 32 storage buffers |
 | `ampere-bindless-pool` | `Translation/Optimizations/BindlessElimination.cs` | bindless handles not pinned to one constant-buffer word index the texture and sampler pools, whatever produced them |
 | `ampere-no-bindless-to-array` | `Translation/Optimizations/Optimizer.cs` | no BindlessToArray on Vulkan (an NVN2 uniform block's size is not known offline); fine derivatives from NVN2's SHFL.BFLY + FSWZADD spelling become OpDPdx/OpDPdy (helper lanes take part) |
