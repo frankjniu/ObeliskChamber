@@ -520,6 +520,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `timezone.h` (41) Time zone rules and calendar conversion for the time services (time.cpp uses it;
 - `vi_nv.cpp` (1406) vi:u, vi:s, vi:m (the display services and the binder driver of a layer's buffer queue) and nvdrv, nvdrv:a, nvdrv:s, nvdrv:t (the nvhost devices), as far as the SDK uses them be...
 
+## runtime/src/services/audio_native
+
+- `adpcm.h` (77) Our own audio renderer (replacing the Ryujinx.Audio port in src/services/audren step by step;
+
 ## runtime/src/services/audren
 
 - `Constants.h` (84) Port of Ryujinx.Audio/Constants.cs (Ryubing fork, MIT).

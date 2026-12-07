@@ -37,17 +37,18 @@ inline int16_t clamp16(int32_t v) { return static_cast<int16_t>(v > 32767 ? 3276
 
 }  // namespace adpcm
 
-// Decodes `count` samples starting at sample `pos` of `data` (`size` bytes) into `out`. `coefs` = the 16 coefficients (8 pairs); a pair
-// index past them reads zeros. Stops early at the end of the data. Returns the number of samples written.
-inline uint32_t decode_adpcm(int16_t* out, const uint8_t* data, size_t size, uint64_t pos, uint32_t count, const int16_t (&coefs)[16],
-                             AdpcmState& st) {
+// Decodes `count` samples starting at sample `pos` of `data` (`size` bytes) into `out`. `coefs` = the coefficient table (normally 16
+// values, 8 pairs; `ncoefs` of them); a pair index past the table reads zeros. Stops early at the end of the data. Returns the number of
+// samples written.
+inline uint32_t decode_adpcm(int16_t* out, const uint8_t* data, size_t size, uint64_t pos, uint32_t count, const int16_t* coefs,
+                             size_t ncoefs, AdpcmState& st) {
     using namespace adpcm;
     uint64_t nib = nibble_of_sample(pos);
     int32_t c0 = 0, c1 = 0;
     auto load_coefs = [&] {
         const uint32_t pair = st.header >> 4;
-        c0 = pair * 2 < 16 ? coefs[pair * 2] : 0;
-        c1 = pair * 2 + 1 < 16 ? coefs[pair * 2 + 1] : 0;
+        c0 = pair * 2 < ncoefs ? coefs[pair * 2] : 0;
+        c1 = pair * 2 + 1 < ncoefs ? coefs[pair * 2 + 1] : 0;
     };
     load_coefs();
     uint32_t written = 0;

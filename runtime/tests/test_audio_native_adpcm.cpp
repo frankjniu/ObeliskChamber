@@ -55,7 +55,7 @@ NXTEST(native_adpcm_matches_the_port_in_chunks) {
                 nxrt::audren::Span<int16_t>(a.data(), a.size()), nxrt::audren::Span<const uint8_t>(s.data.data(), s.data.size()), 0, s.samples,
                 pos, chunk, nxrt::audren::Span<const int16_t>(s.coefs, 16), ctx);
             const uint32_t mine = nxrt::audio_native::decode_adpcm(b.data(), s.data.data(), s.data.size(), static_cast<uint64_t>(pos),
-                                                                    static_cast<uint32_t>(std::min(chunk, s.samples - pos)), s.coefs, st);
+                                                                    static_cast<uint32_t>(std::min(chunk, s.samples - pos)), s.coefs, 16, st);
             CHECK_EQ(static_cast<int32_t>(mine), got);
             for (int32_t i = 0; i < got; i++) CHECK_EQ(b[static_cast<size_t>(i)], a[static_cast<size_t>(i)]);
             CHECK_EQ(static_cast<int32_t>(st.header), static_cast<int32_t>(static_cast<uint8_t>(ctx.pred_scale)));
