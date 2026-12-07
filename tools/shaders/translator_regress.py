@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""Shader regression check for a translator update: old translation (A) against new translation (B) on the GPU.
+
+A translator change (a new SHADER_TRANSLATOR_VERSION, an AmpereEmit fix, a Ryujinx sources update) re-translates every shader. This
+script finds what the change touched and asks nxrt_shader_verify whether each touched shader still computes the same thing:
+
+  1. Pairs <hash>.spv in the two folders. Byte-identical modules need no GPU run ("same"); a module only on one side is listed
+     ("only-a" / "only-b"); every other one is "changed" and goes to the checker.
+  2. Runs nxrt_shader_verify --a OLD --b NEW on the changed ones, in batches (a command line has a length limit). If the GPU is lost
+     (the checker then lists the rest as not-run), the shader it was on is recorded as an error and the rest are run again without it,
+     at most --max-relaunch times.
+  3. With --baseline (an A-against-itself report of the OLD folder, such as the Dec 7 desktop run), a shader that passed there and now
+     fails or errors is a REGRESSION; one that was already untested/unsupported stays that and is not counted against the update.
+  4. Writes <out>/report.tsv (hash, status, detail, baseline status) and <out>/summary.md, and exits 1 when any changed shader fails,
+     is nondeterministic only on B, or regresses; 0 otherwise; 2 on a usage or tool error.
+
+--used <list> (one hash per line, e.g. shader_usage.py --used-out) puts the shaders players ever drew first and marks them in the
+summary; --only-used checks only those. --skip/--not-used/--may-vary are handed to the checker unchanged (see tools/shaders/README.md).
+
+Local only: both folders are translations of the player's own game and stay on that PC (nothing from them goes in the repo).
+
+usage: translator_regress.py --old <spirv dir> --new <spirv dir> --out <dir> [--verify exe] [--used list.txt] [--only-used]
+                             [--baseline aa_report.tsv] [--skip h1,h2] [--not-used list.txt] [--may-vary h1,h2] [--seeds 8]
+                             [--batch 300] [--max-relaunch 8]
+       translator_regress.py --self-test
+"""
+import argparse
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+BAD = ('fail',)                     # always a problem in A-against-B
+PASS_LIKE = ('pass', 'same')
+
+
+def module_hashes(d):
+    """{hash: sha256 of the file} for every <hash>.spv in d."""
+    out = {}
+    for n in os.listdir(d):
+        if n.endswith('.spv'):
+            with open(os.path.join(d, n), 'rb') as f:
+                out[n[:-4]] = hashlib.sha256(f.read()).hexdigest()
+    return out
+
+
+def read_list(path):
+    """Hash prefixes, one per line; text after whitespace or # is a comment."""
+    out = []
+    with open(path, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            h = line.split('#', 1)[0].strip().split()
+            if h:
+                out.append(h[0])
+    return out
+
+
+def matches(h, prefixes):
+    return any(h.startswith(p) for p in prefixes)
+
+
+def read_report(path):
+    """{hash: (status, detail)} from a checker report (hash<TAB>status<TAB>detail, header line first)."""
+    out = {}
+    with open(path, encoding='utf-8', errors='replace') as f:
+        for i, line in enumerate(f):
+            p = line.rstrip('\r\n').split('\t')
+            if i == 0 and p and p[0] == 'hash':
+                continue
+            if len(p) >= 2 and p[0]:
+                out[p[0]] = (p[1], p[2] if len(p) > 2 else '')
+    return out
+
+
+def pair(old, new, used=None, only_used=False):
+    """(rows {hash: (status, detail)}, changed [hash]) from the two folders' module hashes."""
+    rows, changed = {}, []
+    for h in sorted(set(old) | set(new)):
+        if only_used and used is not None and not matches(h, used):
+            continue
+        if h not in new:
+            rows[h] = ('only-a', 'not in the new translation')
+        elif h not in old:
+            rows[h] = ('only-b', 'not in the old translation')
+        elif old[h] == new[h]:
+            rows[h] = ('same', 'byte-identical module')
+        else:
+            changed.append(h)
+    if used is not None:   # drawn shaders first, so a short run still covers what players see
+        changed.sort(key=lambda h: (not matches(h, used), h))
+    return rows, changed
+
+
+def lost_on(batch, got):
+    """The shader the device was lost on: the last one with a result in batch order before the first not-run."""
+    last = None
+    for h in batch:
+        st = got.get(h, ('missing', ''))[0]
+        if st == 'not-run':
+            return last
+        last = h
+    return None
+
+
+def run_checker(verify, a, b, todo, out_dir, extra, batch_size, max_relaunch, log):
+    """{hash: (status, detail)} for every hash in todo."""
+    res, relaunch, n = {}, 0, 0
+    skip = list(extra.get('skip', []))
+    queue = list(todo)
+    while queue:
+        batch, queue = queue[:batch_size], queue[batch_size:]
+        n += 1
+        rep = os.path.join(out_dir, f'batch_{n:03d}.tsv')
+        cmd = [verify, '--a', a, '--b', b, '--hashes', ','.join(batch), '--seeds', str(extra['seeds']), '--out', rep]
+        if skip:
+            cmd += ['--skip', ','.join(skip)]
+        if extra.get('not_used'):
+            cmd += ['--not-used', extra['not_used']]
+        if extra.get('may_vary'):
+            cmd += ['--may-vary', ','.join(extra['may_vary'])]
+        log(f'batch {n}: {len(batch)} shaders')
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace',
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        got = read_report(rep) if os.path.isfile(rep) else {}
+        if not got:
+            tail = '\n'.join(r.stdout.strip().splitlines()[-5:])
+            raise RuntimeError(f'nxrt_shader_verify wrote no report (exit {r.returncode}):\n{tail}')
+        # a hash is passed as a prefix; take the report rows whose full hash belongs to this batch
+        rest = []
+        for h in batch:
+            st = got.get(h)
+            if st is None:
+                res[h] = ('missing', 'no row in the checker report (skipped, or not in the old folder)')
+            elif st[0] == 'not-run':
+                rest.append(h)
+            else:
+                res[h] = st
+        if rest:
+            bad = lost_on(batch, got)
+            if bad:
+                skip.append(bad)
+                res[bad] = ('error', res.get(bad, ('', ''))[1] + ' [device lost on this shader; skipped in later batches]')
+            relaunch += 1
+            if relaunch > max_relaunch:
+                for h in rest + queue:
+                    res[h] = ('not-run', f'more than {max_relaunch} device losses: stopped')
+                return res
+            queue = rest + queue
+    return res
+
+
+def judge(rows, base):
+    """Adds the baseline column and the verdict: (rows {hash: (status, detail, base_status, verdict)}, counts)."""
+    out, counts = {}, {}
+    for h, (st, det) in rows.items():
+        bst = base.get(h, ('', ''))[0] if base else ''
+        if st in BAD:
+            verdict = 'REGRESSION'
+        elif st == 'nondeterministic':
+            # B-only nondeterminism is new; on A it was already there (a may-vary shader, a race in the shader)
+            verdict = 'REGRESSION' if det.startswith('B:') and bst not in ('nondeterministic', 'varies') else 'known'
+        elif st == 'error' and bst in ('pass',):
+            verdict = 'REGRESSION'
+        elif st in ('only-a', 'only-b', 'error', 'missing', 'not-run'):
+            verdict = 'look'
+        else:
+            verdict = 'ok'
+        out[h] = (st, det, bst, verdict)
+        counts[st] = counts.get(st, 0) + 1
+    return out, counts
+
+
+def write_out(out_dir, judged, counts, used, header):
+    with open(os.path.join(out_dir, 'report.tsv'), 'w', encoding='utf-8', newline='\n') as f:
+        f.write('hash\tstatus\tdetail\tbaseline\tverdict\tdrawn\n')
+        for h in sorted(judged):
+            st, det, bst, v = judged[h]
+            drawn = '' if used is None else ('yes' if matches(h, used) else 'no')
+            f.write(f'{h}\t{st}\t{det}\t{bst}\t{v}\t{drawn}\n')
+    regress = [h for h in sorted(judged) if judged[h][3] == 'REGRESSION']
+    look = [h for h in sorted(judged) if judged[h][3] == 'look']
+    lines = ['# Translator regression check', '', *header, '',
+             '| status | shaders |', '|---|---|']
+    lines += [f'| {k} | {counts[k]:,} |' for k in sorted(counts)]
+    lines += ['', f'**{len(regress)} regression(s)**' + (':' if regress else '.')]
+    for h in regress[:200]:
+        st, det, bst, _ = judged[h]
+        d = '' if used is None else (' (drawn)' if matches(h, used) else ' (never drawn)')
+        lines.append(f'- {h}{d}: {st} (baseline {bst or "none"}): {det}')
+    if look:
+        lines += ['', f'{len(look)} to look at (only on one side, errors, not run): see report.tsv']
+    with open(os.path.join(out_dir, 'summary.md'), 'w', encoding='utf-8', newline='\n') as f:
+        f.write('\n'.join(lines) + '\n')
+    return regress
+
+
+def find_verify(given):
+    if given:
+        return given if os.path.isfile(given) else None
+    here = os.path.dirname(os.path.abspath(__file__))
+    for d in (os.path.join(here, 'bin'), here):
+        for n in ('nxrt_shader_verify.exe', 'nxrt_shader_verify'):
+            if os.path.isfile(os.path.join(d, n)):
+                return os.path.join(d, n)
+    return shutil.which('nxrt_shader_verify')
+
+
+def self_test():
+    t = tempfile.mkdtemp(prefix='trreg_')
+    try:
+        a, b = os.path.join(t, 'a'), os.path.join(t, 'b')
+        os.makedirs(a)
+        os.makedirs(b)
+        for h, da, db in (('aaaa1111', b'x', b'x'), ('bbbb2222', b'x', b'y'), ('cccc3333', b'x', None),
+                          ('dddd4444', None, b'z'), ('eeee5555', b'p', b'q'), ('ffff6666', b'r', b's')):
+            if da is not None:
+                open(os.path.join(a, h + '.spv'), 'wb').write(da)
+            if db is not None:
+                open(os.path.join(b, h + '.spv'), 'wb').write(db)
+        rows, changed = pair(module_hashes(a), module_hashes(b), used=['ffff'])
+        assert rows['aaaa1111'][0] == 'same' and rows['cccc3333'][0] == 'only-a' and rows['dddd4444'][0] == 'only-b', rows
+        assert changed == ['ffff6666', 'bbbb2222', 'eeee5555'], changed      # drawn first
+        rows2, ch2 = pair(module_hashes(a), module_hashes(b), used=['ffff'], only_used=True)
+        assert ch2 == ['ffff6666'] and not rows2, (rows2, ch2)
+        # device loss: last result before the first not-run
+        got = {'bbbb2222': ('pass', ''), 'eeee5555': ('error', 'GPU error -4'), 'ffff6666': ('not-run', '')}
+        assert lost_on(['bbbb2222', 'eeee5555', 'ffff6666'], got) == 'eeee5555'
+        assert lost_on(['ffff6666'], {'ffff6666': ('not-run', '')}) is None
+        # report reader
+        rp = os.path.join(t, 'r.tsv')
+        open(rp, 'w').write('hash\tstatus\tdetail\nbbbb2222\tfail\tseed 1: 3 words differ\n')
+        assert read_report(rp) == {'bbbb2222': ('fail', 'seed 1: 3 words differ')}
+        # verdicts
+        rows.update({'bbbb2222': ('fail', 'x'), 'eeee5555': ('nondeterministic', 'B: seed 2'),
+                     'ffff6666': ('error', 'GPU error'), '11112222': ('nondeterministic', 'A: seed 1'),
+                     '33334444': ('untested', 'no output word changed')})
+        base = {'ffff6666': ('pass', ''), '33334444': ('untested', '')}
+        j, counts = judge(rows, base)
+        assert j['bbbb2222'][3] == 'REGRESSION' and j['eeee5555'][3] == 'REGRESSION' and j['ffff6666'][3] == 'REGRESSION'
+        assert j['11112222'][3] == 'known' and j['33334444'][3] == 'ok' and j['aaaa1111'][3] == 'ok' and j['cccc3333'][3] == 'look'
+        reg = write_out(t, j, counts, ['ffff'], ['old: a', 'new: b'])
+        assert reg == ['bbbb2222', 'eeee5555', 'ffff6666'], reg
+        s = open(os.path.join(t, 'summary.md')).read()
+        assert '3 regression(s)' in s and 'ffff6666 (drawn)' in s, s
+        # a fake checker: exercises batching and the device-loss relaunch
+        fake = os.path.join(t, 'fake_verify.py')
+        open(fake, 'w').write(
+            'import sys\n'
+            'a = sys.argv[1:]\n'
+            'hs = a[a.index("--hashes") + 1].split(",")\n'
+            'skip = a[a.index("--skip") + 1].split(",") if "--skip" in a else []\n'
+            'out = open(a[a.index("--out") + 1], "w")\n'
+            'out.write("hash\\tstatus\\tdetail\\n")\n'
+            'lost = False\n'
+            'for h in sorted(hs):\n'
+            '    if h in skip: continue\n'
+            '    if lost: out.write(h + "\\tnot-run\\tthe device was lost earlier in this run\\n"); continue\n'
+            '    if h == "lost0000": out.write(h + "\\terror\\tGPU error -4 (device lost: the run stops)\\n"); lost = True; continue\n'
+            '    out.write(h + "\\tpass\\t8 seeds\\n")\n')
+        verify = os.path.join(t, 'fake_verify.cmd' if os.name == 'nt' else 'fake_verify.sh')
+        with open(verify, 'w') as f:
+            f.write(f'@"{sys.executable}" "{fake}" %*\n' if os.name == 'nt' else f'#!/bin/sh\nexec "{sys.executable}" "{fake}" "$@"\n')
+        os.chmod(verify, 0o755)
+        todo = ['aaaa0000', 'lost0000', 'zzzz0000', 'yyyy0000']
+        res = run_checker(verify, a, b, todo, t, {'seeds': 8}, 3, 4, lambda m: None)
+        assert res['lost0000'][0] == 'error' and 'skipped in later batches' in res['lost0000'][1], res
+        assert all(res[h][0] == 'pass' for h in ('aaaa0000', 'zzzz0000', 'yyyy0000')), res
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+    print('translator_regress self-test: ok')
+
+
+def main():
+    if '--self-test' in sys.argv[1:]:
+        self_test()
+        return 0
+    ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    ap.add_argument('--old', required=True, help='spirv folder of the old translation (A): <hash>.spv + results.tsv')
+    ap.add_argument('--new', required=True, help='spirv folder of the new translation (B)')
+    ap.add_argument('--out', required=True, help='output folder (report.tsv, summary.md, batch_*.tsv)')
+    ap.add_argument('--verify', help='nxrt_shader_verify (default: tools/shaders/bin, this folder, PATH)')
+    ap.add_argument('--used', help='drawn-shader list (shader_usage.py --used-out): checked first, marked in the summary')
+    ap.add_argument('--only-used', action='store_true', help='check only the shaders in --used')
+    ap.add_argument('--baseline', help='A-against-itself report of the old folder: tells regressions from shaders that never passed')
+    ap.add_argument('--skip', default='', help='hash prefixes the checker must not run (known device losses)')
+    ap.add_argument('--not-used', help='checker --not-used list (shaders the port never runs)')
+    ap.add_argument('--may-vary', default='', help='checker --may-vary prefixes')
+    ap.add_argument('--seeds', type=int, default=8)
+    ap.add_argument('--batch', type=int, default=300, help='shaders per checker launch (command-line length)')
+    ap.add_argument('--max-relaunch', type=int, default=8, help='device losses before the run stops')
+    a = ap.parse_args()
+    for d in (a.old, a.new):
+        if not os.path.isdir(d):
+            print(f'{d} is not a folder', file=sys.stderr)
+            return 2
+    if os.path.abspath(a.old) == os.path.abspath(a.new):
+        print('--old and --new are the same folder', file=sys.stderr)
+        return 2
+    verify = find_verify(a.verify)
+    if not verify:
+        print('nxrt_shader_verify not found (build target nxrt_shader_verify, or pass --verify)', file=sys.stderr)
+        return 2
+    if a.only_used and not a.used:
+        print('--only-used needs --used', file=sys.stderr)
+        return 2
+    os.makedirs(a.out, exist_ok=True)
+    used = read_list(a.used) if a.used else None
+    base = read_report(a.baseline) if a.baseline else None
+    rows, changed = pair(module_hashes(a.old), module_hashes(a.new), used, a.only_used)
+    print(f'{len(rows) + len(changed):,} shaders: {len(changed):,} changed, '
+          f'{sum(1 for r in rows.values() if r[0] == "same"):,} byte-identical', flush=True)
+    extra = {'seeds': a.seeds, 'skip': [s for s in a.skip.replace(' ', ',').split(',') if s],
+             'not_used': a.not_used, 'may_vary': [s for s in a.may_vary.replace(' ', ',').split(',') if s]}
+    try:
+        rows.update(run_checker(verify, a.old, a.new, changed, a.out, extra, max(1, a.batch), a.max_relaunch,
+                                lambda m: print(m, flush=True)))
+    except RuntimeError as e:
+        print(e, file=sys.stderr)
+        return 2
+    judged, counts = judge(rows, base)
+    header = [f'- old (A): `{os.path.abspath(a.old)}`', f'- new (B): `{os.path.abspath(a.new)}`',
+              f'- checker: `{verify}`, {a.seeds} seeds' + (f', baseline `{a.baseline}`' if a.baseline else ', no baseline')]
+    regress = write_out(a.out, judged, counts, used, header)
+    print(open(os.path.join(a.out, 'summary.md'), encoding='utf-8').read())
+    return 1 if regress else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

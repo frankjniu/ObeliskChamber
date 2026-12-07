@@ -192,3 +192,16 @@ The console's NVIDIA DLSS module (subsdk0) carries 121 CUDA kernels that the tra
 replaces that module, so none of them run in the port. Make the list on the tester's PC from the corpus (`cuda_kernels.tsv`) and keep
 it there with the corpus. Shaders whose results legitimately change from run to run (`--may-vary h1,h2`), such as a float sum built
 by atomics in completion order (ef6da91d) or a suspected race (77e4809e), are reported `varies` instead of `nondeterministic`.
+
+### After a translator update
+
+- **Lighting edit** (`lighting_edit.py`): the edit is reviewed against the TESTED SHA-256 of the translated module. When a translator
+  change gives that shader a new SHA-256, the exact edits (`probes`, `fake_loops`) are redone on the new module and written only if
+  `nxrt_shader_verify` (8 seeds, plain new module as A, edited as B) passes; `sun_shadows` (not exact) needs a new review. Otherwise the
+  shader stays plain and `edit.json` names why under `left_alone`. The release package carries the checker in `tools/shaders/bin` when
+  `make-release.ps1` finds `nxrt_shader_verify.exe` in the runtime DLL's build folder.
+- **Every shader** (`translator_regress.py`): `--old` (the cache's `spirv` folder from the old translator) against `--new` (the same
+  shaders from the new one). Byte-identical modules are skipped; changed ones go to the checker in batches, a lost GPU skips that shader
+  and goes on. `--used` (from `shader_usage.py --used-out`) runs drawn shaders first; `--baseline` (an A-against-itself report of the
+  old folder) separates regressions from shaders that never passed. Exit 1 on any regression. Local only: both folders are the
+  player's own game.
