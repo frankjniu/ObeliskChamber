@@ -9,6 +9,11 @@
       "graphics": {
         "vulkan": "1.3"
       }
+    },
+    "linux": {
+      "graphics": {
+        "vulkan": "1.3"
+      }
     }
   },
   "inputs": [
@@ -34,7 +39,8 @@
   ],
   "prepare": {
     "program": [
-      "ObeliskChamber-launcher.exe"
+      "ObeliskChamber-launcher.exe",
+      "ObeliskChamber-launcher.AppImage"
     ],
     "args": [
       "--prepare",
