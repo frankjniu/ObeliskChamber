@@ -552,92 +552,6 @@ def edit_text(text, edits):
     return '\n'.join(src), notes
 
 
-# ---- the compute variant ([nvn] lighting_compute) -------------------------------------------------------------------------------------------
-# NVIDIA's Vulkan driver gives a fragment shader as many registers as it likes (168 for the lighting shader, 16 -> 12 warps an SM); a compute
-# shader of 512 threads a work group must fit 65,536 registers, so at most 128 (the driver's statistics: 128, no spills). The lighting draw is
-# one full-screen triangle into one RGBA16F target, no blending, no depth or stencil, alone in its pass: the runtime can run this variant as a
-# dispatch in its place ([nvn] lighting_compute, off by default). Implicit-LOD sampling and derivatives stay as they are: the variant asks for
-# derivative groups of 2x2 quads (GL_NV_compute_shader_derivatives; VK_KHR/NV_compute_shader_derivatives with computeDerivativeGroupQuads,
-# which the runtime checks), the same quads a fragment shader has. Not bit-exact by construction: the interpolated input is rebuilt from the
-# pixel position (uv = (pixel + 0.5) / size * CS_UV_SCALE + CS_UV_OFFSET), so expect last-bit differences; screenshots decide.
-CS_GROUP = (16, 32)                  # 512 threads: at most 128 registers on NVIDIA (65,536 a SM); both even, as quad derivatives need
-CS_UV_SCALE = (1.0, 1.0)             # the full-screen triangle's interpolated uv over the target (checked against the vertex shader on the desktop)
-CS_UV_OFFSET = (0.0, 0.0)
-CS_FRAG_Z = 0.0                      # gl_FragCoord.z of the full-screen triangle
-CS_SET = 3                           # the target's storage image: set 3 binding 0 (the translated shader leaves set 3 empty; the runtime checks)
-
-
-def fragment_to_compute(src):
-    """GLSL of the (edited) lighting fragment shader -> GLSL of its compute variant, or raises Skip."""
-    out, inputs, outputs = [], [], []
-    for line in src.split('\n'):
-        t = line.strip()
-        if re.match(r'layout\s*\(\s*early_fragment_tests\s*\)\s*in\s*;', t) or re.search(r'\bin\s+vec4\s+gl_FragCoord\s*;', t):
-            continue
-        m = re.match(r'(layout\s*\([^)]*\)\s*)?((?:flat|noperspective|smooth|centroid)\s+)*in\s+(\w+)\s+(\w+)\s*;$', t)
-        if m and not t.startswith('uniform'):
-            inputs.append((m.group(3), m.group(4)))
-            out.append(f'{m.group(3)} {m.group(4)};')
-            continue
-        m = re.match(r'layout\s*\(\s*location\s*=\s*(\d+)[^)]*\)\s*out\s+(\w+)\s+(\w+)\s*;$', t)
-        if m:
-            outputs.append((int(m.group(1)), m.group(2), m.group(3)))
-            out.append(f'{m.group(2)} {m.group(3)};')
-            continue
-        out.append(line)
-    text = '\n'.join(out)
-    _need(len(outputs) == 1 and outputs[0][0] == 0 and outputs[0][1] == 'vec4', "one vec4 colour output at location 0")
-    _need(all(typ == 'vec2' for typ, _ in inputs), "only vec2 inputs (the full-screen uv)")
-    _need('void main()' in text, "void main()")
-    _need(not re.search(r'\bset\s*=\s*' + str(CS_SET) + r'\b', text), f"set {CS_SET} unused")
-    _need('push_constant' not in text, "no push constants")
-    for g in ('gl_FragDepth', 'gl_HelperInvocation', 'gl_SampleID', 'gl_SamplePosition', 'gl_SampleMaskIn', 'gl_SampleMask', 'gl_FrontFacing',
-              'gl_PrimitiveID', 'gl_Layer', 'gl_ViewportIndex', 'gl_PointCoord', 'gl_ClipDistance'):
-        _need(not re.search(r'\b' + g + r'\b', text), f"no {g}")
-    _need(not re.search(r'\binterpolateAt\w*\s*\(', text), "no interpolateAt*")
-    head_main = text.index('void main()')
-    _need('discard;' not in text[:head_main], "discard only in main")
-    text = text.replace('discard;', '{ _cs_discarded = true; return; }')
-    text = text.replace('void main()', 'void _cs_main()')
-    text = re.sub(r'\bgl_FragCoord\b', '_cs_fragcoord', text)
-    lines = text.split('\n')
-    at = 0
-    for i, line in enumerate(lines):
-        if line.startswith('#version') or line.startswith('#extension'):
-            at = i + 1
-    lines[at:at] = [
-        '#extension GL_NV_compute_shader_derivatives : require',
-        f'layout(local_size_x = {CS_GROUP[0]}, local_size_y = {CS_GROUP[1]}, local_size_z = 1) in;',
-        'layout(derivative_group_quadsNV) in;',
-        f'layout(set = {CS_SET}, binding = 0, rgba16f) uniform writeonly image2D _cs_target;',
-        'layout(push_constant, std430) uniform _CsPush { uvec2 size; } _cs_push;',
-        'vec4 _cs_fragcoord;', 'bool _cs_discarded = false;']
-    o = outputs[0][2]
-    main = ['void main()', '{', '    uvec2 _cs_id = gl_GlobalInvocationID.xy;',
-            f'    _cs_fragcoord = vec4(vec2(_cs_id) + vec2(0.5), {CS_FRAG_Z!r}, 1.0);']
-    for _, name in inputs:
-        main.append(f'    {name} = _cs_fragcoord.xy / vec2(_cs_push.size) * vec2({CS_UV_SCALE[0]!r}, {CS_UV_SCALE[1]!r}) + '
-                    f'vec2({CS_UV_OFFSET[0]!r}, {CS_UV_OFFSET[1]!r});')
-    main += ['    _cs_main();',   # every lane runs it (the quads' helpers past the edge too); only pixels of the target are stored
-             f'    if (!_cs_discarded && all(lessThan(_cs_id, _cs_push.size))) imageStore(_cs_target, ivec2(_cs_id), {o});', '}']
-    return '\n'.join(lines) + '\n' + '\n'.join(main) + '\n'
-
-
-def make_compute(h, glsl, out_dir, glslang, tmp):
-    """Writes <out_dir>/<h>.cs.spv from the edited GLSL; returns its sha256, or raises Skip."""
-    comp, spv = os.path.join(tmp, 'variant.comp'), os.path.join(tmp, 'variant.spv')
-    open(comp, 'w', encoding='utf-8', newline='\n').write(fragment_to_compute(glsl))
-    rc, out = run([glslang, '-V', '--target-env', 'vulkan1.1', '-S', 'comp', comp, '-o', spv])
-    if rc != 0 or not os.path.isfile(spv):
-        raise Skip(f"glslang could not compile the compute variant: {out.splitlines()[-1] if out else rc}")
-    data = open(spv, 'rb').read()
-    dst = os.path.join(out_dir, h + '.cs.spv')
-    with open(dst + '.tmp', 'wb') as f:
-        f.write(data)
-    os.replace(dst + '.tmp', dst)
-    return hashlib.sha256(data).hexdigest()
-
-
 def make_module(path, data, edits, cross, glslang, tmp, keep=None, h=''):
     """The edited module's bytes, or raises Skip with the reason."""
     frag, edited, spv = (os.path.join(tmp, n) for n in ('in.frag', 'edited.frag', 'out.spv'))
@@ -700,7 +614,7 @@ def verify_exact(verify, spirv_dir, h, module, tmp):
     return status, detail
 
 
-def edit_one(h, spirv_dir, out_dir, cross, glslang, allow_untested, keep, edits=None, verify=None, compute=False):
+def edit_one(h, spirv_dir, out_dir, cross, glslang, allow_untested, keep, edits=None, verify=None):
     edits = edits or TARGETS[h]
     path = os.path.join(spirv_dir, h + '.spv')
     if not os.path.isfile(path):
@@ -743,17 +657,9 @@ def edit_one(h, spirv_dir, out_dir, cross, glslang, allow_untested, keep, edits=
         with open(dst + '.tmp', 'wb') as f:
             f.write(new)
         os.replace(dst + '.tmp', dst)
-        cs = ''
-        if compute:   # [nvn] lighting_compute's variant, from the GLSL just compiled (make_module left it in tmp)
-            try:
-                cs = 'sha256 ' + make_compute(h, open(os.path.join(tmp, 'edited.frag'), encoding='utf-8').read(), out_dir, glslang, tmp)
-                notes = list(notes) + ['compute variant written']
-            except (Skip, OSError) as e:
-                cs = f'not made ({e})'
-                notes = list(notes) + [f'compute variant not made ({e})']
         how = '' if tested else (f" ({checked})" if checked else ' (a shader this edit was not measured on: --allow-untested)')
         return (f"{h}: edited ({'; '.join(notes)}). {len(data) // 4} words in, {len(new) // 4} out{how}",
-                sha, hashlib.sha256(new).hexdigest(), checked, list(edits), cs)
+                sha, hashlib.sha256(new).hexdigest(), checked, list(edits))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -858,26 +764,6 @@ def self_test():
     finally:
         shutil.rmtree(tmpd, ignore_errors=True)
     assert set(EXACT_EDITS) <= set(EDITS) and 'sun_shadows' not in EXACT_EDITS
-    # the compute variant, on a made-up fragment shader
-    frag = '\n'.join(['#version 450', '#extension GL_EXT_samplerless_texture_functions : require',
-                      'layout(set = 1, binding = 2) uniform sampler2D g;', 'layout(location = 0) in vec2 in_uv;',
-                      'layout(location = 0) out vec4 color;', 'void main()', '{', '    vec4 a = texture(g, in_uv) + vec4(dFdx(in_uv.x));',
-                      '    if (a.w < 0.0) { discard; }', '    color = a * gl_FragCoord.x;', '}'])
-    cs = fragment_to_compute(frag)
-    assert 'layout(derivative_group_quadsNV) in;' in cs and 'local_size_x = 16, local_size_y = 32' in cs
-    assert cs.index('#extension GL_NV_compute_shader_derivatives') > cs.index('#extension GL_EXT_samplerless')
-    assert 'texture(g, in_uv)' in cs and 'dFdx(in_uv.x)' in cs                  # implicit LOD and derivatives kept (quad groups)
-    assert '{ _cs_discarded = true; return; }' in cs and 'void _cs_main()' in cs and cs.count('void main()') == 1
-    assert 'color = a * _cs_fragcoord.x;' in cs and 'vec2 in_uv;' in cs and 'vec4 color;' in cs
-    assert 'imageStore(_cs_target, ivec2(_cs_id), color);' in cs and 'set = 3, binding = 0, rgba16f' in cs
-    for bad in (frag.replace('vec4 color;', 'vec4 color;\nlayout(location = 1) out vec4 more;'),
-                frag.replace('set = 1', 'set = 3'), frag.replace('gl_FragCoord.x', 'gl_FragDepth'),
-                frag.replace('in vec2 in_uv;', 'in vec4 in_uv;')):
-        try:
-            fragment_to_compute(bad)
-            raise AssertionError('compute variant accepted a shader it must refuse')
-        except Skip:
-            pass
     print("lighting_edit self-test: ok")
 
 
@@ -892,8 +778,6 @@ def main():
     ap.add_argument('--allow-untested', action='store_true', help="also edit a module whose SHA-256 is not in TESTED (for developers)")
     ap.add_argument('--keep', help="folder to keep the edited GLSL in (for developers; it is derived from the game's shader, do not share it)")
     ap.add_argument('--edits', help="comma list of edits instead of the default (" + ', '.join(EDITS) + "; for A/B tests)")
-    ap.add_argument('--compute', action='store_true', help="also write <hash>.cs.spv, the compute variant [nvn] lighting_compute runs "
-                                                            "(off by default in the runtime)")
     ap.add_argument('--self-test', action='store_true')
     a = ap.parse_args()
     if a.self_test:
@@ -919,17 +803,15 @@ def main():
     done, left = {}, {}
     for h in TARGETS:
         # an edit from an earlier Set up goes first: if this run stops part way (launcher closed during the check), no stale edit stays
-        for stale in (os.path.join(a.out, h + '.spv'), os.path.join(a.out, h + '.cs.spv')):
-            if os.path.isfile(stale):
-                os.remove(stale)
-        r = edit_one(h, a.spirv, a.out, cross, glslang, a.allow_untested, a.keep, edits, verify, a.compute)
+        stale = os.path.join(a.out, h + '.spv')
+        if os.path.isfile(stale):
+            os.remove(stale)
+        r = edit_one(h, a.spirv, a.out, cross, glslang, a.allow_untested, a.keep, edits, verify)
         if isinstance(r, tuple):
             print("lighting shader edit: " + r[0])
             done[h] = {"input_sha256": r[1], "output_sha256": r[2], "edits": r[4]}
             if r[3]:
                 done[h]["verified"] = r[3]
-            if r[5]:
-                done[h]["compute"] = r[5]
         else:
             print("lighting shader edit: " + r)
             if 'left alone' in r:

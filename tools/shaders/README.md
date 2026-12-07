@@ -209,12 +209,3 @@ by atomics in completion order (ef6da91d) or a suspected race (77e4809e), are re
 `--stats` (needs VK_KHR_pipeline_executable_properties; NVIDIA offers it): each report line also gets the driver's register count and
 binary size for A and B (`; A regs 167, binary N; B regs 128, binary M`), from the same pipelines the check makes. A register-count
 experiment on an edited shader then needs no game run: `nxrt_shader_verify --a <plain> --b <edited> --hashes <h> --stats --finite`.
-
-### Lighting as a compute dispatch (`--compute`, experimental)
-
-`lighting_edit.py --compute` also writes `<hash>.cs.spv` beside the edited lighting module: the same shader as a 16x32-thread compute
-shader that writes its one RGBA16F output with `imageStore` (set 3, binding 0) and takes the target size as an 8-byte push constant.
-`gl_FragCoord` comes from the thread's pixel (z = 0), the vec2 inputs from the pixel's position, implicit-LOD reads use quad derivative
-groups (`GL_NV_compute_shader_derivatives`). The runtime runs it in place of the full-screen draw with `[nvn] lighting_compute = true`
-(runtime/docs/CONFIG.md). The reason: NVIDIA's compiler gives the fragment shader 167-168 registers and no SPIR-V edit moved that; a
-512-thread work group must fit in 128.

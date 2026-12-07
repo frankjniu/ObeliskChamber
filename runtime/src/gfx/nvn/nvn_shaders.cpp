@@ -1223,19 +1223,6 @@ bool ShaderCache::edited_wanted() {
 
 bool ShaderCache::edited_used(const std::string& hash) { return !edited_.empty() && edited_.count(hash) && edited_wanted(); }
 
-bool ShaderCache::read_compute_variant(const std::string& hash, std::vector<uint32_t>& words) {
-    words.clear();
-    if (!edited_used(hash)) return false;   // the variant is made from the edited module and used with it only
-    std::string bytes;
-    if (!read_file(edited_dir_ + "/" + hash + ".cs.spv", bytes) || bytes.size() < 20 || bytes.size() % 4 != 0 ||
-        std::memcmp(bytes.data(), "\x03\x02\x23\x07", 4) != 0)
-        return false;
-    retype_int_fetches(hash, bytes);
-    words.resize(bytes.size() / 4);
-    std::memcpy(words.data(), bytes.data(), bytes.size());
-    return true;
-}
-
 bool ShaderCache::read_spv(const std::string& hash, std::string& out, int* source) {
     // [nvn] edited_shaders: a module Set up's lighting shader step made from this shader (decompiled, edited, compiled again) takes
     // the translated one's place here, before every change the runtime makes to a module itself.

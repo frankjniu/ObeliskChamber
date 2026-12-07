@@ -1285,11 +1285,6 @@ static VkPipeline create_compute(const ShaderInfo* cs, VkPipelineLayout layout, 
     return pipe;
 }
 
-VkPipeline lighting_compute_pipeline(const ShaderInfo* cs, VkPipelineLayout layout) {
-    const VkShaderModule m = shader_module(cs);
-    return m ? create_compute(cs, layout, m) : VK_NULL_HANDLE;
-}
-
 // ---- compute pipelines built ahead ([nvn] compute_async, nvn_pipeline.h compute_prebuild) ----------------------------------------
 // The key file and the shader parts cover graphics pipelines only: a compute shader the driver has not seen was compiled by the render thread at
 // its first dispatch. Now the game's nvnProgramSetShaders queues it for the pipeline-library threads; the dispatch takes the finished pipeline.

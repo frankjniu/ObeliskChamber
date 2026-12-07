@@ -322,9 +322,6 @@ public:
     bool is_open() const;
     // [nvn] edited_shaders: true when this shader's module comes from the edited folder (any thread; for [nvn] pipeline_stats lines)
     bool edited_used(const std::string& hash);
-    // [nvn] lighting_compute: <edited folder>/<hash>.cs.spv, the compute variant Set up's lighting step makes (lighting_edit.py --compute), with
-    // the same integer-fetch retyping as the edited module. False when there is none, or the edited modules are not used on this GPU.
-    bool read_compute_variant(const std::string& hash, std::vector<uint32_t>& words);
     const std::string& dir() const;
 
 private:
