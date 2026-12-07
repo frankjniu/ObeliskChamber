@@ -4338,9 +4338,17 @@ bool run(uint32_t count, uint32_t instances, uint32_t first) {
         refuse(fs, "alpha test, HDR gain, stream-out or a query");
         return false;
     }
+    // the Vulkan viewport the draw would get (set_viewports_and_scissors): it must cover the target exactly, either way up; its height's
+    // sign says which way the triangle's uv runs over the image rows (negative: NDC +y on row 0, the case the RenderDoc capture showed)
     const float ew = static_cast<float>(P.extent.width), eh = static_cast<float>(P.extent.height);
-    if (S.nvp > 1 || (S.nvp == 1 && (std::fabs(S.vp[0][0]) > 0.01f || std::fabs(S.vp[0][1]) > 0.01f || std::fabs(std::fabs(S.vp[0][2]) * P.scale - ew) > 1.0f ||
-                                     std::fabs(std::fabs(S.vp[0][3]) * P.scale - eh) > 1.0f))) {
+    float vx = 0, vy = 0, vw = ew, vh = eh;
+    if (S.nvp > 1) { refuse(fs, "several viewports"); return false; }
+    if (S.nvp == 1) {
+        vx = S.vp[0][0] * P.scale; vy = S.vp[0][1] * P.scale; vw = S.vp[0][2] * P.scale; vh = S.vp[0][3] * P.scale;
+        if (S.window_origin != NVN_WINDOW_ORIGIN_MODE_LOWER_LEFT) { vy += vh; vh = -vh; }
+    }
+    const float top = std::min(vy, vy + vh), bottom = std::max(vy, vy + vh);
+    if (vw <= 0 || std::fabs(vx) > 1.0f || std::fabs(vw - ew) > 1.0f || std::fabs(top) > 1.0f || std::fabs(bottom - eh) > 1.0f) {
         refuse(fs, "the viewport is not the whole target");
         return false;
     }
@@ -4385,12 +4393,12 @@ bool run(uint32_t count, uint32_t instances, uint32_t first) {
     vkUpdateDescriptorSets(vkdev(), 1, &w, 0, nullptr);
     vkCmdBindPipeline(F->cb, VK_PIPELINE_BIND_POINT_COMPUTE, e->pipe);
     vkCmdBindDescriptorSets(F->cb, VK_PIPELINE_BIND_POINT_COMPUTE, e->pl.layout, kTargetSet, 1, &set, 0, nullptr);
-    // uv = pixel / size * scale + offset. The variant was made for one orientation of the full-screen triangle's uv against the image rows;
-    // the other window origin flips the viewport (set_viewports_and_scissors), so the uv's y turns over with it. Which origin the variant
-    // matches unflipped is [nvn] lighting_compute_flip (false: the upper-left origin, as the desktop capture is to confirm).
+    // uv = pixel / size * scale + offset. With a negative viewport height (the capture: y 1836, height -1836; vertex uv (0,0) at NDC
+    // (-1, 1)) the uv is the pixel's position from the top row as is; a positive height turns its y over. [nvn] lighting_compute_flip
+    // (test) inverts the rule.
     struct { uint32_t size[2]; float scale[2]; float offset[2]; } pc = {{ext.width, ext.height}, {1.0f, 1.0f}, {0.0f, 0.0f}};
     static const bool flip_cfg = config_get_bool("nvn", "lighting_compute_flip", false);
-    if ((S.window_origin == NVN_WINDOW_ORIGIN_MODE_LOWER_LEFT) != flip_cfg) { pc.scale[1] = -1.0f; pc.offset[1] = 1.0f; }
+    if ((vh > 0) != flip_cfg) { pc.scale[1] = -1.0f; pc.offset[1] = 1.0f; }
     vkCmdPushConstants(F->cb, e->pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     const bool label = pass_labels_on();
     if (label) label_begin(F->cb, ("lcomp " + fs->hash.substr(0, 8)).c_str());
@@ -4401,8 +4409,9 @@ bool run(uint32_t count, uint32_t instances, uint32_t first) {
     g_dirty = kAllDirty;
     g_bound_pipeline = VK_NULL_HANDLE;
     if (e->runs++ == 0)
-        NXLOG_I(kTag, "lighting compute: %.8s ran as a dispatch (%ux%u, scale %.3f, %s origin, uv y %s)", fs->hash.c_str(), ext.width, ext.height, P.scale,
-                S.window_origin == NVN_WINDOW_ORIGIN_MODE_LOWER_LEFT ? "lower-left" : "upper-left", pc.scale[1] < 0 ? "flipped" : "as is");
+        NXLOG_I(kTag, "lighting compute: %.8s ran as a dispatch (%ux%u, scale %.3f, %s origin, viewport y %.0f height %.0f, uv y %s)", fs->hash.c_str(),
+                ext.width, ext.height, P.scale, S.window_origin == NVN_WINDOW_ORIGIN_MODE_LOWER_LEFT ? "lower-left" : "upper-left", vy, vh,
+                pc.scale[1] < 0 ? "flipped" : "as is");
     counters().dispatches.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
