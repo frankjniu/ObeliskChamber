@@ -247,6 +247,10 @@ def run(elf_path, model='max', entry_symbol='test_main', pokes=None, count_addrs
     res['mem'] = {}
     for name, addr, size in rw_regions(img):
         res['mem'][name] = hashlib.sha256(bytes(uc.mem_read(addr, size))).hexdigest()
+    # the live stack (final SP to the top): what run_e2e compares instead of the whole stack under 'nvlocal'
+    sp = res['sp']
+    if STACK <= sp <= STACK + STACK_SIZE:
+        res['mem_stack_live'] = hashlib.sha256(bytes(uc.mem_read(sp, STACK + STACK_SIZE - sp))).hexdigest()
     # the results[] array, if the program has one, for diagnostics
     for name, typ, bind, shndx, value, size in img.symbols():
         if name == 'results' and size:

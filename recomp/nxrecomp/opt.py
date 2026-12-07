@@ -492,13 +492,11 @@ def temps_local(text, nonabi=frozenset()):
 
 CSREG = re.compile(r'c->x\[(19|2[0-8])\]')
 CSREG_ADDR = re.compile(r'&c->x\[(19|2[0-8])\]')
-CSVREG = re.compile(r'c->v\[(8|9|1[0-5])\]')
-CS_VSYNC = re.compile(r'\bv_(?:tbl|ldn|stn)\(c, ')
 # anything after which the context's x19..x28 must be the function's own: an SVC, a site callout, a mid-function or entry hook
 CS_SYNC = re.compile(r'\bguest_svc\(c, |\bnx_site_inline\(c, |\bnx_site_midhook\(c, |\bnx_hook_entry\(c, ')
 
 
-def callee_saved_local(text, nonabi=frozenset(), vec=False):
+def callee_saved_local(text, nonabi=frozenset()):
     """'nvlocal' (EXPERIMENTAL, off by default): x19..x28 in function locals that never meet the context after entry.
 
     AAPCS64: x19..x28 are callee-saved, so a caller may keep a value in them across a call and a callee that uses one saves the
@@ -526,14 +524,9 @@ def callee_saved_local(text, nonabi=frozenset(), vec=False):
     A/B decides. Idea from XenonRecomp's non_volatile_as_local (hedge-dev, MIT). Runs on optimize()'s output of a function it did
     not skip.
 
-    vec ('nvlocalv', with 'nvlocal'): v8..v15 the same way, as V128 locals. AAPCS64 makes only their low halves (d8..d15)
-    callee-saved; the upper halves are undefined after a call, so the caller's own copy is as good as any. Not Unicorn-exact in the
-    upper halves: a function's own `ldp d8, d9` restore zeroes them in its local only, so after its return the context still holds
-    the entry upper halves (the oracles compare v8..v15 on their low 64 bits when 'nvlocalv' is set). The unwinder restores
-    d8..d15 at a landing pad from the save slots like x19..x28 (unwind.cpp land()), so the same boundary argument holds. Not in a
-    function with a helper that picks V registers by number at run time (v_tbl / v_ldn / v_stn read the context). The helpers that
-    take &gv<n> are inline or static functions whose pointer parameters clang proves non-capturing, so the locals stay out of reach of
-    the calls; whether they stay in host registers (or on the host stack) is for the A/B to show. -> (text, registers made local)."""
+    Not Unicorn-exact below SP: a callee saves the context's (innermost plain frame's) x19..x28 into its frame, not its caller's live
+    locals, so the save slots it leaves below SP after returning differ. That memory is dead under the AAPCS64 (no red zone); the
+    oracles compare the stack from the final SP up when 'nvlocal' is set. -> (text, registers made local)."""
     lines = text.split('\n')
     m = HEAD.match(lines[0])
     if not m or lines[-1] != '}':
@@ -547,22 +540,15 @@ def callee_saved_local(text, nonabi=frozenset(), vec=False):
             if s.startswith('f_') and int(s[2:s.index('(')], 16) in nonabi:
                 return text, 0                         # a branch into a piece of this guest function: it reads the context
     used = sorted({int(n) for n in CSREG.findall(body)})
-    vused = sorted({int(n) for n in CSVREG.findall(body)}) if vec and not CS_VSYNC.search(body) else []
-    if not used and not vused:
+    if not used:
         return text, 0
     body = CSREG.sub(lambda mt: 'gx' + mt.group(1), body)
-    if vused:
-        body = CSVREG.sub(lambda mt: 'gv' + mt.group(1), body)
     blines = body.split('\n')
     k = 0
     while k < len(blines) and blines[k].startswith('  c->fn = '):
         k += 1
-    decl = []
-    if used:
-        decl.append('  uint64_t ' + ', '.join('gx%d = c->x[%d]' % (r, r) for r in used) + ';')
-    if vused:
-        decl.append('  V128 ' + ', '.join('gv%d = c->v[%d]' % (r, r) for r in vused) + ';')
-    return '\n'.join([lines[0]] + blines[:k] + decl + blines[k:] + ['}']), len(used) + len(vused)
+    decl = '  uint64_t ' + ', '.join('gx%d = c->x[%d]' % (r, r) for r in used) + ';'
+    return '\n'.join([lines[0]] + blines[:k] + [decl] + blines[k:] + ['}']), len(used)
 
 
 def optimize_shard(src, flags_abi=True, stats=None, vregs=True, keep_cs=True, xregs=True, vstore=False):

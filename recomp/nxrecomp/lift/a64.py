@@ -193,8 +193,6 @@ class Fn:
         if bits(w, 30, 26) == 5:
             target = pc + sext(bits(w, 25, 0), 26) * 4
             if bits(w, 31, 31):
-                if target in getattr(self.env, 'leaves', ()):       # 'leaflr': the callee reads x30 nowhere (program.is_lr_leaf)
-                    return self.env.call(target)
                 return 'c->x[30] = 0x%xULL; %s' % (pc + 4, self.env.call(target))
             return self.jump(target)
         if bits(w, 31, 24) == 0x54:

@@ -40,21 +40,13 @@ too, e.g. `flags,vstore,tregs,loopbar,nvlocal`, and lift into a clean folder bec
 loaded once at entry, never stored to the context at a call or a return, never read back after a call (the AAPCS64 callee-saved
 promise). Functions with landing pads or a catch, pieces reached by a plain branch, mod-patched functions, functions with sites,
 hooks, an SVC or a `br` fallback, functions whose CFI takes the CFA from x19..x28, callers of setjmp / ucontext / fiber
-imports, and functions that touch x19..x28 (v8..v15) before saving them (cold parts, MachineOutliner functions) together with
+imports, and functions that touch x19..x28 before saving them (cold parts, MachineOutliner functions) together with
 their callers keep the plain code, so the context always holds
 the registers of the innermost plain frame, which is what the C++ unwinder and those functions read. Idea from XenonRecomp's
 `non_volatile_as_local` (hedge-dev, MIT). Test: `recomp/tests/opt_nvlocal_test.py`; the end-to-end oracle's exception programs
-(`12_eh_basic` .. `14_eh_calls`) are the check for the unwinder argument. `nvlocalv` (with `nvlocal`) does the same for v8..v15
-(d8..d15 callee-saved), except in functions with `v_tbl` / `v_ldn` / `v_stn`, which read V registers from the context by number.
-
-`nofn` and `leaflr` (same variable, experimental, off by default; `program.py`) drop two fixed stores per call. `nofn` drops the
-`c->fn = <entry>;` store at function entry where nothing in the function reaches a reader of it (SVCs, MRS / MSR, exclusive
-stores, host imports and HLE calls keep it); the runtime's diagnostics then name the nearest function that kept it. `leaflr` drops
-`c->x[30] = <pc + 4>;` before a BL whose callee is a lifted function that never reads x30 (no calls, no `br` fallback, no sites or
-hooks, no landing pads, not reached by a plain branch); for a fault or hang inside such a leaf, crash dumps, the watchdog's guest LR
-and backtraces start from a stale x30 (the caller's last non-leaf call, or the caller's own return address), so they can lose the
-caller. Neither mode has a game A/B yet; only an end-to-end oracle run with `leaflr` set exercises the BL change (fncheck and
-difftest build their own environment with no leaf set).
+(`12_eh_basic` .. `14_eh_calls`) are the check for the unwinder argument. Not exact below SP: a callee saves the context's x19..x28,
+not its caller's live locals, so the dead save slots it leaves below SP differ; under `nvlocal` the e2e and fncheck oracles compare
+the stack from the final SP up.
 
 ## How it is built
 

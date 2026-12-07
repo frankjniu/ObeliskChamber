@@ -19,7 +19,7 @@ A case is judged only when both sides finish (`done`). Statuses that are not a v
 recording lacks a page the call touched), `leaves` on both sides (the call reached code outside the recorded module).
 A status that differs between the sides (one finishes, the other traps or leaves) is a difference. Registers the ABI leaves
 undefined after a return are skipped when the lifter is told to rely on that (NXRECOMP_OPT: tregs = x8..x17, flags = NZCV,
-nvlocalv = upper halves of v8..v15),
+nvlocal = the stack below the final SP),
 the same rule as oracle/e2e. FPSR is not compared (not modelled, docs/GAPS.md).
 """
 import argparse
@@ -49,11 +49,12 @@ def dead_regs(opt=None):
     return (set(range(8, 18)) if 'tregs' in opt else set()), ('flags' in opt)
 
 
-def v_low_only(opt=None):
-    """V registers compared on their low 64 bits only: 'nvlocalv' keeps v8..v15 in locals, and the AAPCS64 preserves only d8..d15
-    (a function's own `ldp d8, d9` restore zeroes the upper half in its local, not in the context)."""
+def dead_stack(opt=None):
+    """True when the guest stack below the final SP is not compared: under 'nvlocal' a callee saves the context's (innermost plain
+    frame's) x19..x28 into its frame, not its caller's live locals, so the save slots it leaves below SP after returning hold other
+    bytes than Unicorn's. Memory below SP is dead under the AAPCS64 (no red zone); everything at or above SP is still compared."""
     opt = _OPT if opt is None else opt
-    return set(range(8, 16)) if 'nvlocalv' in opt else set()
+    return 'nvlocal' in opt
 
 
 # ---- the lifted side ----------------------------------------------------------------------------------------------------
@@ -145,22 +146,25 @@ def compare(ur, lr, opt=None, limit=8):
             d.append('x%d: unicorn %#x, lifted %#x' % (i, a['x'][i], b['x'][i]))
     if a['sp'] != b['sp']:
         d.append('sp: unicorn %#x, lifted %#x' % (a['sp'], b['sp']))
-    vlo = v_low_only(opt)
     for i in range(32):
-        m = (1 << 64) - 1 if i in vlo else (1 << 128) - 1
-        if int(a['v'][i], 16) & m != int(b['v'][i], 16) & m:
+        if int(a['v'][i], 16) != int(b['v'][i], 16):
             d.append('v%d: unicorn %s, lifted %s' % (i, a['v'][i], b['v'][i]))
     if not dflags and a['nzcv'] != b['nzcv']:
         d.append('nzcv: unicorn %x, lifted %x' % (a['nzcv'], b['nzcv']))
     for k in ('fpcr', 'tpidr', 'tpidrro'):
         if a[k] != b[k]:
             d.append('%s: unicorn %#x, lifted %#x' % (k, a[k], b[k]))
+    dead_lo = a['sp'] - STACK_BELOW if dead_stack(opt) and a['sp'] == b['sp'] else None
     for addr in sorted(um.pages):
         pu, pl = um.pages[addr], lm.pages.get(addr)
         if pl is None:
             d.append('page %#x: missing on the lifted side' % addr)
         elif pu != pl:
             idx = [i for i in range(PAGE) if pu[i] != pl[i]]
+            if dead_lo is not None:
+                idx = [i for i in idx if not dead_lo <= addr + i < a['sp']]
+                if not idx:
+                    continue
             d.append('page %#x: %d bytes differ, first at %#x (unicorn %02x, lifted %02x)'
                      % (addr, len(idx), addr + idx[0], pu[idx[0]], pl[idx[0]]))
     return d[:limit] + (['... %d more' % (len(d) - limit)] if len(d) > limit else [])

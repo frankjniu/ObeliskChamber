@@ -58,9 +58,7 @@ class GameConfig:
     # across calls and returns, which the AAPCS64 leaves undefined; 'flagsafe': in locals but kept in the context too), 'vstore'
     # (a scalar result into a V register as one whole-register store), 'xregs' / 'vregs' (X / V registers in locals, loaded at the
     # first use after each call: experimental), 'nvlocal' (x19..x28 in locals never stored to or reloaded from the context after
-    # entry, except in boundary functions: opt.callee_saved_local; experimental, off by default; 'nvlocalv' adds v8..v15), 'nofn' (no `c->fn` store at entry
-    # where nothing in the function can read it) and 'leaflr' (no x30 store before a BL to a function that never reads x30), both
-    # experimental, off by default (program.py _FN_READERS / is_lr_leaf). Empty: the output is as before.
+    # entry, except in boundary functions: opt.callee_saved_local; experimental, off by default). Empty: the output is as before.
     # The environment variable NXRECOMP_OPT overrides it.
     opt = ()
 

@@ -43,6 +43,8 @@ def read_x64(prefix, img):
     mem, p = {}, 0
     for name, addr, size in unicorn_side.rw_regions(img):
         mem[name] = hashlib.sha256(blob[p:p + size]).hexdigest()
+        if name == 'stack' and 'sp' in regs and addr <= int(regs['sp'], 16) <= addr + size:
+            mem['stack_live'] = hashlib.sha256(blob[p + int(regs['sp'], 16) - addr:p + size]).hexdigest()
         p += size
     return regs, mem
 
@@ -52,8 +54,10 @@ def read_x64(prefix, img):
 _OPT = set((os.environ.get('NXRECOMP_OPT') or '').split(','))
 ABI_DEAD_X = set(range(8, 18)) if 'tregs' in _OPT else set()
 ABI_DEAD_NZCV = 'flags' in _OPT
-# 'nvlocalv' keeps v8..v15 in locals; the AAPCS64 preserves only their low 64 bits (d8..d15), so only those are compared
-ABI_LOW_V = set(range(8, 16)) if 'nvlocalv' in _OPT else set()
+# 'nvlocal': a callee saves the context's (innermost plain frame's) x19..x28 into its frame, not its caller's live locals, so the
+# save slots left below the final SP differ from Unicorn's. Memory below SP is dead under the AAPCS64 (no red zone): the stack is
+# then compared from the final SP to its top only.
+ABI_DEAD_STACK = 'nvlocal' in _OPT
 
 
 def compare(uc, regs, mem):
@@ -66,12 +70,15 @@ def compare(uc, regs, mem):
     if uc['sp'] != int(regs['sp'], 16):
         diffs.append('sp uc=%x x64=%s' % (uc['sp'], regs['sp']))
     for i in range(32):
-        m = (1 << 64) - 1 if i in ABI_LOW_V else (1 << 128) - 1
-        if int(uc['v'][i], 16) & m != int(regs['v%d' % i], 16) & m:
+        if int(uc['v'][i], 16) != int(regs['v%d' % i], 16):
             diffs.append('v%d uc=%s x64=%s' % (i, uc['v'][i], regs['v%d' % i]))
     if not ABI_DEAD_NZCV and uc['nzcv'] != int(regs['nzcv'], 16):
         diffs.append('nzcv uc=%x x64=%s' % (uc['nzcv'], regs['nzcv']))
     for name, h in uc['mem'].items():
+        if name == 'stack' and ABI_DEAD_STACK:
+            if uc.get('mem_stack_live') is None or uc['mem_stack_live'] != mem.get('stack_live'):
+                diffs.append('memory region stack (from SP up) differs')
+            continue
         if h != mem.get(name):
             diffs.append('memory region %s differs' % name)
     return diffs
