@@ -45,6 +45,12 @@ class DelayLine {
         if (t < 0) t += static_cast<int32_t>(count_);
         return buf_[static_cast<size_t>(t)];
     }
+    // Tap `back` samples behind the write position with no clamp: index - back, wrapped once by the line length.
+    float tap_raw(uint32_t back) const {
+        int32_t t = static_cast<int32_t>(index_) - static_cast<int32_t>(back);
+        if (t < 0) t += static_cast<int32_t>(count_);
+        return buf_[static_cast<size_t>(t)];
+    }
     uint32_t count() const { return count_; }
     uint32_t max() const { return max_; }
 

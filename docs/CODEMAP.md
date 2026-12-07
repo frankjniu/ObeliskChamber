@@ -523,6 +523,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## runtime/src/services/audio_native
 
 - `adpcm.h` (77) Our own audio renderer (replacing the Ryujinx.Audio port in src/services/audren step by step;
+- `delay.h` (151) Our own audio renderer: the delay effect (echo with feedback, channel spread and a one-pole low pass in the loop) for 1, 2, 4 or 6 channels, and the delay line the reverbs share.
 - `mix.h` (161) Our own audio renderer: the per-buffer mixing steps of the console DSP.
 - `src_tables.h` (311) Our own audio renderer: the coefficient tables of the console DSP's resampler (4-tap "default" and 8-tap "high" quality, three curves each, picked by the rate ratio).
 - `voice_source.h` (282) Our own audio renderer: one voice channel's data source.
