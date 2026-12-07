@@ -2,8 +2,8 @@
 // Step 2b of replacing the Ryujinx.Audio port: our own command generator. It walks the server's state (still the port's voices, mixes,
 // effects, splitters and sinks; step 2c replaces those) and builds one frame's records (cmd.h) directly, in the order the port's
 // CommandGenerator builds its command list, with the same contents and the same state changes (previous volumes, filter restarts,
-// splitter flags, effect status, sink offsets, memory pool use). Performance markers, the device sink and the upsampler are still built
-// as the port's own commands and run through PortCmd records.
+// splitter flags, effect status, sink offsets, memory pool use). Since step 5 that includes the performance markers, the upsampler and the
+// device sink (upsample.h runs them): no frame of ours holds a port command any more.
 //
 // The walk order and every rule here follow Ryujinx.Audio's CommandGenerator and CommandBuffer (Ryujinx, MIT). Shadow mode
 // (dsp_switch.cpp) runs this on a snapshot of the server state, then the port's generator, and compares the two lists and the states.
@@ -23,14 +23,10 @@
 
 namespace nxrt::audio_native {
 
-// One frame built by our generator: the records, and the port commands that PortCmd records point at.
+// One frame built by our generator.
 struct Frame {
     std::vector<Record> records;
-    std::vector<std::unique_ptr<ar::ICommand>> port_cmds;
-    void clear() {
-        records.clear();
-        port_cmds.clear();
-    }
+    void clear() { records.clear(); }
 };
 
 inline SourceFormat to_format(ar::SampleFormat f) { return static_cast<SourceFormat>(static_cast<uint8_t>(f)); }
@@ -110,15 +106,12 @@ class Generator {
         r.cmd = c;
         return r;
     }
-    template <class P>
-    void port(int32_t node, std::unique_ptr<P> c) {
-        emit(node, c->GetCommandType(), PortCmd{c.get()});
-        out_.port_cmds.push_back(std::move(c));
-    }
     void performance(ar::PerformanceEntryAddresses& pe, ar::PerformanceCommand::Type type, int32_t node) {
-        auto c = std::make_unique<ar::PerformanceCommand>();
-        c->Initialize(pe, type, node);
-        port(node, std::move(c));
+        PerfCmd c;
+        c.base = pe.BaseMemory.Data;
+        c.start = pe.StartTimeOffset, c.entries = pe.EntryCountOffset, c.time = pe.ProcessingTimeOffset;
+        c.kind = type == ar::PerformanceCommand::Type::Start ? 1 : type == ar::PerformanceCommand::Type::End ? 2 : 0;
+        emit(node, ar::CommandType::Performance, c);
     }
     bool timed_detail(ar::PerformanceEntryAddresses& pe, ar::PerformanceDetailType d, ar::PerformanceEntryType e, int32_t node) {
         return perf_ && perf_->IsTargetNodeId(node) && perf_->GetNextEntry(pe, d, e, node);
@@ -630,16 +623,27 @@ class Generator {
                     for (int k = 0; k < 4; k++) m.coefs[k] = custom ? d.DownMixCoefficients[k] : ar::Constants::DefaultSurroundToStereoCoefficients[k];
                     emit(node, ar::CommandType::DownMixSurroundToStereo, m);
                 }
+                const uint32_t inputs = std::min<uint32_t>(d.Parameter.input_count, 6);
                 if (d.UpsamplerInfo != nullptr) {
-                    auto u = std::make_unique<ar::UpsampleCommand>();
-                    u->Initialize(fm.BufferOffset, *d.UpsamplerInfo, d.Parameter.input_count,
-                                  ar::Span<const uint8_t>(d.Parameter.input, sizeof(d.Parameter.input)), list.BufferCount, list.SampleCount,
-                                  list.SampleRate, node);
-                    port(node, std::move(u));
+                    // The upsampler learns its inputs here, as the port's command does when it is built.
+                    ar::UpsamplerInfo& info = *d.UpsamplerInfo;
+                    info.SourceSampleCount = d.Parameter.input_count;
+                    info.InputBufferIndices.assign(d.Parameter.input_count, uint16_t{0});
+                    for (uint32_t i = 0; i < inputs; i++)  // a count past 6 (bad input) reads past the port's input array; ours leaves 0
+                        info.InputBufferIndices[i] = static_cast<uint16_t>(fm.BufferOffset + d.Parameter.input[i]);
+                    if (info.BufferStates.size() != d.Parameter.input_count) info.BufferStates.assign(d.Parameter.input_count, ar::UpsamplerBufferState{});
+                    UpsampleCmd u;
+                    u.info = &info, u.buffer_count = list.BufferCount, u.in_samples = list.SampleCount;
+                    u.count = inputs;
+                    for (uint32_t i = 0; i < inputs; i++) u.in[i] = info.InputBufferIndices[i];
+                    emit(node, ar::CommandType::Upsample, u);
                 }
-                auto k = std::make_unique<ar::DeviceSinkCommand>();
-                k->Initialize(fm.BufferOffset, d, ctx_.SessionId, list.Buffers, node);
-                port(node, std::move(k));
+                DeviceSinkCmd k;
+                const ar::Span<float> from = d.UpsamplerInfo != nullptr ? d.UpsamplerInfo->OutputBuffer : list.Buffers;
+                k.buffers = from.Data, k.buffers_len = from.Length;
+                k.count = inputs;
+                for (uint32_t i = 0; i < inputs; i++) k.in[i] = static_cast<uint16_t>(fm.BufferOffset + d.Parameter.input[i]);
+                emit(node, ar::CommandType::DeviceSink, k);
             } else {
                 NXAUDREN_FATAL("NotImplementedException: unsupported sink type");  // as the port
             }

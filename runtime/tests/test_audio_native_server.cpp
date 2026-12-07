@@ -424,11 +424,12 @@ struct Session {
     std::vector<uint8_t> output = std::vector<uint8_t>(0x20000);
     std::vector<uint8_t> perf = std::vector<uint8_t>(0x10000);
 
-    explicit Session(uint32_t perf_frames = 0) {
+    // rate 32000 renders 160-sample frames that our upsampler (or the port's) brings to the device's 48 kHz.
+    explicit Session(uint32_t perf_frames = 0, uint32_t rate = 48000) {
         std::vector<IWritableEvent*> ev = {&events[0], &events[1], &events[2], &events[3]};
         manager.Initialize(ev, &driver);
         AudioRendererConfiguration c{};
-        c.sample_rate = 48000, c.sample_count = 240, c.mix_buffer_count = kMixBuffers, c.sub_mix_buffer_count = kSubMixes;
+        c.sample_rate = rate, c.sample_count = rate / 200, c.mix_buffer_count = kMixBuffers, c.sub_mix_buffer_count = kSubMixes;
         c.voice_count = kVoices, c.sink_count = kSinks, c.effect_count = kEffects, c.performance_metric_frames_count = perf_frames;
         c.voice_drop_enabled = false;
         c.rendering_device = server::AudioRendererRenderingDevice::Dsp;
@@ -470,18 +471,21 @@ struct Modes {
 
 NXTEST(native_generator_shadow_matches_the_port_on_game_shaped_updates) {
     // Without and with performance metrics (their entries are written during generation, so the shadow must undo them too).
+    // Shadow covers 48 kHz sessions only (the game's rate): at 32 kHz every frame is counted as skipped, and the native-vs-port test
+    // below covers the upsampler.
+    for (uint32_t rate : {48000u, 32000u})
     for (uint32_t perf_frames : {0u, 4u}) {
         fill_guest();
         Modes modes(an::DspMode::Ryujinx, an::GenMode::Shadow);
         const an::GenStats before = an::generator_stats();
         {
-            Session s(perf_frames);
+            Session s(perf_frames, rate);
             for (uint32_t f = 0; f < 120; f++) REQUIRE(s.frame(f));
             CHECK(s.device->out.size() == 120u * 240 * 2);
         }
         const an::GenStats after = an::generator_stats();
         CHECK_EQ(after.frames - before.frames, 120u);
-        CHECK_EQ(after.skipped - before.skipped, 0u);
+        CHECK_EQ(after.skipped - before.skipped, rate == 48000 ? 0u : 120u);
         CHECK_EQ(after.list_differs - before.list_differs, 0u);
         CHECK_EQ(after.state_differs - before.state_differs, 0u);
         for (int t = 0; t < 64; t++)
@@ -530,13 +534,15 @@ NXTEST(native_updater_shadow_matches_the_port_on_game_shaped_updates) {
 
 // Our whole server path (reader, generator, DSP) against the port's: same replies to the game, same sound.
 NXTEST(native_updater_generator_and_dsp_match_the_port_on_game_shaped_updates) {
+    // 32 kHz runs our upsampler; 48 kHz has none.
+    for (uint32_t rate : {48000u, 32000u})
     for (uint32_t perf_frames : {0u, 4u}) {
         std::vector<int16_t> out[2];
         std::vector<uint8_t> circular[2], replies[2];
         for (int pass = 0; pass < 2; pass++) {
             fill_guest();
             Modes modes(an::DspMode::Ryujinx, pass ? an::GenMode::Native : an::GenMode::Ryujinx, pass ? an::UpdMode::Native : an::UpdMode::Ryujinx);
-            Session s(perf_frames);
+            Session s(perf_frames, rate);
             for (uint32_t f = 0; f < 120; f++) {
                 REQUIRE(s.frame(f));
                 replies[pass].insert(replies[pass].end(), s.output.begin(), s.output.end());
@@ -544,8 +550,31 @@ NXTEST(native_updater_generator_and_dsp_match_the_port_on_game_shaped_updates) {
             out[pass] = s.device->out;
             circular[pass].assign(gArena + kCircular, gArena + kCircular + kCircularSize);
         }
-        REQUIRE(out[0].size() == 120u * 240 * 2);
+        REQUIRE(out[0].size() == 120u * 240 * 2);  // the device gets 48 kHz frames at either rate
+        size_t loud = 0;
+        for (int16_t v : out[0]) loud += v > 500 || v < -500;
+        CHECK_MSG(loud > out[0].size() / 4, "the test mix is mostly silent");
         CHECK(replies[0] == replies[1]);
+        CHECK(out[0] == out[1]);
+        CHECK(circular[0] == circular[1]);
+    }
+}
+
+// The port's server and generator with our DSP: its upsample, device sink and performance commands become our records (bridge.h).
+NXTEST(native_dsp_runs_the_port_list_like_the_port_at_48_and_32_khz) {
+    for (uint32_t rate : {48000u, 32000u})
+    for (uint32_t perf_frames : {0u, 4u}) {
+        std::vector<int16_t> out[2];
+        std::vector<uint8_t> circular[2];
+        for (int pass = 0; pass < 2; pass++) {
+            fill_guest();
+            Modes modes(pass ? an::DspMode::Native : an::DspMode::Ryujinx, an::GenMode::Ryujinx);
+            Session s(perf_frames, rate);
+            for (uint32_t f = 0; f < 120; f++) REQUIRE(s.frame(f));
+            out[pass] = s.device->out;
+            circular[pass].assign(gArena + kCircular, gArena + kCircular + kCircularSize);
+        }
+        REQUIRE(out[0].size() == 120u * 240 * 2);
         CHECK(out[0] == out[1]);
         CHECK(circular[0] == circular[1]);
     }

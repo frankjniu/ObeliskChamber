@@ -2,8 +2,8 @@
 // Step 1 of replacing the Ryujinx.Audio port with our own renderer: our own DSP (the other headers in this folder) runs the command list
 // that the port's server still builds. Behind [audio] renderer (CONFIG_DEV.md):
 //   ryujinx (default)  the port runs its own commands, as before;
-//   native             our DSP runs the commands instead (performance markers, the device sink and the unused upsampler still
-//                      go through the port);
+//   native             our DSP runs the commands instead (since step 5 also the performance markers, the upsampler and the device
+//                      sink, upsample.h);
 //   shadow             both run every command: ours first, on private copies of everything it would change (mix buffers, voice and
 //                      filter state, depop buffers, the game's aux/capture/sink memory), then the port's on the real data; after each
 //                      command the two are compared and any difference is counted per command type and logged, and the copies are
@@ -31,6 +31,8 @@
 #include "../audren/Dsp/Command/DepopForMixBuffersCommand.h"
 #include "../audren/Dsp/Command/DepopPrepareCommand.h"
 #include "../audren/Dsp/Command/DeviceSinkCommand.h"
+#include "../audren/Dsp/Command/PerformanceCommand.h"
+#include "../audren/Dsp/Command/UpsampleCommand.h"
 #include "../audren/Dsp/Command/DownMixSurroundToStereoCommand.h"
 #include "../audren/Dsp/Command/FillBufferCommand.h"
 #include "../audren/Dsp/Command/LimiterCommandVersion1.h"
@@ -54,6 +56,7 @@
 #include "mix.h"
 #include "reverb.h"
 #include "reverb3d.h"
+#include "upsample.h"
 #include "voice_source.h"
 
 namespace nxrt::audio_native {
@@ -529,6 +532,36 @@ inline void to_record(ar::ICommand& c, Record& r) {
             r.cmd = a;
             return;
         }
+        case T::Upsample: {
+            auto& d = static_cast<ar::UpsampleCommand&>(c);
+            UpsampleCmd a;
+            a.info = d.UpsamplerInfo_, a.buffer_count = d.BufferCount, a.in_samples = d.InputSampleCount;
+            if (a.info != nullptr) {
+                a.count = std::min<uint32_t>(static_cast<uint32_t>(a.info->InputBufferIndices.size()), 6);
+                for (uint32_t i = 0; i < a.count; i++) a.in[i] = a.info->InputBufferIndices[i];
+            }
+            r.cmd = a;
+            return;
+        }
+        case T::DeviceSink: {
+            auto& d = static_cast<ar::DeviceSinkCommand&>(c);
+            DeviceSinkCmd a;
+            a.buffers = d.Buffers.Data, a.buffers_len = d.Buffers.Length;
+            a.count = std::min<uint32_t>(d.InputCount, 6);
+            for (uint32_t i = 0; i < a.count; i++) a.in[i] = d.InputBufferIndices[i];
+            r.cmd = a;
+            return;
+        }
+        case T::Performance: {
+            auto& d = static_cast<ar::PerformanceCommand&>(c);
+            PerfCmd a;
+            a.base = d.PerformanceEntryAddresses_.BaseMemory.Data;
+            a.start = d.PerformanceEntryAddresses_.StartTimeOffset, a.entries = d.PerformanceEntryAddresses_.EntryCountOffset;
+            a.time = d.PerformanceEntryAddresses_.ProcessingTimeOffset;
+            a.kind = d.PerformanceType == ar::PerformanceCommand::Type::Start ? 1 : d.PerformanceType == ar::PerformanceCommand::Type::End ? 2 : 0;
+            r.cmd = a;
+            return;
+        }
         default:
             break;
     }
@@ -680,6 +713,8 @@ class NativeDsp {
     Memory mem_;
     Record rec_;
     std::vector<float> mix_;
+    std::vector<int16_t> sink_scratch_;                                   // the device sink's interleaved samples, kept between frames
+    static inline const float silence_[ar::Constants::TargetSampleCount] = {};  // a sink input past the buffers reads silence
     std::unordered_map<const void*, Slot<DelayEffect>> delays_;
     std::unordered_map<const void*, Slot<ReverbEffect>> reverbs_;
     std::unordered_map<const void*, Slot<Reverb3dEffect>> reverbs3d_;
@@ -834,9 +869,37 @@ inline void NativeDsp::execute(const Record& r, ar::CommandList& list, float* ba
             offset += static_cast<uint64_t>(list.SampleCount) * 2;
             if (offset >= c->size) offset = 0;
         }
+    } else if (auto* c = std::get_if<UpsampleCmd>(&cmd)) {
+        // Output and bookkeeping (upsample.h): in shadow mode the port's pass runs them (they advance state and feed the device once).
+        if (mem_.shadow() || c->info == nullptr) return;
+        ar::UpsamplerInfo& info = *c->info;
+        const uint32_t channels = std::min(c->buffer_count, info.SourceSampleCount);
+        for (uint32_t i = 0; i < channels && i < info.InputBufferIndices.size() && i < info.BufferStates.size(); i++) {
+            const uint32_t idx = info.InputBufferIndices[i];
+            const float* in = buf(list, base, static_cast<int32_t>(idx));
+            const size_t at = static_cast<size_t>(idx) * info.SampleCount;
+            if (in == nullptr || at + info.SampleCount > info.OutputBuffer.Length) continue;
+            upsample(info.OutputBuffer.Data + at, in, static_cast<int>(info.SampleCount), static_cast<int>(c->in_samples), info.BufferStates[i]);
+        }
+    } else if (auto* c = std::get_if<DeviceSinkCmd>(&cmd)) {
+        if (mem_.shadow() || list.OutputDevice == nullptr) return;
+        constexpr uint32_t kSamples = ar::Constants::TargetSampleCount;  // 48 kHz frames (the upsampler's output when there is one)
+        const float* inputs[6] = {};
+        for (uint32_t i = 0; i < c->count; i++) {
+            const size_t at = static_cast<size_t>(c->in[i]) * kSamples;
+            inputs[i] = at + kSamples <= c->buffers_len ? c->buffers + at : silence_;
+        }
+        device_sink(*list.OutputDevice, inputs, c->count, kSamples, sink_scratch_);
+    } else if (auto* c = std::get_if<PerfCmd>(&cmd)) {
+        if (mem_.shadow() || c->base == nullptr) return;
+        const int32_t us = static_cast<int32_t>(list.GetTimeElapsedSinceDspStartedProcessing() / 1000);
+        if (c->kind == 1) {
+            c->base[c->start / 4] = us;
+        } else if (c->kind == 2) {
+            c->base[c->time / 4] = us - c->base[c->start / 4];
+            c->base[c->entries / 4]++;
+        }
     } else if (auto* c = std::get_if<PortCmd>(&cmd)) {
-        // Performance markers, the device sink and the upsampler: bookkeeping and output, not DSP. Native mode lets the port run
-        // them on the real buffers; shadow mode leaves them to the port's pass.
         if (!mem_.shadow()) c->cmd->Process(list);
     }
 }

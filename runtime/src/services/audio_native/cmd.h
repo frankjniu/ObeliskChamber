@@ -15,6 +15,10 @@
 #include "../audren/audren_types.h"
 #include "voice_source.h"
 
+namespace nxrt::audren {
+class UpsamplerInfo;
+}
+
 namespace nxrt::audio_native {
 
 namespace ar = ::nxrt::audren;
@@ -168,14 +172,37 @@ struct CircularSinkCmd {
     uint64_t buffer = 0, size = 0, offset = 0;
     bool operator==(const CircularSinkCmd&) const = default;
 };
-// Not DSP work: performance markers, the device sink and the upsampler still run as the port's own command.
+// Step 5 (upsample.h): the upsampler, the device sink and performance markers.
+struct UpsampleCmd {
+    ar::UpsamplerInfo* info = nullptr;  // the session's upsampler: input buffer indices, per-channel state, output buffer
+    uint32_t buffer_count = 0;          // the frame's mix buffer count (caps the channels upsampled)
+    uint32_t in_samples = 0;            // the frame's sample count at the renderer's rate
+    uint32_t count = 0;                 // inputs, and their buffer indices (copied for the list comparison)
+    uint16_t in[6] = {};
+    bool operator==(const UpsampleCmd&) const = default;
+};
+struct DeviceSinkCmd {
+    const float* buffers = nullptr;  // the mix buffers, or the upsampler's output
+    uint64_t buffers_len = 0;        // floats
+    uint32_t count = 0;              // inputs
+    uint16_t in[6] = {};
+    bool operator==(const DeviceSinkCmd&) const = default;
+};
+struct PerfCmd {
+    int32_t* base = nullptr;  // the performance entry in the game's buffer
+    uint32_t start = 0, entries = 0, time = 0;  // byte offsets of its start time, entry count and processing time
+    uint8_t kind = 0;  // 1: start, 2: end
+    bool operator==(const PerfCmd&) const = default;
+};
+// Any other command of the port's (none is generated today): run as the port's own object.
 struct PortCmd {
     ar::ICommand* cmd = nullptr;
     bool operator==(const PortCmd&) const { return true; }  // different objects on each side: compared by type and node only
 };
 
 using Cmd = std::variant<ClearCmd, SourceCmd, VolumeCmd, MixCmd, MixRampCmd, MixRampGroupedCmd, DepopPrepareCmd, DepopForMixCmd, DownMixCmd,
-                         BiquadCmd, BiquadMixCmd, CopyCmd, FillCmd, EffectCmd, AuxCmd, CaptureCmd, CircularSinkCmd, PortCmd>;
+                         BiquadCmd, BiquadMixCmd, CopyCmd, FillCmd, EffectCmd, AuxCmd, CaptureCmd, CircularSinkCmd, UpsampleCmd,
+                         DeviceSinkCmd, PerfCmd, PortCmd>;
 
 struct Record {
     int32_t node = 0;
