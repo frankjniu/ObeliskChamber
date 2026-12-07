@@ -480,6 +480,73 @@ NXTEST(encode_to_bc7_layers_and_levels) {
     teardown(r);
 }
 
+// [gfx] astc_gpu_hints: the same random textures with the hints off and on. The hints only drop BC7 modes the source block rules out, so
+// the result stays within a decibel of the full search (random blocks; the game's textures, whose blocks are mostly one partition, are
+// measured in game), opaque blocks stay opaque, and footprints that do not divide by 4 (6x6, 5x4: BC7 blocks across two ASTC blocks) work.
+NXTEST(bc7_hints_keep_quality) {
+    const struct { int format, w, h, levels; bool opaque; const char* what; } cases[] = {
+        {NVN_FORMAT_RGBA_ASTC_8x8, 256, 128, 9, false, "8x8 256x128, full chain"},
+        {NVN_FORMAT_RGBA_ASTC_4x4, 128, 128, 1, true, "4x4 128x128, opaque blocks"},
+        {NVN_FORMAT_RGBA_ASTC_6x6, 96, 90, 3, false, "6x6 96x90, 3 levels"},
+        {NVN_FORMAT_RGBA_ASTC_5x4, 60, 44, 2, false, "5x4 60x44, 2 levels"},
+    };
+    double worst[2][4] = {};
+    bool ran = false;
+    for (int on = 0; on < 2; ++on) {
+        config_set("gfx", "astc_gpu_hints", on ? "true" : "false");
+        Rig r;
+        if (!bring_up(r, false)) {
+            CHECK(false);
+            break;
+        }
+        if (gpu_path(r)) {
+            for (int k = 0; k < 4; ++k) {
+                const auto& c = cases[k];
+                worst[on][k] = 99.0;
+                Tex x;
+                std::vector<std::vector<uint8_t>> expect, got;
+                if (!make_tex(x, NVN_TEXTURE_TARGET_2D, c.w, c.h, 1, c.levels, c.format) ||
+                    !fill_and_decode(x, valid_blocks(x.L.fmt->block_w, x.L.fmt->block_h, x.L.fmt->srgb, 700 + c.w, c.opaque), expect)) {
+                    CHECK_MSG(false, c.what);
+                    continue;
+                }
+                Texture* t = x.t.get();
+                gpu::run_frame_sync([&](Frame& f) { gpu::tex_ensure_current(t, f); });
+                const bool read = read_image(*r.dev, t, x.L, true, got);
+                CHECK_MSG(read && got.size() == expect.size(), c.what);
+                uint64_t lost = 0;
+                size_t i = 0;
+                for (const tegra::LevelLayout& lv : x.L.layout.levels) {
+                    if (!read || i >= got.size()) break;
+                    const Quality q = bc7_quality(got[i], expect[i], lv.width, lv.height);
+                    if (!q.decoded) {
+                        worst[on][k] = -1.0;   // no BC7 reference decoder in this build
+                        break;
+                    }
+                    worst[on][k] = std::min(worst[on][k], q.db);
+                    lost += q.opaque_lost;
+                    ++i;
+                }
+                CHECK_MSG(lost == 0, c.what);
+            }
+            ran = true;
+        }
+        teardown(r);
+        if (!ran) break;
+    }
+    config_set("gfx", "astc_gpu_hints", "false");
+    if (!ran) return;
+    for (int k = 0; k < 4; ++k) {
+        if (worst[0][k] < 0 || worst[1][k] < 0) {
+            std::printf("    %s: uploaded (no BC7 reference decoder in this build: the blocks are not checked)\n", cases[k].what);
+            continue;
+        }
+        std::printf("    %s: lowest PSNR of a level %.2f dB with the full search, %.2f dB with hints\n", cases[k].what, worst[0][k], worst[1][k]);
+        CHECK_MSG(worst[1][k] >= 25.0, cases[k].what);
+        CHECK_MSG(worst[1][k] >= worst[0][k] - 1.0, cases[k].what);
+    }
+}
+
 // ---- 3: over the budget: a stand-in first, then bands over the following presents ---------------------------------------------
 NXTEST(queued_texture_is_transcoded_in_bands) {
     Rig r;

@@ -19,6 +19,9 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer Blocks { uvec4 blk[]; };
 layout(std430, set = 0, binding = 1) writeonly buffer Texels { uint px[]; };
+// [gfx] astc_gpu_hints: one uint a block for bc7_encode.comp, at the block's own index (pc.hints only): 1 written, 2 more than one partition
+// or HDR endpoints, 4 dual plane, 8 void extent or error block (one colour), bits 4-5 the dual plane's channel.
+layout(std430, set = 0, binding = 2) writeonly buffer Hints { uint hint[]; };
 // The unquantization tables, four bytes to a uint. uint 0..11: byte offsets of the weight rows (QUANT_2..QUANT_32), 12..27: of the colour
 // rows (QUANT_6..QUANT_256 minus one); the bytes follow.
 const uint tab[298] = uint[298](
@@ -69,6 +72,7 @@ layout(push_constant) uniform Params {
     uint bx;         // blocks per row
     uint bslice;     // blocks per slice
     uint srgb;
+    uint hints;      // [gfx] astc_gpu_hints: write hint[]
 } pc;
 
 uint tab_byte(uint i) { return (tab[i >> 2] >> ((i & 3u) * 8u)) & 0xFFu; }
@@ -412,6 +416,7 @@ void main() {
         }
     }
     barrier();
+    bool hdr = false;   // lane 0's partition has an HDR endpoint mode (magenta endpoints)
     if (work && lane < H.pcount) {
         int p = lane;
         int cem = p == 0 ? H.cem0 : p == 1 ? H.cem1 : p == 2 ? H.cem2 : H.cem3;
@@ -423,7 +428,7 @@ void main() {
             if (j < n) v[j] = s_cv[lb][k + j];
         }
         ivec4 e0, e1;
-        if (!unpack_endpoints(cem, v, e0, e1)) { e0 = ivec4(0xFF, 0, 0xFF, 0xFF); e1 = e0; }
+        if (!unpack_endpoints(cem, v, e0, e1)) { e0 = ivec4(0xFF, 0, 0xFF, 0xFF); e1 = e0; hdr = true; }
         if (pc.srgb != 0u) { e0 = e0 << 8 | 0x80; e1 = e1 << 8 | 0x80; }
         else { e0 *= 257; e1 *= 257; }
         s_e0[lb][p] = pack16(e0);
@@ -431,6 +436,15 @@ void main() {
     }
     barrier();
     if (!live) return;
+    if (pc.hints != 0u && lane == 0) {
+        uint h = 1u;
+        if (H.solid) h |= 8u;
+        else {
+            if (H.pcount > 1 || hdr) h |= 2u;
+            if (H.dual != 0) h |= 4u | uint(H.ccs & 3) << 4;
+        }
+        hint[pc.in_base + gl_WorkGroupID.z * pc.bslice + uint(byi) * pc.bx + uint(bxi)] = h;
+    }
 
     bool small = G < 32;
     int seed = int((b.x >> 13) & 0x3FFu);
