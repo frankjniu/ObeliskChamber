@@ -172,6 +172,11 @@ namespace Nx.Shaders.Backend
 
                 if (Interface.PerVertexBlockIsArray(kind, e.Definitions.Stage))
                 {
+                    if (indexCount < 1)
+                    {
+                        throw new InvalidOperationException($"{op.Inst} of {perVertexField.Value} needs a vertex index.");
+                    }
+
                     indexes.Add(e.S32(op.GetSource(next++)));   // vertex
                     indexes.Add(e.Constant(e.S32(), field));
                 }
@@ -191,6 +196,11 @@ namespace Nx.Shaders.Backend
             if (op.Inst == IrOp.AtomicCompareAndSwap)
             {
                 indexCount--;   // two values at the end
+            }
+
+            if (indexCount < 0)
+            {
+                throw new InvalidOperationException($"{op.Inst} with {kind} storage has too few sources.");
             }
 
             if (indexCount == 0)

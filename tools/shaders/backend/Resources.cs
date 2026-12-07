@@ -173,6 +173,12 @@ namespace Nx.Shaders.Backend
 
                 if (texture.Type != SamplerType.None)
                 {
+                    if ((texture.Type & SamplerType.Mask) is not (SamplerType.Texture1D or SamplerType.Texture2D or
+                        SamplerType.Texture3D or SamplerType.TextureCube or SamplerType.TextureBuffer))
+                    {
+                        throw new InvalidOperationException($"Invalid sampler type \"{texture.Type & SamplerType.Mask}\".");
+                    }
+
                     imageType = e.TypeImage(
                         e.F32(),
                         DimOf(texture.Type),

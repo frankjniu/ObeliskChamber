@@ -63,7 +63,7 @@ namespace Nx.Shaders.Backend
         private bool _nonUniformDeclared;
 
         // State of the function being written.
-        public StructuredFunction Function { get; private set; }
+        public StructuredFunction CurrentFunction { get; private set; }
         public bool InMain { get; private set; }
         public bool MayHaveReturned { get; set; }
         public AstBlock Block { get; private set; }
@@ -88,7 +88,7 @@ namespace Nx.Shaders.Backend
 
         public void BeginFunction(int index)
         {
-            Function = _functions[index].Function;
+            CurrentFunction = _functions[index].Function;
             InMain = index == 0;
             MayHaveReturned = false;
             _locals.Clear();

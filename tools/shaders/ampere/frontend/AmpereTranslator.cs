@@ -2,8 +2,8 @@
 // Ampere (SM86, NVN2) front end for Ryujinx's shader translator: builds a TranslatorContext from decoded SASS
 // (Nx.Shaders.Ampere.SassInst) instead of Maxwell code. Compiled into the Ryujinx.Graphics.Shader assembly (see
 // tools/shaders/translator/Ryujinx.Graphics.Shader/Ryujinx.Graphics.Shader.csproj), so it uses the translator's internals directly:
-// the instructions are emitted into Ryujinx's IR by AmpereEmit.cs, then Ryujinx's own CFG, SSA, optimiser and SPIR-V
-// back end run unchanged.
+// the instructions are emitted into Ryujinx's IR by AmpereEmit.cs, then Ryujinx's own CFG, SSA and optimiser run, and our
+// SPIR-V back end (tools/shaders/backend) writes the module.
 //
 // Design:
 //   - Each reachable SASS instruction becomes one InstOp whose emitter is a closure over the SassInst; basic blocks

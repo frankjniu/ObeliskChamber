@@ -357,7 +357,7 @@ namespace Nx.Shaders.Backend
 
             if (op.SourcesCount != 0)
             {
-                e.ReturnValue(e.Get(e.Function.ReturnType, op.GetSource(0)));
+                e.ReturnValue(e.Get(e.CurrentFunction.ReturnType, op.GetSource(0)));
             }
             else
             {
