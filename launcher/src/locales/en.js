@@ -621,7 +621,7 @@ export const en = {
   'setup.tool.dotnet': '.NET SDK',
   'setup.tool.dotnet.hint': '.NET 10 SDK.',
   'setup.tool.git': 'Git',
-  'setup.tool.git.hint': 'Needed to fetch the shader translator sources.',
+  'setup.tool.git.hint': 'Needed to fetch the texture transcoder sources.',
   'settings.files.lacks': '{path} lacks {files}',
   'settings.files.missingIn': '{what} not found in {dirs}',
   'settings.files.whatUpscaler': 'amd_fidelityfx_upscaler_vk.dll',

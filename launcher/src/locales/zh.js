@@ -619,7 +619,7 @@ export const zh = {
   'setup.tool.dotnet': '.NET SDK',
   'setup.tool.dotnet.hint': '.NET 10 SDK。',
   'setup.tool.git': 'Git',
-  'setup.tool.git.hint': '用来获取 shader 翻译器的源码。',
+  'setup.tool.git.hint': '用来获取纹理转码器的源码。',
   'settings.files.lacks': '{path} 缺少 {files}',
   'settings.files.missingIn': '{what} 在 {dirs} 中未找到',
   'settings.files.whatUpscaler': 'amd_fidelityfx_upscaler_vk.dll',

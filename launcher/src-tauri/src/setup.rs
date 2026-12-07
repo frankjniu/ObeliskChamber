@@ -10,7 +10,7 @@
 //!            plus the installed mods' exefs/*.sites (lift_sites_file); not done while a mod has a site the build lacks
 //!   textures tools/textures/third_party: astc-encoder and bc7enc sources for the ASTC to BC7 transcoder (fetch_third_party.ps1)
 //!   exe      game-build/fefw/build/release/ObeliskChamber.exe (game-build/scripts/build_fefw.ps1)
-//!   harness  the shader translator (tools/shaders: Ryujinx sources staged, dotnet build)
+//!   harness  the shader translator (tools/shaders: vendored Ryujinx translator, dotnet build)
 //!   shaders  work/shaders/spirv: shaders found in the romfs and main, translated to SPIR-V
 //!   ini      ObeliskChamber.ini in the run folder (settings.rs)
 //! Pause kills the running step's process tree; the build tools keep finished work (ninja, the harness's results.tsv).
@@ -878,7 +878,7 @@ pub fn check_tools(package: bool) -> Vec<Tool> {
         ("Ninja", find_tool(&["ninja.exe"], &[local_appdata(r"Microsoft\WinGet\Links\ninja.exe")]), "winget install Ninja-build.Ninja"),
         ("uv (Python)", find_tool(&["uv.exe"], &[local_appdata(r"Microsoft\WinGet\Links\uv.exe")]), "winget install astral-sh.uv"),
         (".NET SDK", find_tool(&["dotnet.exe"], &[pf(r"dotnet\dotnet.exe")]), ".NET 10 SDK (winget install Microsoft.DotNet.SDK.10)."),
-        ("Git", find_tool(&["git.exe"], &[pf(r"Git\cmd\git.exe")]), "winget install Git.Git (fetches the shader translator's sources)."),
+        ("Git", find_tool(&["git.exe"], &[pf(r"Git\cmd\git.exe")]), "winget install Git.Git (fetches the texture transcoder's sources)."),
     ];
     items
         .into_iter()
@@ -905,12 +905,6 @@ fn clang_major(exe: &Path) -> Option<u32> {
     let rest = &text[text.find("clang version ")? + "clang version ".len()..];
     rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
-
-/// The Ryujinx source tree the shader translator is built from (MIT). `RYUBING_DIR`, else `<repo>/work/refs/ryubing`, cloned on
-/// first use from the project's public repository.
-const RYUBING_GIT: &str = "https://git.ryujinx.app/ryubing/ryujinx.git";
-/// The revision tools/shaders' patches were made against (tools/shaders/scripts/setup_ryujinx.ps1).
-const RYUBING_COMMIT: &str = "a82350bb774f70fcbd41c9987bf67a3775409963";
 
 fn run_package_steps(r: &Runner, p: &Paths, tools: &Path, jobs: usize) -> Result<bool, String> {
     let game = &p.game_dir;
@@ -1102,28 +1096,7 @@ fn run_steps(r: &Runner, p: &Paths, jobs: usize) -> Result<bool, String> {
         }
     }
     if !p.harness().is_file() || !shaders_ok(p) {
-        let staged = repo.join("tools").join("shaders").join("third_party").join("ryubing");
-        if !staged.is_dir() {
-            let src = std::env::var("RYUBING_DIR").map(PathBuf::from).unwrap_or_else(|_| repo.join("work").join("refs").join("ryubing"));
-            if !src.is_dir() {
-                let git = find_tool(&["git.exe"], &[]).ok_or("Git was not found; it is needed once to fetch the shader translator's sources.")?;
-                let mut c = Command::new(&git);
-                c.args(["clone", "--filter=blob:none", "--no-checkout", RYUBING_GIT]).arg(&src);
-                if !r.run("harness", "Fetching the Ryujinx shader translator sources (MIT)", c, repo)? {
-                    return Ok(false);
-                }
-                let mut c = Command::new(&git);
-                c.arg("-C").arg(&src).args(["checkout", RYUBING_COMMIT]);
-                if !r.run("harness", "Checking out the translator's tested revision", c, repo)? {
-                    return Ok(false);
-                }
-            }
-            let mut c = Command::new(powershell());
-            c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tools\\shaders\\scripts\\setup_ryujinx.ps1", "-Ryubing"]).arg(&src);
-            if !r.run("harness", "Staging the translator sources", c, repo)? {
-                return Ok(false);
-            }
-        }
+        // The translator's sources are in the repo (tools/shaders/translator, vendored from Ryubing, MIT).
         let mut c = Command::new("dotnet");
         c.args(["build", "tools\\shaders\\harness\\SpirvHarness.csproj", "-c", "Release"]);
         if !r.run("harness", "Building the shader translator", c, repo)? {

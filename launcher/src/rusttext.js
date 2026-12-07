@@ -120,7 +120,7 @@ const TOOL_HINTS = {
   'winget install Ninja-build.Ninja': 'ninja',
   'winget install astral-sh.uv': 'uv',
   '.NET 10 SDK (winget install Microsoft.DotNet.SDK.10).': 'dotnet',
-  "winget install Git.Git (fetches the shader translator's sources).": 'git',
+  "winget install Git.Git (fetches the texture transcoder's sources).": 'git',
 };
 export function toolHint(hint) {
   const id = TOOL_HINTS[hint];

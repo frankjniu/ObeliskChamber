@@ -9,7 +9,7 @@ import os, re, subprocess, sys
 ROOTS = ["runtime/src", "runtime/include", "recomp/nxrecomp", "recomp/include", "game-build/fefw/src", "game-build/release",
          "game-build/scripts", "launcher", "tools"]
 EXTS = {".cpp", ".cc", ".c", ".h", ".hpp", ".py", ".ps1", ".sh", ".cs", ".rs", ".ts", ".js"}
-SKIP = re.compile(r"(^|/)(third_party|vendor|node_modules|bin|obj|tests?/fixtures)/")
+SKIP = re.compile(r"(^|/)(third_party|vendor|node_modules|bin|obj|tests?/fixtures)/|^tools/shaders/translator/")   # translator: vendored Ryujinx
 here = os.path.dirname(os.path.abspath(__file__))
 repo = os.path.abspath(os.path.join(here, "..", ".."))
 

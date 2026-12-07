@@ -58,7 +58,7 @@ The ranked list of barely touched directions, each with what to measure first, i
 | Threads and scheduling | `runtime/src/kernel/sched.cpp`, `kernel/` |
 | Memory | `runtime/src/mem/memory.cpp` (heap section, lazy commit), `mem/write_watch.cpp` (write tracking for pool copies) |
 | NVN → Vulkan | `runtime/src/gfx/nvn/`: `nvn_replay.cpp` (draw path, 6.8k lines), `nvn_cmdq.cpp` (record worker), `nvn_gpu.cpp` (barriers, passes), `nvn_gpu_pool.cpp` (imports, mirrors), `nvn_gpu_texture.cpp` (textures, census), `nvn_pipeline.cpp`, `nvn_shaders.cpp`, `api_dlss_replay.cpp` |
-| Shaders | Offline translation at Set up: `tools/shaders/` (Ryujinx's C# translator built from staged sources plus patches, `ampere/` front end and decoder, `harness/`, `oracle/`); per-shader edits `tools/shaders/lighting_edit.py`. Loading and SPIR-V patching at run time: `runtime/src/gfx/nvn/nvn_shaders.cpp`, `nvn_spirv_patch.cpp` |
+| Shaders | Offline translation at Set up: `tools/shaders/` (Ryujinx's C# translator, vendored in `translator/` with our changes, `ampere/` front end and decoder, `harness/`, `oracle/`); per-shader edits `tools/shaders/lighting_edit.py`. Loading and SPIR-V patching at run time: `runtime/src/gfx/nvn/nvn_shaders.cpp`, `nvn_spirv_patch.cpp` |
 | Files | `runtime/src/services/fs_romfs.cpp` |
 | Perf tools | `tools/perf/` (`ab_run.ps1`, `perf_report.py`, `hitch_detail.py`, `shot_diff.py`, `prof_hitch.py`) |
 | Code map | `docs/CODEMAP.md`: every source file of ours with its size and the first sentence of its header comment. Start there before searching; regenerate with `python tools/dev/codemap.py` after adding or moving files |

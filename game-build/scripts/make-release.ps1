@@ -8,7 +8,7 @@
 #   fefw_rt.dll + fefw_rt.lib   pwsh game-build\scripts\build_fefw.ps1 -Target fefw_rt -BuildDir build\rtdll -CMakeArgs "-DFEFW_RT_DLL=ON -DNXRT_DAV1D_ASM=ON"
 #                               (NASM 2.14+ on PATH: the movie decoder's assembly; docs/BUILDING.md)
 #   ObeliskChamber-launcher.exe           built here (npm, Rust) with the build machine's paths remapped, unless -Launcher names one
-#   the shader translator       staged Ryujinx sources (tools\shaders\scripts\setup_ryujinx.ps1); this script runs dotnet publish
+#   the shader translator       vendored in tools\shaders\translator; this script runs dotnet publish
 # Third-party payload, downloaded into the cache folder from the official sites: Zig (checked against ziglang.org's sha256), the Python
 # embeddable package, and the wheels of capstone, lz4, zbic and zstandard (pip, for CPython 3.13 win_amd64).
 param(
@@ -181,7 +181,6 @@ Put "$root\locales\README.md" 'locales\README.md'
 $harness = Join-Path $Out 'harness'
 # Always rebuild: reusing Out/harness can silently ship an older translator after
 # the launcher invalidates the player's shader cache for a new translator version.
-Need "$root\tools\shaders\third_party\ryubing" 'staged Ryujinx sources (tools\shaders\scripts\setup_ryujinx.ps1)'
 # MSBuild reads environment variables as properties: a VERSION variable from the calling window (a release bat's "set VERSION=0.3.1t")
 # becomes the projects' $(Version), and a version NuGet cannot parse makes the restore fail with no message (MSB4181, 2026-11-19).
 foreach ($v in 'VERSION', 'VersionPrefix', 'VersionSuffix', 'PackageVersion') { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }

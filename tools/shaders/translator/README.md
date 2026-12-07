@@ -1,0 +1,47 @@
+# tools/shaders/translator: Ryujinx's shader translator, vendored
+
+The Maxwell/Ampere-to-SPIR-V translator the harness (`../harness`) builds on, copied into this repository so Set up and the release
+build no longer clone Ryujinx and patch it at build time. This is the first step to replacing it piece by piece.
+
+| Folder | Upstream | Changes |
+|---|---|---|
+| `Ryujinx.Graphics.Shader/` | `src/Ryujinx.Graphics.Shader` | the former patches below, applied in place; our own csproj (adds the Ampere front end in `../ampere/frontend` and the Ampere decoder) |
+| `Spv.Generator/` | `src/Spv.Generator` | none |
+| `Ryujinx.Common/` | 6 of the 147 files of `src/Ryujinx.Common` | only the files the translator uses (`BitUtils`, `BitfieldExtensions`, `EmbeddedResources`, `IArray`, `ObjectPool`, `StructArrayHelpers`); `EmbeddedResources` keeps only its text and stream readers (the byte readers need `StreamUtils` and `MemoryOwner`); our own small csproj with no NuGet packages |
+
+**Upstream:** Ryubing (the community continuation of Ryujinx), `git.ryujinx.app/ryubing/ryujinx`, commit
+`a82350bb774f70fcbd41c9987bf67a3775409963`. **Licence:** MIT, Copyright (c) Ryujinx Team and Contributors: `LICENSE.txt` here (also
+`../licenses/LICENSE.Ryubing.MIT`). Files not listed above were copied unchanged (without `obj/` and `bin/`).
+
+**Changes now go in as normal commits** to these files, credited in the commit message like any other change. There are no patch files
+any more; the former ones are in git history (`tools/shaders/harness/translator/*.patch` before this folder was added). A change that
+alters any translated shader still needs a new `SHADER_TRANSLATOR_VERSION` (launcher `setup.rs`) so players' caches are translated
+again, and a `translator_regress.py` run (`../README.md`, "After a translator update").
+
+## Former patches, now in the sources
+
+| Former patch | File | Why |
+|---|---|---|
+| `portable-warp-shuffle` | `Translation/HelperFunctionManager.cs` | NVIDIA SHFL clamp and five-bit operands, safe invalid source; 32-lane warps emulated in wider subgroups (AMD wave64) |
+| `portable-warp-move` | `Instructions/InstEmitMove.cs` | portable warp lowering (lane id and lane masks on the invocation's own 32-lane half; native on 32-wide subgroups) |
+| `portable-warp-vote` | `Instructions/InstEmitWarp.cs` | portable warp lowering (votes on the invocation's own 32-lane half; native on 32-wide subgroups) |
+| `spirv-else-if` | `CodeGen/Spirv/SpirvGenerator.cs` | "else if" chains emitted as nested selections; before, every ElseIf/Else after the first If was unreachable (from SuperMarioWonderRecomp `tools/maxwell`, MIT, BelmanteGu) |
+| `spirv-fmz` | `Instructions/InstEmitFloatArithmetic.cs` | FMUL/FFMA honour the FMZ mode: 0 * Inf/NaN gives 0 as on the hardware, not NaN (from SuperMarioWonderRecomp `tools/maxwell`, MIT, BelmanteGu) |
+| `spirv-pixld-iovariable` | `IntermediateRepresentation/IoVariable.cs` | PIXLD: new `IoVariable.SampleId` |
+| `spirv-pixld-iomap-spirv` | `CodeGen/Spirv/IoMap.cs` | PIXLD: SPIR-V built-in SampleId |
+| `spirv-pixld-iomap-glsl` | `CodeGen/Glsl/Instructions/IoMap.cs` | PIXLD: GLSL `gl_SampleID` |
+| `spirv-pixld-declarations-spirv` | `CodeGen/Spirv/Declarations.cs` | PIXLD: SampleRateShading capability and `ClipDistance[7]` |
+| `spirv-pixld-instemit` | `Instructions/InstEmit.cs` | PIXLD.MY_INDEX reads the sample index, other modes write 0 (upstream left the register unwritten: undefined in SPIR-V) |
+| `ampere-uniform-registers` | `Decoders/RegisterConsts.cs` | SSA room for the Ampere uniform registers UR0-62 and UP0-6, kept as Flag registers 4..75 |
+| `spirv-call-args` | `StructuredIr/AstOptimizer.cs` | call arguments stay locals (GenerateCall crashed on texel-fetch scale calls); atomics with an unused result are kept; atomics and calls are not propagated into their use (they ran twice) |
+| `spirv-g2s-c0-base` | `Translation/Optimizations/GlobalToStorage.cs` | a global address made of two constant-buffer values prefers the c[0] (driver) addend as the storage descriptor |
+| `ampere-resource-slots` | `Translation/ResourceManager.cs` | NVN2's 32 constant banks (push constants in c[0x18]) and up to 32 storage buffers |
+| `ampere-bindless-pool` | `Translation/Optimizations/BindlessElimination.cs` | bindless handles not pinned to one constant-buffer word index the texture and sampler pools, whatever produced them |
+| `ampere-no-bindless-to-array` | `Translation/Optimizations/Optimizer.cs` | no BindlessToArray on Vulkan (an NVN2 uniform block's size is not known offline); fine derivatives from NVN2's SHFL.BFLY + FSWZADD spelling become OpDPdx/OpDPdy (helper lanes take part) |
+| `ampere-bindless-offsets` | `Translation/Transforms/TexturePass.cs` | texture offset emulation for pool-indexed textures keeps the sampler binding and index (a bindless sample with a non-constant offset threw) |
+
+`spirv-nan.patch` (Maxwell clamp/min/max drop NaN, from SuperMarioWonderRecomp) was carried in the repo but never applied by the
+build, so it is not in these sources either; it stays in git history.
+
+Check when this folder was made: the harness built from it translated a local corpus of 12,009 shaders byte-identically to the
+build from the patched Ryubing checkout.

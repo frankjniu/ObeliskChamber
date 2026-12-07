@@ -6,25 +6,25 @@ then it is tested on a stand-in corpus of real Maxwell binaries.
 
 | Translator | Source | Output | Role |
 |---|---|---|---|
-| Ryujinx `Ryujinx.Graphics.Shader` (C#) | harness ported from SuperMarioWonderRecomp, built against `refs\ryubing` | SPIR-V directly | primary candidate; also writes `results.tsv`, the binding contract |
+| Ryujinx `Ryujinx.Graphics.Shader` (C#) | harness ported from SuperMarioWonderRecomp, built against the vendored copy in `translator/` | SPIR-V directly | primary candidate; also writes `results.tsv`, the binding contract |
 | smo-recomp `mx_translate.c` | copied from smo-recomp | GLSL, compiled to SPIR-V by the Vulkan SDK's `glslang` | second candidate, same inputs |
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `harness/` | C# console `spirv_harness` (single stage or `--batch`), `StaticGpuAccessor.cs` (answers the translator's GPU queries), `translator/` (csproj that builds Ryujinx's translator from staged sources plus the `.patch` files) |
+| `harness/` | C# console `spirv_harness` (single stage or `--batch`), `StaticGpuAccessor.cs` (answers the translator's GPU queries) |
+| `translator/` | Ryujinx's shader translator, vendored from Ryubing with our changes in place (`translator/README.md`) |
 | `smo/` | `mx_translate.c/.h`, `mx_ops.h` (unmodified), `mx_batch.c` (parallel batch driver), `build.ps1` |
-| `scripts/` | `setup_ryujinx.ps1` (stage Ryujinx sources), `apply_patch.py`, `dksh_to_corpus.py`, `corpus_to_mxs.py`, `build_corpus.py` |
+| `scripts/` | `dksh_to_corpus.py`, `corpus_to_mxs.py`, `build_corpus.py` |
 | `oracle/` | `run_oracle.py` and `expected_sascha.json` |
 | `corpus/sascha_dksh/` | 289 stand-in Maxwell binaries (`.dksh`) plus the build report |
 | `licenses/` | licence texts of the borrowed code |
-| `third_party/`, `build/` | git-ignored: staged Ryujinx sources, build output |
+| `build/` | git-ignored: build output |
 
 ## Build
 
 ```powershell
-powershell -File tools\shaders\scripts\setup_ryujinx.ps1          # copies 3 projects from refs\ryubing (never builds in refs\)
 dotnet build tools\shaders\harness\SpirvHarness.csproj -c Release   # first restore ~2 min (an unreachable NuGet feed times out), then seconds
 pwsh -File tools\shaders\smo\build.ps1                              # clang-cl + vcvars64, builds build\smo\mx_batch.exe
 ```
@@ -59,7 +59,7 @@ Stand-in corpus to translator input: `scripts\dksh_to_corpus.py <dksh dir> --out
 - `spirv-val` target defaults to `vulkan1.3`; the executable is found through `VULKAN_SDK` or `PATH`.
 - Extra post-pass: `OpCapability MultiViewport` when a module decorates `ViewportIndex` without a capability (`docs/debug/001.md`).
 - Integer abs (IABS and `|x|` operands) is emitted as `x * ((x >> 31) | 1)`, not `SAbs`: NVIDIA's shader compiler can hang the GPU on an integer abs of a small select (#121; technique from Mario Kart World Recomp's 0f7038e). `--native-iabs` emits `SAbs` again, for comparison.
-- Sources are staged into `third_party\` so `refs\` stays read-only.
+- The translator is vendored in `translator\` with our changes made in place (Wonder builds a Ryujinx checkout with patches).
 
 ## Stand-in corpus
 
@@ -89,8 +89,8 @@ DebugMode retry); smo 135 valid (87 not translated, 72 of them texture handles, 
 
 | Files | From | Licence |
 |---|---|---|
-| `harness/*`, `harness/translator/*` (csproj, `spirv-else-if.patch`, `spirv-fmz.patch`, `spirv-nan.patch`), `scripts/apply_patch.py` | SuperMarioWonderRecomp `tools/maxwell/` | MIT, Copyright (c) 2026 BelmanteGu (`licenses/LICENSE.SuperMarioWonderRecomp.MIT`); modified as listed above |
-| staged `third_party/ryubing` (not committed) | Ryubing, Codeberg archive `a82350bb77`, via `refs\ryubing` | MIT (`licenses/LICENSE.Ryubing.MIT`) |
+| `harness/*`, the else-if and FMZ changes in `translator/Ryujinx.Graphics.Shader` (formerly `spirv-else-if.patch`, `spirv-fmz.patch`) | SuperMarioWonderRecomp `tools/maxwell/` | MIT, Copyright (c) 2026 BelmanteGu (`licenses/LICENSE.SuperMarioWonderRecomp.MIT`); modified as listed above |
+| `translator/` (vendored; our changes listed in `translator/README.md`) | Ryubing, commit `a82350bb77` | MIT (`translator/LICENSE.txt`, `licenses/LICENSE.Ryubing.MIT`) |
 | `smo/mx_translate.c`, `mx_translate.h`, `mx_ops.h` | smo-recomp `runtime/gfx/` | GPL-3.0 (`licenses/LICENSE.smo-recomp.GPL-3.0`), unmodified |
 | `smo/mx_batch.c`, `scripts/corpus_to_mxs.py` | derived from smo-recomp `tests/mx_all.c`, `tests/check_all_shaders.py` | GPL-3.0 |
 | `corpus/sascha_dksh/*.dksh` | compiled from SaschaWillems/Vulkan GLSL by `uam` 1.0.0 | sources MIT (Sascha Willems); `uam` is zlib-style plus Mesa MIT; output carries the source licence |
@@ -98,11 +98,11 @@ DebugMode retry); smo 135 valid (87 not translated, 72 of them texture handles, 
 
 ## Changes for the NVN back end (S4d)
 
-- `harness/translator/spirv-pixld-*.patch` (five files): PIXLD.MY_INDEX reads `gl_SampleID` (new `IoVariable.SampleId`), `gl_PerVertex` declares `ClipDistance[7]`. Before the patch 33,361 of 33,744 pixel blocks hit "Shader instruction Pixld is not implemented"; after it none do.
+- PIXLD (formerly the five `spirv-pixld-*.patch` files, now in `translator/`): PIXLD.MY_INDEX reads `gl_SampleID` (new `IoVariable.SampleId`), `gl_PerVertex` declares `ClipDistance[7]`. Before the patch 33,361 of 33,744 pixel blocks hit "Shader instruction Pixld is not implemented"; after it none do.
 - `StaticGpuAccessor.cs`: the host profile reports no fragment shader interlock, so no module needs `SPV_EXT_fragment_shader_interlock`.
 - `scripts/make_code_corpus.py <corpus> --out <dir> [--verify <results dir>]`: collapses the 67,506-block survey corpus to the 13,016 distinct code blocks, keyed by the first 16 hex digits of sha1(code). `--verify` checks that blocks sharing code gave identical SPIR-V (9,750 groups, 0 differ).
 
-`spirv-nan.patch` is carried from Wonder but not applied (Wonder's published numbers were built without it).
+`spirv-nan.patch` was carried from Wonder but never applied (Wonder's published numbers were built without it); it was left out of the vendored translator and stays in git history.
 
 ## Cache completeness (S40)
 
@@ -115,7 +115,7 @@ DebugMode retry); smo 135 valid (87 not translated, 72 of them texture handles, 
 
 - `ampere/extract_corpus.py` also reads BNSH containers (`--romfs`, zstd), BNSH in `--main`, and DLSS CUDA kernels (`--exefs`);
   `docs/AMPERE.md` section 8. Results, commands and what the runtime needs: `notes/shaders.md` at the repo root.
-- Translator patches: `ampere-resource-slots.patch` (32 constant banks and storage slots), `ampere-bindless-pool.patch` and
+- Translator changes (formerly patches, now in `translator/`): `ampere-resource-slots.patch` (32 constant banks and storage slots), `ampere-bindless-pool.patch` and
   `ampere-no-bindless-to-array.patch` (handles that are not one constant-buffer word index the texture and sampler pools),
   `ampere-bindless-offsets.patch` (offset emulation for pool-indexed textures).
 - Harness: `--texture-pool N` / `--sampler-pool N` (pool array lengths, default 65536 / 4096), `--trace` (single block: stack of

@@ -26,8 +26,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## game-build/scripts
 
 - `build_fefw.ps1` (42) Configure + build ObeliskChamber.exe into game-build\fefw\build\<config> (runtime sources are compiled in;
-- `make-release-linux.sh` (171)
-- `make-release.ps1` (251) Packs the player zip: no game code or data in it.
+- `make-release-linux.sh` (158)
+- `make-release.ps1` (250) Packs the player zip: no game code or data in it.
 
 ## launcher
 
@@ -67,7 +67,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `prepare.rs` (267) `ObeliskChamber-launcher.exe --prepare --game <dump folder or .nup>`: Set up without a window, for RecompLauncher (recomplauncher.json at the top of the release;
 - `saves.rs` (567) Save backups: copies of the game's save folder in `save-backups/` of the run folder, made by the launcher before Play when something changed (the first Play, a new launcher vers...
 - `settings.rs` (298) Reads and edits the runtime's ini files in the run folder: ObeliskChamber.ini (every key: runtime/docs/CONFIG.md) and controls.ini (the play-mode file the game writes on its fir...
-- `setup.rs` (1339) First-run setup from a source checkout. The repository ships no game code: every step runs one of the repository's own scripts on the player's PC, against the player's own dump,...
+- `setup.rs` (1312) First-run setup from a source checkout. The repository ships no game code: every step runs one of the repository's own scripts on the player's PC, against the player's own dump,...
 - `steam.rs` (534) Linux: adds ObeliskChamber.exe to Steam as a non-Steam game (userdata/<account>/config/shortcuts.vdf), so it can be started from Steam and from the Steam Deck's Game Mode.
 - `update.rs` (589) Updates of the release package from inside the launcher: asks GitHub for the latest release, downloads its package for this platform (the -win64.zip, or the -linux-x64.tar.gz) w...
 
@@ -757,6 +757,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## tools/shaders
 
 - `fp16_census.py` (167)
+- `frag_to_compute.py` (277)
 - `inspect_subgroups.py` (64) Count subgroup-dependent modules in a translated shader cache.
 - `instruction_forms.py` (139)
 - `lighting_edit.py` (655)
@@ -819,13 +820,11 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## tools/shaders/scripts
 
-- `apply_patch.py` (120)
 - `build_corpus.py` (357)
 - `check_mufu_trig.py` (87)
 - `corpus_to_mxs.py` (110)
 - `dksh_to_corpus.py` (110)
 - `make_code_corpus.py` (83)
-- `setup_ryujinx.ps1` (16) Stage the three Ryujinx projects the translator needs into tools\shaders\third_party\ryubing (git-ignored).
 
 ## tools/shaders/smo
 
