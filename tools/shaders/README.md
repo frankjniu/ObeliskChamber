@@ -205,3 +205,7 @@ by atomics in completion order (ef6da91d) or a suspected race (77e4809e), are re
   and goes on. `--used` (from `shader_usage.py --used-out`) runs drawn shaders first; `--baseline` (an A-against-itself report of the
   old folder) separates regressions from shaders that never passed. Exit 1 on any regression. Local only: both folders are the
   player's own game.
+
+`--stats` (needs VK_KHR_pipeline_executable_properties; NVIDIA offers it): each report line also gets the driver's register count and
+binary size for A and B (`; A regs 167, binary N; B regs 128, binary M`), from the same pipelines the check makes. A register-count
+experiment on an edited shader then needs no game run: `nxrt_shader_verify --a <plain> --b <edited> --hashes <h> --stats --finite`.

@@ -68,9 +68,11 @@ struct Args {
     uint32_t groups = 2;   // work groups per dimension used (x, y; z = 1)
     uint32_t loop_cap = 262144;   // loop-header passes per invocation, all loops together (verify_loopcap.h); 0: off
     bool finite = false;          // --finite: seeded words are never inf/NaN or huge as floats (an edit exact only on finite inputs)
+    bool stats = false;           // --stats: the driver's register count and binary size of A and B (VK_KHR_pipeline_executable_properties)
 };
 
 bool g_finite = false;   // Args::finite, read by fill()
+bool g_stats = false;    // Args::stats, read by Gpu::init (the extension) and the pipeline creations (the capture flag)
 
 std::string read_text(const fs::path& p) {
     std::ifstream f(p, std::ios::binary);
@@ -195,6 +197,7 @@ struct Gpu {
     VkPhysicalDeviceLimits vk_limits{};   // descriptor counts, for the texture pool arrays
     bool nonuniform_images = false;       // shaderSampledImageArrayNonUniformIndexing: the pool arrays are indexed per lane
     bool xfb = false;   // VK_EXT_transform_feedback: vertex shaders can be verified
+    bool pexe = false;  // --stats and VK_KHR_pipeline_executable_properties: pipelines are made with CAPTURE_STATISTICS
     uint32_t xfb_buffers = 0, xfb_stride = 0, xfb_stream = 0;   // its limits: buffers, bytes per vertex in a buffer / in stream 0
 
     Gpu() = default;
@@ -251,12 +254,20 @@ struct Gpu {
         vkEnumerateDeviceExtensionProperties(pd, nullptr, &next_count, nullptr);
         std::vector<VkExtensionProperties> exts(next_count);
         vkEnumerateDeviceExtensionProperties(pd, nullptr, &next_count, exts.data());
-        bool has_xfb = false;
-        for (const VkExtensionProperties& e : exts) has_xfb |= std::strcmp(e.extensionName, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME) == 0;
+        bool has_xfb = false, has_pexe = false;
+        for (const VkExtensionProperties& e : exts) {
+            has_xfb |= std::strcmp(e.extensionName, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME) == 0;
+            has_pexe |= std::strcmp(e.extensionName, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME) == 0;
+        }
         VkPhysicalDeviceTransformFeedbackFeaturesEXT fx = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT};
         if (has_xfb) f11.pNext = &fx;
+        VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR fpe = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
+        if (g_stats && has_pexe) { fpe.pNext = f13.pNext; f13.pNext = &fpe; }   // ahead of f12 -> f11 (-> fx)
         vkGetPhysicalDeviceFeatures2(pd, &f2);
         xfb = has_xfb && fx.transformFeedback;
+        pexe = g_stats && has_pexe && fpe.pipelineExecutableInfo;
+        if (g_stats && !pexe) std::fprintf(stderr, "--stats: %s does not offer pipeline executable statistics; no register counts\n", props.deviceName);
+        if (g_stats && has_pexe && !pexe) f13.pNext = &f12;   // the feature is off: leave it out of the device
         fx.geometryStreams = VK_FALSE;   // not needed
         feat.subgroup_size_control = f13.subgroupSizeControl;
         feat.compute_full_subgroups = f13.computeFullSubgroups;
@@ -283,9 +294,12 @@ struct Gpu {
         qi.queueCount = 1;
         qi.pQueuePriorities = &prio;
         VkDeviceCreateInfo di = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2};
-        const char* ext_names[] = {VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME};
-        if (xfb) { di.enabledExtensionCount = 1; di.ppEnabledExtensionNames = ext_names; }
+        std::vector<const char*> ext_names;
+        if (xfb) ext_names.push_back(VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME);
         else f11.pNext = nullptr;
+        if (pexe) ext_names.push_back(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+        di.enabledExtensionCount = static_cast<uint32_t>(ext_names.size());
+        di.ppEnabledExtensionNames = ext_names.empty() ? nullptr : ext_names.data();
         di.queueCreateInfoCount = 1;
         di.pQueueCreateInfos = &qi;
         VKC(vkCreateDevice(pd, &di, nullptr, &dev));
@@ -480,6 +494,43 @@ public:
     Verifier& operator=(const Verifier&) = delete;
     ~Verifier() {
         if (sampler) vkDestroySampler(g.dev, sampler, nullptr);
+    }
+
+    std::string last_stats;          // --stats: the statistics of the pipeline made last ("regs N, binary B")
+    std::string stats_a, stats_b;    // per shader: A's and B's (main resets them)
+
+    // The executable of the shader under test (fragment, compute, or the vertex shader when it is alone): register count, binary size.
+    void capture_stats(VkPipeline pipe, VkShaderStageFlags want) {
+        last_stats.clear();
+        if (!g.pexe || !pipe) return;
+        VkPipelineInfoKHR pi = {VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR};
+        pi.pipeline = pipe;
+        uint32_t ne = 0;
+        if (vkGetPipelineExecutablePropertiesKHR(g.dev, &pi, &ne, nullptr) != VK_SUCCESS || ne == 0) return;
+        std::vector<VkPipelineExecutablePropertiesKHR> props(ne, {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR});
+        if (vkGetPipelineExecutablePropertiesKHR(g.dev, &pi, &ne, props.data()) < VK_SUCCESS) return;
+        for (uint32_t i = 0; i < ne; ++i) {
+            if (!(props[i].stages & want)) continue;
+            VkPipelineExecutableInfoKHR ei = {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR};
+            ei.pipeline = pipe;
+            ei.executableIndex = i;
+            uint32_t ns = 0;
+            if (vkGetPipelineExecutableStatisticsKHR(g.dev, &ei, &ns, nullptr) != VK_SUCCESS || ns == 0) continue;
+            std::vector<VkPipelineExecutableStatisticKHR> st(ns, {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR});
+            if (vkGetPipelineExecutableStatisticsKHR(g.dev, &ei, &ns, st.data()) < VK_SUCCESS) continue;
+            std::string regs, bin;
+            for (const auto& x : st) {
+                const std::string n = x.name;
+                uint64_t v = 0;
+                if (x.format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR) v = x.value.u64;
+                else if (x.format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR) v = static_cast<uint64_t>(std::max<int64_t>(0, x.value.i64));
+                else continue;
+                if (regs.empty() && n.find("Register") != std::string::npos) regs = std::to_string(v);   // NVIDIA "Register Count"
+                if (bin.empty() && n.find("Binary Size") != std::string::npos) bin = std::to_string(v);
+            }
+            last_stats = "regs " + (regs.empty() ? std::string("?") : regs) + ", binary " + (bin.empty() ? std::string("?") : bin);
+            return;
+        }
     }
 
     bool init(int gpu) {
@@ -897,6 +948,7 @@ private:
         VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rci};
         gi.stageCount = 2;
         gi.pStages = st;
+        if (g.pexe) gi.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
         gi.pVertexInputState = &vi;
         gi.pInputAssemblyState = &ia;
         gi.pViewportState = &vp;
@@ -909,6 +961,7 @@ private:
         vkDestroyShaderModule(g.dev, vs, nullptr);
         vkDestroyShaderModule(g.dev, fs, nullptr);
         if (pr != VK_SUCCESS) { pipe = VK_NULL_HANDLE; why = "pipeline creation failed (" + std::to_string(pr) + ")"; return false; }
+        capture_stats(pipe, VK_SHADER_STAGE_FRAGMENT_BIT);
         return true;
     }
 
@@ -955,6 +1008,7 @@ private:
         VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rci};
         gi.stageCount = 1;
         gi.pStages = &st;
+        if (g.pexe) gi.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
         gi.pVertexInputState = &vi;
         gi.pInputAssemblyState = &ia;
         gi.pViewportState = &vp;
@@ -965,6 +1019,7 @@ private:
         const VkResult pr = vkCreateGraphicsPipelines(g.dev, VK_NULL_HANDLE, 1, &gi, nullptr, &pipe);
         vkDestroyShaderModule(g.dev, vs, nullptr);
         if (pr != VK_SUCCESS) { pipe = VK_NULL_HANDLE; why = "pipeline creation failed (" + std::to_string(pr) + ")"; return false; }
+        capture_stats(pipe, VK_SHADER_STAGE_VERTEX_BIT);
         return true;
     }
 
@@ -1024,9 +1079,11 @@ private:
             VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rs{};
             gpu::require_guest_subgroup(ci.stage, rs, gpu::subgroup_shader(m.words), g.feat, g.limits);
             ci.layout = layout;
+            if (g.pexe) ci.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
             const VkResult pr = vkCreateComputePipelines(g.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &pipe);
             vkDestroyShaderModule(g.dev, sm, nullptr);
             if (pr != VK_SUCCESS) { pipe = VK_NULL_HANDLE; why = "pipeline creation failed (" + std::to_string(pr) + ")"; return false; }
+            capture_stats(pipe, VK_SHADER_STAGE_COMPUTE_BIT);
         }
 
         // descriptors
@@ -1315,12 +1372,14 @@ Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string
         Outputs oa, oa2, ob, ob2;
         size_t n = 0;
         if (!v.run(a, by_slot, seed, args.groups, cap, oa, why) || !v.run(a, by_slot, seed, args.groups, cap, oa2, why)) { r.detail = "A: " + why; return r; }
+        if (v.stats_a.empty()) v.stats_a = v.last_stats;
         std::string d = first_difference(oa, oa2, &n);
         if (!d.empty()) { r.status = "nondeterministic"; r.detail = "A: " + where + ": " + d; return r; }
         changed += changed_words(oa);
         if (cap) missed = std::max(missed, v.cap_missed);
         if (!fb) continue;
         if (!v.run(b, by_slot, seed, args.groups, cap, ob, why) || !v.run(b, by_slot, seed, args.groups, cap, ob2, why)) { r.detail = "B: " + why; return r; }
+        if (v.stats_b.empty()) v.stats_b = v.last_stats;
         d = first_difference(ob, ob2, &n);
         if (!d.empty()) { r.status = "nondeterministic"; r.detail = "B: " + where + ": " + d; return r; }
         d = first_difference(oa, ob, &n);
@@ -1355,6 +1414,7 @@ bool parse(int argc, char** argv, Args& a) {
         else if (s == "--seeds") a.seeds = std::max(1, std::atoi(next().c_str()));
         else if (s == "--gpu") a.gpu = std::atoi(next().c_str());
         else if (s == "--finite") a.finite = true;
+        else if (s == "--stats") a.stats = true;
         else if (s == "--loop-cap") a.loop_cap = static_cast<uint32_t>(std::max(0, std::atoi(next().c_str())));
         else if (s == "--groups") a.groups = static_cast<uint32_t>(std::max(1, std::atoi(next().c_str())));
         else if (s == "--not-used") {   // one hash prefix per line; text after it (or a line starting with #) is a comment
@@ -1385,10 +1445,11 @@ bool parse(int argc, char** argv, Args& a) {
 int main(int argc, char** argv) {
     Args args;
     if (!parse(argc, argv, args)) {
-        std::fprintf(stderr, "usage: nxrt_shader_verify --a <spirv dir> [--b <spirv dir>] (--hashes h1,h2 | --all | --capture dir) [--skip h1,h2] [--not-used list.txt] [--may-vary h1,h2] [--seeds 8] [--groups 2] [--loop-cap 262144 (0: off)] [--finite] [--gpu N] [--out report.tsv]\n");
+        std::fprintf(stderr, "usage: nxrt_shader_verify --a <spirv dir> [--b <spirv dir>] (--hashes h1,h2 | --all | --capture dir) [--skip h1,h2] [--not-used list.txt] [--may-vary h1,h2] [--seeds 8] [--groups 2] [--loop-cap 262144 (0: off)] [--finite] [--stats] [--gpu N] [--out report.tsv]\n");
         return 2;
     }
     g_finite = args.finite;
+    g_stats = args.stats;
     Folder fa, fb;
     if (!fa.open(args.a)) { std::fprintf(stderr, "%s is not a folder\n", args.a.c_str()); return 2; }
     if (!args.b.empty() && !fb.open(args.b)) { std::fprintf(stderr, "%s is not a folder\n", args.b.c_str()); return 2; }
@@ -1426,7 +1487,10 @@ int main(int argc, char** argv) {
             std::fprintf(out, "%s\tnot-used\tlisted in --not-used (the port never runs it)\n", h.c_str());
             continue;
         }
+        v.stats_a.clear();
+        v.stats_b.clear();
         Result r = verify(v, fa, args.b.empty() ? nullptr : &fb, h, args);
+        if (args.stats && !v.stats_a.empty()) r.detail += "; A " + v.stats_a + (v.stats_b.empty() ? std::string() : "; B " + v.stats_b);
         if (r.status == "nondeterministic" && listed(args.may_vary)) r.status = "varies";   // known order-dependent results (--may-vary)
         ++totals[r.status];
         std::fprintf(out, "%s\t%s\t%s\n", h.c_str(), r.status.c_str(), r.detail.c_str());
