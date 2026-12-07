@@ -560,7 +560,7 @@ def edit_text(text, edits):
 # derivative groups of 2x2 quads (GL_KHR_compute_shader_derivatives; VK_KHR_compute_shader_derivatives with computeDerivativeGroupQuads,
 # which the runtime checks), the same quads a fragment shader has. Not bit-exact by construction: the interpolated input is rebuilt from the
 # pixel position (uv = (pixel + 0.5) / size * uv_scale + uv_offset, both pushed by the runtime), so expect last-bit differences;
-# screenshots decide. Its one input is that uv (vec2, or vec4 with zw = (0, 1) as the full-screen vertex shader writes).
+# screenshots decide. Every vec2 input gets that mapping: a shader with another kind of vec2 input needs its own (none here).
 CS_GROUP = (16, 32)                  # 512 threads: at most 128 registers on NVIDIA (65,536 a SM); both even, as quad derivatives need
 CS_FRAG_Z = 0.0                      # gl_FragCoord.z of the full-screen triangle
 CS_SET = 3                           # the target's storage image: set 3 binding 0 (the translated shader leaves set 3 empty; the runtime checks)
@@ -586,8 +586,7 @@ def fragment_to_compute(src):
         out.append(line)
     text = '\n'.join(out)
     _need(len(outputs) == 1 and outputs[0][0] == 0 and outputs[0][1] == 'vec4', "one vec4 colour output at location 0")
-    # one input, the full-screen uv: a vec2, or a vec4 whose .zw the vertex shader sets to (0, 1) (6385c299: RenderDoc, Dec 7, all 3 vertices)
-    _need(len(inputs) == 1 and inputs[0][0] in ('vec2', 'vec4'), "one vec2 or vec4 input (the full-screen uv)")
+    _need(all(typ == 'vec2' for typ, _ in inputs), "only vec2 inputs (the full-screen uv)")
     _need('void main()' in text, "void main()")
     _need(not re.search(r'\bset\s*=\s*' + str(CS_SET) + r'\b', text), f"set {CS_SET} unused")
     _need('push_constant' not in text, "no push constants")
@@ -615,10 +614,9 @@ def fragment_to_compute(src):
     o = outputs[0][2]
     main = ['void main()', '{', '    uvec2 _cs_id = gl_GlobalInvocationID.xy;',
             f'    _cs_fragcoord = vec4(vec2(_cs_id) + vec2(0.5), {CS_FRAG_Z!r}, 1.0);']
-    for typ, name in inputs:
-        # the runtime pushes the scale and offset: y turns over with the viewport ([nvn] lighting_compute_flip)
-        uv = '_cs_fragcoord.xy / vec2(_cs_push.size) * _cs_push.uv_scale + _cs_push.uv_offset'
-        main.append(f'    {name} = {uv};' if typ == 'vec2' else f'    {name} = vec4({uv}, 0.0, 1.0);')
+    for _, name in inputs:
+        # the runtime pushes the scale and offset: y turns over with the window origin ([nvn] lighting_compute_flip)
+        main.append(f'    {name} = _cs_fragcoord.xy / vec2(_cs_push.size) * _cs_push.uv_scale + _cs_push.uv_offset;')
     main += ['    _cs_main();',   # every lane runs it (the quads' helpers past the edge too); only pixels of the target are stored
              f'    if (!_cs_discarded && all(lessThan(_cs_id, _cs_push.size))) imageStore(_cs_target, ivec2(_cs_id), {o});', '}']
     return '\n'.join(lines) + '\n' + '\n'.join(main) + '\n'
@@ -871,12 +869,9 @@ def self_test():
     assert '{ _cs_discarded = true; return; }' in cs and 'void _cs_main()' in cs and cs.count('void main()') == 1
     assert 'color = a * _cs_fragcoord.x;' in cs and 'vec2 in_uv;' in cs and 'vec4 color;' in cs
     assert 'imageStore(_cs_target, ivec2(_cs_id), color);' in cs and 'set = 3, binding = 0, rgba16f' in cs
-    cs4 = fragment_to_compute(frag.replace('in vec2 in_uv;', 'in vec4 in_uv;'))
-    assert 'in_uv = vec4(_cs_fragcoord.xy / vec2(_cs_push.size) * _cs_push.uv_scale + _cs_push.uv_offset, 0.0, 1.0);' in cs4
     for bad in (frag.replace('vec4 color;', 'vec4 color;\nlayout(location = 1) out vec4 more;'),
                 frag.replace('set = 1', 'set = 3'), frag.replace('gl_FragCoord.x', 'gl_FragDepth'),
-                frag.replace('in vec2 in_uv;', 'in vec3 in_uv;'),
-                frag.replace('in vec2 in_uv;', 'in vec2 in_uv;\nlayout(location = 1) in vec2 in_b;')):
+                frag.replace('in vec2 in_uv;', 'in vec4 in_uv;')):
         try:
             fragment_to_compute(bad)
             raise AssertionError('compute variant accepted a shader it must refuse')
