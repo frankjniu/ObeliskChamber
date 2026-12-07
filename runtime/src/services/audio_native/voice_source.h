@@ -11,8 +11,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <emmintrin.h>
 
 #include "adpcm.h"
+#include "dsp_switch.h"
 #include "mix.h"
 #include "src_tables.h"
 
@@ -121,6 +123,146 @@ inline void resample_low(float* out, const int16_t* in, float ratio, float& frac
     }
 }
 
+// The decode scratch (one per thread), shared by the plain and the fast path.
+inline int16_t* scratch() {
+    static thread_local int16_t temp[kTemp];
+    return temp;
+}
+
+// ----- [audio] fast_dsp: the default-quality resampler, the same bits as resample_fir<4>() -----
+//
+// The plain path clears the whole 0x3F00-sample scratch every call and runs the 4-tap filter one output at a time. The fast path clears
+// only what the filter can read (decoded part + kFastMargin), works out every output's input position and filter phase first (the same
+// float steps as resample_fir(), in the same order), then runs the filter four outputs at a time with SSE2: each lane does the plain
+// path's products and left-to-right sum for its own output, then the same round-to-nearest-even. At ratio 1 (the voice's rate is the
+// output rate, pitch 1) the phase stops moving after the first step, so the whole frame uses one filter row.
+
+constexpr int32_t kFastMargin = 16;    // scratch samples cleared past the decoded part
+constexpr int32_t kFastMaxCount = 1024;  // outputs per call the fast path takes (a 5 ms frame is 240)
+
+// A default-quality curve as floats, coefficient / 32768 (what resample_fir() computes for each tap), one 16-byte row per phase.
+struct CurveF {
+    alignas(16) float k[128][4];
+};
+
+inline CurveF make_curve_f(const int16_t* t) {
+    CurveF c{};
+    for (int r = 0; r < 128; r++)
+        for (int k = 0; k < 4; k++) c.k[r][k] = static_cast<float>(t[r * 4 + k]) / 32768.0f;
+    return c;
+}
+
+inline const float* curve_f(const int16_t* table) {
+    using namespace src_tables;
+    static const CurveF d0 = make_curve_f(kDefault0), d1 = make_curve_f(kDefault1), d2 = make_curve_f(kDefault2);
+    return (table == kDefault0 ? d0 : table == kDefault1 ? d1 : d2).k[0];
+}
+
+// round_even() on four lanes.
+inline __m128 round_even_ps(__m128 x) {
+    const __m128 signbit = _mm_set1_ps(-0.0f);
+    const __m128 sign = _mm_and_ps(x, signbit);
+    const __m128 small = _mm_cmplt_ps(_mm_andnot_ps(signbit, x), _mm_set1_ps(8388608.0f));  // false for NaN too
+    const __m128 r = _mm_or_ps(_mm_cvtepi32_ps(_mm_cvtps_epi32(x)), sign);
+    return _mm_or_ps(_mm_and_ps(small, r), _mm_andnot_ps(small, x));
+}
+
+// One output, as resample_fir<4>() computes it, from the float input and float row.
+inline float fir4_one(const float* x, const float* k) {
+    float mix = x[0] * k[0];
+    mix = mix + x[1] * k[1];
+    mix = mix + x[2] * k[2];
+    mix = mix + x[3] * k[3];
+    return round_even(mix);
+}
+
+// resample_fir<4>() over `in` for 0 <= fraction < 1 and ratio > 0. `in` must hold zeros up to `limit`; returns false, with nothing
+// written and `fraction` unchanged, when the filter would read past it (the caller then clears the rest and runs the plain one).
+inline bool resample_fir4_fast(float* out, const int16_t* in, int32_t limit, const int16_t* table, float ratio, float& fraction, int32_t n) {
+    if (n <= 0) return true;
+    alignas(16) static thread_local float fin[kTemp];
+    static thread_local int32_t posv[kFastMaxCount], rowv[kFastMaxCount];
+    const float* curve = curve_f(table);
+
+    float f = fraction;
+    bool steady = false;
+    if (ratio == 1.0f) {
+        // fraction += 1; pos += trunc(fraction); fraction -= trunc(fraction): if one step gives back the same fraction and moves by
+        // one sample, every step does.
+        const float g = f + 1.0f;
+        steady = static_cast<int32_t>(g) == 1 && g - 1.0f == f;
+    }
+    int32_t last;  // input position of the last output
+    if (steady) {
+        last = n - 1;
+    } else if (ratio < 1.0f) {
+        // Upsampling: fraction + ratio < 2, so trunc() is 0 or 1 and fraction - trunc() is fraction - 1.0f or fraction itself
+        // (x - 0.0f == x). Without the float-int-float round trip each step is about half as long.
+        int32_t pos = 0;
+        for (int32_t i = 0; i < n; i++) {
+            posv[i] = pos;
+            rowv[i] = static_cast<int32_t>(f * 128);
+            const float g = f + ratio;
+            const bool wrap = g >= 1.0f;
+            pos += wrap;
+            f = wrap ? g - 1.0f : g;
+        }
+        last = posv[n - 1];
+    } else {
+        int32_t pos = 0;
+        for (int32_t i = 0; i < n; i++) {
+            posv[i] = pos;
+            rowv[i] = static_cast<int32_t>(f * 128);
+            f += ratio;
+            const int32_t whole = static_cast<int32_t>(f);
+            pos += whole;
+            f -= static_cast<float>(whole);
+        }
+        last = posv[n - 1];
+    }
+    if (last + 4 > limit) return false;
+
+    // The input as floats (int16 to float is exact), eight at a time; the caller leaves room for the rounding up.
+    const int32_t m = last + 4;
+    for (int32_t i = 0; i < m; i += 8) {
+        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(in + i));
+        _mm_storeu_ps(fin + i, _mm_cvtepi32_ps(_mm_srai_epi32(_mm_unpacklo_epi16(v, v), 16)));
+        _mm_storeu_ps(fin + i + 4, _mm_cvtepi32_ps(_mm_srai_epi32(_mm_unpackhi_epi16(v, v), 16)));
+    }
+
+    int32_t i = 0;
+    if (steady) {
+        const float* k = curve + static_cast<int32_t>(f * 128) * 4;
+        const __m128 k0 = _mm_set1_ps(k[0]), k1 = _mm_set1_ps(k[1]), k2 = _mm_set1_ps(k[2]), k3 = _mm_set1_ps(k[3]);
+        for (; i + 4 <= n; i += 4) {
+            __m128 mix = _mm_mul_ps(_mm_loadu_ps(fin + i), k0);
+            mix = _mm_add_ps(mix, _mm_mul_ps(_mm_loadu_ps(fin + i + 1), k1));
+            mix = _mm_add_ps(mix, _mm_mul_ps(_mm_loadu_ps(fin + i + 2), k2));
+            mix = _mm_add_ps(mix, _mm_mul_ps(_mm_loadu_ps(fin + i + 3), k3));
+            _mm_storeu_ps(out + i, round_even_ps(mix));
+        }
+        for (; i < n; i++) out[i] = fir4_one(fin + i, k);
+        // fraction is unchanged
+    } else {
+        for (; i + 4 <= n; i += 4) {
+            __m128 x0 = _mm_loadu_ps(fin + posv[i]), x1 = _mm_loadu_ps(fin + posv[i + 1]), x2 = _mm_loadu_ps(fin + posv[i + 2]),
+                   x3 = _mm_loadu_ps(fin + posv[i + 3]);
+            __m128 k0 = _mm_load_ps(curve + rowv[i] * 4), k1 = _mm_load_ps(curve + rowv[i + 1] * 4),
+                   k2 = _mm_load_ps(curve + rowv[i + 2] * 4), k3 = _mm_load_ps(curve + rowv[i + 3] * 4);
+            _MM_TRANSPOSE4_PS(x0, x1, x2, x3);  // x<t> = tap t of the four outputs
+            _MM_TRANSPOSE4_PS(k0, k1, k2, k3);
+            __m128 mix = _mm_mul_ps(x0, k0);
+            mix = _mm_add_ps(mix, _mm_mul_ps(x1, k1));
+            mix = _mm_add_ps(mix, _mm_mul_ps(x2, k2));
+            mix = _mm_add_ps(mix, _mm_mul_ps(x3, k3));
+            _mm_storeu_ps(out + i, round_even_ps(mix));
+        }
+        for (; i < n; i++) out[i] = fir4_one(fin + posv[i], curve + rowv[i] * 4);
+        fraction = f;
+    }
+    return true;
+}
+
 inline void finish_buffer(SourceState& st, const WaveBufferDesc& wb) {
     st.valid[st.index++] = false;
     st.loops = 0;
@@ -137,11 +279,15 @@ inline void finish_buffer(SourceState& st, const WaveBufferDesc& wb) {
 //  * a starving voice (no valid buffer) resamples zeros for the missing part;
 //  * with kSkipResampling the decoded samples are copied as they are and the rest of `out` is left alone (the flag is meant for voices
 //    at the output rate and pitch 1; at other ratios the port overruns its output, we stop at `count`).
-inline void render_source(float* out, int32_t count, uint32_t target_rate, const SourceParams& p, const WaveBufferDesc (&wbs)[kWaveBuffers],
-                          SourceState& st) {
+//
+// Fast = true is the [audio] fast_dsp path: the same samples and state (tests/test_audio_native_source.cpp compares the two over random
+// voices), faster for what voices mostly are: default quality, one chunk, PCM16 or ADPCM. Anything else goes to the plain path.
+template <bool Fast>
+inline void render_source_impl(float* out, int32_t count, uint32_t target_rate, const SourceParams& p,
+                               const WaveBufferDesc (&wbs)[kWaveBuffers], SourceState& st) {
     using namespace source_detail;
-    static thread_local int16_t temp[kTemp];
-    std::memset(temp, 0, sizeof(temp));
+    int16_t* const temp = scratch();
+    if constexpr (!Fast) std::memset(temp, 0, kTemp * sizeof(int16_t));
 
     const float ratio = static_cast<float>(p.rate) / static_cast<float>(target_rate) * p.pitch;
     const int32_t taps = taps_of(p.quality);
@@ -152,6 +298,14 @@ inline void render_source(float* out, int32_t count, uint32_t target_rate, const
     if (needed + taps > kTemp || needed < 0) return;
 
     const int32_t per_chunk = std::min(trunc_i32(std::trunc((static_cast<float>(kTemp) - fraction) / ratio)), count);
+    if constexpr (Fast) {
+        // One chunk (to_decode == needed), with room for the cleared margin and the eight-at-a-time conversion past it.
+        if (p.quality != SrcQuality::Default || skip || !(ratio > 0.0f) || !(fraction >= 0.0f && fraction < 1.0f) || per_chunk < count ||
+            count > kFastMaxCount || needed + taps + kFastMargin + 8 > kTemp) {
+            render_source_impl<false>(out, count, target_rate, p, wbs, st);
+            return;
+        }
+    }
     int32_t index = static_cast<int32_t>(st.index);
     uint64_t played = st.played;
     int32_t offset = st.offset;
@@ -198,10 +352,11 @@ inline void render_source(float* out, int32_t count, uint32_t target_rate, const
                         got = 0;
                     } else {
                         const int32_t n = std::min(want, span - offset);
+                        const auto* data = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(wb.buffer));
                         got = n <= 0 ? 0
-                                     : static_cast<int32_t>(decode_adpcm(dst, reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(wb.buffer)),
-                                                                         wb.buffer_size, static_cast<uint64_t>(first + offset),
-                                                                         static_cast<uint32_t>(n), p.coefs, p.ncoefs, st.adpcm));
+                                     : static_cast<int32_t>((Fast ? decode_adpcm_fast : decode_adpcm)(
+                                           dst, data, wb.buffer_size, static_cast<uint64_t>(first + offset), static_cast<uint32_t>(n), p.coefs,
+                                           p.ncoefs, st.adpcm));
                     }
                     break;
                 case SourceFormat::Pcm16:
@@ -213,7 +368,10 @@ inline void render_source(float* out, int32_t count, uint32_t target_rate, const
                     const size_t start = static_cast<size_t>(p.channels) * static_cast<size_t>(first + offset);
                     if (p.format == SourceFormat::Pcm16) {
                         const auto* src = reinterpret_cast<const int16_t*>(static_cast<uintptr_t>(wb.buffer)) + start;
-                        for (int32_t i = 0; i < n; i++) dst[i] = src[i * p.channels + p.channel];
+                        if (Fast && p.channels == 1)
+                            std::memcpy(dst, src, static_cast<size_t>(n) * sizeof(int16_t));
+                        else
+                            for (int32_t i = 0; i < n; i++) dst[i] = src[i * p.channels + p.channel];
                     } else {
                         const auto* src = reinterpret_cast<const float*>(static_cast<uintptr_t>(wb.buffer)) + start;
                         for (int32_t i = 0; i < n; i++) dst[i] = float_to_s16(src[i * p.channels + p.channel] * 32767.0f);
@@ -261,6 +419,16 @@ inline void render_source(float* out, int32_t count, uint32_t target_rate, const
 
         if (skip) {
             for (int32_t j = 0; j < y && j < count; j++) out[j] = static_cast<float>(temp[j]);  // the port writes past `count` here
+        } else if constexpr (Fast) {
+            // Default quality only (checked above). The plain path's scratch is all zeros past the decoded part; here only up to `limit`.
+            const int32_t limit = base + to_decode + kFastMargin;
+            std::memset(temp + base + y, 0, static_cast<size_t>(limit - base - y) * sizeof(int16_t));
+            const int16_t* table = curve(p.quality, ratio);
+            if (!resample_fir4_fast(out, temp, limit, table, ratio, fraction, chunk)) {
+                std::memset(temp + limit, 0, static_cast<size_t>(kTemp - limit) * sizeof(int16_t));
+                resample_fir<4>(out, temp, table, ratio, fraction, chunk);
+            }
+            std::memcpy(st.history, temp + to_decode, static_cast<size_t>(taps) * sizeof(int16_t));
         } else {
             std::memset(temp + base + y, 0, static_cast<size_t>(to_decode - y) * sizeof(int16_t));
             if (p.quality == SrcQuality::Low)
@@ -280,6 +448,25 @@ inline void render_source(float* out, int32_t count, uint32_t target_rate, const
     st.played = played;
     st.index = static_cast<uint32_t>(index);
     st.fraction = fraction;
+}
+
+inline void render_source_plain(float* out, int32_t count, uint32_t target_rate, const SourceParams& p,
+                                const WaveBufferDesc (&wbs)[kWaveBuffers], SourceState& st) {
+    render_source_impl<false>(out, count, target_rate, p, wbs, st);
+}
+
+inline void render_source_fast(float* out, int32_t count, uint32_t target_rate, const SourceParams& p,
+                               const WaveBufferDesc (&wbs)[kWaveBuffers], SourceState& st) {
+    render_source_impl<true>(out, count, target_rate, p, wbs, st);
+}
+
+// The plain path, or with [audio] fast_dsp the fast one (same output).
+inline void render_source(float* out, int32_t count, uint32_t target_rate, const SourceParams& p, const WaveBufferDesc (&wbs)[kWaveBuffers],
+                          SourceState& st) {
+    if (fast_dsp())
+        render_source_fast(out, count, target_rate, p, wbs, st);
+    else
+        render_source_plain(out, count, target_rate, p, wbs, st);
 }
 
 }  // namespace nxrt::audio_native

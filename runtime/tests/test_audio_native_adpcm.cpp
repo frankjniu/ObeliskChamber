@@ -3,6 +3,7 @@
 // on random streams: every sample and the carried state must match, for whole-stream decodes and for decodes in chunks that start and
 // end inside frames (how the renderer decodes 240-sample frames at any pitch).
 #include <cstdint>
+#include <cstring>
 #include <random>
 #include <vector>
 
@@ -62,6 +63,34 @@ NXTEST(native_adpcm_matches_the_port_in_chunks) {
             CHECK_EQ(st.hist0, ctx.history0);
             CHECK_EQ(st.hist1, ctx.history1);
             pos += got;
+        }
+    }
+}
+
+// [audio] fast_dsp: decode_adpcm_fast() against decode_adpcm() (checked above against the port), including what the renderer never
+// asks for: data cut inside a frame, decodes past the end, a whole random word as the carried header, short coefficient tables.
+NXTEST(native_adpcm_fast_matches_plain) {
+    std::mt19937 rng(4321);
+    for (int iter = 0; iter < 3000; iter++) {
+        Stream s = random_stream(rng, 1 + static_cast<int32_t>(rng() % 40), iter % 4 == 3);
+        if (rng() % 3 == 0) s.data.resize(s.data.size() - rng() % std::min<size_t>(s.data.size(), 9));  // cut, maybe inside a frame
+        const size_t ncoefs = rng() % 5 == 0 ? rng() % 17 : 16;
+        nxrt::audio_native::AdpcmState a{}, b{};
+        a.header = b.header = rng() % 4 == 0 ? static_cast<int16_t>(rng()) : static_cast<int16_t>(static_cast<uint8_t>(rng()));
+        a.hist0 = b.hist0 = static_cast<int16_t>(rng());
+        a.hist1 = b.hist1 = static_cast<int16_t>(rng());
+        std::vector<int16_t> oa(1024, 0x1111), ob(1024, 0x1111);
+        uint64_t pos = rng() % 30;
+        for (int k = 0; k < 12; k++) {
+            const uint32_t count = rng() % 8 == 0 ? 0 : 1 + rng() % (rng() % 2 ? 14 : 200);
+            const uint32_t ga = nxrt::audio_native::decode_adpcm(oa.data(), s.data.data(), s.data.size(), pos, count, s.coefs, ncoefs, a);
+            const uint32_t gb = nxrt::audio_native::decode_adpcm_fast(ob.data(), s.data.data(), s.data.size(), pos, count, s.coefs, ncoefs, b);
+            CHECK_EQ(gb, ga);
+            CHECK(std::memcmp(ob.data(), oa.data(), oa.size() * sizeof(int16_t)) == 0);
+            CHECK_EQ(b.header, a.header);
+            CHECK_EQ(b.hist0, a.hist0);
+            CHECK_EQ(b.hist1, a.hist1);
+            pos += rng() % 5 == 0 ? rng() % 20 : ga;  // sometimes jump (a loop start)
         }
     }
 }

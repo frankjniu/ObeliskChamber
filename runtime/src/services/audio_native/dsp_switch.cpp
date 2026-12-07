@@ -32,6 +32,18 @@ void set_modes_for_tests(DspMode dsp, GenMode gen) {
 
 void set_updater_mode_for_tests(UpdMode upd) { g_test_upd.store(static_cast<int>(upd)); }
 
+namespace {
+std::atomic<int> g_test_fast{-1};  // set_fast_dsp_for_tests
+}  // namespace
+
+void set_fast_dsp_for_tests(bool on) { g_test_fast.store(on ? 1 : 0); }
+
+bool fast_dsp() {
+    if (const int t = g_test_fast.load(std::memory_order_relaxed); t >= 0) return t != 0;
+    static const bool on = nxrt::config_get_bool("audio", "fast_dsp", false);
+    return on;
+}
+
 std::mutex& shadow_dsp_gate() {
     static std::mutex& gate = *new std::mutex;  // never destroyed: the renderer thread may hold it at exit
     return gate;
