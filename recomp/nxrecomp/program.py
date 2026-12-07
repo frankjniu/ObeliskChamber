@@ -530,11 +530,12 @@ def lift_function(env, entry):
             env.opt_flag_notes.append((entry, bool(info.get('flag_entry')), bool(info.get('flag_after_call'))))
         if 'tregs' in env.opt and not info.get('skipped') and not modded:
             text, _ = opt.temps_local(text, env.nonabi)
-        # 'nvlocal' (experimental): x19..x28 in locals; boundary functions keep the plain code (opt.callee_saved_local)
+        # 'nvlocal': x19..x28 in locals; boundary functions keep the plain code (opt.callee_saved_local)
         # (not with 'xregs': it would declare gx19..gx28 too)
         if 'nvlocal' in env.opt and 'xregs' not in env.opt and not info.get('skipped') and not modded and not two \
                 and not fn.has_br_fallback and entry not in env.nonabi and entry not in env.cfa_cs \
-                and entry not in env.cs_alien and not env.last_cs_alien and not calls_non_abi_import(env, text):
+                and entry not in env.cs_alien and not env.last_cs_alien and entry not in env.cfg.nvlocal_plain \
+                and not calls_non_abi_import(env, text):
             # a call or tail call of a cs_alien function returns the text unchanged, as a branch into a piece does
             text, _ = opt.callee_saved_local(text, env.nonabi | env.cs_alien)
     if two:

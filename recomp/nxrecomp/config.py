@@ -62,6 +62,11 @@ class GameConfig:
     # The environment variable NXRECOMP_OPT overrides it.
     opt = ()
 
+    # 'nvlocal': entries that keep the plain code (x19..x28 in the context) although nothing in the lifted code needs it: callers of a
+    # native function registered in the function table at run time (fn_register, module_override_symbol) that reads its caller's
+    # x19..x28 outside the AAPCS64. Absolute addresses.
+    nvlocal_plain = ()
+
     # host function names to treat as noreturn-like terminators (none by default)
     noreturn_imports = ()
 

@@ -41,6 +41,9 @@ class Config(GameConfig):
     # 'nvlocal': x19..x28 in function locals, never synced with the context at calls (opt.callee_saved_local; PR 331: laptop two
     # batches areas 1 / 3 / 5 +2.8..+4.4 %, desktop area 1 +2.5 %, ranges apart; exe -6 %). NXRECOMP_OPT without it turns it off.
     opt = ('flags', 'vstore', 'tregs', 'loopbar', 'nvlocal')
+    # the two callers of the region attachment's getRTTI (main 0x1b450) that portrait_full's full_rtti_wrap (runtime
+    # ObeliskChamber_wide.cpp, through the function table) reads x19 / x24 of: the capture setup and the per-frame corner read
+    nvlocal_plain = (0x71019434a0, 0x710194acc0)
     # nnSdk 22.2.0's C string routines run natively (cxx.h hle_*; same results, checked against the lifted routines by
     # recomp/tests/hle_libc_test.cpp). Address: (body, the routine's first instruction words).
     inline_replace = {
