@@ -1,4 +1,4 @@
-# passes: our IR optimizations
+# passes: our IR optimizations and transforms
 
 Nx.Shaders.Passes, compiled into the translator assembly (it works on the translator's IR types). Each file is derived from the
 Ryujinx pass named in its header (MIT, Copyright (c) Ryujinx Team and Contributors; licence text in `../licenses/LICENSE.Ryubing.MIT`
