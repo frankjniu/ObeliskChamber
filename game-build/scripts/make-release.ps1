@@ -152,7 +152,10 @@ if ($sdkBin -and (Test-Path (Join-Path $sdkBin 'spirv-cross.exe')) -and $glslang
 # The shader checker (target nxrt_shader_verify, built in the runtime DLL's build folder): when a translator update changes the lighting
 # shader, lighting_edit.py redoes only the exact edits and keeps them only if the checker finds every output word the same; without the
 # checker that shader stays plain. Optional: a package without it still works, it just can't keep the edit across translator updates.
-$verifyExe = Get-ChildItem $RtDir -Recurse -Filter 'nxrt_shader_verify.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+$verifyExe = Get-ChildItem $RtDir -Recurse -Filter 'nxrt_shader_verify.exe' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if ($verifyExe -and $verifyExe.LastWriteTime -lt (Get-Item (Join-Path $RtDir 'fefw_rt.dll')).LastWriteTime) {
+    Write-Warning "$($verifyExe.FullName) is older than fefw_rt.dll: build target nxrt_shader_verify again so the package's checker matches this runtime."
+}
 if ($verifyExe) {
     Put $verifyExe.FullName 'tools\shaders\bin\nxrt_shader_verify.exe'
     Get-ChildItem $verifyExe.DirectoryName -Filter 'astcdec-*-shared.dll' -ErrorAction SilentlyContinue | ForEach-Object { Put $_.FullName "tools\shaders\bin\$($_.Name)" }

@@ -197,7 +197,7 @@ by atomics in completion order (ef6da91d) or a suspected race (77e4809e), are re
 
 - **Lighting edit** (`lighting_edit.py`): the edit is reviewed against the TESTED SHA-256 of the translated module. When a translator
   change gives that shader a new SHA-256, the exact edits (`probes`, `fake_loops`) are redone on the new module and written only if
-  `nxrt_shader_verify` (8 seeds, plain new module as A, edited as B) passes; `sun_shadows` (not exact) needs a new review. Otherwise the
+  `nxrt_shader_verify` (8 seeds, plain new module as A, edited as B) passes; `sun_shadows` (not exact) needs a new review, so only the exact edits are written then (fake_loops changes the loops, which the verifier cannot compare). Otherwise the
   shader stays plain and `edit.json` names why under `left_alone`. The release package carries the checker in `tools/shaders/bin` when
   `make-release.ps1` finds `nxrt_shader_verify.exe` in the runtime DLL's build folder.
 - **Every shader** (`translator_regress.py`): `--old` (the cache's `spirv` folder from the old translator) against `--new` (the same

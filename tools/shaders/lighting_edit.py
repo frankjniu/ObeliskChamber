@@ -483,7 +483,9 @@ def edit_one(h, spirv_dir, out_dir, cross, glslang, allow_untested, keep, edits=
     tmp = tempfile.mkdtemp(prefix='lighting_edit_')
     try:
         if not tested and not allow_untested:
-            exact = tuple(e for e in edits if e in EXACT_EDITS)
+            # fake_loops removes loops, and the verifier's loop budget only compares modules with the same loops: it can't be checked
+            exact = tuple(e for e in edits if e in EXACT_EDITS and e != 'fake_loops')
+            dropped = [e for e in edits if e not in exact]
             why = (f"{h}: left alone. Your translated shader (sha256 {sha[:16]}) is not one this edit was measured on (a translator "
                    f"update changes it)")
             if not verify:
@@ -491,17 +493,22 @@ def edit_one(h, spirv_dir, out_dir, cross, glslang, allow_untested, keep, edits=
             if not exact:
                 return why + "; none of these edits can be checked by the verifier. The game uses the translated shader as before."
             try:
-                module, _ = make_module(path, data, exact, cross, glslang, tmp)
+                new, notes = make_module(path, data, exact, cross, glslang, tmp, keep, h)
             except Skip as e:
                 return why + f"; the edit does not fit it ({e}). The game uses the translated shader as before."
-            status, detail = verify_exact(verify, spirv_dir, h, module, tmp)
+            print(f"lighting shader edit: {h}: checking the edit on your translated shader with the shader verifier (up to 5 minutes)", flush=True)
+            status, detail = verify_exact(verify, spirv_dir, h, new, tmp)
             if status != 'pass':
                 return why + f"; the shader verifier did not pass the exact edits ({status}: {detail}). The game uses the translated shader as before."
-            checked = f"exact edits ({', '.join(exact)}) checked identical by the shader verifier: {detail}"
-        try:
-            new, notes = make_module(path, data, edits, cross, glslang, tmp, keep, h)
-        except Skip as e:
-            return f"{h}: left alone ({e}); the game uses the translated shader as before."
+            # only the module the verifier checked is written: edits it can't check (sun_shadows, fake_loops) wait for a review
+            checked = f"exact edits ({', '.join(exact)}) checked identical by the shader verifier: {detail}" + \
+                      (f"; not applied (not checkable): {', '.join(dropped)}" if dropped else '')
+            edits = exact
+        else:
+            try:
+                new, notes = make_module(path, data, edits, cross, glslang, tmp, keep, h)
+            except Skip as e:
+                return f"{h}: left alone ({e}); the game uses the translated shader as before."
         os.makedirs(out_dir, exist_ok=True)
         dst = os.path.join(out_dir, h + '.spv')
         with open(dst + '.tmp', 'wb') as f:
@@ -509,7 +516,7 @@ def edit_one(h, spirv_dir, out_dir, cross, glslang, allow_untested, keep, edits=
         os.replace(dst + '.tmp', dst)
         how = '' if tested else (f" ({checked})" if checked else ' (a shader this edit was not measured on: --allow-untested)')
         return (f"{h}: edited ({'; '.join(notes)}). {len(data) // 4} words in, {len(new) // 4} out{how}",
-                sha, hashlib.sha256(new).hexdigest(), checked)
+                sha, hashlib.sha256(new).hexdigest(), checked, list(edits))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -622,19 +629,20 @@ def main():
         os.makedirs(a.keep, exist_ok=True)
     done, left = {}, {}
     for h in TARGETS:
+        # an edit from an earlier Set up goes first: if this run stops part way (launcher closed during the check), no stale edit stays
+        stale = os.path.join(a.out, h + '.spv')
+        if os.path.isfile(stale):
+            os.remove(stale)
         r = edit_one(h, a.spirv, a.out, cross, glslang, a.allow_untested, a.keep, edits, verify)
         if isinstance(r, tuple):
             print("lighting shader edit: " + r[0])
-            done[h] = {"input_sha256": r[1], "output_sha256": r[2], "edits": list(edits or TARGETS[h])}
+            done[h] = {"input_sha256": r[1], "output_sha256": r[2], "edits": r[4]}
             if r[3]:
                 done[h]["verified"] = r[3]
         else:
             print("lighting shader edit: " + r)
             if 'left alone' in r:
                 left[h] = r
-            stale = os.path.join(a.out, h + '.spv')   # an edit from an earlier run must not outlive a shader it no longer fits
-            if os.path.isfile(stale):
-                os.remove(stale)
     os.makedirs(a.out, exist_ok=True)
     with open(os.path.join(a.out, 'edit.json'), 'w', encoding='utf-8') as f:
         json.dump({"tool_version": TOOL_VERSION, "shaders": done, "left_alone": left}, f, indent=1)

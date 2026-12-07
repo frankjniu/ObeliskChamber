@@ -96,7 +96,7 @@ def pair(old, new, used=None, only_used=False):
 def lost_on(batch, got):
     """The shader the device was lost on: the last one with a result in batch order before the first not-run."""
     last = None
-    for h in batch:
+    for h in sorted(batch):   # the checker runs its hashes sorted, whatever order they were given in
         st = got.get(h, ('missing', ''))[0]
         if st == 'not-run':
             return last
@@ -104,8 +104,9 @@ def lost_on(batch, got):
     return None
 
 
-def run_checker(verify, a, b, todo, out_dir, extra, batch_size, max_relaunch, log):
-    """{hash: (status, detail)} for every hash in todo."""
+def run_checker(verify, a, b, todo, out_dir, extra, batch_size, max_relaunch, log, timeout_s=3600):
+    """{hash: (status, detail)} for every hash in todo. A lost GPU, a crash or a hang blames one shader (skipped from then on) and
+    runs the rest of the batch again, at most max_relaunch times."""
     res, relaunch, n = {}, 0, 0
     skip = list(extra.get('skip', []))
     queue = list(todo)
@@ -113,6 +114,8 @@ def run_checker(verify, a, b, todo, out_dir, extra, batch_size, max_relaunch, lo
         batch, queue = queue[:batch_size], queue[batch_size:]
         n += 1
         rep = os.path.join(out_dir, f'batch_{n:03d}.tsv')
+        if os.path.isfile(rep):
+            os.remove(rep)
         cmd = [verify, '--a', a, '--b', b, '--hashes', ','.join(batch), '--seeds', str(extra['seeds']), '--out', rep]
         if skip:
             cmd += ['--skip', ','.join(skip)]
@@ -121,33 +124,48 @@ def run_checker(verify, a, b, todo, out_dir, extra, batch_size, max_relaunch, lo
         if extra.get('may_vary'):
             cmd += ['--may-vary', ','.join(extra['may_vary'])]
         log(f'batch {n}: {len(batch)} shaders')
-        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace',
-                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        how = ''
+        try:
+            r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', timeout=timeout_s,
+                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            tail = r.stdout.strip().splitlines()[-1:] if r.stdout else []
+            how = f'the checker stopped (exit {r.returncode}{": " + tail[0] if tail else ""})'
+        except subprocess.TimeoutExpired:
+            how = f'the checker did not finish in {timeout_s} s'
+        except OSError as e:
+            raise RuntimeError(f'nxrt_shader_verify did not start: {e}')
         got = read_report(rep) if os.path.isfile(rep) else {}
-        if not got:
-            tail = '\n'.join(r.stdout.strip().splitlines()[-5:])
-            raise RuntimeError(f'nxrt_shader_verify wrote no report (exit {r.returncode}):\n{tail}')
-        # a hash is passed as a prefix; take the report rows whose full hash belongs to this batch
-        rest = []
-        for h in batch:
+        rest, unanswered = [], []
+        for h in sorted(batch):   # the checker's order
             st = got.get(h)
             if st is None:
-                res[h] = ('missing', 'no row in the checker report (skipped, or not in the old folder)')
+                if matches(h, skip):
+                    res[h] = ('error', res.get(h, ('', 'listed in --skip'))[1])
+                else:
+                    unanswered.append(h)
             elif st[0] == 'not-run':
                 rest.append(h)
             else:
                 res[h] = st
-        if rest:
-            bad = lost_on(batch, got)
-            if bad:
-                skip.append(bad)
-                res[bad] = ('error', res.get(bad, ('', ''))[1] + ' [device lost on this shader; skipped in later batches]')
-            relaunch += 1
-            if relaunch > max_relaunch:
-                for h in rest + queue:
-                    res[h] = ('not-run', f'more than {max_relaunch} device losses: stopped')
-                return res
-            queue = rest + queue
+        if not rest and not unanswered:
+            continue
+        # who stopped the run: the shader the device was lost on, else the first one without a row (a crash or hang there)
+        bad = lost_on(batch, got) if rest else None
+        if bad is None:
+            bad = unanswered[0]
+            res[bad] = ('error', how + ' on this shader; skipped in later batches')
+            unanswered = unanswered[1:]
+        else:
+            res[bad] = ('error', res.get(bad, ('', ''))[1] + ' [device lost on this shader; skipped in later batches]')
+        skip.append(bad)
+        relaunch += 1
+        again = [h for h in rest + unanswered if h != bad]
+        if relaunch > max_relaunch:
+            for h in again + queue:
+                res[h] = ('not-run', f'more than {max_relaunch} lost GPUs or checker crashes: stopped')
+            return res
+        log(f'batch {n}: {bad} stopped the checker; skipping it and running the other {len(again)} again')
+        queue = again + queue
     return res
 
 
@@ -161,9 +179,9 @@ def judge(rows, base):
         elif st == 'nondeterministic':
             # B-only nondeterminism is new; on A it was already there (a may-vary shader, a race in the shader)
             verdict = 'REGRESSION' if det.startswith('B:') and bst not in ('nondeterministic', 'varies') else 'known'
-        elif st == 'error' and bst in ('pass',):
-            verdict = 'REGRESSION'
-        elif st in ('only-a', 'only-b', 'error', 'missing', 'not-run'):
+        elif bst == 'pass' and st not in PASS_LIKE + ('not-used', 'varies', 'not-run'):
+            verdict = 'REGRESSION'   # passed against itself before, now unsupported/untested/error/missing against the new one
+        elif st in ('only-a', 'only-b', 'error', 'missing', 'not-run', 'unsupported'):
             verdict = 'look'
         else:
             verdict = 'ok'
@@ -201,7 +219,7 @@ def find_verify(given):
         return given if os.path.isfile(given) else None
     here = os.path.dirname(os.path.abspath(__file__))
     for d in (os.path.join(here, 'bin'), here):
-        for n in ('nxrt_shader_verify.exe', 'nxrt_shader_verify'):
+        for n in (('nxrt_shader_verify.exe',) if os.name == 'nt' else ('nxrt_shader_verify',)):
             if os.path.isfile(os.path.join(d, n)):
                 return os.path.join(d, n)
     return shutil.which('nxrt_shader_verify')
@@ -228,6 +246,9 @@ def self_test():
         got = {'bbbb2222': ('pass', ''), 'eeee5555': ('error', 'GPU error -4'), 'ffff6666': ('not-run', '')}
         assert lost_on(['bbbb2222', 'eeee5555', 'ffff6666'], got) == 'eeee5555'
         assert lost_on(['ffff6666'], {'ffff6666': ('not-run', '')}) is None
+        # given in drawn-first order, run sorted: the loss is on 5555, not on 1111 (first given)
+        got = {'0000': ('pass', ''), '1111': ('pass', ''), '5555': ('error', 'lost'), 'ffff': ('not-run', '')}
+        assert lost_on(['1111', 'ffff', '0000', '5555'], got) == '5555'
         # report reader
         rp = os.path.join(t, 'r.tsv')
         open(rp, 'w').write('hash\tstatus\tdetail\nbbbb2222\tfail\tseed 1: 3 words differ\n')
@@ -235,15 +256,17 @@ def self_test():
         # verdicts
         rows.update({'bbbb2222': ('fail', 'x'), 'eeee5555': ('nondeterministic', 'B: seed 2'),
                      'ffff6666': ('error', 'GPU error'), '11112222': ('nondeterministic', 'A: seed 1'),
-                     '33334444': ('untested', 'no output word changed')})
-        base = {'ffff6666': ('pass', ''), '33334444': ('untested', '')}
+                     '33334444': ('untested', 'no output word changed'), '55556666': ('unsupported', 'bindings'),
+                     '77778888': ('unsupported', 'depth-only')})
+        base = {'ffff6666': ('pass', ''), '33334444': ('untested', ''), '55556666': ('pass', ''), '77778888': ('unsupported', '')}
         j, counts = judge(rows, base)
         assert j['bbbb2222'][3] == 'REGRESSION' and j['eeee5555'][3] == 'REGRESSION' and j['ffff6666'][3] == 'REGRESSION'
+        assert j['55556666'][3] == 'REGRESSION' and j['77778888'][3] == 'look'
         assert j['11112222'][3] == 'known' and j['33334444'][3] == 'ok' and j['aaaa1111'][3] == 'ok' and j['cccc3333'][3] == 'look'
         reg = write_out(t, j, counts, ['ffff'], ['old: a', 'new: b'])
-        assert reg == ['bbbb2222', 'eeee5555', 'ffff6666'], reg
+        assert reg == ['55556666', 'bbbb2222', 'eeee5555', 'ffff6666'], reg
         s = open(os.path.join(t, 'summary.md')).read()
-        assert '3 regression(s)' in s and 'ffff6666 (drawn)' in s, s
+        assert '4 regression(s)' in s and 'ffff6666 (drawn)' in s, s
         # a fake checker: exercises batching and the device-loss relaunch
         fake = os.path.join(t, 'fake_verify.py')
         open(fake, 'w').write(
@@ -258,15 +281,17 @@ def self_test():
             '    if h in skip: continue\n'
             '    if lost: out.write(h + "\\tnot-run\\tthe device was lost earlier in this run\\n"); continue\n'
             '    if h == "lost0000": out.write(h + "\\terror\\tGPU error -4 (device lost: the run stops)\\n"); lost = True; continue\n'
+            '    if h == "crash000": out.flush(); sys.exit(3)\n'
             '    out.write(h + "\\tpass\\t8 seeds\\n")\n')
         verify = os.path.join(t, 'fake_verify.cmd' if os.name == 'nt' else 'fake_verify.sh')
         with open(verify, 'w') as f:
             f.write(f'@"{sys.executable}" "{fake}" %*\n' if os.name == 'nt' else f'#!/bin/sh\nexec "{sys.executable}" "{fake}" "$@"\n')
         os.chmod(verify, 0o755)
-        todo = ['aaaa0000', 'lost0000', 'zzzz0000', 'yyyy0000']
+        todo = ['zzzz0000', 'aaaa0000', 'lost0000', 'yyyy0000', 'crash000', 'bbbb0000', 'cccc0000']
         res = run_checker(verify, a, b, todo, t, {'seeds': 8}, 3, 4, lambda m: None)
-        assert res['lost0000'][0] == 'error' and 'skipped in later batches' in res['lost0000'][1], res
-        assert all(res[h][0] == 'pass' for h in ('aaaa0000', 'zzzz0000', 'yyyy0000')), res
+        assert res['lost0000'][0] == 'error' and 'device lost' in res['lost0000'][1], res
+        assert res['crash000'][0] == 'error' and 'checker stopped' in res['crash000'][1], res
+        assert all(res[h][0] == 'pass' for h in ('aaaa0000', 'zzzz0000', 'yyyy0000', 'bbbb0000', 'cccc0000')), res
     finally:
         shutil.rmtree(t, ignore_errors=True)
     print('translator_regress self-test: ok')
@@ -289,7 +314,8 @@ def main():
     ap.add_argument('--may-vary', default='', help='checker --may-vary prefixes')
     ap.add_argument('--seeds', type=int, default=8)
     ap.add_argument('--batch', type=int, default=300, help='shaders per checker launch (command-line length)')
-    ap.add_argument('--max-relaunch', type=int, default=8, help='device losses before the run stops')
+    ap.add_argument('--max-relaunch', type=int, default=8, help='lost GPUs / checker crashes before the run stops')
+    ap.add_argument('--timeout-s', type=int, default=3600, help='time limit of one checker launch (a hang counts as a crash)')
     a = ap.parse_args()
     for d in (a.old, a.new):
         if not os.path.isdir(d):
@@ -315,7 +341,7 @@ def main():
              'not_used': a.not_used, 'may_vary': [s for s in a.may_vary.replace(' ', ',').split(',') if s]}
     try:
         rows.update(run_checker(verify, a.old, a.new, changed, a.out, extra, max(1, a.batch), a.max_relaunch,
-                                lambda m: print(m, flush=True)))
+                                lambda m: print(m, flush=True), a.timeout_s))
     except RuntimeError as e:
         print(e, file=sys.stderr)
         return 2
