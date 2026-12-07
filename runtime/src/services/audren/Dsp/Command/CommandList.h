@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "../../Integration/Census.h"
+#include "../../../audio_native/dsp_switch.h"
 #include "../../Integration/IHardwareDevice.h"
 #include "../../audren_common.h"
 #include "ICommand.h"
@@ -59,8 +60,14 @@ class CommandList {
     void Process(IHardwareDevice* outputDevice) {
         OutputDevice = outputDevice;
         StartTime = NowNs();
-        for (auto& command : Commands) {
-            if (command->Enabled) command->Process(*this);
+        // [audio] renderer (our own; not in the C#): native or shadow hands the frame to our DSP (src/services/audio_native).
+        const audio_native::DspMode mode = audio_native::dsp_mode();
+        if (mode == audio_native::DspMode::Ryujinx) {
+            for (auto& command : Commands) {
+                if (command->Enabled) command->Process(*this);
+            }
+        } else {
+            audio_native::run_frame(*this, mode == audio_native::DspMode::Shadow);
         }
         EndTime = NowNs();
         if (census::Enabled()) census::OnFrame(*this);  // [audio] census (our own; not in the C# source)

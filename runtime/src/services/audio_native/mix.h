@@ -153,10 +153,9 @@ inline float downmix_one(const float c[4], float back, float lfe, float center, 
 
 inline void downmix_to_stereo(float* const in[6], float* const out[6], const float c[4], int32_t n) {
     for (int32_t i = 0; i < n; i++) {
-        const float l = downmix_one(c, in[4][i], in[3][i], in[2][i], in[0][i]);
-        const float r = downmix_one(c, in[5][i], in[3][i], in[2][i], in[1][i]);
-        out[0][i] = l;
-        out[1][i] = r;
+        // Left is written before right is computed (matters only if the left output is also an input).
+        out[0][i] = downmix_one(c, in[4][i], in[3][i], in[2][i], in[0][i]);
+        out[1][i] = downmix_one(c, in[5][i], in[3][i], in[2][i], in[1][i]);
     }
     for (int k = 2; k < 6; k++) std::memset(out[k], 0, static_cast<size_t>(n) * sizeof(float));
 }

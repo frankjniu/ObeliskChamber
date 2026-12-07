@@ -522,11 +522,12 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## runtime/src/services/audio_native
 
-- `adpcm.h` (77) Our own audio renderer (replacing the Ryujinx.Audio port in src/services/audren step by step;
+- `adpcm.h` (78) Our own audio renderer (replacing the Ryujinx.Audio port in src/services/audren step by step;
+- `aux_io.h` (137) Our own audio renderer: the steps that hand mix buffers to the game's own code and back.
 - `compressor.h` (109) Our own audio renderer: the compressor (linked across channels: mean-square level, soft knee 3 dB wide around the threshold, attack and release smoothing with a hold band, optio...
 - `delay.h` (151) Our own audio renderer: the delay effect (echo with feedback, channel spread and a one-pole low pass in the loop) for 1, 2, 4 or 6 channels, and the delay line the reverbs share.
 - `limiter.h` (75) Our own audio renderer: the limiter (peak detector and gain smoother with attack/release coefficients, plus a look-ahead delay) for 1, 2, 4 or 6 channels.
-- `mix.h` (172) Our own audio renderer: the per-buffer mixing steps of the console DSP.
+- `mix.h` (171) Our own audio renderer: the per-buffer mixing steps of the console DSP.
 - `reverb.h` (188) Our own audio renderer: the standard reverb effect (early reflections tapped off a pre-delay line, then a 4-line feedback delay network with decaying all-pass stages and a high-...
 - `reverb3d.h` (214) Our own audio renderer: the I3DL2 reverb (the "3D" reverb with room, reflections and late-reverb levels in millibels, decay and damping in seconds and ratios, density and diffus...
 - `src_tables.h` (311) Our own audio renderer: the coefficient tables of the console DSP's resampler (4-tap "default" and 8-tap "high" quality, three curves each, picked by the rate ratio).
@@ -561,12 +562,12 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `AdpcmDataSourceCommandVersion1.h` (67) Port of Ryujinx.Audio/Renderer/Dsp/Command/AdpcmDataSourceCommandVersion1.cs (Ryubing fork, MIT).
 - `AuxiliaryBufferCommand.h` (180) Port of Ryujinx.Audio/Renderer/Dsp/Command/AuxiliaryBufferCommand.cs (Ryubing fork, MIT).
-- `BiquadFilterAndMixCommand.h` (101) Port of Ryujinx.Audio/Renderer/Dsp/Command/BiquadFilterAndMixCommand.cs (Ryubing fork, MIT).
-- `BiquadFilterCommand.h` (62) Port of Ryujinx.Audio/Renderer/Dsp/Command/BiquadFilterCommand.cs (Ryubing fork, MIT).
+- `BiquadFilterAndMixCommand.h` (103) Port of Ryujinx.Audio/Renderer/Dsp/Command/BiquadFilterAndMixCommand.cs (Ryubing fork, MIT).
+- `BiquadFilterCommand.h` (64) Port of Ryujinx.Audio/Renderer/Dsp/Command/BiquadFilterCommand.cs (Ryubing fork, MIT).
 - `CaptureBufferCommand.h` (117) Port of Ryujinx.Audio/Renderer/Dsp/Command/CaptureBufferCommand.cs (Ryubing fork, MIT).
 - `CircularBufferSinkCommand.h` (75) Port of Ryujinx.Audio/Renderer/Dsp/Command/CircularBufferSinkCommand.cs (Ryubing fork, MIT).
 - `ClearMixBufferCommand.h` (27) Port of Ryujinx.Audio/Renderer/Dsp/Command/ClearMixBufferCommand.cs (Ryubing fork, MIT).
-- `CommandList.h` (78) Port of Ryujinx.Audio/Renderer/Dsp/Command/CommandList.cs (Ryubing fork, MIT).
+- `CommandList.h` (85) Port of Ryujinx.Audio/Renderer/Dsp/Command/CommandList.cs (Ryubing fork, MIT).
 - `CompressorCommand.h` (201) Port of Ryujinx.Audio/Renderer/Dsp/Command/CompressorCommand.cs (Ryubing fork, MIT).
 - `CopyMixBufferCommand.h` (31) Port of Ryujinx.Audio/Renderer/Dsp/Command/CopyMixBufferCommand.cs (Ryubing fork, MIT).
 - `DataSourceVersion2Command.h` (95) Port of Ryujinx.Audio/Renderer/Dsp/Command/DataSourceVersion2Command.cs (Ryubing fork, MIT).
@@ -582,7 +583,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `MixCommand.h` (47) Port of Ryujinx.Audio/Renderer/Dsp/Command/MixCommand.cs (Ryubing fork, MIT).
 - `MixRampCommand.h` (61) Port of Ryujinx.Audio/Renderer/Dsp/Command/MixRampCommand.cs (Ryubing fork, MIT).
 - `MixRampGroupedCommand.h` (83) Port of Ryujinx.Audio/Renderer/Dsp/Command/MixRampGroupedCommand.cs (Ryubing fork, MIT).
-- `MultiTapBiquadFilterAndMixCommand.h` (115) Port of Ryujinx.Audio/Renderer/Dsp/Command/MultiTapBiquadFilterAndMixCommand.cs (Ryubing fork, MIT).
+- `MultiTapBiquadFilterAndMixCommand.h` (118) Port of Ryujinx.Audio/Renderer/Dsp/Command/MultiTapBiquadFilterAndMixCommand.cs (Ryubing fork, MIT).
 - `MultiTapBiquadFilterCommand.h` (69) Port of Ryujinx.Audio/Renderer/Dsp/Command/MultiTapBiquadFilterCommand.cs (Ryubing fork, MIT).
 - `PcmFloatDataSourceCommandVersion1.h` (69) Port of Ryujinx.Audio/Renderer/Dsp/Command/PcmFloatDataSourceCommandVersion1.cs (Ryubing fork, MIT).
 - `PcmInt16DataSourceCommandVersion1.h` (70) Port of Ryujinx.Audio/Renderer/Dsp/Command/PcmInt16DataSourceCommandVersion1.cs (Ryubing fork, MIT).
