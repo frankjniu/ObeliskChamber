@@ -5,10 +5,12 @@
 // first seen mid-stream (their state can't match the port's until the game restarts them).
 #include "dsp_switch.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "audio_thread.h"
 #include "bridge.h"
@@ -148,9 +150,56 @@ void log_shadow(const ar::CommandList& list) {
 
 }  // namespace
 
+namespace {
+
+// [audio] profile = N (seconds of audio, 0 = off): where our DSP's time goes, per command type. Read once.
+const char* const kProfileTypeNames[] = {
+    "Invalid", "PcmInt16DataSourceV1", "PcmInt16DataSourceV2", "PcmFloatDataSourceV1", "PcmFloatDataSourceV2", "AdpcmDataSourceV1",
+    "AdpcmDataSourceV2", "Volume", "VolumeRamp", "BiquadFilter", "BiquadFilterFloatCoeff", "Mix", "MixRamp", "MixRampGrouped",
+    "DepopPrepare", "DepopForMixBuffers", "Delay", "Upsample", "DownMixSurroundToStereo", "AuxiliaryBuffer", "DeviceSink",
+    "CircularBufferSink", "Reverb", "Reverb3d", "Performance", "ClearMixBuffer", "CopyMixBuffer", "LimiterV1", "LimiterV2",
+    "MultiTapBiquadFilter", "MultiTapBiquadFilterFloatCoeff", "CaptureBuffer", "Compressor", "BiquadFilterAndMix",
+    "BiquadFilterAndMixFloatCoeff", "MultiTapBiquadFilterAndMix", "MultiTapBiquadFilterAndMixFloatCoef", "AuxiliaryBufferGrouped",
+    "FillMixBuffer", "BiquadFilterCrossFade", "MultiTapBiquadFilterCrossFade", "FillBuffer",
+};
+constexpr size_t kProfileTypeCount = sizeof(kProfileTypeNames) / sizeof(kProfileTypeNames[0]);
+
+int64_t profile_seconds() {
+    static const int64_t s = nxrt::config_get_int("audio", "profile", 0);
+    return s;
+}
+
+NativeDsp::Profile g_prof;  // under g_lock
+
+// One line per window: total DSP time per frame, then each command type that ran, most time first, with its share, time per frame
+// and commands per frame.
+void log_profile() {
+    std::vector<size_t> order;
+    uint64_t total = 0;
+    for (size_t t = 0; t < 64; t++)
+        if (g_prof.count[t]) order.push_back(t), total += g_prof.ns[t];
+    std::sort(order.begin(), order.end(), [](size_t a, size_t b) { return g_prof.ns[a] > g_prof.ns[b]; });
+    const double frames = static_cast<double>(g_prof.frames);
+    std::string line;
+    for (size_t t : order) {
+        char part[160];
+        std::snprintf(part, sizeof(part), " %s %.0f%% %.1f us %.1f/frame;", t < kProfileTypeCount ? kProfileTypeNames[t] : "?",
+                      total ? 100.0 * static_cast<double>(g_prof.ns[t]) / static_cast<double>(total) : 0.0,
+                      static_cast<double>(g_prof.ns[t]) / 1000.0 / frames, static_cast<double>(g_prof.count[t]) / frames);
+        line += part;
+    }
+    NXLOG_I("AudioRenderer", "audio profile: %llu frames, native DSP %.1f us/frame:%s", static_cast<unsigned long long>(g_prof.frames),
+            static_cast<double>(total) / 1000.0 / frames, line.c_str());
+    g_prof = NativeDsp::Profile{};
+}
+
+}  // namespace
+
 void run_native_frame(audren::CommandList& list) {
     std::lock_guard<std::mutex> hold(g_lock);
-    g_dsp.run_records(list, static_cast<const Frame*>(list.NativeFrame.get())->records);
+    const int64_t secs = profile_seconds();
+    g_dsp.run_records(list, static_cast<const Frame*>(list.NativeFrame.get())->records, secs > 0 ? &g_prof : nullptr);
+    if (secs > 0 && g_prof.frames >= static_cast<uint64_t>(secs) * 200) log_profile();
 }
 
 namespace {

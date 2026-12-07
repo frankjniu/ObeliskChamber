@@ -11,6 +11,7 @@
 // Voice, filter and depop state live where the port keeps them, so the port's server reads our results unchanged in native mode. Effect
 // state is ours (keyed by the port's state address); a restart from the game ("invalid" status) rebuilds it.
 #pragma once
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -611,14 +612,29 @@ class NativeDsp {
         mem_.set_shadow(false);
     }
 
-    // Run a frame our generator built (native only: there is no port list to compare with).
-    void run_records(ar::CommandList& list, const std::vector<Record>& records) {
+    // Time spent per command type ([audio] profile, dsp_switch.cpp), in host nanoseconds.
+    struct Profile {
+        uint64_t frames = 0;
+        uint64_t ns[64] = {}, count[64] = {};
+    };
+
+    // Run a frame our generator built (native only: there is no port list to compare with). With `prof`, each record is timed.
+    void run_records(ar::CommandList& list, const std::vector<Record>& records, Profile* prof = nullptr) {
         mem_.set_shadow(false);
         stats_.frames++;
+        if (prof) prof->frames++;
         for (const Record& r : records) {
             if (!r.enabled) continue;
             stats_.commands++;
+            if (!prof) {
+                execute(r, list, list.Buffers.Data);
+                continue;
+            }
+            const auto t0 = std::chrono::steady_clock::now();
             execute(r, list, list.Buffers.Data);
+            const auto dt = std::chrono::steady_clock::now() - t0;
+            prof->ns[r.port_type & 63] += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(dt).count());
+            prof->count[r.port_type & 63]++;
         }
         if (stats_.frames % 200 == 0) {
             sweep(delays_), sweep(reverbs_), sweep(reverbs3d_), sweep(limiters_), sweep(compressors_);
