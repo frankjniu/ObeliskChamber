@@ -828,6 +828,16 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `run_oracle.py` (542)
 
+## tools/shaders/passes
+
+- `BranchElimination.cs` (47) Redundant branch removal: a block ending in a branch to the same target as the unconditional branch that is all of the next non-empty block loses its branch edge (the optimizer ...
+- `ConstantFolding.cs` (157) Constant folding: an operation whose sources are all constants becomes a copy of its result, computed here with the shader's 32-bit integer and float rules.
+- `DoubleToFloat.cs` (75) Doubles for hosts without 64-bit floats: FP64 operations become their FP32 forms, and the double pack/unpack operations become calls to helper functions that convert between a d...
+- `IrUtil.cs` (180) Small IR helpers shared by our passes and the translator's transforms: input-load tests, "all sources are the same value", finding which phi source reaches a block under the sam...
+- `Optimizer.cs` (332) Our IR passes: the optimizer the translator runs on each function in SSA form.
+- `Simplification.cs` (176) Algebraic simplification of one operation: identities (x + 0, x * 1, x & ~0, x / 0, x - 0, x / 1, shifts by 0), absorbing constants (x & 0, x / ~0), a select on a constant condi...
+- `XmadOptimizer.cs` (234) XMAD folding: Maxwell has no 32-bit integer multiply, so compilers spell x * y (+ z) as 16-bit XMAD partial products.
+
 ## tools/shaders/scripts
 
 - `build_corpus.py` (357)
@@ -857,7 +867,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## tools/shaders/structure
 
-- `Builder.cs` (290) Our structurizer: builds one function's AST while the basic blocks are visited in order.
+- `Builder.cs` (291) Our structurizer: builds one function's AST while the basic blocks are visited in order.
 - `Cleanup.cs` (157) Our structurizer: the last pass over a function's AST.
 - `GotoElimination.cs` (394) Our structurizer: removes the gotos Builder left, last first, by the method of Erosa and Hendren, "Taming Control Flow: A Structured Approach to Eliminating Goto Statements" (IC...
 - `Structurizer.cs` (374) Our structurizer: the translator's IR (basic blocks of operations, per function) to the structured AST our SPIR-V back end (../backend) reads: nested if/else/else-if and do-whil...
