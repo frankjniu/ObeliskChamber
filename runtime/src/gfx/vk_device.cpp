@@ -1041,6 +1041,8 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
         NXLOG_I(kTag, "pipeline statistics ([nvn] pipeline_stats): %s", features_.pipeline_executable_info ? "on" :
                 x_pexe ? "the driver lists VK_KHR_pipeline_executable_properties but not its feature: off" :
                 "this driver does not offer VK_KHR_pipeline_executable_properties: off");
+    if (features_.pipeline_executable_info && config_get_str("log", "repeat_limit", "30") != "0")
+        NXLOG_W(kTag, "pipeline statistics: set [log] repeat_limit = 0, or most 'pipeline stats:' lines are left out of the log");
     features_.gpu_checkpoints = x_ckpt;
     features_.buffer_marker_amd = x_amdmark;
     if (features_.transform_feedback) {   // transformFeedbackQueries is a property: the primitive counters of indirect draws under feedback need it

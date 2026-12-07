@@ -1221,6 +1221,8 @@ bool ShaderCache::edited_wanted() {
     return false;
 }
 
+bool ShaderCache::edited_used(const std::string& hash) { return !edited_.empty() && edited_.count(hash) && edited_wanted(); }
+
 bool ShaderCache::read_spv(const std::string& hash, std::string& out, int* source) {
     // [nvn] edited_shaders: a module Set up's lighting shader step made from this shader (decompiled, edited, compiled again) takes
     // the translated one's place here, before every change the runtime makes to a module itself.

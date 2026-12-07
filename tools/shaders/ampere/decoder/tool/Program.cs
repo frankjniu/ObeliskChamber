@@ -8,7 +8,7 @@
 //   --dump    <code.bin> <ctrl.bin>      print one block.
 //   --census  <corpus dir> [--hashes h1,h2,...] [--out file.tsv]
 //             per block (all NVN2 blocks, or the listed code hash prefixes): instruction counts by class for the native-fp16 question
-//             (packed-half ALU, half packs and conversions, .F16 texture results, fp32 ALU), the console's register count (control +0x4c,
+//             (packed-half ALU and MUFU.F16, half packs and conversions, .F16 texture results, fp32 ALU), the console's register count (control +0x4c,
 //             inferred, docs/AMPERE.md section 3) and the 12 most frequent mnemonics. TSV on stdout or --out. Read by fp16_census.py.
 using System;
 using System.Collections.Concurrent;
@@ -181,7 +181,7 @@ static class Program
                 if (op == "NOP") continue;
                 freq[op] = freq.GetValueOrDefault(op) + 1;
                 bool f16 = i.Mods.Contains("F16");
-                if (HalfAlu.Contains(op)) halfAlu++;
+                if (HalfAlu.Contains(op) || op == "MUFU" && f16) halfAlu++;
                 else if (op == "F2FP" || (op is "F2F" or "I2F" or "F2I") && f16) halfConv++;
                 else if (TexOps.Contains(op)) { tex++; if (f16) texF16++; }
                 else if (Fp32Alu.Contains(op)) fp32++;

@@ -2,6 +2,7 @@
 // [nvn] pipeline_stats: the driver's statistics of chosen pipelines next to the console's register counts (nvn_pipeline_stats.h).
 #include "nvn_pipeline_stats.h"
 
+#include <atomic>
 #include <cinttypes>
 #include <cstdio>
 #include <mutex>
@@ -85,7 +86,12 @@ bool pipeline_stats_wanted(const StatsStage* stages, int n) {
 }
 
 void pipeline_stats_report(VkPipeline pipe, const char* kind, const StatsStage* stages, int n) {
-    if (!pipe || !vkGetPipelineExecutablePropertiesKHR || !vkGetPipelineExecutableStatisticsKHR) return;
+    if (!pipe) return;
+    if (!vkGetPipelineExecutablePropertiesKHR || !vkGetPipelineExecutableStatisticsKHR) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true)) NXLOG_W(kTag, "pipeline stats: the driver's statistics functions were not loaded; nothing is reported");
+        return;
+    }
     std::string combo;
     for (int i = 0; i < n; ++i) {
         if (!stages[i].shader) continue;
@@ -97,7 +103,12 @@ void pipeline_stats_report(VkPipeline pipe, const char* kind, const StatsStage* 
         const std::string seen = std::string(kind) + " " + combo;
         auto it = g_seen.find(seen);
         if (it != g_seen.end()) { ++it->second; return; }
-        if (g_seen.size() >= kMaxCombos) return;
+        if (g_seen.size() >= kMaxCombos) {
+            static bool told = false;
+            if (!told) NXLOG_W(kTag, "pipeline stats: %zu shader combinations logged, the rest are left out ([nvn] pipeline_stats)", kMaxCombos);
+            told = true;
+            return;
+        }
         g_seen.emplace(seen, 1u);
     }
     const VkDevice d = vkdev();
@@ -129,9 +140,10 @@ void pipeline_stats_report(VkPipeline pipe, const char* kind, const StatsStage* 
             }
         }
         if (line.empty()) line = " | no statistics";
-        NXLOG_I(kTag, "pipeline stats: %s %s | exe=%s | stage=%s | shader=%s | console_regs=%u | subgroup=%u%s", kind, combo.c_str(),
-                clean(props[e].name).c_str(), stage_word(props[e].stages), sh ? sh->hash.c_str() : "-", sh ? sh->control.console_regs : 0u,
-                props[e].subgroupSize, line.c_str());
+        // edited: the module came from [nvn] edited_shaders (lighting_edit.py), not from the translator
+        NXLOG_I(kTag, "pipeline stats: %s %s | exe=%s | stage=%s | shader=%s | edited=%d | console_regs=%u | subgroup=%u%s", kind, combo.c_str(),
+                clean(props[e].name).c_str(), stage_word(props[e].stages), sh ? sh->hash.c_str() : "-", sh && shader_cache().edited_used(sh->hash) ? 1 : 0,
+                sh ? sh->control.console_regs : 0u, props[e].subgroupSize, line.c_str());
     }
 }
 

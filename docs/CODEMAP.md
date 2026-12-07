@@ -369,7 +369,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_objects.cpp` (173) Guest/host object binding and the memory pool registry (GPU address -> pool).
 - `nvn_pipeline.cpp` (2357) Pipeline layouts, shader modules and pipelines (see nvn_pipeline.h).
 - `nvn_pipeline.h` (324) Pipeline layouts and pipelines of the NVN back end (render thread only).
-- `nvn_pipeline_stats.cpp` (138) [nvn] pipeline_stats: the driver's statistics of chosen pipelines next to the console's register counts (nvn_pipeline_stats.h).
+- `nvn_pipeline_stats.cpp` (150) [nvn] pipeline_stats: the driver's statistics of chosen pipelines next to the console's register counts (nvn_pipeline_stats.h).
 - `nvn_pipeline_stats.h` (34) [nvn] pipeline_stats (measurement, default empty): what the driver's compiler made of chosen shaders.
 - `nvn_present.cpp` (249) nvnQueuePresentTexture: the window texture is drawn into the Renderer's frame (swapchain or headless image) and presented.
 - `nvn_present_pass.cpp` (251) Present pass (declarations in nvn_present_pass.h): one graphics pipeline with dynamic rendering, a linear and a nearest sampler, and a ring of descriptor sets.
@@ -754,10 +754,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## tools/shaders
 
-- `fp16_census.py` (165) How much half-precision work the hottest shaders hold, on the console and in our translation (native fp16 question).
+- `fp16_census.py` (167) How much half-precision work the hottest shaders hold, on the console and in our translation (native fp16 question).
 - `inspect_subgroups.py` (64) Count subgroup-dependent modules in a translated shader cache.
 - `lighting_edit.py` (562)
-- `pipeline_stats_report.py` (163) Summarise the `pipeline stats:` log lines of [nvn] pipeline_stats (runtime/src/gfx/nvn/nvn_pipeline_stats.cpp).
+- `pipeline_stats_report.py` (170) Summarise the `pipeline stats:` log lines of [nvn] pipeline_stats (runtime/src/gfx/nvn/nvn_pipeline_stats.cpp).
 - `redux_or_edit.py` (167)
 
 ## tools/shaders/ampere

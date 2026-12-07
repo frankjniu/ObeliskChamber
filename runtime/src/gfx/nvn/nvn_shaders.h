@@ -320,6 +320,8 @@ public:
     size_t loaded() const;   // ShaderInfos built so far
     size_t missing() const;  // hashes asked for that have no usable .spv (or do not reflect)
     bool is_open() const;
+    // [nvn] edited_shaders: true when this shader's module comes from the edited folder (any thread; for [nvn] pipeline_stats lines)
+    bool edited_used(const std::string& hash);
     const std::string& dir() const;
 
 private:

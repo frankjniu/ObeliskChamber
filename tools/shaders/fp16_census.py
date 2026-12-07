@@ -74,6 +74,8 @@ def find(folder, prefix):
     if not folder or not os.path.isdir(folder):
         return None
     hits = sorted(f for f in os.listdir(folder) if f.endswith('.spv') and f.lower().startswith(prefix.lower()))
+    if len(hits) > 1:
+        print(f'note: {prefix} matches {len(hits)} modules in {folder}; using {hits[0]} (give a longer prefix)', file=sys.stderr)
     return os.path.join(folder, hits[0]) if hits else None
 
 

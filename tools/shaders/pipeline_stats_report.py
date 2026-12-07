@@ -30,8 +30,9 @@ def parse_line(line):
         return None
     parts = line[at + len(MARK):].rstrip('\r\n').split(' | ')
     head = parts[0].split(' ', 1)
-    r = dict(kind=head[0], combo=head[1] if len(head) > 1 else '', exe='', stage='', shader='-', console_regs=0, subgroup=0, stats={})
-    fixed = {'exe', 'stage', 'shader', 'console_regs', 'subgroup'}
+    r = dict(kind=head[0], combo=head[1] if len(head) > 1 else '', exe='', stage='', shader='-', edited='0', console_regs=0, subgroup=0,
+             stats={})
+    fixed = {'exe', 'stage', 'shader', 'edited', 'console_regs', 'subgroup'}
     for p in parts[1:]:
         if '=' not in p:
             r['note'] = p
@@ -49,7 +50,7 @@ def pc_regs(stats):
     """(name, value) of the registers statistic, preferring vector registers (AMD lists VGPRs and SGPRs)."""
     best = None
     for k, v in stats.items():
-        if not REG_NAME.search(k) or not v.lstrip('-').isdigit():
+        if not REG_NAME.search(k) or 'spill' in k.lower() or not v.lstrip('-').isdigit():
             continue
         score = 0 if 'vgpr' in k.lower() else 1 if 'sgpr' not in k.lower() else 3
         if best is None or score < best[0]:
@@ -74,7 +75,7 @@ def table(rows):
     for (kind, shader, stage), r in rows.items():
         name, regs = pc_regs(r['stats'])
         cr = r['console_regs'] or None
-        out.append(dict(shader=shader, stage=stage, kind=kind, console_regs=cr, pc_regs=regs, reg_stat=name or '',
+        out.append(dict(shader=shader, stage=stage, kind=kind, edited=r['edited'], subgroup=r['subgroup'], console_regs=cr, pc_regs=regs, reg_stat=name or '',
                         ratio=(regs / cr) if regs and cr else None, combo=r['combo'],
                         other='; '.join(f'{k}={v}' for k, v in r['stats'].items() if k != name)))
     out.sort(key=lambda x: (-(x['pc_regs'] or -1), x['shader']))
@@ -82,16 +83,18 @@ def table(rows):
 
 
 def print_table(t):
-    print(f"{'shader':18} {'stage':5} {'kind':22} {'console':>7} {'pc':>5} {'ratio':>6}  other statistics")
+    print(f"{'shader':18} {'stage':5} {'kind':22} {'ed':2} {'console':>7} {'pc':>5} {'ratio':>6}  other statistics")
     for x in t:
         ratio = f"{x['ratio']:.2f}" if x['ratio'] else '-'
-        print(f"{x['shader']:18} {x['stage']:5} {x['kind']:22} {x['console_regs'] or '-':>7} {x['pc_regs'] if x['pc_regs'] is not None else '-':>5} "
+        print(f"{x['shader']:18} {x['stage']:5} {x['kind']:22} {x['edited']:2} {x['console_regs'] or '-':>7} {x['pc_regs'] if x['pc_regs'] is not None else '-':>5} "
               f"{ratio:>6}  {x['other'][:160]}")
     have = [x for x in t if x['ratio']]
     if have:
         rs = sorted(x['ratio'] for x in have)
         print(f"\n{len(t)} rows; with both counts {len(have)}: PC/console registers median {rs[len(rs) // 2]:.2f}, "
               f"range {rs[0]:.2f}-{rs[-1]:.2f}; register statistic named '{have[0]['reg_stat']}'")
+        if any(x['subgroup'] and x['subgroup'] != 32 for x in have):
+            print("note: some executables run wider than 32 lanes (AMD wave64): their registers are not comparable with the console's")
     else:
         print(f"\n{len(t)} rows; no row has both register counts (the driver may name no register statistic)")
 
@@ -127,6 +130,10 @@ def self_test():
     rows = {(x['kind'], x['shader'], x['stage']): x for x in map(parse_line, (nv, amd))}
     t = table(rows)
     assert t[0]['pc_regs'] == 165 and abs(t[0]['ratio'] - 165 / 168) < 1e-9 and t[1]['pc_regs'] == 96, t
+    sp = parse_line(amd.replace('SGPRs=40 | VGPRs=96', 'Spilled VGPRs=4 | VGPRs=96'))
+    assert pc_regs(sp['stats']) == ('VGPRs', 96), pc_regs(sp['stats'])
+    ed = parse_line(nv.replace('| console_regs', '| edited=1 | console_regs'))
+    assert ed['edited'] == '1' and 'edited' not in ed['stats'], ed
     b = parse_line(nv.replace('Register Count=165', 'Register Count=128'))
     assert b['stats']['Register Count'] == '128'
     print('self-test passed')
