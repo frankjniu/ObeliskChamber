@@ -64,6 +64,7 @@
 #include "nxrt/services_api.h"
 
 namespace nxrt::games::ObeliskChamber {
+bool save_idle();   // below: no save or load of the game is running
 namespace {
 namespace stdfs = std::filesystem;
 using Clock = std::chrono::steady_clock;
@@ -1103,7 +1104,6 @@ bool rows_close() {
     NXLOG_I(kTag, "Save: saved to slot %s, the list closes (it opens again with its rows as they are now)", g_active.c_str());
     return true;
 }
-bool save_idle();
 // B on the list, or on a prompt over it: a row picked for Load is forgotten, and one picked for Save unless the game is already saving
 // (a B mashed while it saves, before its first file: the save would have gone to the slot in use). A Save prompt's No / B forgets the
 // pick itself (save_no).
