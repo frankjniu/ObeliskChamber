@@ -143,7 +143,19 @@ Runs two translations of the same shader on the GPU with identical seeded inputs
 `--a` is the reference folder (the shader cache's `spirv`), `--b` the candidate (a new translator's output, a SPIR-V pass, `edited`); without
 `--b` it runs A twice and reports shaders whose output is not deterministic. Bindings are matched by their NVN meaning from each folder's
 `results.tsv`, so the two translations may number their bindings differently. First stage: compute shaders with uniform and storage buffers
-and 2D/3D/cube/array colour textures and storage images; other shapes are reported `unsupported`. Output: one line per shader (`pass`,
-`fail` with the first differing word, `unsupported`, `nondeterministic`, `error`).
+and 2D/3D/cube/array colour textures and storage images; other shapes are reported `unsupported`. Buffers compare bit for bit; float images
+treat any NaN as equal to any NaN. Output, one line per shader:
+
+| Status | Meaning |
+|---|---|
+| `pass` | every output word equal for every seed, and the shader wrote something (the detail counts the words; "native subgroup size" means the GPU could not run it 32 lanes wide) |
+| `fail` | the first differing word, with the seed and how many words differ |
+| `untested` | no output word changed in any seed: the inputs never reached a store, so nothing was proven |
+| `nondeterministic` | two runs of the same module differ (atomics, races): not comparable |
+| `unsupported` | a shape this stage does not handle, or input bindings that do not match between A and B |
+| `missing`, `error`, `not-run` | B lacks the module; a load or Vulkan failure; not run after a device loss |
+
+A pass proves equality on the inputs tried, not on every input: branches that need particular constant values (light types, cascade counts)
+are reached only with inputs captured from real draws (planned).
 
     nxrt_shader_verify --a <cache>\spirv --b <candidate>\spirv --hashes ee541a5d,8ab94383 [--seeds 8] [--out verify.tsv]

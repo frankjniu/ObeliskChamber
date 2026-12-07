@@ -155,7 +155,6 @@ uint32_t fnv(const std::string& s) {
 bool words_equal(uint32_t a, uint32_t b, bool nan_ok) {
     if (a == b) return true;
     if (!nan_ok) return false;
-    if (a == b) return true;
     const bool na = (a & 0x7f800000u) == 0x7f800000u && (a & 0x007fffffu);
     const bool nb = (b & 0x7f800000u) == 0x7f800000u && (b & 0x007fffffu);
     return na && nb;   // any NaN equals any NaN
@@ -163,6 +162,9 @@ bool words_equal(uint32_t a, uint32_t b, bool nan_ok) {
 
 // ---- Vulkan ---------------------------------------------------------------------------------------------------------------------------
 
+// In Verifier::dispatch: the reason goes into the report, and a device loss stops the run.
+#define VKCW(x) do { const VkResult r_ = (x); if (r_ != VK_SUCCESS) { why = std::string(#x).substr(0, std::string(#x).find('(')) + " failed (" + \
+    std::to_string(r_) + ")"; device_lost = device_lost || r_ == VK_ERROR_DEVICE_LOST; return false; } } while (0)
 #define VKC(x) do { const VkResult r_ = (x); if (r_ != VK_SUCCESS) { std::fprintf(stderr, "%s failed: %d\n", #x, r_); return false; } } while (0)
 
 struct Gpu {
@@ -178,6 +180,9 @@ struct Gpu {
     nxrt::gfx::DeviceLimitsExt limits;
     bool cube_array = false;
 
+    Gpu() = default;
+    Gpu(const Gpu&) = delete;
+    Gpu& operator=(const Gpu&) = delete;
     ~Gpu() {
         if (pool) vkDestroyCommandPool(dev, pool, nullptr);
         if (dev) vkDestroyDevice(dev, nullptr);
@@ -368,6 +373,9 @@ public:
     VkSampler sampler = VK_NULL_HANDLE;
     bool device_lost = false;
 
+    Verifier() = default;
+    Verifier(const Verifier&) = delete;
+    Verifier& operator=(const Verifier&) = delete;
     ~Verifier() {
         if (sampler) vkDestroySampler(g.dev, sampler, nullptr);
     }
@@ -519,18 +527,18 @@ private:
             VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
             li.bindingCount = static_cast<uint32_t>(per_set[s].size());
             li.pBindings = per_set[s].data();
-            VKC(vkCreateDescriptorSetLayout(g.dev, &li, nullptr, &dsl[s]));
+            VKCW(vkCreateDescriptorSetLayout(g.dev, &li, nullptr, &dsl[s]));
         }
         VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pli.setLayoutCount = static_cast<uint32_t>(dsl.size());
         pli.pSetLayouts = dsl.data();
         VkPipelineLayout& layout = o.layout;
-        VKC(vkCreatePipelineLayout(g.dev, &pli, nullptr, &layout));
+        VKCW(vkCreatePipelineLayout(g.dev, &pli, nullptr, &layout));
         VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         smi.codeSize = m.words.size() * 4;
         smi.pCode = m.words.data();
         VkShaderModule sm;
-        VKC(vkCreateShaderModule(g.dev, &smi, nullptr, &sm));
+        VKCW(vkCreateShaderModule(g.dev, &smi, nullptr, &sm));
         VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -554,14 +562,14 @@ private:
         dpi.poolSizeCount = static_cast<uint32_t>(sizes.size());
         dpi.pPoolSizes = sizes.data();
         VkDescriptorPool& dp = o.dp;
-        VKC(vkCreateDescriptorPool(g.dev, &dpi, nullptr, &dp));
+        VKCW(vkCreateDescriptorPool(g.dev, &dpi, nullptr, &dp));
         std::vector<VkDescriptorSet> sets(dsl.size());
         if (!dsl.empty()) {
             VkDescriptorSetAllocateInfo dai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
             dai.descriptorPool = dp;
             dai.descriptorSetCount = static_cast<uint32_t>(dsl.size());
             dai.pSetLayouts = dsl.data();
-            VKC(vkAllocateDescriptorSets(g.dev, &dai, sets.data()));
+            VKCW(vkAllocateDescriptorSets(g.dev, &dai, sets.data()));
         }
         std::vector<VkDescriptorBufferInfo> bis(res.size());
         std::vector<VkDescriptorImageInfo> iis(res.size());
@@ -590,7 +598,7 @@ private:
         cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         cai.commandBufferCount = 1;
         VkCommandBuffer cb;
-        VKC(vkAllocateCommandBuffers(g.dev, &cai, &cb));
+        VKCW(vkAllocateCommandBuffers(g.dev, &cai, &cb));
         VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         if (vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) { vkFreeCommandBuffers(g.dev, g.pool, 1, &cb); why = "vkBeginCommandBuffer failed"; return false; }
@@ -670,6 +678,7 @@ std::string first_difference(const Outputs& a, const Outputs& b, size_t* differi
             note(key + ": " + std::to_string(wa.size()) + " words in A, " + std::to_string(wb.size()) + " in B", 1);
         for (size_t i = 0; i < std::min(wa.size(), wb.size()); ++i)
             if (!words_equal(wa[i], wb[i], oa.nan_ok)) {
+                if (!first.empty()) { ++*differing; continue; }   // only the first difference is spelt out
                 char t[160];
                 std::snprintf(t, sizeof t, "%s word %zu: A 0x%08x B 0x%08x", key.c_str(), i, wa[i], wb[i]);
                 note(t, 1);
@@ -703,6 +712,33 @@ Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string
     std::string why = v.unsupported(a, by_slot);
     if (why.empty() && fb) why = v.unsupported(b, by_slot);
     if (!why.empty()) { r.status = "unsupported"; r.detail = why; return r; }
+    if (fb) {   // the inputs must be the same resources on both sides, or B would get other contents and "fail" for no reason
+        auto inputs = [&](const Module& m) {
+            std::vector<std::string> k;
+            for (const DescriptorBinding& d : m.refl.bindings)
+                if (d.type != DescriptorType::StorageBuffer && d.type != DescriptorType::StorageImage) k.push_back(meaning_key(d, by_slot));
+            std::sort(k.begin(), k.end());
+            return k;
+        };
+        const auto ka = inputs(a), kb = inputs(b);
+        if (ka != kb) {
+            std::string only;
+            for (const auto& k : ka) if (!std::binary_search(kb.begin(), kb.end(), k)) { only = "A has " + k; break; }
+            for (const auto& k : kb) if (only.empty() && !std::binary_search(ka.begin(), ka.end(), k)) { only = "B has " + k; break; }
+            r.status = "unsupported";
+            r.detail = "input bindings do not match (" + only + ")";
+            return r;
+        }
+    }
+    // subgroup shaders the GPU cannot run 32 wide run at its own width: a pass then does not cover the game's 32-lane path
+    auto native_width = [&](const Module& m) {
+        const gpu::SubgroupShader sg = gpu::subgroup_shader(m.words);
+        VkPipelineShaderStageCreateInfo st = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+        st.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rs{};
+        return sg.used && !gpu::require_guest_subgroup(st, rs, sg, v.g.feat, v.g.limits);
+    };
+    const bool native = native_width(a) || (fb && native_width(b));
     size_t changed = 0;
     for (int s = 0; s < args.seeds; ++s) {
         const uint32_t seed = static_cast<uint32_t>(s + 1);
@@ -730,7 +766,8 @@ Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string
         return r;
     }
     r.status = "pass";
-    r.detail = std::to_string(args.seeds) + " seeds, " + std::to_string(changed) + " output words written" + (by_slot ? ", buffers matched by slot" : "");
+    r.detail = std::to_string(args.seeds) + " seeds, " + std::to_string(changed) + " output words written" + (by_slot ? ", buffers matched by slot" : "") +
+               (native ? ", native subgroup size (not 32)" : "");
     return r;
 }
 
