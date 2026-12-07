@@ -50,6 +50,10 @@
 
 #include <zstd.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include "nxrt/abi.h"
 #include "nxrt/config.h"
 #include "nxrt/dispatch.h"
@@ -60,6 +64,7 @@
 #include "nxrt/services_api.h"
 
 namespace nxrt::games::ObeliskChamber {
+bool save_idle();   // below: no save or load of the game is running
 namespace {
 namespace stdfs = std::filesystem;
 using Clock = std::chrono::steady_clock;
@@ -77,6 +82,8 @@ enum Pending { kPendNone, kPendSave };
 uint64_t g_base = 0;
 bool g_on = true, g_hooked = false, g_failed = false;
 bool g_tc_ok = false;   // [fefw] title_continue: SetCurrent is where it was expected
+bool g_global_ok = false;        // [fefw] reread_global, and the game's Global read is where it was expected
+std::atomic<bool> g_global_stale{false};   // the slot in use changed to another playthrough: Global is read again (global_frame)
 bool g_notes = true;             // [fefw] save_notes
 std::atomic<bool> g_note_open{false};   // a note's keyboard question is open (one at a time)
 constexpr size_t kNoteMax = 40;  // characters
@@ -167,6 +174,7 @@ std::string next_free() {
 void set_active(const std::string& slot) {
     if (slot == g_active) return;
     g_active = slot;
+    g_global_stale = true;      // another playthrough's Global is in memory (a save moved to another slot clears this: apply_pending)
     g_had_save = !g_root.empty() && has_save(slot);
     g_cache_ok = false;
     std::string err;
@@ -246,15 +254,22 @@ struct SaveInfo {
 SaveInfo read_info(const stdfs::path& file) {
     SaveInfo v;
     uint8_t b[0x60] = {};
-    FILE* f =
 #ifdef _WIN32
-        _wfopen(file.wstring().c_str(), L"rb");
+    // Shared for delete too: the journalled save's commit renames files in this folder on the game's threads while the list reads them
+    // (fs_volume.cpp opens the same way); _wfopen's share mode would make that rename fail.
+    const HANDLE h = CreateFileW(file.wstring().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return v;
+    DWORD got = 0;
+    const bool read_ok = ReadFile(h, b, sizeof b, &got, nullptr) != 0;
+    CloseHandle(h);
+    const size_t n = read_ok ? got : 0;
 #else
-        std::fopen(file.string().c_str(), "rb");
-#endif
+    FILE* f = std::fopen(file.string().c_str(), "rb");
     if (!f) return v;
     const size_t n = std::fread(b, 1, sizeof b, f);
     std::fclose(f);
+#endif
     if (n != sizeof b || b[0] != 0xdd || b[1] != 0xbc || b[2] != 0xef || b[3] != 0xcd) return v;
     v.route = b[0x28], v.part = b[0x29], v.chapter = b[0x2a];
     v.hours = b[0x54] | b[0x55] << 8, v.minutes = b[0x56], v.seconds = b[0x57];
@@ -405,10 +420,14 @@ std::string slot_route_name(const std::string& slot, const std::string& code) {
     return route_name(code);
 }
 // "<name> 1-6": the route is the one in the slot's chapter file for that part and chapter ("Chapter_Kai_1_6"), named as the game names it;
-// without such a file, "Ch. 1-6".
+// without such a file, "Ch. 1-6". Two routes can be at the same part and chapter (Chapter_Kai_1_6 and Chapter_Dit_1_6): the file whose
+// header names the same route as Auto's is the one played last (#329). A file whose header reads with another route is never the label;
+// among files whose header doesn't read, the newest; with none, "Ch. 1-6".
 std::string chapter_name(const std::string& slot, const SaveInfo& v) {
     char want[24], buf[64];
     std::snprintf(want, sizeof want, "_%d_%d", v.part, v.chapter);
+    std::string pick, newest;
+    stdfs::file_time_type newest_t{};
     std::error_code ec;
     for (stdfs::directory_iterator it(dir_of(slot), ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = it->path().filename().string();
@@ -416,7 +435,20 @@ std::string chapter_name(const std::string& slot, const SaveInfo& v) {
             continue;
         const std::string who = name.substr(8, name.size() - 8 - std::strlen(want));
         if (who.empty() || who.find('_') != std::string::npos) continue;
-        std::snprintf(buf, sizeof buf, "%s %d-%d", utf8_cut(slot_route_name(slot, who), 24).c_str(), v.part, v.chapter);
+        const SaveInfo c = read_info(it->path());
+        if (c.ok && c.route == v.route) {
+            pick = who;
+            break;
+        }
+        if (c.ok) continue;
+        std::error_code tec;
+        const stdfs::file_time_type t = it->last_write_time(tec);
+        if (!tec && (newest.empty() || t > newest_t)) newest = who, newest_t = t;
+        else if (newest.empty()) newest = who;
+    }
+    if (pick.empty()) pick = newest;
+    if (!pick.empty()) {
+        std::snprintf(buf, sizeof buf, "%s %d-%d", utf8_cut(slot_route_name(slot, pick), 24).c_str(), v.part, v.chapter);
         return buf;
     }
     std::snprintf(buf, sizeof buf, "Ch. %d-%d", v.part, v.chapter);
@@ -445,7 +477,8 @@ std::string describe_by_files(const std::string& slot) {
     for (stdfs::directory_iterator it(dir_of(slot), ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = it->path().filename().string();
         if (name.rfind("Chapter_", 0) != 0) continue;
-        const stdfs::file_time_type t = it->last_write_time(ec);
+        std::error_code tec;      // the loop's own ec would end the scan at a file whose time doesn't read
+        const stdfs::file_time_type t = it->last_write_time(tec);
         if (!chapter.empty() && t <= best) continue;
         best = t;
         char who[24] = {};
@@ -489,19 +522,16 @@ std::string loadable() {
 }
 
 // What a slot picked for Save waits for: the game is about to write its save.
-void apply_pending() {
-    const std::string target = g_target;
-    g_pending = kPendNone;
-    if (Clock::now() > g_deadline) {
-        NXLOG_I(kTag, "the slot picked for Save (%s) was not used in time: this save stays in %s", target.c_str(), g_active.c_str());
-        return;
-    }
-    if (!slot_name(target) || target == g_active || g_root.empty()) return;
+// The save goes to the picked slot. When that fails (the slot's folder held by another program, the disk full, the pending writes not
+// movable), it goes to a new empty slot instead, so the slot in use, which the player chose to keep, is not saved over; only when that
+// fails too does it stay in the slot in use. The pick lapses after kPrompt only once no prompt or step is over the list (a prompt left
+// up for an hour and then answered Yes still saves to the picked slot).
+bool move_save_to(const std::string& target) {
     const stdfs::path src = dir_of(g_active), dst = dir_of(target);
     const stdfs::path bak = root_path() / (target + ".bak");
     bool had_old = false;
     std::error_code ec;
-    // On a failure below the picked slot gets back what it held, and the save stays in the slot in use.
+    // On a failure below the slot gets back what it held.
     auto undo = [&] {
         std::error_code e;
         stdfs::remove_all(dst, e);
@@ -513,8 +543,8 @@ void apply_pending() {
         ec.clear();
         stdfs::rename(dst, bak, ec);
         if (ec) {
-            NXLOG_W(kTag, "cannot set aside the old slot %s (%s): this save stays in %s", target.c_str(), ec.message().c_str(), g_active.c_str());
-            return;
+            NXLOG_W(kTag, "cannot set aside the old slot %s (%s)", target.c_str(), ec.message().c_str());
+            return false;
         }
         had_old = true;
     }
@@ -522,9 +552,9 @@ void apply_pending() {
     if (stdfs::exists(src, ec)) stdfs::copy(src, dst, stdfs::copy_options::recursive, ec);
     else stdfs::create_directories(dst, ec);
     if (ec) {
-        NXLOG_W(kTag, "cannot copy slot %s to %s (%s): this save stays in %s", g_active.c_str(), target.c_str(), ec.message().c_str(), g_active.c_str());
+        NXLOG_W(kTag, "cannot copy slot %s to %s (%s)", g_active.c_str(), target.c_str(), ec.message().c_str());
         undo();
-        return;
+        return false;
     }
     // The copy above holds the slot's last committed save. What the game has written since (often Global, just before the file that
     // brought us here) is still pending in the save's journal under the slot left: it moves with the save, so the new slot gets the
@@ -532,20 +562,43 @@ void apply_pending() {
     // slot left, beside its older Auto / Chapter_* / Route_* files, and the new slot would keep the old one.
     // (A Global the game already committed is in the copy, and in the slot left: see [fefw] save_log and the fs commit lines.)
     const int moved = services::save_move_pending(g_root, "/" + g_active, "/" + target);
-    if (moved < 0) {   // nothing moved: the save stays whole in the slot in use (slot `target` holds a copy of its last commit)
-        NXLOG_W(kTag, "Save: the game's pending writes cannot move from slot %s to %s: this save stays in %s", g_active.c_str(), target.c_str(), g_active.c_str());
+    if (moved < 0) {   // nothing moved: slot `target` holds only a copy of the last commit
+        NXLOG_W(kTag, "Save: the game's pending writes cannot move from slot %s to %s", g_active.c_str(), target.c_str());
         undo();
-        return;
+        return false;
     }
     // A note names one save (Kai, Dec 3): the slot in use keeps its note, the new copy starts without one (the old one of the slot saved
     // over stays in its .bak folder). The hero's name (hero.txt) goes along: it is the same playthrough.
     stdfs::remove(dst / kNoteFile, ec);
     ec.clear();
     NXLOG_I(kTag, "saving to slot %s (a copy of slot %s, %d pending change(s) moved with it): %s", target.c_str(), g_active.c_str(), moved, dst.string().c_str());
+    const bool stale_before = g_global_stale.load();
     set_active(target);
+    g_global_stale = stale_before;     // the save in memory moved with its Global: this switch needs no read (an earlier one still may)
     // The list's "(in use)" mark is on the old slot, and after a save to the New Slot row that row holds this save: the rows are fixed
     // while the list is open, so it closes once the save's prompt and steps are gone (rows_close), and opens again right.
     g_close_list = true;
+    return true;
+}
+void apply_pending() {
+    const std::string target = g_target;
+    g_pending = kPendNone;
+    // A prompt still up keeps the pick past kPrompt, for at most a few hours (the list's prompt state can stay set if the menu went
+    // away some other way).
+    const auto now = Clock::now();
+    if (now > g_deadline && (!optmenu_prompt_up() || now > g_deadline + std::chrono::hours(3))) {
+        NXLOG_I(kTag, "the slot picked for Save (%s) was not used in time: this save stays in %s", target.c_str(), g_active.c_str());
+        return;
+    }
+    if (!slot_name(target) || target == g_active || g_root.empty()) return;
+    if (move_save_to(target)) return;
+    const std::string kept = g_active, spare = next_free();
+    if (!spare.empty() && spare != g_active && spare != target && move_save_to(spare)) {
+        NXLOG_W(kTag, "Save: slot %s could not take this save: it went to the new slot %s instead, and slot %s is as it was", target.c_str(),
+                spare.c_str(), kept.c_str());
+        return;
+    }
+    NXLOG_W(kTag, "Save: neither slot %s nor a new slot could take this save: it stays in slot %s", target.c_str(), g_active.c_str());
 }
 
 // The name the player gave the hero, as the game holds it: one std::string (libc++) at main + 0x2243348, filled by the naming scene
@@ -898,6 +951,7 @@ void newgame_acall(::Ctx* c) {
                 set_active(target);
                 NXLOG_I(kTag, "New Game: slot %s in use", target.c_str());
             }
+            g_global_stale = true;      // a new game starts from the boot state, also in the slot already in use (after Delete Save)
         }
     }
     pass(c, g_base + kNewGameA);
@@ -926,6 +980,9 @@ void newgame_decidable(::Ctx* c) {
 constexpr uint64_t kPendingLoad = 0x87e7e0, kProcEnd = 0x65a7a0, kMainSeq = 0x2209640;
 constexpr uint64_t kContinuePrompt = 0x881540, kVtContinueFn = 0x20c30e8, kContinueFnInvoke = 0x16d4e00;
 constexpr uint64_t kVtPromptYes = 0x20c7050, kVtPromptNo = 0x20c70d0, kPromptYes = 0x16dd880;
+// The + menu Save prompt's No, which is also its B (one function object for both: 0x878e20(root, "MID_Save_Save_Confirm", yes, no,
+// cancel) gets the same one twice). It closes the report window and saves nothing.
+constexpr uint64_t kVtSaveNo = 0x20c6dd0, kSaveNo = 0x16dd210;
 constexpr int kFnInvoke = 6;
 constexpr uint32_t kSeqLoad = 32, kPickRefused = 1, kPickDialog = 12, kPickRedraw = 13, kPickNothing = 0;
 constexpr auto kLoadConfirm = std::chrono::seconds(6);
@@ -990,7 +1047,7 @@ void row_help(int i, char* out, size_t n) {
     }
     // One line each (Kai, Dec 3): the slot's note and date, what A does, and what it costs.
     std::string at = when.empty() ? std::string() : "Saved " + when + ".";
-    if (saved && g_notes) at = (note.empty() ? std::string() : "\"" + utf8_cut(note, 40) + "\"  ") + at + "  \xEE\x83\xA3 Note";
+    if (saved && g_notes && services::swkbdui::prompt_enabled()) at = (note.empty() ? std::string() : "\"" + utf8_cut(note, 40) + "\"  ") + at + "  \xEE\x83\xA3 Note";
     if (!at.empty()) at += "\n";
     if (is_load_row(i)) std::snprintf(out, n, "%sLoads this slot.\nProgress since your last save is lost.", at.c_str());
     else if (!saved) std::snprintf(out, n, "Saves to a new slot.\nThe slot in use stays as it is.");
@@ -1047,11 +1104,19 @@ bool rows_close() {
     NXLOG_I(kTag, "Save: saved to slot %s, the list closes (it opens again with its rows as they are now)", g_active.c_str());
     return true;
 }
-// B on the list, or on a prompt over it: a row picked for Save or Load is forgotten.
+// B on the list, or on a prompt over it: a row picked for Load is forgotten, and one picked for Save unless the game is already saving
+// (a B mashed while it saves, before its first file: the save would have gone to the slot in use). A Save prompt's No / B forgets the
+// pick itself (save_no).
 void rows_back() {
     std::lock_guard<std::mutex> lk(g_mu);
-    if (g_pending == kPendSave) NXLOG_I(kTag, "Save: cancelled, slot %s is not saved to", g_target.c_str());
-    g_pending = kPendNone;
+    if (g_pending == kPendSave) {
+        if (g_written_at >= g_pick_at || !save_idle()) {
+            NXLOG_I(kTag, "Save: B while the game saves: slot %s stays picked", g_target.c_str());
+        } else {
+            NXLOG_I(kTag, "Save: cancelled, slot %s is not saved to", g_target.c_str());
+            g_pending = kPendNone;
+        }
+    }
     g_load_slot.clear();
     prompt_drop();
 }
@@ -1144,6 +1209,17 @@ void prompt_yes(::Ctx* c) {
         optmenu_close_list(c);
         c->x[0] = answer;
     }
+}
+// No or B on the game's Save prompt: the save is cancelled, so the picked slot is forgotten. Without this the pick stayed armed (only
+// B on the list itself cleared it), and an autosave or chapter save in the next half hour copied this playthrough over that slot.
+void save_no(::Ctx* c) {
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (g_pending == kPendSave) NXLOG_I(kTag, "Save: no, slot %s is not saved to", g_target.c_str());
+        g_pending = kPendNone;
+        prompt_drop();
+    }
+    pass(c, g_base + kSaveNo);
 }
 void prompt_no(::Ctx* c) {
     {
@@ -1246,9 +1322,60 @@ void saveslot_install(uint64_t base) {
     services::set_save_path_hook(&path_hook);      // before the game mounts its save data
 }
 
+// ---- Global follows the slot ([fefw] reread_global) --------------------------------------------------------------------------------------
+// The game reads its Global file (the Extra option and flags, what Continue loads) into memory once, at boot (the main sequence's first
+// step, 0x664a00, the only caller of the save process's reload step 0x882940); Continue, Load, New Game and Return to Title don't read it
+// again. With slots, the boot slot's Global then stayed in memory after a switch and went into the next save of another playthrough, so
+// one slot's Extra settings carried into another (Kai, Dec 6: Extra settings are per slot, like a save of their own).
+// After the slot in use changes to another playthrough, Global is read again from it as that reload step does: the save read (0x87f800,
+// "000/Global" into GameSaveData+0x1d0; it queues to the SAVE_Worker thread and yields until the queue is empty, so it runs on main,
+// never on the worker or in the path hook), then the stream begin, the Global reader and the stream end. Without a Global file the boot
+// state is put back: the Extra option's default (0x9264c0, as boot and character creation do), the pending-load kind 0 and the flags
+// {0, valid, 0}. Only while no save or load runs: the mount count [0x21a68e0] and the save queue's pending count are both 0 (the read
+// shares GameSaveData+0x1d0 with every save). Addresses read from main of update 131072 (Dec 6).
+constexpr uint64_t kSaveMounts = 0x21a68e0, kSaveTaskVar = 0x22a60d0, kGameSaveData = 0x222eb08, kGlobalObj = 0x2231880;
+constexpr uint64_t kSaveReadFile = 0x87f800, kStreamBegin = 0x65ec20, kGlobalRead = 0x8b2490, kStreamEnd = 0x65f880, kExtraDefaults = 0x9264c0;
+constexpr uint64_t kTaskPending = 0x324, kGsdGlobalBuf = 0x1d0;
+bool save_idle() {
+    uint32_t mounts = 1, pending = 1;
+    uint64_t o = 0, task = 0;
+    return rd(g_base + kSaveMounts, &mounts) && mounts == 0 && rd(g_base + kSaveTaskVar, &o) && rd(o, &task) && rd(task + kTaskPending, &pending) &&
+           pending == 0;
+}
+void global_frame() {
+    if (!g_global_stale || !save_idle()) return;      // nothing to read, or next frame
+    ::Ctx* c = kernel::current_ctx();
+    uint64_t gsd = 0, obj = 0;
+    if (!c || !rd(g_base + kGameSaveData, &gsd) || !gsd || !rd(g_base + kGlobalObj, &obj) || !obj || !mem::is_mapped(obj, 8)) return;
+    if (!g_global_stale.exchange(false)) return;
+    std::string slot;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        slot = g_active;
+    }
+    static char kPath[] = "000/Global";     // writable, as load_pick's path
+    static uint64_t view[2];
+    static uint32_t zero = 0;
+    view[0] = reinterpret_cast<uint64_t>(kPath), view[1] = sizeof kPath - 1;
+    const uint64_t buf = gsd + kGsdGlobalBuf;
+    if (call(c, g_base + kSaveReadFile, {reinterpret_cast<uint64_t>(view), buf}) & 1) {
+        zero = 0;
+        call(c, g_base + kStreamBegin, {buf, reinterpret_cast<uint64_t>(&zero)});
+        call(c, g_base + kGlobalRead, {buf});
+        call(c, g_base + kStreamEnd, {buf, 0});
+        NXLOG_I(kTag, "Global of slot %s read into the game", slot.c_str());
+    } else {
+        call(c, g_base + kExtraDefaults, {});
+        wr<uint8_t>(gsd + 0, 0), wr<uint32_t>(gsd + 4, 0);      // +0 is a byte (the game's strb)
+        wr<uint8_t>(obj + 0, 0), wr<uint8_t>(obj + 1, 1), wr<uint32_t>(obj + 4, 0);
+        NXLOG_I(kTag, "slot %s has no Global: the game's Global is back to its boot state", slot.c_str());
+    }
+}
+
 // Main thread, once per frame: hooks the entries once the game's data is there and is the build the addresses are for.
 void saveslot_frame() {
     if (g_hooked && g_tc_ok) title_continue_frame();
+    if (g_hooked && g_global_ok) global_frame();
     if (g_hooked || g_failed || !g_on || !g_base) return;
     uint64_t probe = 0;
     if (!rd(g_base + kVtContinue + kSlotACall * 8, &probe) || !probe) return;
@@ -1290,6 +1417,13 @@ void saveslot_frame() {
         patch(kVtPromptYes, kFnInvoke, hle_register("fefw.saveslot.prompt_yes", prompt_yes));
         patch(kVtPromptNo, kFnInvoke, hle_register("fefw.saveslot.prompt_no", prompt_no));
     } else if (g_load_ok) NXLOG_W(kTag, "the game's Continue prompt is not where it was expected: a Load row loads on a second A");
+    if (slot_is(kVtSaveNo, kFnInvoke, kSaveNo) && fn_lookup(g_base + kSaveNo))
+        patch(kVtSaveNo, kFnInvoke, hle_register("fefw.saveslot.save_no", save_no));
+    else
+        NXLOG_W(kTag, "the Save prompt's No is not where it was expected: a slot picked for Save stays picked after No until B on the list");
+    g_global_ok = config_get_bool("fefw", "reread_global", true);
+    for (uint64_t f : {kSaveReadFile, kStreamBegin, kGlobalRead, kStreamEnd, kExtraDefaults}) g_global_ok = g_global_ok && fn_lookup(g_base + f);
+    if (!g_global_ok) NXLOG_I(kTag, "Global is not read again when the slot changes ([fefw] reread_global off, or the reader is not where expected)");
     g_tc_ok = fn_lookup(g_base + kSetCurrent);
     if (!g_tc_ok) NXLOG_W(kTag, "the menu's SetCurrent is not where it was expected: the title's cursor starts on the first entry");
     g_hooked = true;
