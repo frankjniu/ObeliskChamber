@@ -14,7 +14,7 @@
 namespace nxrt::audio_native {
 
 struct AdpcmState {
-    uint8_t header = 0;  // last frame header seen (pred/scale)
+    int16_t header = 0;  // last pred/scale seen: a frame header byte, or a loop context's whole first word until the next decode
     int16_t hist0 = 0;   // previous sample
     int16_t hist1 = 0;   // the one before
 };
@@ -46,7 +46,7 @@ inline uint32_t decode_adpcm(int16_t* out, const uint8_t* data, size_t size, uin
     uint64_t nib = nibble_of_sample(pos);
     int32_t c0 = 0, c1 = 0;
     auto load_coefs = [&] {
-        const uint32_t pair = st.header >> 4;
+        const uint32_t pair = static_cast<uint8_t>(st.header) >> 4;
         c0 = pair * 2 < ncoefs ? coefs[pair * 2] : 0;
         c1 = pair * 2 + 1 < ncoefs ? coefs[pair * 2 + 1] : 0;
     };
@@ -62,7 +62,7 @@ inline uint32_t decode_adpcm(int16_t* out, const uint8_t* data, size_t size, uin
         if (nib / 2 >= size) break;
         const uint8_t byte = data[nib / 2];
         const int32_t n = (nib & 1) ? static_cast<int32_t>(static_cast<int8_t>(byte << 4)) >> 4 : static_cast<int32_t>(static_cast<int8_t>(byte)) >> 4;
-        const int32_t scale = static_cast<int32_t>(2048u << (st.header & 15));
+        const int32_t scale = static_cast<int32_t>(2048u << (static_cast<uint8_t>(st.header) & 15));
         const int32_t pred = wrap_add(c0 * st.hist0, c1 * st.hist1);
         const int64_t sum = static_cast<int64_t>(wrap_add(wrap_mul(n, scale), pred)) + 1024;
         const int16_t s = clamp16(static_cast<int32_t>(sum >> 11));
@@ -71,6 +71,7 @@ inline uint32_t decode_adpcm(int16_t* out, const uint8_t* data, size_t size, uin
         out[written++] = s;
         nib++;
     }
+    st.header = static_cast<uint8_t>(st.header);  // a decode keeps only the byte, as the hardware state does
     return written;
 }
 

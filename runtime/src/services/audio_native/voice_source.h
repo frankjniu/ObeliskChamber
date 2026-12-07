@@ -174,7 +174,7 @@ inline void render_source(float* out, int32_t count, uint32_t target_rate, const
             const WaveBufferDesc& wb = wbs[index];
             if (offset == 0 && p.format == SourceFormat::Adpcm && wb.context != 0) {
                 const auto* ctx = reinterpret_cast<const int16_t*>(static_cast<uintptr_t>(wb.context));
-                st.adpcm.header = static_cast<uint8_t>(ctx[0]);
+                st.adpcm.header = ctx[0];
                 st.adpcm.hist0 = ctx[1];
                 st.adpcm.hist1 = ctx[2];
             }

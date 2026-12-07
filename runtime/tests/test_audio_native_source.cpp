@@ -79,7 +79,10 @@ Case make_case(std::mt19937& r) {
         }
         w.end_of_stream = r() % 5 == 0;
         if (c.p.format == an::SourceFormat::Adpcm && r() % 2) {
-            c.ctx[i] = {static_cast<int16_t>(c.data[i][(w.start / 14) * 8]), static_cast<int16_t>(r()), static_cast<int16_t>(r())};
+            // The first word is usually the frame's header byte; now and then a whole random word (the high byte must survive until
+            // the next decode, as in the port).
+            c.ctx[i] = {r() % 4 ? static_cast<int16_t>(c.data[i][(w.start / 14) * 8]) : static_cast<int16_t>(r()), static_cast<int16_t>(r()),
+                        static_cast<int16_t>(r())};
             w.context = reinterpret_cast<uint64_t>(c.ctx[i].data());
         }
     }
@@ -147,7 +150,7 @@ NXTEST(native_source_matches_the_port_frame_by_frame) {
             for (int i = 0; i < 4; i++) CHECK_EQ(st.valid[i], vs.is_wave_buffer_valid[i]);
             for (int i = 0; i < 8; i++) CHECK_EQ(st.history[i], vs.pitch[i]);
             if (c.p.format == an::SourceFormat::Adpcm) {
-                CHECK_EQ(static_cast<int32_t>(st.adpcm.header), static_cast<int32_t>(static_cast<uint8_t>(vs.loop_context.pred_scale)));
+                CHECK_EQ(st.adpcm.header, vs.loop_context.pred_scale);
                 CHECK_EQ(st.adpcm.hist0, vs.loop_context.history0);
                 CHECK_EQ(st.adpcm.hist1, vs.loop_context.history1);
             }
