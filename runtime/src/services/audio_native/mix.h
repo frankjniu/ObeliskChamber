@@ -6,10 +6,21 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <emmintrin.h>
 
 namespace nxrt::audio_native {
 
-inline float round_mul(float a, float b) { return std::nearbyint(a * b); }
+// Round to the nearest integer, ties to even: std::nearbyint bit for bit under the default rounding mode (sign kept, so -0.3 gives -0.0;
+// values of 2^23 and up, infinities and NaN come back unchanged), but with one SSE2 conversion. The C runtime's nearbyint reads the
+// floating-point environment on every call, which made rounding most of the mixer's time (see [audio] dsp_fast_round in the port).
+inline float round_even(float a) {
+    const __m128 x = _mm_set_ss(a);
+    const __m128 sign = _mm_and_ps(x, _mm_set_ss(-0.0f));
+    if (!(_mm_cvtss_f32(_mm_andnot_ps(_mm_set_ss(-0.0f), x)) < 8388608.0f)) return a;
+    return _mm_cvtss_f32(_mm_or_ps(_mm_cvtepi32_ps(_mm_cvtps_epi32(x)), sign));
+}
+
+inline float round_mul(float a, float b) { return round_even(a * b); }
 
 // out = in * volume
 inline void apply_volume(float* out, const float* in, float volume, int32_t n) {
@@ -137,7 +148,7 @@ inline float biquad_mix_ramp(const Biquad* q, BiquadState* st, int32_t stages, f
 // ---- 5.1 to stereo ----
 // coefs: front, center, LFE, back. Output buffers 2..5 (center, LFE, back left, back right) are cleared after.
 inline float downmix_one(const float c[4], float back, float lfe, float center, float front) {
-    return std::nearbyint(c[3] * back + c[2] * lfe + c[1] * center + c[0] * front);
+    return round_even(c[3] * back + c[2] * lfe + c[1] * center + c[0] * front);
 }
 
 inline void downmix_to_stereo(float* const in[6], float* const out[6], const float c[4], int32_t n) {

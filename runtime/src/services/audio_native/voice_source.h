@@ -13,6 +13,7 @@
 #include <cstring>
 
 #include "adpcm.h"
+#include "mix.h"
 #include "src_tables.h"
 
 namespace nxrt::audio_native {
@@ -98,7 +99,7 @@ inline void resample_fir(float* out, const int16_t* in, const int16_t* table, fl
         const int16_t* k = table + static_cast<int32_t>(fraction * 128) * Taps;
         float mix = static_cast<float>(in[pos]) * (static_cast<float>(k[0]) / 32768.0f);
         for (int t = 1; t < Taps; t++) mix = mix + static_cast<float>(in[pos + t]) * (static_cast<float>(k[t]) / 32768.0f);
-        out[i] = std::nearbyint(mix);
+        out[i] = round_even(mix);
         fraction += ratio;
         pos += static_cast<int32_t>(fraction);
         fraction -= static_cast<float>(static_cast<int32_t>(fraction));

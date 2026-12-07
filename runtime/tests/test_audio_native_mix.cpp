@@ -231,3 +231,20 @@ NXTEST(native_downmix_matches_the_port) {
         same(b);
     }
 }
+
+NXTEST(native_round_even_matches_nearbyint) {
+    // Every 97th float bit pattern (both signs, all exponents incl. denormals, infinities, NaN) plus all halves near zero.
+    int differ = 0;
+    for (uint64_t u = 0; u <= 0xFFFFFFFFull; u += 97) {
+        float f;
+        const uint32_t b = static_cast<uint32_t>(u);
+        std::memcpy(&f, &b, 4);
+        const float a = an::round_even(f), e = std::nearbyint(f);
+        if (bits(a) != bits(e) && !(std::isnan(a) && std::isnan(e))) differ++;
+    }
+    for (int i = -100000; i <= 100000; i++) {
+        const float f = static_cast<float>(i) + 0.5f;
+        differ += bits(an::round_even(f)) != bits(std::nearbyint(f));
+    }
+    CHECK_EQ(differ, 0);
+}
