@@ -42,7 +42,7 @@ inline ar::CommandType v2_type(ar::SampleFormat f) {
         case ar::SampleFormat::PcmInt16: return ar::CommandType::PcmInt16DataSourceVersion2;
         case ar::SampleFormat::PcmFloat: return ar::CommandType::PcmFloatDataSourceVersion2;
         case ar::SampleFormat::Adpcm: return ar::CommandType::AdpcmDataSourceVersion2;
-        default: return ar::CommandType::Invalid;
+        default: NXAUDREN_FATAL("NotImplementedException: unsupported sample format for DataSourceVersion2Command");  // as the port
     }
 }
 
@@ -178,6 +178,8 @@ class Generator {
             s.p.ncoefs = static_cast<size_t>(v.DataSourceStateAddressInfo.Size / 2);
             type = ar::CommandType::AdpcmDataSourceVersion1;
         } else {
+            if (v.SampleFormat != ar::SampleFormat::PcmInt16 && v.SampleFormat != ar::SampleFormat::PcmFloat)
+                NXAUDREN_FATAL("NotImplementedException: unsupported data source");  // as the port
             s.p.format = v.SampleFormat == ar::SampleFormat::PcmInt16 ? SourceFormat::Pcm16 : SourceFormat::Float;
             s.p.channel = channel, s.p.channels = static_cast<int32_t>(v.ChannelsCount);
             s.out = static_cast<uint16_t>(channel + base);
@@ -514,7 +516,7 @@ class Generator {
                 break;
             }
             default:
-                break;  // the port stops here (not implemented); we leave the effect out
+                NXAUDREN_FATAL("NotImplementedException: unsupported effect type");  // as the port
         }
         if (timed) performance(pe, ar::PerformanceCommand::Type::End, node);
         fx.UpdateForCommandGeneration();
@@ -638,6 +640,8 @@ class Generator {
                 auto k = std::make_unique<ar::DeviceSinkCommand>();
                 k->Initialize(fm.BufferOffset, d, ctx_.SessionId, list.Buffers, node);
                 port(node, std::move(k));
+            } else {
+                NXAUDREN_FATAL("NotImplementedException: unsupported sink type");  // as the port
             }
             s.UpdateForCommandGeneration();
         }

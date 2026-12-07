@@ -257,6 +257,14 @@ class PerformanceManagerGeneric : public PerformanceManager {
         return true;
     }
 
+    uint64_t GetEntryCursor() const override {
+        return static_cast<uint32_t>(_entryIndex) | static_cast<uint64_t>(static_cast<uint32_t>(_entryDetailIndex)) << 32;
+    }
+    void SetEntryCursor(uint64_t cursor) override {
+        _entryIndex = static_cast<int32_t>(static_cast<uint32_t>(cursor));
+        _entryDetailIndex = static_cast<int32_t>(static_cast<uint32_t>(cursor >> 32));
+    }
+
     bool IsTargetNodeId(int32_t target) override { return _detailTarget == target; }
 
     void SetTargetNodeId(int32_t target) override { _detailTarget = target; }

@@ -403,14 +403,14 @@ struct Session {
     std::unique_ptr<AudioRenderSystem> renderer;
     Device* device = nullptr;
     std::vector<uint8_t> output = std::vector<uint8_t>(0x20000);
-    std::vector<uint8_t> perf = std::vector<uint8_t>(0x100);
+    std::vector<uint8_t> perf = std::vector<uint8_t>(0x10000);
 
-    Session() {
+    explicit Session(uint32_t perf_frames = 0) {
         std::vector<IWritableEvent*> ev = {&events[0], &events[1], &events[2], &events[3]};
         manager.Initialize(ev, &driver);
         AudioRendererConfiguration c{};
         c.sample_rate = 48000, c.sample_count = 240, c.mix_buffer_count = kMixBuffers, c.sub_mix_buffer_count = kSubMixes;
-        c.voice_count = kVoices, c.sink_count = kSinks, c.effect_count = kEffects, c.performance_metric_frames_count = 0;
+        c.voice_count = kVoices, c.sink_count = kSinks, c.effect_count = kEffects, c.performance_metric_frames_count = perf_frames;
         c.voice_drop_enabled = false;
         c.rendering_device = server::AudioRendererRenderingDevice::Dsp;
         c.execution_mode = server::AudioRendererExecutionMode::Auto;
@@ -435,42 +435,52 @@ struct Session {
     }
 };
 
+// Sets the renderer and generator modes for one test and puts them back however the test ends.
+struct Modes {
+    Modes(an::DspMode d, an::GenMode g) { an::set_modes_for_tests(d, g); }
+    ~Modes() { an::set_modes_for_tests(an::DspMode::Ryujinx, an::GenMode::Ryujinx); }
+};
+
 }  // namespace
 
 NXTEST(native_generator_shadow_matches_the_port_on_game_shaped_updates) {
-    fill_guest();
-    an::set_modes_for_tests(an::DspMode::Ryujinx, an::GenMode::Shadow);
-    const an::GenStats before = an::generator_stats();
-    {
-        Session s;
-        for (uint32_t f = 0; f < 120; f++) REQUIRE(s.frame(f));
-        CHECK(s.device->out.size() == 120u * 240 * 2);
+    // Without and with performance metrics (their entries are written during generation, so the shadow must undo them too).
+    for (uint32_t perf_frames : {0u, 4u}) {
+        fill_guest();
+        Modes modes(an::DspMode::Ryujinx, an::GenMode::Shadow);
+        const an::GenStats before = an::generator_stats();
+        {
+            Session s(perf_frames);
+            for (uint32_t f = 0; f < 120; f++) REQUIRE(s.frame(f));
+            CHECK(s.device->out.size() == 120u * 240 * 2);
+        }
+        const an::GenStats after = an::generator_stats();
+        CHECK_EQ(after.frames - before.frames, 120u);
+        CHECK_EQ(after.skipped - before.skipped, 0u);
+        CHECK_EQ(after.list_differs - before.list_differs, 0u);
+        CHECK_EQ(after.state_differs - before.state_differs, 0u);
+        for (int t = 0; t < 64; t++)
+            CHECK_MSG(after.by_type[t] == before.by_type[t], "a list first differed at a command of type " + std::to_string(t));
     }
-    const an::GenStats after = an::generator_stats();
-    an::set_modes_for_tests(an::DspMode::Ryujinx, an::GenMode::Ryujinx);
-    CHECK_EQ(after.frames - before.frames, 120u);
-    CHECK_EQ(after.skipped - before.skipped, 0u);
-    CHECK_EQ(after.list_differs - before.list_differs, 0u);
-    CHECK_EQ(after.state_differs - before.state_differs, 0u);
-    for (int t = 0; t < 64; t++) CHECK_MSG(after.by_type[t] == before.by_type[t], "a list first differed at a command of type " + std::to_string(t));
 }
 
 NXTEST(native_generator_and_dsp_match_the_port_on_game_shaped_updates) {
-    std::vector<int16_t> port_out, native_out;
-    std::vector<uint8_t> port_circular, native_circular;
-    for (int pass = 0; pass < 2; pass++) {
-        fill_guest();
-        an::set_modes_for_tests(an::DspMode::Ryujinx, pass ? an::GenMode::Native : an::GenMode::Ryujinx);
-        Session s;
-        for (uint32_t f = 0; f < 120; f++) REQUIRE(s.frame(f));
-        (pass ? native_out : port_out) = s.device->out;
-        (pass ? native_circular : port_circular).assign(gArena + kCircular, gArena + kCircular + kCircularSize);
+    for (uint32_t perf_frames : {0u, 4u}) {
+        std::vector<int16_t> port_out, native_out;
+        std::vector<uint8_t> port_circular, native_circular;
+        for (int pass = 0; pass < 2; pass++) {
+            fill_guest();
+            Modes modes(an::DspMode::Ryujinx, pass ? an::GenMode::Native : an::GenMode::Ryujinx);
+            Session s(perf_frames);
+            for (uint32_t f = 0; f < 120; f++) REQUIRE(s.frame(f));
+            (pass ? native_out : port_out) = s.device->out;
+            (pass ? native_circular : port_circular).assign(gArena + kCircular, gArena + kCircular + kCircularSize);
+        }
+        REQUIRE(port_out.size() == 120u * 240 * 2);
+        CHECK(port_out == native_out);
+        CHECK(port_circular == native_circular);
+        size_t loud = 0;
+        for (int16_t v : port_out) loud += v > 500 || v < -500;
+        CHECK_MSG(loud > port_out.size() / 4, "the test mix is mostly silent");
     }
-    an::set_modes_for_tests(an::DspMode::Ryujinx, an::GenMode::Ryujinx);
-    REQUIRE(port_out.size() == 120u * 240 * 2);
-    CHECK(port_out == native_out);
-    CHECK(port_circular == native_circular);
-    size_t loud = 0;
-    for (int16_t v : port_out) loud += v > 500 || v < -500;
-    CHECK_MSG(loud > port_out.size() / 4, "the test mix is mostly silent");
 }

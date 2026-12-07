@@ -43,6 +43,11 @@ class PerformanceManager {
     virtual bool GetNextEntry(PerformanceEntryAddresses& performanceEntry, PerformanceDetailType detailType, PerformanceEntryType entryType,
                               int32_t nodeId) = 0;
 
+    // Our addition (not in Ryujinx): the frame's entry cursors, so that [audio] generator = shadow (audio_native/server_hook.h) can undo
+    // a generation pass. The entries themselves live in the performance buffer, inside the work buffer.
+    virtual uint64_t GetEntryCursor() const = 0;
+    virtual void SetEntryCursor(uint64_t cursor) = 0;
+
     // Finalize the current performance frame.
     virtual void TapFrame(bool dspRunningBehind, uint32_t voiceDropCount, uint64_t startRenderingTicks) = 0;
 

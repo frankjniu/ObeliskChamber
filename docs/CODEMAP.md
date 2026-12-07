@@ -530,12 +530,12 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `delay.h` (151) Our own audio renderer: the delay effect (echo with feedback, channel spread and a one-pole low pass in the loop) for 1, 2, 4 or 6 channels, and the delay line the reverbs share.
 - `dsp_switch.cpp` (140) [audio] renderer (see dsp_switch.h): one NativeDsp for all renderer sessions (its effect state is keyed by the port's state addresses, which differ between sessions), behind a l...
 - `dsp_switch.h` (28) [audio] renderer: who runs the audio renderer's DSP commands each frame.
-- `generator.h` (658) Step 2b of replacing the Ryujinx.Audio port: our own command generator.
+- `generator.h` (662) Step 2b of replacing the Ryujinx.Audio port: our own command generator.
 - `limiter.h` (75) Our own audio renderer: the limiter (peak detector and gain smoother with attack/release coefficients, plus a look-ahead delay) for 1, 2, 4 or 6 channels.
 - `mix.h` (171) Our own audio renderer: the per-buffer mixing steps of the console DSP.
 - `reverb.h` (188) Our own audio renderer: the standard reverb effect (early reflections tapped off a pre-delay line, then a 4-line feedback delay network with decaying all-pass stages and a high-...
 - `reverb3d.h` (214) Our own audio renderer: the I3DL2 reverb (the "3D" reverb with room, reflections and late-reverb levels in millibels, decay and damping in seconds and ratios, density and diffus...
-- `server_hook.h` (171) [audio] generator (CONFIG_DEV.md): who builds each frame's command list.
+- `server_hook.h` (175) [audio] generator (CONFIG_DEV.md): who builds each frame's command list.
 - `src_tables.h` (311) Our own audio renderer: the coefficient tables of the console DSP's resampler (4-tap "default" and 8-tap "high" quality, three curves each, picked by the rate ratio).
 - `voice_source.h` (285) Our own audio renderer: one voice channel's data source.
 
@@ -684,8 +684,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `PerformanceEntryVersion2.h` (34) Port of Ryujinx.Audio/Renderer/Server/Performance/PerformanceEntryVersion2.cs (Ryubing fork, MIT).
 - `PerformanceFrameHeaderVersion1.h` (48) Port of Ryujinx.Audio/Renderer/Server/Performance/PerformanceFrameHeaderVersion1.cs (Ryubing fork, MIT).
 - `PerformanceFrameHeaderVersion2.h` (50) Port of Ryujinx.Audio/Renderer/Server/Performance/PerformanceFrameHeaderVersion2.cs (Ryubing fork, MIT).
-- `PerformanceManager.h` (57) Port of Ryujinx.Audio/Renderer/Server/Performance/PerformanceManager.cs (Ryubing fork, MIT).
-- `PerformanceManagerGeneric.h` (330) Port of Ryujinx.Audio/Renderer/Server/Performance/PerformanceManagerGeneric.cs (Ryubing fork, MIT).
+- `PerformanceManager.h` (62) Port of Ryujinx.Audio/Renderer/Server/Performance/PerformanceManager.cs (Ryubing fork, MIT).
+- `PerformanceManagerGeneric.h` (338) Port of Ryujinx.Audio/Renderer/Server/Performance/PerformanceManagerGeneric.cs (Ryubing fork, MIT).
 
 ## runtime/src/services/audren/Server/Sink
 

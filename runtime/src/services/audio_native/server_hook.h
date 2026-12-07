@@ -34,11 +34,12 @@ struct ServerRefs {
 };
 
 // The server state that command generation can change: the work buffer, and outside it each effect's usage, parameter status and
-// statistics-reset flag, and each sink. Performance metrics (a counter outside the work buffer) make the shadow skip the frame instead (see shadow_supported).
+// statistics-reset flag, each sink, and the performance manager's entry cursors (the entries are in the work buffer).
 class Snapshot {
   public:
     void take(ServerRefs& s) {
         work_.assign(s.work.begin(), s.work.end());
+        perf_cursor_ = s.perf ? s.perf->GetEntryCursor() : 0;
         fx_.clear();
         for (uint32_t i = 0; i < s.effects.GetCount(); i++) {
             ar::BaseEffect& e = *s.effects.GetEffect(static_cast<int>(i));
@@ -56,6 +57,7 @@ class Snapshot {
     }
     void restore(ServerRefs& s) const {
         std::memcpy(s.work.data(), work_.data(), work_.size());
+        if (s.perf) s.perf->SetEntryCursor(perf_cursor_);
         for (uint32_t i = 0; i < s.effects.GetCount() && i < fx_.size(); i++) {
             ar::BaseEffect& e = *s.effects.GetEffect(static_cast<int>(i));
             e.UsageState = fx_[i].usage;
@@ -71,6 +73,7 @@ class Snapshot {
     // Same state? On a difference, `where` says what differed first.
     bool same(const Snapshot& o, const char*& where) const {
         if (work_.size() != o.work_.size() || std::memcmp(work_.data(), o.work_.data(), work_.size()) != 0) return where = "work buffer", false;
+        if (perf_cursor_ != o.perf_cursor_) return where = "performance entries", false;
         for (size_t i = 0; i < fx_.size() && i < o.fx_.size(); i++)
             if (fx_[i].usage != o.fx_[i].usage || fx_[i].status != o.fx_[i].status || fx_[i].reset != o.fx_[i].reset) return where = "effect status", false;
         for (size_t i = 0; i < circular_.size() && i < o.circular_.size(); i++) {
@@ -126,6 +129,7 @@ class Snapshot {
         }
     }
     std::vector<uint8_t> work_;
+    uint64_t perf_cursor_ = 0;
     std::vector<Fx> fx_;
     std::vector<std::unique_ptr<ar::CircularBufferSink>> circular_;
     std::vector<ar::UpsamplerInfo*> device_;
@@ -142,9 +146,9 @@ inline void generate(ServerRefs& s, ar::CommandList& list, Frame& out) {
     g.sinks(list);
 }
 
-// The shadow needs every state change to be undoable: not with performance metrics on, or at another output rate (the upsampler
-// allocation lives outside both).
-inline bool shadow_supported(const ServerRefs& s, const ar::CommandList& list) { return s.perf == nullptr && list.SampleRate == 48000; }
+// The shadow needs every state change to be undoable: not at another output rate (the upsampler allocation lives outside the work
+// buffer). Performance entries live in the work buffer and their cursors are in the snapshot.
+inline bool shadow_supported(const ServerRefs&, const ar::CommandList& list) { return list.SampleRate == 48000; }
 
 // Compare our frame with the port's list (before voice dropping). Returns the index of the first record that differs, or -1.
 inline int64_t first_difference(const Frame& ours, const ar::CommandList& theirs) {
