@@ -208,7 +208,9 @@ void schedule_locked(Texture* t, bool front = false, bool force = false, bool ev
     }
     if (s.held_bytes + est > s.budget && !force) {
         s.st.skipped_budget++;
-        e.keep = Ref<Texture>();
+        // e.keep may be the last reference (a Waiting texture the game finalized meanwhile): it goes after the store below, which wrote into
+        // freed memory when it was dropped first. ~Texture takes no lock of ours (see the worker), so dropping it under s.mu is safe.
+        Ref<Texture> last = std::move(e.keep);
         s.map.erase(t);
         t->prep_sched.store(0, std::memory_order_relaxed);   // not requested after all: a bind before its use may ask again
         return;
