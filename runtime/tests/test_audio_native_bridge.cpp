@@ -37,6 +37,7 @@ struct World {
     ar::BiquadFilterState bq[8]{};
     std::optional<ar::DelayState> delay;
     std::optional<ar::ReverbState> reverb;
+    std::optional<ar::ReverbState> reverb_long;  // long pre-delay allowed (200 ms here, past the short limit)
     std::optional<ar::Reverb3dState> reverb3d;
     std::optional<ar::LimiterState> limiter;
     std::optional<ar::CompressorState> compressor;
@@ -51,7 +52,7 @@ struct World {
     std::vector<uint8_t> sink = std::vector<uint8_t>(N * 2 * 8 + N * 2);
     uint64_t sink_offset = 0;
     ar::DelayParameter dp{};
-    ar::ReverbParameter rp{};
+    ar::ReverbParameter rp{}, rpl{};
     ar::Reverb3dParameter r3{};
     ar::LimiterParameter lp{};
     ar::CompressorParameter cp{};
@@ -87,6 +88,10 @@ struct World {
         dp.status = rp.status = r3.parameter_status = lp.status = cp.status = ar::UsageState::Invalid;
         delay.emplace(dp, 0);
         reverb.emplace(rp, 0, false);
+        rpl = rp;
+        rpl.pre_delay_time = 200 << 14;
+        rpl.input[0] = rpl.output[0] = 12, rpl.input[1] = rpl.output[1] = 13;
+        reverb_long.emplace(rpl, 0, true);
         reverb3d.emplace(r3, 0);
         limiter.emplace(lp, 0);
         compressor.emplace(cp);
@@ -165,7 +170,8 @@ struct World {
             add<ar::MultiTapBiquadFilterAndMixCommand>(list).Initialize(
                 uni(r, 0, 1), uni(r, 0, 1), kMix + 1, 6, 4, ar::Span<ar::VoiceState>(&voices[1], 1), f0, f1,
                 ar::Span<ar::BiquadFilterState>(&bq[4], 1), ar::Span<ar::BiquadFilterState>(&bq[5], 1),
-                ar::Span<ar::BiquadFilterState>(&bq[6], 1), ar::Span<ar::BiquadFilterState>(&bq[7], 1), first, first, r() % 2, r() % 2, 0);
+                ar::Span<ar::BiquadFilterState>(&bq[6], 1), ar::Span<ar::BiquadFilterState>(&bq[7], 1), first, first || frame % 7 == 3, r() % 2,
+                r() % 2, 0);
         }
         {
             float v0[2] = {uni(r, 0, 1), 0}, v1[2] = {uni(r, 0, 1), r() % 2 ? 0.0f : 0.5f};
@@ -185,6 +191,8 @@ struct World {
         dp.status = rp.status = r3.parameter_status = lp.status = cp.status = status;
         add<ar::DelayCommand>(list).Initialize(0, dp, ar::Span<ar::DelayState>(&*delay, 1), true, 0, 0, true);
         add<ar::ReverbCommand>(list).Initialize(0, rp, ar::Span<ar::ReverbState>(&*reverb, 1), true, 0, 0, false, false);
+        rpl.status = status;
+        add<ar::ReverbCommand>(list).Initialize(0, rpl, ar::Span<ar::ReverbState>(&*reverb_long, 1), true, 0, 0, true, false);
         add<ar::Reverb3dCommand>(list).Initialize(0, r3, ar::Span<ar::Reverb3dState>(&*reverb3d, 1), true, 0, 0, false);
         lp.statistics_reset = frame % 40 == 0;
         add<ar::LimiterCommandVersion2>(list).Initialize(0, lp, ar::Span<ar::LimiterState>(&*limiter, 1),

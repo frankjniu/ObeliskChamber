@@ -47,6 +47,7 @@
 #include "../audren/Dsp/Command/VolumeCommand.h"
 #include "../audren/Dsp/Command/VolumeRampCommand.h"
 #include "aux_io.h"
+#include "cmd.h"
 #include "compressor.h"
 #include "delay.h"
 #include "limiter.h"
@@ -262,6 +263,277 @@ inline void to_port(const SourceState& s, ar::VoiceState& v) {
 static_assert(sizeof(BiquadState) == 4 * sizeof(float));
 inline BiquadState* as_ours(ar::BiquadFilterState* s) { return reinterpret_cast<BiquadState*>(s); }  // state0..3 = s0..s3
 
+// ---- the port's command list -> our records ----
+template <size_t N, class V>
+inline void copy_indices(uint16_t (&dst)[N], const V& src) {
+    for (size_t k = 0; k < N && k < src.size(); k++) dst[k] = static_cast<uint16_t>(src[k]);
+}
+
+inline void to_record(ar::ICommand& c, Record& r) {
+    using T = ar::CommandType;
+    r.node = c.GetNodeId();
+    r.port_type = static_cast<uint8_t>(c.GetCommandType());
+    auto source_from = [](SourceCmd& s, const std::vector<ar::WaveBuffer>& wbs, ar::VoiceState* state, uint16_t out) {
+        s.count = static_cast<uint32_t>(std::min<size_t>(kWaveBuffers, wbs.size()));
+        for (uint32_t i = 0; i < kWaveBuffers; i++) s.wb[i] = i < s.count ? to_desc(wbs[i]) : WaveBufferDesc{};
+        s.state = state;
+        s.out = out;
+    };
+    switch (c.GetCommandType()) {
+        case T::PcmInt16DataSourceVersion1: {
+            auto& d = static_cast<ar::PcmInt16DataSourceCommandVersion1&>(c);
+            SourceCmd s;
+            s.p.rate = d.SampleRate, s.p.pitch = d.Pitch, s.p.behaviour = static_cast<uint16_t>(d.DecodingBehaviour_);
+            s.p.channel = static_cast<int32_t>(d.ChannelIndex), s.p.channels = static_cast<int32_t>(d.ChannelCount);
+            s.p.format = SourceFormat::Pcm16;
+            source_from(s, d.WaveBuffers, d.State.Data, d.OutputBufferIndex);
+            r.cmd = s;
+            return;
+        }
+        case T::PcmFloatDataSourceVersion1: {
+            auto& d = static_cast<ar::PcmFloatDataSourceCommandVersion1&>(c);
+            SourceCmd s;
+            s.p.rate = d.SampleRate, s.p.pitch = d.Pitch, s.p.behaviour = static_cast<uint16_t>(d.DecodingBehaviour_);
+            s.p.channel = static_cast<int32_t>(d.ChannelIndex), s.p.channels = static_cast<int32_t>(d.ChannelCount);
+            s.p.format = SourceFormat::Float;
+            source_from(s, d.WaveBuffers, d.State.Data, d.OutputBufferIndex);
+            r.cmd = s;
+            return;
+        }
+        case T::AdpcmDataSourceVersion1: {
+            auto& d = static_cast<ar::AdpcmDataSourceCommandVersion1&>(c);
+            SourceCmd s;
+            s.p.rate = d.SampleRate, s.p.pitch = d.Pitch, s.p.behaviour = static_cast<uint16_t>(d.DecodingBehaviour_);
+            s.p.format = SourceFormat::Adpcm;
+            s.p.coefs = reinterpret_cast<const int16_t*>(static_cast<uintptr_t>(d.AdpcmParameter));
+            s.p.ncoefs = static_cast<size_t>(d.AdpcmParameterSize / 2);
+            source_from(s, d.WaveBuffers, d.State.Data, d.OutputBufferIndex);
+            r.cmd = s;
+            return;
+        }
+        case T::PcmInt16DataSourceVersion2:
+        case T::PcmFloatDataSourceVersion2:
+        case T::AdpcmDataSourceVersion2: {
+            auto& d = static_cast<ar::DataSourceVersion2Command&>(c);
+            SourceCmd s;
+            s.p.rate = d.SampleRate, s.p.pitch = d.Pitch, s.p.behaviour = static_cast<uint16_t>(d.DecodingBehaviour_);
+            s.p.format = static_cast<SourceFormat>(d.SampleFormat_);
+            s.p.quality = static_cast<SrcQuality>(d.SrcQuality);
+            s.p.channel = static_cast<int32_t>(d.ChannelIndex), s.p.channels = static_cast<int32_t>(d.ChannelCount);
+            s.p.coefs = reinterpret_cast<const int16_t*>(static_cast<uintptr_t>(d.ExtraParameter));
+            s.p.ncoefs = static_cast<size_t>(d.ExtraParameterSize / 2);
+            source_from(s, d.WaveBuffers, d.State.Data, d.OutputBufferIndex);
+            r.cmd = s;
+            return;
+        }
+        case T::Volume: {
+            auto& d = static_cast<ar::VolumeCommand&>(c);
+            r.cmd = VolumeCmd{d.InputBufferIndex, d.OutputBufferIndex, 0.0f, d.Volume, false};
+            return;
+        }
+        case T::VolumeRamp: {
+            auto& d = static_cast<ar::VolumeRampCommand&>(c);
+            r.cmd = VolumeCmd{d.InputBufferIndex, d.OutputBufferIndex, d.Volume0, d.Volume1, true};
+            return;
+        }
+        case T::Mix: {
+            auto& d = static_cast<ar::MixCommand&>(c);
+            r.cmd = MixCmd{static_cast<int32_t>(d.InputBufferIndex), static_cast<int32_t>(d.OutputBufferIndex), d.Volume};
+            return;
+        }
+        case T::MixRamp: {
+            auto& d = static_cast<ar::MixRampCommand&>(c);
+            r.cmd = MixRampCmd{static_cast<int32_t>(d.InputBufferIndex), static_cast<int32_t>(d.OutputBufferIndex), d.Volume0, d.Volume1, d.State.Data,
+                               d.LastSampleIndex};
+            return;
+        }
+        case T::MixRampGrouped: {
+            auto& d = static_cast<ar::MixRampGroupedCommand&>(c);
+            MixRampGroupedCmd g;
+            g.count = std::min<uint32_t>(d.MixBufferCount, 24);
+            copy_indices(g.in, d.InputBufferIndices);
+            copy_indices(g.out, d.OutputBufferIndices);
+            for (uint32_t k = 0; k < g.count; k++) g.v0[k] = d.Volume0[k], g.v1[k] = d.Volume1[k];
+            g.state = d.State.Data;
+            r.cmd = g;
+            return;
+        }
+        case T::DepopPrepare: {
+            auto& d = static_cast<ar::DepopPrepareCommand&>(c);
+            DepopPrepareCmd g;
+            g.count = std::min<uint32_t>(d.MixBufferCount, 24);
+            copy_indices(g.out, d.OutputBufferIndices);
+            g.state = d.State.Data;
+            g.depop = d.DepopBuffer.Data;
+            r.cmd = g;
+            return;
+        }
+        case T::DepopForMixBuffers: {
+            auto& d = static_cast<ar::DepopForMixBuffersCommand&>(c);
+            r.cmd = DepopForMixCmd{d.MixBufferOffset, d.MixBufferCount, d.Decay, d.DepopBuffer.Data};
+            return;
+        }
+        case T::DownMixSurroundToStereo: {
+            auto& d = static_cast<ar::DownMixSurroundToStereoCommand&>(c);
+            DownMixCmd g;
+            copy_indices(g.in, d.InputBufferIndices);
+            copy_indices(g.out, d.OutputBufferIndices);
+            for (size_t k = 0; k < 4 && k < d.Coefficients.size(); k++) g.coefs[k] = d.Coefficients[k];
+            r.cmd = g;
+            return;
+        }
+        case T::BiquadFilter:
+        case T::BiquadFilterFloatCoeff: {
+            auto& d = static_cast<ar::BiquadFilterCommand&>(c);
+            BiquadCmd g;
+            g.in = d.InputBufferIndex, g.out = d.OutputBufferIndex, g.stages = 1;
+            g.filter[0] = d.Filter();
+            g.init[0] = d.NeedInitialization;
+            g.state = d.BiquadFilterState.Data;
+            r.cmd = g;
+            return;
+        }
+        case T::MultiTapBiquadFilter:
+        case T::MultiTapBiquadFilterFloatCoeff: {
+            auto& d = static_cast<ar::MultiTapBiquadFilterCommand&>(c);
+            if (d.Parameters.size() > 4) break;  // never built by the server (2 voice filters); left to the port
+            BiquadCmd g;
+            g.in = d.InputBufferIndex, g.out = d.OutputBufferIndex, g.stages = static_cast<uint32_t>(d.Parameters.size());
+            for (uint32_t k = 0; k < g.stages; k++) g.filter[k] = d.Parameters[k], g.init[k] = !d.IsInitialized[k];
+            g.state = d.BiquadFilterStates.Data;
+            r.cmd = g;
+            return;
+        }
+        case T::BiquadFilterAndMix:
+        case T::BiquadFilterAndMixFloatCoeff: {
+            auto& d = static_cast<ar::BiquadFilterAndMixCommand&>(c);
+            BiquadMixCmd g;
+            g.in = static_cast<int32_t>(d.InputBufferIndex), g.out = static_cast<int32_t>(d.OutputBufferIndex), g.taps = 1;
+            g.filter[0] = d.Filter();
+            g.state[0] = d.BiquadFilterState.Data, g.prev[0] = d.PreviousBiquadFilterState.Data;
+            g.init[0] = d.NeedInitialization;
+            g.first = d.IsFirstMixBuffer, g.ramp = d.HasVolumeRamp, g.v0 = d.Volume0, g.v1 = d.Volume1;
+            g.voice = d.State.Data, g.last = d.LastSampleIndex;
+            r.cmd = g;
+            return;
+        }
+        case T::MultiTapBiquadFilterAndMix:
+        case T::MultiTapBiquadFilterAndMixFloatCoef: {
+            auto& d = static_cast<ar::MultiTapBiquadFilterAndMixCommand&>(c);
+            BiquadMixCmd g;
+            g.in = static_cast<int32_t>(d.InputBufferIndex), g.out = static_cast<int32_t>(d.OutputBufferIndex), g.taps = 2;
+            g.filter[0] = d.Filter0(), g.filter[1] = d.Filter1();
+            g.state[0] = d.BiquadFilterState0.Data, g.state[1] = d.BiquadFilterState1.Data;
+            g.prev[0] = d.PreviousBiquadFilterState0.Data, g.prev[1] = d.PreviousBiquadFilterState1.Data;
+            g.init[0] = d.NeedInitialization0, g.init[1] = d.NeedInitialization1;
+            g.first = d.IsFirstMixBuffer, g.ramp = d.HasVolumeRamp, g.v0 = d.Volume0, g.v1 = d.Volume1;
+            g.voice = d.State.Data, g.last = d.LastSampleIndex;
+            r.cmd = g;
+            return;
+        }
+        case T::ClearMixBuffer:
+            r.cmd = ClearCmd{};
+            return;
+        case T::CopyMixBuffer: {
+            auto& d = static_cast<ar::CopyMixBufferCommand&>(c);
+            r.cmd = CopyCmd{static_cast<int32_t>(d.InputBufferIndex), static_cast<int32_t>(d.OutputBufferIndex)};
+            return;
+        }
+        case T::FillBuffer: {
+            auto& d = static_cast<ar::FillBufferCommand&>(c);
+            r.cmd = FillCmd{d.PreviousMixBufferVolume.Data, d.Length, d.Value};
+            return;
+        }
+        case T::Delay: {
+            auto& d = static_cast<ar::DelayCommand&>(c);
+            EffectCmd e;
+            e.kind = FxKind::Delay, e.key = d.State.Data, e.enabled = d.IsEffectEnabled, e.delay = d.Parameter();
+            e.channels = e.delay.channel_count;
+            copy_indices(e.in, d.InputBufferIndices), copy_indices(e.out, d.OutputBufferIndices);
+            r.cmd = e;
+            return;
+        }
+        case T::Reverb: {
+            auto& d = static_cast<ar::ReverbCommand&>(c);
+            EffectCmd e;
+            e.kind = FxKind::Reverb, e.key = d.State.Data, e.enabled = d.IsEffectEnabled, e.reverb = d.Parameter();
+            e.long_pre_delay = d.IsLongSizePreDelaySupported;
+            e.channels = e.reverb.channel_count;
+            copy_indices(e.in, d.InputBufferIndices), copy_indices(e.out, d.OutputBufferIndices);
+            r.cmd = e;
+            return;
+        }
+        case T::Reverb3d: {
+            auto& d = static_cast<ar::Reverb3dCommand&>(c);
+            EffectCmd e;
+            e.kind = FxKind::Reverb3d, e.key = d.State.Data, e.enabled = d.IsEffectEnabled, e.reverb3d = d.Parameter();
+            e.channels = e.reverb3d.channel_count;
+            copy_indices(e.in, d.InputBufferIndices), copy_indices(e.out, d.OutputBufferIndices);
+            r.cmd = e;
+            return;
+        }
+        case T::LimiterVersion1: {
+            auto& d = static_cast<ar::LimiterCommandVersion1&>(c);
+            EffectCmd e;
+            e.kind = FxKind::LimiterV1, e.key = d.State.Data, e.enabled = d.IsEffectEnabled, e.limiter = d.Parameter();
+            e.channels = e.limiter.channel_count;
+            copy_indices(e.in, d.InputBufferIndices), copy_indices(e.out, d.OutputBufferIndices);
+            r.cmd = e;
+            return;
+        }
+        case T::LimiterVersion2: {
+            auto& d = static_cast<ar::LimiterCommandVersion2&>(c);
+            EffectCmd e;
+            e.kind = FxKind::LimiterV2, e.key = d.State.Data, e.enabled = d.IsEffectEnabled, e.limiter = d.Parameter();
+            e.channels = e.limiter.channel_count;
+            e.result = d.ResultState.IsEmpty() ? nullptr : d.ResultState.Data;
+            copy_indices(e.in, d.InputBufferIndices), copy_indices(e.out, d.OutputBufferIndices);
+            r.cmd = e;
+            return;
+        }
+        case T::Compressor: {
+            auto& d = static_cast<ar::CompressorCommand&>(c);
+            EffectCmd e;
+            e.kind = FxKind::Compressor, e.key = d.State.Data, e.enabled = d.IsEffectEnabled, e.compressor = d.Parameter();
+            e.channels = e.compressor.channel_count;
+            e.result = d.ResultState.IsEmpty() ? nullptr : d.ResultState.Data;
+            copy_indices(e.in, d.InputBufferIndices), copy_indices(e.out, d.OutputBufferIndices);
+            r.cmd = e;
+            return;
+        }
+        case T::AuxiliaryBuffer: {
+            auto& d = static_cast<ar::AuxiliaryBufferCommand&>(c);
+            AuxCmd a;
+            a.in = static_cast<int32_t>(d.InputBufferIndex), a.out = static_cast<int32_t>(d.OutputBufferIndex);
+            a.info = d.BufferInfo, a.ret_ring = d.InputBuffer, a.send_ring = d.OutputBuffer;
+            a.size = d.CountMax, a.update = d.UpdateCount, a.offset = d.WriteOffset, a.enabled = d.IsEffectEnabled;
+            r.cmd = a;
+            return;
+        }
+        case T::CaptureBuffer: {
+            auto& d = static_cast<ar::CaptureBufferCommand&>(c);
+            CaptureCmd a;
+            a.in = static_cast<int32_t>(d.InputBufferIndex);
+            a.cpu_info = d.CpuBufferInfoAddress, a.dsp_info = d.DspBufferInfoAddress, a.ring = d.OutputBuffer;
+            a.size = d.CountMax, a.update = d.UpdateCount, a.offset = d.WriteOffset, a.enabled = d.IsEffectEnabled;
+            r.cmd = a;
+            return;
+        }
+        case T::CircularBufferSink: {
+            auto& d = static_cast<ar::CircularBufferSinkCommand&>(c);
+            CircularSinkCmd a;
+            a.count = std::min<uint32_t>(d.InputCount, 6);
+            copy_indices(a.in, d.Input);
+            a.buffer = d.CircularBuffer, a.size = d.CircularBufferSize, a.offset = d.CurrentOffset;
+            r.cmd = a;
+            return;
+        }
+        default:
+            break;
+    }
+    r.cmd = PortCmd{&c};
+}
+
 // ---- the executor ----
 class NativeDsp {
   public:
@@ -281,11 +553,12 @@ class NativeDsp {
         for (auto& cmd : list.Commands) {
             if (!cmd->Enabled) continue;
             stats_.commands++;
+            to_record(*cmd, rec_);
             if (!shadow) {
-                execute(*cmd, list, list.Buffers.Data);
+                execute(rec_, list, list.Buffers.Data);
                 continue;
             }
-            execute(*cmd, list, mix_.data());
+            execute(rec_, list, mix_.data());
             cmd->Process(list);
             const bool same_mix = std::memcmp(mix_.data(), list.Buffers.Data, mix_.size() * sizeof(float)) == 0;
             const bool same_mem = mem_.compare_and_drop();
@@ -354,22 +627,19 @@ class NativeDsp {
         for (auto it = map.begin(); it != map.end();) it = stats_.frames - it->second.seen > 400 ? map.erase(it) : std::next(it);
     }
 
-    void source(ar::CommandList& list, float* base, uint16_t out_index, const std::vector<ar::WaveBuffer>& wbs, ar::VoiceState* real,
-                const SourceParams& p) {
-        ar::VoiceState* v = mem_.at(real);
+    void source(ar::CommandList& list, float* base, const SourceCmd& c) {
+        ar::VoiceState* v = mem_.at(c.state);
+        if (!v) return;
         SourceState st = from_port(*v);
-        WaveBufferDesc d[kWaveBuffers];
-        for (uint32_t i = 0; i < kWaveBuffers && i < wbs.size(); i++) d[i] = to_desc(wbs[i]);
-        float* out = buf(list, base, out_index);
+        float* out = buf(list, base, c.out);
         if (!out) return;
-        render_source(out, static_cast<int32_t>(list.SampleCount), list.SampleRate, p, d, st);
+        render_source(out, static_cast<int32_t>(list.SampleCount), list.SampleRate, c.p, c.wb, st);
         to_port(st, *v);
     }
 
     // An effect over its channel buffers, or (off, or a channel count it doesn't take) a copy of each input to its output.
     template <class F>
-    void run_effect(ar::CommandList& list, float* base, bool on, uint16_t channels, const std::vector<uint16_t>& ins,
-                    const std::vector<uint16_t>& outs, F&& f) {
+    void run_effect(ar::CommandList& list, float* base, bool on, uint16_t channels, const uint16_t* ins, const uint16_t* outs, F&& f) {
         if (on) {
             float* o[6] = {};
             const float* i[6] = {};
@@ -389,9 +659,11 @@ class NativeDsp {
         }
     }
 
-    void execute(ar::ICommand& c, ar::CommandList& list, float* base);
+    void execute(const Record& r, ar::CommandList& list, float* base);
+    void effect_cmd(const EffectCmd& c, ar::CommandList& list, float* base);
 
     Memory mem_;
+    Record rec_;
     std::vector<float> mix_;
     std::unordered_map<const void*, Slot<DelayEffect>> delays_;
     std::unordered_map<const void*, Slot<ReverbEffect>> reverbs_;
@@ -405,348 +677,214 @@ class NativeDsp {
 
 namespace nxrt::audio_native {
 
-inline void NativeDsp::execute(ar::ICommand& c, ar::CommandList& list, float* base) {
-    using T = ar::CommandType;
+inline void NativeDsp::execute(const Record& r, ar::CommandList& list, float* base) {
     const int32_t n = static_cast<int32_t>(list.SampleCount);
-    const bool shadow = mem_.shadow();
-    switch (c.GetCommandType()) {
-        case T::PcmInt16DataSourceVersion1:
-        case T::PcmFloatDataSourceVersion1: {
-            const bool is16 = c.GetCommandType() == T::PcmInt16DataSourceVersion1;
-            SourceParams p;
-            uint16_t out = 0;
-            const std::vector<ar::WaveBuffer>* wbs = nullptr;
-            ar::VoiceState* st = nullptr;
-            if (is16) {
-                auto& d = static_cast<ar::PcmInt16DataSourceCommandVersion1&>(c);
-                p.rate = d.SampleRate, p.pitch = d.Pitch, p.behaviour = static_cast<uint16_t>(d.DecodingBehaviour_);
-                p.channel = static_cast<int32_t>(d.ChannelIndex), p.channels = static_cast<int32_t>(d.ChannelCount);
-                out = d.OutputBufferIndex, wbs = &d.WaveBuffers, st = &d.State[0];
-            } else {
-                auto& d = static_cast<ar::PcmFloatDataSourceCommandVersion1&>(c);
-                p.rate = d.SampleRate, p.pitch = d.Pitch, p.behaviour = static_cast<uint16_t>(d.DecodingBehaviour_);
-                p.channel = static_cast<int32_t>(d.ChannelIndex), p.channels = static_cast<int32_t>(d.ChannelCount);
-                out = d.OutputBufferIndex, wbs = &d.WaveBuffers, st = &d.State[0];
+    const Cmd& cmd = r.cmd;
+    if (auto* c = std::get_if<SourceCmd>(&cmd)) {
+        source(list, base, *c);
+    } else if (auto* c = std::get_if<VolumeCmd>(&cmd)) {
+        float* b = buf(list, base, c->out);
+        if (!b) return;
+        if (c->ramp) apply_volume_ramp(b, buf(list, base, c->in), c->v0, c->v1, n);
+        else apply_volume(b, buf(list, base, c->in), c->v1, n);
+    } else if (auto* c = std::get_if<MixCmd>(&cmd)) {
+        float* o = buf(list, base, c->out);
+        const float* i = buf(list, base, c->in);
+        if (o && i) mix_into(o, i, c->volume, n);
+    } else if (auto* c = std::get_if<MixRampCmd>(&cmd)) {
+        float* o = buf(list, base, c->out);
+        const float* i = buf(list, base, c->in);
+        if (o && i && c->state) mem_.at(c->state)->last_samples[c->last] = mix_ramp_into(o, i, c->v0, c->v1, n);
+    } else if (auto* c = std::get_if<MixRampGroupedCmd>(&cmd)) {
+        ar::VoiceState* v = mem_.at(c->state);
+        if (!v) return;
+        for (uint32_t k = 0; k < c->count; k++) {
+            float* o = buf(list, base, c->out[k]);
+            const float* i = buf(list, base, c->in[k]);
+            const float v0 = c->v0[k], v1 = c->v1[k];
+            v->last_samples[k] = (v0 != 0 || v1 != 0) && o && i ? mix_ramp_into(o, i, v0, v1, n) : 0.0f;
+        }
+    } else if (auto* c = std::get_if<DepopPrepareCmd>(&cmd)) {
+        ar::VoiceState* v = mem_.at(c->state);
+        if (!v || !c->depop) return;
+        for (uint32_t k = 0; k < c->count; k++) {
+            if (v->last_samples[k] != 0) {
+                *mem_.at(c->depop + c->out[k]) += v->last_samples[k];
+                v->last_samples[k] = 0;
             }
-            p.format = is16 ? SourceFormat::Pcm16 : SourceFormat::Float;
-            source(list, base, out, *wbs, st, p);
-            return;
         }
-        case T::AdpcmDataSourceVersion1: {
-            auto& d = static_cast<ar::AdpcmDataSourceCommandVersion1&>(c);
-            SourceParams p;
-            p.rate = d.SampleRate, p.pitch = d.Pitch, p.behaviour = static_cast<uint16_t>(d.DecodingBehaviour_);
-            p.format = SourceFormat::Adpcm;
-            p.coefs = reinterpret_cast<const int16_t*>(static_cast<uintptr_t>(d.AdpcmParameter));
-            p.ncoefs = static_cast<size_t>(d.AdpcmParameterSize / 2);
-            source(list, base, d.OutputBufferIndex, d.WaveBuffers, &d.State[0], p);
-            return;
+    } else if (auto* c = std::get_if<DepopForMixCmd>(&cmd)) {
+        if (!c->depop) return;
+        const uint32_t end = std::min(c->offset + c->count, list.BufferCount);
+        for (uint32_t k = c->offset; k < end; k++) {
+            float* depop = mem_.at(c->depop + k);
+            if (*depop != 0) *depop = depop_fade(buf(list, base, static_cast<int32_t>(k)), *depop, c->decay, n);
         }
-        case T::PcmInt16DataSourceVersion2:
-        case T::PcmFloatDataSourceVersion2:
-        case T::AdpcmDataSourceVersion2: {
-            auto& d = static_cast<ar::DataSourceVersion2Command&>(c);
-            SourceParams p;
-            p.rate = d.SampleRate, p.pitch = d.Pitch, p.behaviour = static_cast<uint16_t>(d.DecodingBehaviour_);
-            p.format = static_cast<SourceFormat>(d.SampleFormat_);
-            p.quality = static_cast<SrcQuality>(d.SrcQuality);
-            p.channel = static_cast<int32_t>(d.ChannelIndex), p.channels = static_cast<int32_t>(d.ChannelCount);
-            p.coefs = reinterpret_cast<const int16_t*>(static_cast<uintptr_t>(d.ExtraParameter));
-            p.ncoefs = static_cast<size_t>(d.ExtraParameterSize / 2);
-            source(list, base, d.OutputBufferIndex, d.WaveBuffers, &d.State[0], p);
-            return;
+    } else if (auto* c = std::get_if<DownMixCmd>(&cmd)) {
+        float* in[6];
+        float* out[6];
+        for (int k = 0; k < 6; k++) {
+            in[k] = buf(list, base, c->in[k]);
+            out[k] = buf(list, base, c->out[k]);
         }
-        case T::Volume: {
-            auto& d = static_cast<ar::VolumeCommand&>(c);
-            float* b = buf(list, base, d.OutputBufferIndex);
-            if (b) apply_volume(b, buf(list, base, d.InputBufferIndex), d.Volume, n);
-            return;
+        for (int k = 0; k < 6; k++)
+            if (!in[k] || !out[k]) return;
+        downmix_to_stereo(in, out, c->coefs, n);
+    } else if (auto* c = std::get_if<BiquadCmd>(&cmd)) {
+        ar::BiquadFilterState* s = mem_.at(c->state, c->stages);
+        if (!s) return;
+        for (uint32_t k = 0; k < c->stages; k++)
+            if (c->init[k]) s[k] = ar::BiquadFilterState{};
+        float* o = buf(list, base, c->out);
+        const float* i = buf(list, base, c->in);
+        if (!o || !i) return;
+        if (c->stages == 1) {
+            biquad_tdf2(to_biquad(c->filter[0]), *as_ours(s), o, i, n);
+        } else {
+            // The port's filter state is 8 floats, ours 4: copy each stage in and out.
+            Biquad q[4];
+            BiquadState st[4];
+            for (uint32_t k = 0; k < c->stages; k++) q[k] = to_biquad(c->filter[k]), st[k] = *as_ours(&s[k]);
+            biquad_df1_stages(q, st, static_cast<int32_t>(c->stages), o, i, n);
+            for (uint32_t k = 0; k < c->stages; k++) *as_ours(&s[k]) = st[k];
         }
-        case T::VolumeRamp: {
-            auto& d = static_cast<ar::VolumeRampCommand&>(c);
-            float* b = buf(list, base, d.OutputBufferIndex);
-            if (b) apply_volume_ramp(b, buf(list, base, d.InputBufferIndex), d.Volume0, d.Volume1, n);
-            return;
+    } else if (auto* c = std::get_if<BiquadMixCmd>(&cmd)) {
+        ar::VoiceState* v = mem_.at(c->voice);  // first: the voice's filter states can live inside it
+        ar::BiquadFilterState* s[2] = {};
+        ar::BiquadFilterState* prev[2] = {};
+        for (uint32_t k = 0; k < c->taps; k++) {
+            s[k] = mem_.at(c->state[k]);
+            prev[k] = mem_.at(c->prev[k]);
+            if (!s[k] || !prev[k]) return;
         }
-        case T::Mix: {
-            auto& d = static_cast<ar::MixCommand&>(c);
-            float* o = buf(list, base, d.OutputBufferIndex);
-            const float* i = buf(list, base, d.InputBufferIndex);
-            if (o && i) mix_into(o, i, d.Volume, n);
-            return;
+        for (uint32_t k = 0; k < c->taps; k++) {
+            if (c->init[k]) *s[k] = ar::BiquadFilterState{};
+            else if (c->first) *prev[k] = *s[k];
+            else *s[k] = *prev[k];
         }
-        case T::MixRamp: {
-            auto& d = static_cast<ar::MixRampCommand&>(c);
-            float* o = buf(list, base, d.OutputBufferIndex);
-            const float* i = buf(list, base, d.InputBufferIndex);
-            if (o && i) mem_.at(&d.State[0])->last_samples[d.LastSampleIndex] = mix_ramp_into(o, i, d.Volume0, d.Volume1, n);
-            return;
+        float* o = buf(list, base, c->out);
+        const float* i = buf(list, base, c->in);
+        if (!o || !i) return;
+        Biquad q[2];
+        BiquadState st[2];
+        for (uint32_t k = 0; k < c->taps; k++) q[k] = to_biquad(c->filter[k]), st[k] = *as_ours(s[k]);
+        const int32_t taps = static_cast<int32_t>(c->taps);
+        if (c->ramp) {
+            const float step = (c->v1 - c->v0) / static_cast<float>(n);
+            const float last = biquad_mix_ramp(q, st, taps, o, i, c->v0, step, n);
+            if (v) v->last_samples[c->last] = last;
+        } else {
+            biquad_mix(q, st, taps, o, i, c->v1, n);
         }
-        case T::MixRampGrouped: {
-            auto& d = static_cast<ar::MixRampGroupedCommand&>(c);
-            ar::VoiceState* v = mem_.at(&d.State[0]);
-            for (uint32_t k = 0; k < d.MixBufferCount; k++) {
-                float* o = buf(list, base, d.OutputBufferIndices[k]);
-                const float* i = buf(list, base, d.InputBufferIndices[k]);
-                const float v0 = d.Volume0[k], v1 = d.Volume1[k];
-                v->last_samples[k] = (v0 != 0 || v1 != 0) && o && i ? mix_ramp_into(o, i, v0, v1, n) : 0.0f;
-            }
-            return;
+        for (uint32_t k = 0; k < c->taps; k++) *as_ours(s[k]) = st[k];
+    } else if (std::holds_alternative<ClearCmd>(cmd)) {
+        std::memset(base, 0, static_cast<size_t>(list.BufferCount) * list.SampleCount * sizeof(float));
+    } else if (auto* c = std::get_if<CopyCmd>(&cmd)) {
+        float* o = buf(list, base, c->out);
+        const float* i = buf(list, base, c->in);
+        if (o && i) std::memcpy(o, i, static_cast<size_t>(n) * sizeof(float));
+    } else if (auto* c = std::get_if<FillCmd>(&cmd)) {
+        float* v = mem_.at(c->dst, static_cast<size_t>(std::max(c->length, 0)));
+        for (int32_t k = 0; v && k < c->length; k++) v[k] = c->value;
+    } else if (auto* c = std::get_if<EffectCmd>(&cmd)) {
+        effect_cmd(*c, list, base);
+    } else if (auto* c = std::get_if<AuxCmd>(&cmd)) {
+        float* in = buf(list, base, c->in);
+        float* out = buf(list, base, c->out);
+        RingInfo* send = mem_.at_addr<RingInfo>(c->info.send_buffer_info);
+        RingInfo* ret = mem_.at_addr<RingInfo>(c->info.return_buffer_info);
+        int32_t* send_ring = c->size && c->send_ring ? mem_.at_addr<int32_t>(c->send_ring, c->size) : nullptr;
+        const int32_t* ret_ring = c->size && c->ret_ring ? reinterpret_cast<const int32_t*>(static_cast<uintptr_t>(c->ret_ring)) : nullptr;
+        aux_process(out, in, list.SampleCount, c->enabled, send, ret, send_ring, ret_ring, c->size, c->offset, c->update);
+    } else if (auto* c = std::get_if<CaptureCmd>(&cmd)) {
+        float* in = buf(list, base, c->in);
+        const RingInfo* cpu = reinterpret_cast<const RingInfo*>(static_cast<uintptr_t>(c->cpu_info));
+        // The server puts the DSP info block at the ring's start (both at the send address + 0x80): one copy over both.
+        if (c->size && c->ring) {
+            const uint64_t lo = std::min<uint64_t>(c->dsp_info, c->ring);
+            const uint64_t hi = std::max<uint64_t>(c->dsp_info + sizeof(RingInfo), c->ring + uint64_t{c->size} * 4);
+            if (c->dsp_info < c->ring + uint64_t{c->size} * 4 && c->ring < c->dsp_info + sizeof(RingInfo))
+                mem_.reserve(reinterpret_cast<void*>(static_cast<uintptr_t>(lo)), static_cast<size_t>(hi - lo));
         }
-        case T::DepopPrepare: {
-            auto& d = static_cast<ar::DepopPrepareCommand&>(c);
-            ar::VoiceState* v = mem_.at(&d.State[0]);
-            for (uint32_t k = 0; k < d.MixBufferCount; k++) {
-                if (v->last_samples[k] != 0) {
-                    *mem_.at(&d.DepopBuffer[d.OutputBufferIndices[k]]) += v->last_samples[k];
-                    v->last_samples[k] = 0;
-                }
-            }
-            return;
+        RingInfo* dsp = mem_.at_addr<RingInfo>(c->dsp_info);
+        int32_t* ring = c->size && c->ring ? mem_.at_addr<int32_t>(c->ring, c->size) : nullptr;
+        capture_process(in, list.SampleCount, c->enabled, cpu, dsp, ring, c->size, c->offset, c->update);
+    } else if (auto* c = std::get_if<CircularSinkCmd>(&cmd)) {
+        if (c->size == 0) return;
+        uint64_t offset = c->offset;
+        for (uint32_t k = 0; k < c->count; k++) {
+            const float* in = buf(list, base, c->in[k]);
+            int16_t* dst = mem_.at_addr<int16_t>(c->buffer + offset, list.SampleCount);
+            for (uint32_t s = 0; in && s < list.SampleCount; s++) dst[s] = to_int16_sat(in[s]);
+            offset += static_cast<uint64_t>(list.SampleCount) * 2;
+            if (offset >= c->size) offset = 0;
         }
-        case T::DepopForMixBuffers: {
-            auto& d = static_cast<ar::DepopForMixBuffersCommand&>(c);
-            const uint32_t end = std::min(d.MixBufferOffset + d.MixBufferCount, list.BufferCount);
-            for (uint32_t k = d.MixBufferOffset; k < end; k++) {
-                float* depop = mem_.at(&d.DepopBuffer[k]);
-                if (*depop != 0) *depop = depop_fade(buf(list, base, static_cast<int32_t>(k)), *depop, d.Decay, n);
-            }
-            return;
-        }
-        case T::DownMixSurroundToStereo: {
-            auto& d = static_cast<ar::DownMixSurroundToStereoCommand&>(c);
-            float* in[6];
-            float* out[6];
-            for (int k = 0; k < 6; k++) {
-                in[k] = buf(list, base, d.InputBufferIndices[k]);
-                out[k] = buf(list, base, d.OutputBufferIndices[k]);
-            }
-            for (int k = 0; k < 6; k++)
-                if (!in[k] || !out[k]) return;
-            const float coefs[4] = {d.Coefficients[0], d.Coefficients[1], d.Coefficients[2], d.Coefficients[3]};
-            downmix_to_stereo(in, out, coefs, n);
-            return;
-        }
-        case T::BiquadFilter:
-        case T::BiquadFilterFloatCoeff: {
-            auto& d = static_cast<ar::BiquadFilterCommand&>(c);
-            ar::BiquadFilterState* s = mem_.at(&d.BiquadFilterState[0]);
-            if (d.NeedInitialization) *s = ar::BiquadFilterState{};
-            float* o = buf(list, base, d.OutputBufferIndex);
-            const float* i = buf(list, base, d.InputBufferIndex);
-            if (o && i) biquad_tdf2(to_biquad(d.Filter()), *as_ours(s), o, i, n);
-            return;
-        }
-        case T::MultiTapBiquadFilter:
-        case T::MultiTapBiquadFilterFloatCoeff: {
-            auto& d = static_cast<ar::MultiTapBiquadFilterCommand&>(c);
-            const size_t stages = d.Parameters.size();
-            ar::BiquadFilterState* s = mem_.at(d.BiquadFilterStates.Data, stages);
-            for (size_t k = 0; k < stages; k++)
-                if (!d.IsInitialized[k]) s[k] = ar::BiquadFilterState{};
-            float* o = buf(list, base, d.OutputBufferIndex);
-            const float* i = buf(list, base, d.InputBufferIndex);
-            if (!o || !i) return;
-            if (stages == 1) {
-                biquad_tdf2(to_biquad(d.Parameters[0]), *as_ours(s), o, i, n);
-            } else {
-                // The port's filter state is 8 floats, ours 4: copy each stage in and out.
-                std::vector<Biquad> q(stages);
-                std::vector<BiquadState> st(stages);
-                for (size_t k = 0; k < stages; k++) {
-                    q[k] = to_biquad(d.Parameters[k]);
-                    st[k] = *as_ours(&s[k]);
-                }
-                biquad_df1_stages(q.data(), st.data(), static_cast<int32_t>(stages), o, i, n);
-                for (size_t k = 0; k < stages; k++) *as_ours(&s[k]) = st[k];
-            }
-            return;
-        }
-        case T::BiquadFilterAndMix:
-        case T::BiquadFilterAndMixFloatCoeff: {
-            auto& d = static_cast<ar::BiquadFilterAndMixCommand&>(c);
-            ar::VoiceState* v = mem_.at(&d.State[0]);  // first: the voice's filter states can live inside it
-            ar::BiquadFilterState* s = mem_.at(&d.BiquadFilterState[0]);
-            ar::BiquadFilterState* prev = mem_.at(&d.PreviousBiquadFilterState[0]);
-            if (d.NeedInitialization) *s = ar::BiquadFilterState{};
-            else if (d.IsFirstMixBuffer) *prev = *s;
-            else *s = *prev;
-            float* o = buf(list, base, d.OutputBufferIndex);
-            const float* i = buf(list, base, d.InputBufferIndex);
-            if (!o || !i) return;
-            const Biquad q = to_biquad(d.Filter());
-            if (d.HasVolumeRamp) {
-                const float step = (d.Volume1 - d.Volume0) / static_cast<float>(n);
-                v->last_samples[d.LastSampleIndex] = biquad_mix_ramp(&q, as_ours(s), 1, o, i, d.Volume0, step, n);
-            } else {
-                biquad_mix(&q, as_ours(s), 1, o, i, d.Volume1, n);
-            }
-            return;
-        }
-        case T::MultiTapBiquadFilterAndMix:
-        case T::MultiTapBiquadFilterAndMixFloatCoef: {
-            auto& d = static_cast<ar::MultiTapBiquadFilterAndMixCommand&>(c);
-            ar::VoiceState* v = mem_.at(&d.State[0]);  // first, as above
-            ar::BiquadFilterState* s[2] = {mem_.at(&d.BiquadFilterState0[0]), mem_.at(&d.BiquadFilterState1[0])};
-            ar::BiquadFilterState* prev[2] = {mem_.at(&d.PreviousBiquadFilterState0[0]), mem_.at(&d.PreviousBiquadFilterState1[0])};
-            const bool init[2] = {d.NeedInitialization0, d.NeedInitialization1};
-            for (int k = 0; k < 2; k++) {
-                if (init[k]) *s[k] = ar::BiquadFilterState{};
-                else if (d.IsFirstMixBuffer) *prev[k] = *s[k];
-                else *s[k] = *prev[k];
-            }
-            float* o = buf(list, base, d.OutputBufferIndex);
-            const float* i = buf(list, base, d.InputBufferIndex);
-            if (!o || !i) return;
-            const Biquad q[2] = {to_biquad(d.Filter0()), to_biquad(d.Filter1())};
-            BiquadState st[2] = {*as_ours(s[0]), *as_ours(s[1])};
-            if (d.HasVolumeRamp) {
-                const float step = (d.Volume1 - d.Volume0) / static_cast<float>(n);
-                v->last_samples[d.LastSampleIndex] = biquad_mix_ramp(q, st, 2, o, i, d.Volume0, step, n);
-            } else {
-                biquad_mix(q, st, 2, o, i, d.Volume1, n);
-            }
-            *as_ours(s[0]) = st[0];
-            *as_ours(s[1]) = st[1];
-            return;
-        }
-        case T::ClearMixBuffer:
-            std::memset(base, 0, static_cast<size_t>(list.BufferCount) * list.SampleCount * sizeof(float));
-            return;
-        case T::CopyMixBuffer: {
-            auto& d = static_cast<ar::CopyMixBufferCommand&>(c);
-            float* o = buf(list, base, d.OutputBufferIndex);
-            const float* i = buf(list, base, d.InputBufferIndex);
-            if (o && i) std::memcpy(o, i, static_cast<size_t>(n) * sizeof(float));
-            return;
-        }
-        case T::FillBuffer: {
-            auto& d = static_cast<ar::FillBufferCommand&>(c);
-            float* v = mem_.at(d.PreviousMixBufferVolume.Data, static_cast<size_t>(std::max(d.Length, 0)));
-            for (int32_t k = 0; k < d.Length; k++) v[k] = d.Value;
-            return;
-        }
-        case T::Delay: {
-            auto& d = static_cast<ar::DelayCommand&>(c);
-            const ar::DelayParameter p = d.Parameter();
+    } else if (auto* c = std::get_if<PortCmd>(&cmd)) {
+        // Performance markers, the device sink and the upsampler: bookkeeping and output, not DSP. Native mode lets the port run
+        // them on the real buffers; shadow mode leaves them to the port's pass.
+        if (!mem_.shadow()) c->cmd->Process(list);
+    }
+}
+
+inline void NativeDsp::effect_cmd(const EffectCmd& c, ar::CommandList& list, float* base) {
+    const uint32_t n = list.SampleCount;
+    switch (c.kind) {
+        case FxKind::Delay: {
+            const ar::DelayParameter& p = c.delay;
             const DelayParams mp = to_params(p);
-            DelayEffect& fx = effect(delays_, d.State.Data, d.IsEffectEnabled, p.status, p.channel_count, [&](DelayEffect& e) { e.reset(mp); },
+            DelayEffect& fx = effect(delays_, c.key, c.enabled, p.status, p.channel_count, [&](DelayEffect& e) { e.reset(mp); },
                                      [&](DelayEffect& e) { e.update(mp); });
-            run_effect(list, base, d.IsEffectEnabled && DelayEffect::valid_channels(p.channel_count), p.channel_count, d.InputBufferIndices,
-                       d.OutputBufferIndices, [&](float* const* o, const float* const* i) { fx.process(mp, o, i, list.SampleCount); });
+            run_effect(list, base, c.enabled && DelayEffect::valid_channels(p.channel_count), p.channel_count, c.in, c.out,
+                       [&](float* const* o, const float* const* i) { fx.process(mp, o, i, n); });
             return;
         }
-        case T::Reverb: {
-            auto& d = static_cast<ar::ReverbCommand&>(c);
-            const ar::ReverbParameter p = d.Parameter();
+        case FxKind::Reverb: {
+            const ar::ReverbParameter& p = c.reverb;
             const ReverbParams mp = to_params(p);
-            ReverbEffect& fx = effect(reverbs_, d.State.Data, d.IsEffectEnabled, p.status, p.channel_count,
-                                      [&](ReverbEffect& e) { e.reset(mp, d.IsLongSizePreDelaySupported); }, [&](ReverbEffect& e) { e.update(mp); });
-            run_effect(list, base, d.IsEffectEnabled && ReverbEffect::valid_channels(p.channel_count), p.channel_count, d.InputBufferIndices,
-                       d.OutputBufferIndices, [&](float* const* o, const float* const* i) { fx.process(mp, o, i, list.SampleCount); });
+            ReverbEffect& fx = effect(reverbs_, c.key, c.enabled, p.status, p.channel_count, [&](ReverbEffect& e) { e.reset(mp, c.long_pre_delay); },
+                                      [&](ReverbEffect& e) { e.update(mp); });
+            run_effect(list, base, c.enabled && ReverbEffect::valid_channels(p.channel_count), p.channel_count, c.in, c.out,
+                       [&](float* const* o, const float* const* i) { fx.process(mp, o, i, n); });
             return;
         }
-        case T::Reverb3d: {
-            auto& d = static_cast<ar::Reverb3dCommand&>(c);
-            const ar::Reverb3dParameter p = d.Parameter();
+        case FxKind::Reverb3d: {
+            const ar::Reverb3dParameter& p = c.reverb3d;
             const Reverb3dParams mp = to_params(p);
-            Reverb3dEffect& fx = effect(reverbs3d_, d.State.Data, d.IsEffectEnabled, p.parameter_status, p.channel_count,
-                                        [&](Reverb3dEffect& e) { e.reset(mp); }, [&](Reverb3dEffect& e) { e.update(mp); });
-            run_effect(list, base, d.IsEffectEnabled && Reverb3dEffect::valid_channels(p.channel_count), p.channel_count, d.InputBufferIndices,
-                       d.OutputBufferIndices, [&](float* const* o, const float* const* i) { fx.process(p.channel_count, o, i, list.SampleCount); });
+            Reverb3dEffect& fx = effect(reverbs3d_, c.key, c.enabled, p.parameter_status, p.channel_count, [&](Reverb3dEffect& e) { e.reset(mp); },
+                                        [&](Reverb3dEffect& e) { e.update(mp); });
+            run_effect(list, base, c.enabled && Reverb3dEffect::valid_channels(p.channel_count), p.channel_count, c.in, c.out,
+                       [&](float* const* o, const float* const* i) { fx.process(p.channel_count, o, i, n); });
             return;
         }
-        case T::LimiterVersion1:
-        case T::LimiterVersion2: {
-            const bool v2 = c.GetCommandType() == T::LimiterVersion2;
-            ar::LimiterParameter p;
-            const void* key;
-            bool enabled;
-            const std::vector<uint16_t>* ins;
-            const std::vector<uint16_t>* outs;
-            ar::EffectResultState* result = nullptr;
-            if (v2) {
-                auto& d = static_cast<ar::LimiterCommandVersion2&>(c);
-                p = d.Parameter(), key = d.State.Data, enabled = d.IsEffectEnabled, ins = &d.InputBufferIndices, outs = &d.OutputBufferIndices;
-                if (!d.ResultState.IsEmpty()) result = &d.ResultState[0];
-            } else {
-                auto& d = static_cast<ar::LimiterCommandVersion1&>(c);
-                p = d.Parameter(), key = d.State.Data, enabled = d.IsEffectEnabled, ins = &d.InputBufferIndices, outs = &d.OutputBufferIndices;
-            }
+        case FxKind::LimiterV1:
+        case FxKind::LimiterV2: {
+            const ar::LimiterParameter& p = c.limiter;
             const LimiterParams mp = to_params(p);
-            LimiterEffect& fx = effect(limiters_, key, enabled, p.status, p.channel_count, [&](LimiterEffect& e) { e.reset(mp); },
+            LimiterEffect& fx = effect(limiters_, c.key, c.enabled, p.status, p.channel_count, [&](LimiterEffect& e) { e.reset(mp); },
                                        [](LimiterEffect&) {});
-            const bool on = enabled && LimiterEffect::valid_channels(p.channel_count);
+            const bool on = c.enabled && LimiterEffect::valid_channels(p.channel_count);
             LimiterStats* stats = nullptr;
-            if (on && result) {
-                stats = reinterpret_cast<LimiterStats*>(mem_.at(result)->specific_data);
+            if (on && c.result) {
+                stats = reinterpret_cast<LimiterStats*>(mem_.at(c.result)->specific_data);
                 if (p.statistics_reset) stats->reset();
             }
-            run_effect(list, base, on, p.channel_count, *ins, *outs,
-                       [&](float* const* o, const float* const* i) { fx.process(mp, o, i, list.SampleCount, stats); });
+            run_effect(list, base, on, p.channel_count, c.in, c.out, [&](float* const* o, const float* const* i) { fx.process(mp, o, i, n, stats); });
             return;
         }
-        case T::Compressor: {
-            auto& d = static_cast<ar::CompressorCommand&>(c);
-            const ar::CompressorParameter p = d.Parameter();
+        case FxKind::Compressor: {
+            const ar::CompressorParameter& p = c.compressor;
             const CompressorParams mp = to_params(p);
-            CompressorEffect& fx = effect(compressors_, d.State.Data, d.IsEffectEnabled, p.status, p.channel_count,
-                                          [&](CompressorEffect& e) { e.reset(mp); }, [&](CompressorEffect& e) { e.update(mp); });
-            const bool on = d.IsEffectEnabled && CompressorEffect::valid_channels(p.channel_count);
+            CompressorEffect& fx = effect(compressors_, c.key, c.enabled, p.status, p.channel_count, [&](CompressorEffect& e) { e.reset(mp); },
+                                          [&](CompressorEffect& e) { e.update(mp); });
+            const bool on = c.enabled && CompressorEffect::valid_channels(p.channel_count);
             CompressorStats* stats = nullptr;
-            if (on && !d.ResultState.IsEmpty()) {
-                stats = reinterpret_cast<CompressorStats*>(mem_.at(&d.ResultState[0])->specific_data);
+            if (on && c.result) {
+                stats = reinterpret_cast<CompressorStats*>(mem_.at(c.result)->specific_data);
                 if (p.statistics_reset) stats->reset(p.channel_count);
             }
-            run_effect(list, base, on, p.channel_count, d.InputBufferIndices, d.OutputBufferIndices,
-                       [&](float* const* o, const float* const* i) { fx.process(mp, o, i, list.SampleCount, stats); });
+            run_effect(list, base, on, p.channel_count, c.in, c.out, [&](float* const* o, const float* const* i) { fx.process(mp, o, i, n, stats); });
             return;
         }
-        case T::AuxiliaryBuffer: {
-            auto& d = static_cast<ar::AuxiliaryBufferCommand&>(c);
-            float* in = buf(list, base, static_cast<int32_t>(d.InputBufferIndex));
-            float* out = buf(list, base, static_cast<int32_t>(d.OutputBufferIndex));
-            RingInfo* send = mem_.at_addr<RingInfo>(d.BufferInfo.send_buffer_info);
-            RingInfo* ret = mem_.at_addr<RingInfo>(d.BufferInfo.return_buffer_info);
-            int32_t* send_ring = d.CountMax && d.OutputBuffer ? mem_.at_addr<int32_t>(d.OutputBuffer, d.CountMax) : nullptr;
-            const int32_t* ret_ring = d.CountMax && d.InputBuffer ? reinterpret_cast<const int32_t*>(static_cast<uintptr_t>(d.InputBuffer)) : nullptr;
-            aux_process(out, in, list.SampleCount, d.IsEffectEnabled, send, ret, send_ring, ret_ring, d.CountMax, d.WriteOffset, d.UpdateCount);
-            return;
-        }
-        case T::CaptureBuffer: {
-            auto& d = static_cast<ar::CaptureBufferCommand&>(c);
-            float* in = buf(list, base, static_cast<int32_t>(d.InputBufferIndex));
-            const RingInfo* cpu = reinterpret_cast<const RingInfo*>(static_cast<uintptr_t>(d.CpuBufferInfoAddress));
-            // The server puts the DSP info block at the ring's start (both at the send address + 0x80): one copy over both.
-            if (d.CountMax && d.OutputBuffer) {
-                const uint64_t lo = std::min<uint64_t>(d.DspBufferInfoAddress, d.OutputBuffer);
-                const uint64_t hi = std::max<uint64_t>(d.DspBufferInfoAddress + sizeof(RingInfo), d.OutputBuffer + uint64_t{d.CountMax} * 4);
-                if (d.DspBufferInfoAddress < d.OutputBuffer + uint64_t{d.CountMax} * 4 && d.OutputBuffer < d.DspBufferInfoAddress + sizeof(RingInfo))
-                    mem_.reserve(reinterpret_cast<void*>(static_cast<uintptr_t>(lo)), static_cast<size_t>(hi - lo));
-            }
-            RingInfo* dsp = mem_.at_addr<RingInfo>(d.DspBufferInfoAddress);
-            int32_t* ring = d.CountMax && d.OutputBuffer ? mem_.at_addr<int32_t>(d.OutputBuffer, d.CountMax) : nullptr;
-            capture_process(in, list.SampleCount, d.IsEffectEnabled, cpu, dsp, ring, d.CountMax, d.WriteOffset, d.UpdateCount);
-            return;
-        }
-        case T::CircularBufferSink: {
-            auto& d = static_cast<ar::CircularBufferSinkCommand&>(c);
-            if (d.CircularBufferSize == 0) return;
-            uint64_t offset = d.CurrentOffset;
-            for (uint32_t k = 0; k < d.InputCount; k++) {
-                const float* in = buf(list, base, d.Input[k]);
-                int16_t* dst = mem_.at_addr<int16_t>(d.CircularBuffer + offset, list.SampleCount);
-                for (uint32_t s = 0; s < list.SampleCount; s++) dst[s] = to_int16_sat(in[s]);
-                offset += static_cast<uint64_t>(list.SampleCount) * 2;
-                if (offset >= d.CircularBufferSize) offset = 0;
-            }
-            return;
-        }
-        default:
-            // Performance markers, the device sink and the upsampler: bookkeeping and output, not DSP. Native mode lets the port run
-            // them on the real buffers; shadow mode leaves them to the port's pass.
-            if (!shadow) c.Process(list);
-            return;
     }
 }
 

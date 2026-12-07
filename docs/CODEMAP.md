@@ -524,8 +524,11 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `adpcm.h` (78) Our own audio renderer (replacing the Ryujinx.Audio port in src/services/audren step by step;
 - `aux_io.h` (137) Our own audio renderer: the steps that hand mix buffers to the game's own code and back.
+- `bridge.h` (891) Step 1 of replacing the Ryujinx.Audio port with our own renderer: our own DSP (the other headers in this folder) runs the command list that the port's server still builds.
 - `compressor.h` (109) Our own audio renderer: the compressor (linked across channels: mean-square level, soft knee 3 dB wide around the threshold, attack and release smoothing with a hold band, optio...
 - `delay.h` (151) Our own audio renderer: the delay effect (echo with feedback, channel spread and a one-pole low pass in the loop) for 1, 2, 4 or 6 channels, and the delay line the reverbs share.
+- `dsp_switch.cpp` (65) [audio] renderer (see dsp_switch.h): one NativeDsp for all renderer sessions (its effect state is keyed by the port's state addresses, which differ between sessions), behind a l...
+- `dsp_switch.h` (21) [audio] renderer: who runs the audio renderer's DSP commands each frame.
 - `limiter.h` (75) Our own audio renderer: the limiter (peak detector and gain smoother with attack/release coefficients, plus a look-ahead delay) for 1, 2, 4 or 6 channels.
 - `mix.h` (171) Our own audio renderer: the per-buffer mixing steps of the console DSP.
 - `reverb.h` (188) Our own audio renderer: the standard reverb effect (early reflections tapped off a pre-delay line, then a 4-line feedback delay network with decaying all-pass stages and a high-...
