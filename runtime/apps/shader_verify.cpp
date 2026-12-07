@@ -172,6 +172,7 @@ struct Gpu {
     nxrt::gfx::DeviceLimitsExt limits;
     bool cube_array = false;
     bool xfb = false;   // VK_EXT_transform_feedback: vertex shaders can be verified
+    uint32_t xfb_buffers = 0, xfb_stride = 0, xfb_stream = 0;   // its limits: buffers, bytes per vertex in a buffer / in stream 0
 
     Gpu() = default;
     Gpu(const Gpu&) = delete;
@@ -243,6 +244,14 @@ struct Gpu {
         limits.max_subgroup_size = sp.maxSubgroupSize;
         limits.max_compute_workgroup_subgroups = sp.maxComputeWorkgroupSubgroups;
         limits.required_subgroup_size_stages = sp.requiredSubgroupSizeStages;
+        if (xfb) {
+            VkPhysicalDeviceTransformFeedbackPropertiesEXT xp = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT};
+            VkPhysicalDeviceProperties2 px = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &xp};
+            vkGetPhysicalDeviceProperties2(pd, &px);
+            xfb_buffers = xp.maxTransformFeedbackBuffers;
+            xfb_stride = xp.maxTransformFeedbackBufferDataStride;
+            xfb_stream = xp.maxTransformFeedbackStreamDataSize;
+        }
         const float prio = 1.0f;
         VkDeviceQueueCreateInfo qi = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
         qi.queueFamilyIndex = family;
@@ -373,12 +382,14 @@ struct Resource {
     uint32_t location = 0;        // colour target / vertex attribute location
     bool attribute = false;       // vertex shaders: a vertex buffer (one R32G32B32A32 element per vertex)
     int xfb = -1;                 // vertex shaders: transform feedback buffer 0 (Location outputs) or 1 (gl_Position)
+    std::vector<uint8_t> nan_words;   // when set: per word, whether any NaN equals any NaN there (overrides nan_ok)
 };
 
 // One output of a run: its words, what it held before the dispatch, and the comparison rule.
 struct Output {
     std::vector<uint32_t> words, init;
     bool nan_ok = false;
+    std::vector<uint8_t> nan_words;   // per word, when set (vertex outputs: float slots only)
 };
 using Outputs = std::map<std::string, Output>;
 
@@ -464,6 +475,10 @@ public:
             verifyxfb::Layout lay;
             std::string why;
             if (!verifyxfb::add(m.words, patched, lay, why)) return "vertex shader: " + why;
+            const uint32_t buffers = (lay.stride ? 1u : 0u) + (lay.position ? 1u : 0u), stream = lay.stride + (lay.position ? 16u : 0u);
+            if (buffers > g.xfb_buffers || lay.stride > g.xfb_stride || stream > g.xfb_stream)
+                return "vertex shader: outputs exceed the GPU's transform feedback limits (" + std::to_string(stream) + " bytes a vertex, " +
+                       std::to_string(g.xfb_stream) + " allowed)";
         }
         if (m.refl.stage == ShaderStage::Fragment) {   // drawn with our own vertex shader: every input and output a plain scalar or vector
             for (const ShaderIo& io : m.refl.inputs)
@@ -587,10 +602,15 @@ public:
                 r.key = k == 0 ? "xfb.outputs" : "xfb.position";
                 r.xfb = k;
                 r.output = true;
-                bool all_float = true;
-                for (const verifyxfb::Slot& sl : xfb_layout.slots) all_float &= sl.is_float;
-                r.nan_ok = k == 1 || all_float;
+                r.nan_ok = k == 1;   // gl_Position: all float
                 r.init.assign(static_cast<size_t>(bytes / 4), 0xa5a5a5a5u);
+                if (k == 0) {   // Location outputs: float words only
+                    r.nan_words.assign(r.init.size(), 0);
+                    const uint32_t per_vertex = xfb_layout.stride / 4;
+                    for (uint32_t v = 0; v < kVerts; ++v)
+                        for (const verifyxfb::Slot& sl : xfb_layout.slots)
+                            for (uint32_t w = 0; w < sl.words; ++w) r.nan_words[v * per_vertex + sl.offset / 4 + w] = sl.is_float;
+                }
                 if (!r.buf.make(g, bytes, VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT)) { why = "transform feedback buffer allocation failed"; release(); return false; }
                 std::memcpy(r.buf.map, r.init.data(), static_cast<size_t>(bytes));
             }
@@ -611,6 +631,7 @@ public:
                     o.words.assign(p, p + r.buf.size / 4);
                     o.init = r.init;
                     o.nan_ok = r.nan_ok;
+                    o.nan_words = r.nan_words;
                 }
         release();
         return ok;
@@ -1115,7 +1136,7 @@ std::string first_difference(const Outputs& a, const Outputs& b, size_t* differi
         if (wa.size() != wb.size())
             note(key + ": " + std::to_string(wa.size()) + " words in A, " + std::to_string(wb.size()) + " in B", 1);
         for (size_t i = 0; i < std::min(wa.size(), wb.size()); ++i)
-            if (!words_equal(wa[i], wb[i], oa.nan_ok)) {
+            if (!words_equal(wa[i], wb[i], i < oa.nan_words.size() ? oa.nan_words[i] != 0 : oa.nan_ok)) {
                 if (!first.empty()) { ++*differing; continue; }   // only the first difference is spelt out
                 char t[160];
                 std::snprintf(t, sizeof t, "%s word %zu: A 0x%08x B 0x%08x", key.c_str(), i, wa[i], wb[i]);
@@ -1155,6 +1176,8 @@ Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string
             std::vector<std::string> k;
             for (const DescriptorBinding& d : m.refl.bindings)
                 if (d.type != DescriptorType::StorageBuffer && d.type != DescriptorType::StorageImage) k.push_back(meaning_key(d, by_slot));
+            if (m.refl.stage == ShaderStage::Vertex)   // vertex attributes are seeded by location and type
+                for (const ShaderIo& io : m.refl.inputs) k.push_back("attr" + std::to_string(io.location) + ":" + std::to_string(static_cast<int>(io.type)));
             std::sort(k.begin(), k.end());
             return k;
         };
@@ -1172,7 +1195,8 @@ Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string
     auto native_width = [&](const Module& m) {
         const gpu::SubgroupShader sg = gpu::subgroup_shader(m.words);
         VkPipelineShaderStageCreateInfo st = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        st.stage = m.refl.stage == ShaderStage::Fragment ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_COMPUTE_BIT;
+        st.stage = m.refl.stage == ShaderStage::Fragment ? VK_SHADER_STAGE_FRAGMENT_BIT
+                 : m.refl.stage == ShaderStage::Vertex   ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_COMPUTE_BIT;
         VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rs{};
         return sg.used && !gpu::require_guest_subgroup(st, rs, sg, v.g.feat, v.g.limits);
     };
