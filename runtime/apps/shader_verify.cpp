@@ -42,6 +42,7 @@
 #include "nvn_subgroup.h"
 #include "nvn_verify_key.h"
 #include "verify_stub_vs.h"
+#include "verify_xfb.h"
 
 namespace fs = std::filesystem;
 using namespace nxrt::nvn::be;
@@ -170,6 +171,7 @@ struct Gpu {
     nxrt::gfx::DeviceFeatures feat;       // the fields require_guest_subgroup reads
     nxrt::gfx::DeviceLimitsExt limits;
     bool cube_array = false;
+    bool xfb = false;   // VK_EXT_transform_feedback: vertex shaders can be verified
 
     Gpu() = default;
     Gpu(const Gpu&) = delete;
@@ -219,7 +221,18 @@ struct Gpu {
         VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &f11};
         VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &f12};
         VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13};
+        // transform feedback, for vertex shaders' outputs
+        uint32_t next_count = 0;
+        vkEnumerateDeviceExtensionProperties(pd, nullptr, &next_count, nullptr);
+        std::vector<VkExtensionProperties> exts(next_count);
+        vkEnumerateDeviceExtensionProperties(pd, nullptr, &next_count, exts.data());
+        bool has_xfb = false;
+        for (const VkExtensionProperties& e : exts) has_xfb |= std::strcmp(e.extensionName, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME) == 0;
+        VkPhysicalDeviceTransformFeedbackFeaturesEXT fx = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT};
+        if (has_xfb) f11.pNext = &fx;
         vkGetPhysicalDeviceFeatures2(pd, &f2);
+        xfb = has_xfb && fx.transformFeedback;
+        fx.geometryStreams = VK_FALSE;   // not needed
         feat.subgroup_size_control = f13.subgroupSizeControl;
         feat.compute_full_subgroups = f13.computeFullSubgroups;
         cube_array = f2.features.imageCubeArray;
@@ -236,6 +249,9 @@ struct Gpu {
         qi.queueCount = 1;
         qi.pQueuePriorities = &prio;
         VkDeviceCreateInfo di = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2};
+        const char* ext_names[] = {VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME};
+        if (xfb) { di.enabledExtensionCount = 1; di.ppEnabledExtensionNames = ext_names; }
+        else f11.pNext = nullptr;
         di.queueCreateInfoCount = 1;
         di.pQueueCreateInfos = &qi;
         VKC(vkCreateDevice(pd, &di, nullptr, &dev));
@@ -301,6 +317,7 @@ struct Image {
     }
 };
 
+constexpr uint32_t kVerts = 63;                 // vertex shaders: vertices drawn (21 triangles)
 constexpr uint32_t kTargetSize = 32;           // fragment shaders: colour targets this many pixels square
 constexpr uint32_t kTexSize = 16;               // texels per side (layers: 6 for cubes, 2 for arrays, 4 deep for 3D)
 constexpr VkDeviceSize kUniformBytes = 65536;   // c[n] is declared vec4[4096]
@@ -353,7 +370,9 @@ struct Resource {
     bool output = false;          // storage buffers and storage images are compared
     bool nan_ok = false;          // float image: any NaN equals any NaN
     bool attachment = false;      // fragment shaders: a colour target (not a descriptor), compared like a storage image
-    uint32_t location = 0;
+    uint32_t location = 0;        // colour target / vertex attribute location
+    bool attribute = false;       // vertex shaders: a vertex buffer (one R32G32B32A32 element per vertex)
+    int xfb = -1;                 // vertex shaders: transform feedback buffer 0 (Location outputs) or 1 (gl_Position)
 };
 
 // One output of a run: its words, what it held before the dispatch, and the comparison rule.
@@ -434,7 +453,18 @@ public:
 
     // Whether this stage of the verifier can run `m`, before anything is allocated. Empty: yes; else the reason.
     std::string unsupported(const Module& m, bool by_slot) const {
-        if (m.refl.stage != ShaderStage::Compute && m.refl.stage != ShaderStage::Fragment) return "not a compute or fragment shader (this stage of the verifier)";
+        if (m.refl.stage != ShaderStage::Compute && m.refl.stage != ShaderStage::Fragment && m.refl.stage != ShaderStage::Vertex)
+            return "not a compute, fragment or vertex shader (this stage of the verifier)";
+        if (m.refl.stage == ShaderStage::Vertex) {
+            if (!g.xfb) return "vertex shader: the GPU has no transform feedback";
+            for (const ShaderIo& io : m.refl.inputs)
+                if (io.array != 1 || io.type == ScalarType::Other || io.type == ScalarType::Bool || io.component != 0 || io.location >= 16)
+                    return "vertex attribute at location " + std::to_string(io.location) + " is not a plain scalar or vector";
+            std::vector<uint32_t> patched;
+            verifyxfb::Layout lay;
+            std::string why;
+            if (!verifyxfb::add(m.words, patched, lay, why)) return "vertex shader: " + why;
+        }
         if (m.refl.stage == ShaderStage::Fragment) {   // drawn with our own vertex shader: every input and output a plain scalar or vector
             for (const ShaderIo& io : m.refl.inputs)
                 if (io.array != 1 || io.type == ScalarType::Other || io.type == ScalarType::Bool || io.components < 1 || io.components > 4)
@@ -523,6 +553,48 @@ public:
             vs_words = stub_vs(m, seed);
             back_facing = seed % 2 == 0;   // even seeds draw the triangle back-facing, so gl_FrontFacing takes both values
         }
+        if (m.refl.stage == ShaderStage::Vertex) {
+            std::string pwhy;
+            xfb_layout = {};
+            if (!verifyxfb::add(m.words, vs_words, xfb_layout, pwhy)) { why = "transform feedback patch: " + pwhy; release(); return false; }
+            for (const ShaderIo& io : m.refl.inputs) {   // one R32G32B32A32 element per vertex; values per component slot, as for fragment inputs
+                res.emplace_back();
+                Resource& r = res.back();
+                r.key = "attr" + std::to_string(io.location);
+                r.attribute = true;
+                r.location = io.location;
+                r.image.format = io.type == ScalarType::Sint ? VK_FORMAT_R32G32B32A32_SINT : io.type == ScalarType::Uint ? VK_FORMAT_R32G32B32A32_UINT
+                                                                                           : VK_FORMAT_R32G32B32A32_SFLOAT;
+                r.init.assign(4 * kVerts, 0);
+                for (uint32_t c = 0; c < 4; ++c) {
+                    std::mt19937 rng(seed * 2654435761u ^ fnv("attr" + std::to_string(io.location) + "." + std::to_string(c)));
+                    std::uniform_real_distribution<float> unit(-1.0f, 1.0f), wide(-64.0f, 64.0f);
+                    for (uint32_t v = 0; v < kVerts; ++v) {
+                        uint32_t& x = r.init[4 * v + c];
+                        if (io.type != ScalarType::Float) { x = rng() % 64; continue; }
+                        const float f = rng() % 4 ? unit(rng) : wide(rng);   // positions, normals, uvs, weights; some larger
+                        std::memcpy(&x, &f, 4);
+                    }
+                }
+                if (!r.buf.make(g, 16ull * kVerts, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) { why = "vertex buffer allocation failed"; release(); return false; }
+                std::memcpy(r.buf.map, r.init.data(), 16ull * kVerts);
+            }
+            for (int k = 0; k < 2; ++k) {   // 0: Location outputs, 1: gl_Position; pattern-filled, compared
+                const VkDeviceSize bytes = static_cast<VkDeviceSize>(k == 0 ? xfb_layout.stride : (xfb_layout.position ? 16u : 0u)) * kVerts;
+                if (!bytes) continue;
+                res.emplace_back();
+                Resource& r = res.back();
+                r.key = k == 0 ? "xfb.outputs" : "xfb.position";
+                r.xfb = k;
+                r.output = true;
+                bool all_float = true;
+                for (const verifyxfb::Slot& sl : xfb_layout.slots) all_float &= sl.is_float;
+                r.nan_ok = k == 1 || all_float;
+                r.init.assign(static_cast<size_t>(bytes / 4), 0xa5a5a5a5u);
+                if (!r.buf.make(g, bytes, VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT)) { why = "transform feedback buffer allocation failed"; release(); return false; }
+                std::memcpy(r.buf.map, r.init.data(), static_cast<size_t>(bytes));
+            }
+        }
         if (!cap || !cap->bufs.count("cb0")) point_storage_descriptors(m, res);   // a captured c[0] is the runtime's (descriptor words 0)
         if (cap) cap_missed = cap->bufs.size() > cap_used ? cap->bufs.size() - cap_used : 0;
         uint32_t gx = groups, gy = groups, gz = 1;
@@ -570,6 +642,7 @@ private:
 
     std::vector<uint32_t> vs_words;   // fragment shaders: the vertex shader of this run (verify_stub_vs.h)
     bool back_facing = false;          // fragment shaders: this run's triangle faces away
+    verifyxfb::Layout xfb_layout;      // vertex shaders: where vs_words (the patched module) captures its outputs
 
     // Our vertex shader for `m`: every fragment input gets per-vertex values from the seed (floats mostly 0..1, as texture coordinates,
     // some -4..4; integers 0..63), the same in A and B since they are keyed by location and component.
@@ -750,6 +823,62 @@ private:
         return true;
     }
 
+    // The patched vertex shader (vs_words) alone, rasterizer discard, one R32G32B32A32 vertex buffer per attribute location.
+    bool vertex_pipeline(const Module& m, const std::vector<Resource>& res, VkPipelineLayout layout, VkPipeline& pipe, std::string& why) {
+        VkShaderModule vs = VK_NULL_HANDLE;
+        VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        smi.codeSize = vs_words.size() * 4;
+        smi.pCode = vs_words.data();
+        if (vkCreateShaderModule(g.dev, &smi, nullptr, &vs) != VK_SUCCESS) { why = "shader module creation failed"; return false; }
+        VkPipelineShaderStageCreateInfo st = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+        st.stage = VK_SHADER_STAGE_VERTEX_BIT;
+        st.module = vs;
+        st.pName = m.refl.entry.empty() ? "main" : m.refl.entry.c_str();
+        VkPipelineShaderStageRequiredSubgroupSizeCreateInfo sgs{};
+        gpu::require_guest_subgroup(st, sgs, gpu::subgroup_shader(m.words), g.feat, g.limits);
+        std::vector<VkVertexInputBindingDescription> binds;
+        std::vector<VkVertexInputAttributeDescription> attrs;
+        for (const Resource& r : res) {
+            if (!r.attribute) continue;
+            binds.push_back({r.location, 16, VK_VERTEX_INPUT_RATE_VERTEX});
+            attrs.push_back({r.location, r.location, r.image.format, 0});
+        }
+        VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        vi.vertexBindingDescriptionCount = static_cast<uint32_t>(binds.size());
+        vi.pVertexBindingDescriptions = binds.data();
+        vi.vertexAttributeDescriptionCount = static_cast<uint32_t>(attrs.size());
+        vi.pVertexAttributeDescriptions = attrs.data();
+        VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+        vp.viewportCount = vp.scissorCount = 1;
+        VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        rs.rasterizerDiscardEnable = VK_TRUE;
+        rs.polygonMode = VK_POLYGON_MODE_FILL;
+        rs.lineWidth = 1.0f;
+        VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        const VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        ds.dynamicStateCount = 2;
+        ds.pDynamicStates = dyn;
+        VkPipelineRenderingCreateInfo rci = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+        VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rci};
+        gi.stageCount = 1;
+        gi.pStages = &st;
+        gi.pVertexInputState = &vi;
+        gi.pInputAssemblyState = &ia;
+        gi.pViewportState = &vp;
+        gi.pRasterizationState = &rs;
+        gi.pMultisampleState = &ms;
+        gi.pDynamicState = &ds;
+        gi.layout = layout;
+        const VkResult pr = vkCreateGraphicsPipelines(g.dev, VK_NULL_HANDLE, 1, &gi, nullptr, &pipe);
+        vkDestroyShaderModule(g.dev, vs, nullptr);
+        if (pr != VK_SUCCESS) { pipe = VK_NULL_HANDLE; why = "pipeline creation failed (" + std::to_string(pr) + ")"; return false; }
+        return true;
+    }
+
     bool dispatch(const Module& m, std::vector<Resource>& res, uint32_t gx, uint32_t gy, uint32_t gz, std::string& why) {
         // every object of this dispatch, destroyed on every way out
         struct Objs {
@@ -765,8 +894,8 @@ private:
                 for (VkDescriptorSetLayout l : dsl) if (l) vkDestroyDescriptorSetLayout(d, l, nullptr);
             }
         } o{g.dev};
-        const bool frag = m.refl.stage == ShaderStage::Fragment;
-        const VkShaderStageFlags stage_bit = frag ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_COMPUTE_BIT;
+        const bool frag = m.refl.stage == ShaderStage::Fragment, vert = m.refl.stage == ShaderStage::Vertex;
+        const VkShaderStageFlags stage_bit = frag ? VK_SHADER_STAGE_FRAGMENT_BIT : vert ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_COMPUTE_BIT;
         // descriptor set layouts by set number, from the reflection
         uint32_t max_set = 0;
         for (const DescriptorBinding& b : m.refl.bindings) max_set = std::max(max_set, b.set);
@@ -789,6 +918,8 @@ private:
         VkPipeline& pipe = o.pipe;
         if (frag) {
             if (!graphics_pipeline(m, res, layout, pipe, why)) return false;
+        } else if (vert) {
+            if (!vertex_pipeline(m, res, layout, pipe, why)) return false;
         } else {
             VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
             smi.codeSize = m.words.size() * 4;
@@ -884,7 +1015,7 @@ private:
                     res[i].attachment ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
                     : res[i].type == DescriptorType::StorageImage ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
-        const VkPipelineBindPoint bp = frag ? VK_PIPELINE_BIND_POINT_GRAPHICS : VK_PIPELINE_BIND_POINT_COMPUTE;
+        const VkPipelineBindPoint bp = frag || vert ? VK_PIPELINE_BIND_POINT_GRAPHICS : VK_PIPELINE_BIND_POINT_COMPUTE;
         vkCmdBindPipeline(cb, bp, pipe);
         if (!sets.empty()) vkCmdBindDescriptorSets(cb, bp, layout, 0, static_cast<uint32_t>(sets.size()), sets.data(), 0, nullptr);
         if (frag) {   // one triangle over the targets, which keep their pattern where the shader writes nothing
@@ -909,6 +1040,29 @@ private:
             vkCmdSetViewport(cb, 0, 1, &vp);
             vkCmdSetScissor(cb, 0, 1, &sc);
             vkCmdDraw(cb, 3, 1, 0, 0);
+            vkCmdEndRendering(cb);
+        } else if (vert) {   // kVerts vertices, rasterizer discard, outputs into the transform feedback buffers
+            for (const Resource& r : res) {
+                if (!r.attribute) continue;
+                const VkDeviceSize zero = 0;
+                vkCmdBindVertexBuffers(cb, r.location, 1, &r.buf.buf, &zero);
+            }
+            for (const Resource& r : res) {
+                if (r.xfb < 0) continue;
+                const VkDeviceSize zero = 0, size = r.buf.size;
+                vkCmdBindTransformFeedbackBuffersEXT(cb, static_cast<uint32_t>(r.xfb), 1, &r.buf.buf, &zero, &size);
+            }
+            VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
+            ri.renderArea = {{0, 0}, {1, 1}};
+            ri.layerCount = 1;
+            vkCmdBeginRendering(cb, &ri);
+            const VkViewport vp = {0, 0, 1, 1, 0, 1};
+            const VkRect2D sc = {{0, 0}, {1, 1}};
+            vkCmdSetViewport(cb, 0, 1, &vp);
+            vkCmdSetScissor(cb, 0, 1, &sc);
+            vkCmdBeginTransformFeedbackEXT(cb, 0, 0, nullptr, nullptr);
+            vkCmdDraw(cb, kVerts, 1, 0, 0);
+            vkCmdEndTransformFeedbackEXT(cb, 0, 0, nullptr, nullptr);
             vkCmdEndRendering(cb);
         } else {
             vkCmdDispatch(cb, gx, gy, gz);
