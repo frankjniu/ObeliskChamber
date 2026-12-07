@@ -45,22 +45,25 @@
      "for frame generation -> on"
     ]
    },
-   "about": "save 000 with the ASTC transcodes on the compute family's queue ([gfx] async_compute = on, async_family = compute): hazards between the frame's queue and the async queue"
+   "about": "save 000 with the ASTC transcodes on the compute family's queue ([gfx] async_compute = on, async_family = compute): hazards between the frame's queue and the async queue. The queue may stay idle when every transcode fits the frame's budget: the log's 'N ran on the async queue' line says how many used it"
   },
   {
    "name": "validation_fsr3_fg",
    "save_slot": "000",
    "env": {
     "NXRT_GFX_VALIDATION": "true",
-    "NXRT_DLSS_FRAME_GEN": "fsr3"
+    "NXRT_DLSS_FRAME_GEN": "fsr3",
+    "NXRT_GFX_PRESENT_MODE": "immediate"
    },
    "expect": {
     "log_contains": [
      "synchronization validation on",
      "FSR 3 frame generation: first interpolation dispatch done"
-    ]
+    ],
+    "budgets": {}
    },
-   "about": "save 000 with FSR 3 frame generation (AMD's DLLs on the PC: [dlss] frame_gen_dll or upscalers\\fsr3 next to the exe): hazards between the frame's queue and FFX's queues"
+   "about": "save 000 with FSR 3 frame generation, vsync off (with vsync FG pauses when half the refresh rate is under the game's): hazards between the frame's queue and FFX's queues. NVIDIA only (FFX needs 4 graphics queues; AMD's and Intel's Windows drivers have 1) and AMD's DLLs on the PC ([dlss] frame_gen_dll or upscalers\\fsr next to the exe). No error budget: errors inside AMD's code count too, so read the SYNC-HAZARD lines in the log",
+   "vendor": "nvidia"
   }
  ]
 }
