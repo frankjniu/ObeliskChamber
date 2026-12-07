@@ -10,7 +10,9 @@
 // results.tsv (apply_harness), so A and B are matched by what a binding *is* (uniform block c[n], the storage buffer at c[0] offset x, the
 // texture whose handle is word w of c[n]), not by set and binding numbers, which another translator may number differently. Every resource
 // is filled from a seeded generator (floats in a working range, mixed with 0, -0, 1, infinities, NaN, denormals and large integers),
-// dispatched, and every storage buffer and storage image is read back. Pass: every 32-bit word equal, any NaN equal to any NaN.
+// dispatched, and every storage buffer and storage image is read back. Pass: every 32-bit word equal (in float images any NaN equals any
+// NaN; buffers have no type, so they compare bit for bit). Both modules run twice per seed: output that changes between two runs of one
+// module is "nondeterministic" and is not compared. A shader none of whose output words changed in any seed is "untested", not a pass.
 //
 // Not yet: pixel and vertex shaders, depth and multisampled textures, texel buffers, texture pool arrays (reported "unsupported"), and
 // inputs captured from real draws. Nothing from the game is written by this tool except the report (hashes and counts).
@@ -20,6 +22,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -32,6 +35,7 @@
 #include <vector>
 
 #include "nvn_shaders.h"
+#include "nvn_subgroup.h"
 
 namespace fs = std::filesystem;
 using namespace nxrt::nvn::be;
@@ -83,6 +87,7 @@ struct Module {
     std::vector<uint32_t> words;
     ShaderReflection refl;
     std::string error;
+    bool has_record = false;   // results.tsv had a row: storage buffers carry their c[0] offsets
 };
 
 Module load_module(const Folder& f, const std::string& hash) {
@@ -93,27 +98,31 @@ Module load_module(const Folder& f, const std::string& hash) {
     if (it != f.resources.end()) {
         std::vector<HarnessResource> res;
         if (!parse_harness_resources(it->second, res) || !apply_harness(m.refl, res)) m.error = "results.tsv resources do not match the module";
+        m.has_record = true;
     }
     return m;
 }
 
 // What a binding is, independent of the translator's numbering.
-std::string meaning_key(const DescriptorBinding& b) {
+// by_slot: one side has no results.tsv row, so storage buffers are matched by the translator's slot on both sides.
+std::string meaning_key(const DescriptorBinding& b, bool by_slot) {
     const NvnMeaning& n = b.nvn;
+    const std::string where = "s" + std::to_string(b.set) + "b" + std::to_string(b.binding);
     char k[96];
     switch (b.type) {
     case DescriptorType::UniformBuffer:
         if (n.source == NvnSource::SupportBuffer) return "support";
         std::snprintf(k, sizeof k, "cb%d", n.bank);
-        return n.bank >= 0 ? k : "s" + std::to_string(b.set) + "b" + std::to_string(b.binding);
+        return n.bank >= 0 ? k : where;
     case DescriptorType::StorageBuffer:
-        if (n.c0_offset >= 0) { std::snprintf(k, sizeof k, "sb@c%d+0x%x", n.bank < 0 ? 0 : n.bank, n.c0_offset); return k; }
+        if (!by_slot && n.c0_offset >= 0) { std::snprintf(k, sizeof k, "sb@c%d+0x%x", n.bank < 0 ? 0 : n.bank, n.c0_offset); return k; }
         std::snprintf(k, sizeof k, "sb#%d", n.sb_slot);
-        return n.sb_slot >= 0 ? k : "s" + std::to_string(b.set) + "b" + std::to_string(b.binding);
+        return n.sb_slot >= 0 ? k : where;
     default:
-        std::snprintf(k, sizeof k, "%s%d:%d/%s", b.type == DescriptorType::StorageImage ? "img" : "tex", n.bank, n.word,
-                      sampler_type_text(b.image).c_str());
-        return k;
+        std::snprintf(k, sizeof k, "%s%d:%d/%s/f%u", b.type == DescriptorType::StorageImage ? "img" : "tex", n.bank, n.word,
+                      sampler_type_text(b.image).c_str(), b.image.format);
+        // a handle the names did not give: the numbers are all that tells two such bindings apart
+        return (n.bank < 0 && !n.default_bank) || n.word < 0 ? std::string(k) + "@" + where : std::string(k);
     }
 }
 
@@ -136,7 +145,16 @@ void fill(std::vector<uint32_t>& w, std::mt19937& r) {
     }
 }
 
-bool words_equal(uint32_t a, uint32_t b) {
+// A fixed hash (FNV-1a), so a seed gives the same contents with any standard library.
+uint32_t fnv(const std::string& s) {
+    uint32_t h = 2166136261u;
+    for (const unsigned char c : s) h = (h ^ c) * 16777619u;
+    return h;
+}
+
+bool words_equal(uint32_t a, uint32_t b, bool nan_ok) {
+    if (a == b) return true;
+    if (!nan_ok) return false;
     if (a == b) return true;
     const bool na = (a & 0x7f800000u) == 0x7f800000u && (a & 0x007fffffu);
     const bool nb = (b & 0x7f800000u) == 0x7f800000u && (b & 0x007fffffu);
@@ -156,6 +174,15 @@ struct Gpu {
     VkCommandPool pool = VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties mem{};
     std::string name;
+    nxrt::gfx::DeviceFeatures feat;       // the fields require_guest_subgroup reads
+    nxrt::gfx::DeviceLimitsExt limits;
+    bool cube_array = false;
+
+    ~Gpu() {
+        if (pool) vkDestroyCommandPool(dev, pool, nullptr);
+        if (dev) vkDestroyDevice(dev, nullptr);
+        if (inst) vkDestroyInstance(inst, nullptr);
+    }
 
     bool init(int pick) {
         VKC(volkInitialize());
@@ -171,7 +198,8 @@ struct Gpu {
         std::vector<VkPhysicalDevice> pds(n);
         vkEnumeratePhysicalDevices(inst, &n, pds.data());
         if (pds.empty()) { std::fprintf(stderr, "no Vulkan device\n"); return false; }
-        pd = pds[pick >= 0 && pick < static_cast<int>(n) ? pick : 0];
+        if (pick >= static_cast<int>(n)) { std::fprintf(stderr, "--gpu %d: there are %u Vulkan devices (0..%u)\n", pick, n, n - 1); return false; }
+        pd = pds[pick >= 0 ? pick : 0];
         if (pick < 0)   // the first discrete GPU, like the game's default rule
             for (VkPhysicalDevice p : pds) {
                 VkPhysicalDeviceProperties pp;
@@ -181,6 +209,7 @@ struct Gpu {
         VkPhysicalDeviceProperties props;
         vkGetPhysicalDeviceProperties(pd, &props);
         name = props.deviceName;
+        if (props.apiVersion < VK_API_VERSION_1_3) { std::fprintf(stderr, "%s: Vulkan 1.3 is needed\n", name.c_str()); return false; }
         vkGetPhysicalDeviceMemoryProperties(pd, &mem);
         uint32_t nq = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(pd, &nq, nullptr);
@@ -195,6 +224,16 @@ struct Gpu {
         VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &f12};
         VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13};
         vkGetPhysicalDeviceFeatures2(pd, &f2);
+        feat.subgroup_size_control = f13.subgroupSizeControl;
+        feat.compute_full_subgroups = f13.computeFullSubgroups;
+        cube_array = f2.features.imageCubeArray;
+        VkPhysicalDeviceSubgroupSizeControlProperties sp = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
+        VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &sp};
+        vkGetPhysicalDeviceProperties2(pd, &p2);
+        limits.min_subgroup_size = sp.minSubgroupSize;
+        limits.max_subgroup_size = sp.maxSubgroupSize;
+        limits.max_compute_workgroup_subgroups = sp.maxComputeWorkgroupSubgroups;
+        limits.required_subgroup_size_stages = sp.requiredSubgroupSizeStages;
         const float prio = 1.0f;
         VkDeviceQueueCreateInfo qi = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
         qi.queueFamilyIndex = family;
@@ -308,10 +347,18 @@ struct Resource {
     Buffer buf;                   // buffers, and the staging copy of images
     Image image;
     bool output = false;          // storage buffers and storage images are compared
+    bool nan_ok = false;          // float image: any NaN equals any NaN
 };
 
+// One output of a run: its words, what it held before the dispatch, and the comparison rule.
+struct Output {
+    std::vector<uint32_t> words, init;
+    bool nan_ok = false;
+};
+using Outputs = std::map<std::string, Output>;
+
 struct Result {
-    std::string status = "error";   // pass, fail, unsupported, error, nondeterministic
+    std::string status = "error";   // pass, fail, unsupported, untested, nondeterministic, missing, error
     std::string detail;
 };
 
@@ -319,6 +366,11 @@ class Verifier {
 public:
     Gpu g;
     VkSampler sampler = VK_NULL_HANDLE;
+    bool device_lost = false;
+
+    ~Verifier() {
+        if (sampler) vkDestroySampler(g.dev, sampler, nullptr);
+    }
 
     bool init(int gpu) {
         if (!g.init(gpu)) return false;
@@ -331,16 +383,34 @@ public:
         return true;
     }
 
-    // Outputs of `m` after one dispatch with the inputs of `seed`: key -> words. False with `why` when the module cannot run here.
-    bool run(const Module& m, uint32_t seed, uint32_t groups, std::map<std::string, std::vector<uint32_t>>& out, std::string& why) {
-        if (m.refl.stage != ShaderStage::Compute) { why = "not a compute shader (this stage of the verifier)"; return false; }
-        std::vector<Resource> res;
+    // Whether this stage of the verifier can run `m`, before anything is allocated. Empty: yes; else the reason.
+    std::string unsupported(const Module& m, bool by_slot) const {
+        if (m.refl.stage != ShaderStage::Compute) return "not a compute shader (this stage of the verifier)";
+        std::map<std::string, int> keys;
         for (const DescriptorBinding& b : m.refl.bindings) {
-            if (b.set == kPoolSet || b.count != 1) { why = "texture pool array or descriptor array"; return false; }
-            Resource r;
-            r.key = meaning_key(b);
+            if (b.set == kPoolSet || b.count != 1) return "texture pool array or descriptor array";
+            if (b.type == DescriptorType::CombinedImageSampler || b.type == DescriptorType::SampledImage || b.type == DescriptorType::StorageImage) {
+                std::string why;
+                if (format_for(b, &why) == VK_FORMAT_UNDEFINED) return why;
+                if (b.image.dim == 3 && b.image.arrayed && !g.cube_array) return "cube array texture (the GPU has no imageCubeArray)";
+            } else if (b.type != DescriptorType::UniformBuffer && b.type != DescriptorType::StorageBuffer) {
+                return "descriptor type " + std::to_string(static_cast<uint32_t>(b.type));
+            }
+            if (++keys[meaning_key(b, by_slot)] > 1) return "two bindings with the same meaning (" + meaning_key(b, by_slot) + ")";
+        }
+        return {};
+    }
+
+    // Outputs of `m` after one dispatch with the inputs of `seed`. False with `why` on a failure (unsupported() was checked first).
+    bool run(const Module& m, bool by_slot, uint32_t seed, uint32_t groups, Outputs& out, std::string& why) {
+        std::vector<Resource> res;
+        auto release = [&] { for (Resource& r : res) r.buf.free(g), r.image.free(g); };
+        for (const DescriptorBinding& b : m.refl.bindings) {
+            res.emplace_back();
+            Resource& r = res.back();
+            r.key = meaning_key(b, by_slot);
             r.type = b.type;
-            std::mt19937 rng(seed * 2654435761u ^ static_cast<uint32_t>(std::hash<std::string>{}(r.key)));   // same key, same contents in A and B
+            std::mt19937 rng(seed * 2654435761u ^ fnv(r.key));   // same key, same contents in A and B
             if (b.type == DescriptorType::UniformBuffer || b.type == DescriptorType::StorageBuffer) {
                 const VkDeviceSize bytes = b.type == DescriptorType::UniformBuffer ? kUniformBytes : kStorageBytes;
                 r.init.resize(bytes / 4);
@@ -353,28 +423,29 @@ public:
                 r.output = b.type == DescriptorType::StorageBuffer;
                 if (!r.buf.make(g, bytes, b.type == DescriptorType::UniformBuffer ? VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT : VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) {
                     why = "buffer allocation failed";
+                    release();
                     return false;
                 }
                 std::memcpy(r.buf.map, r.init.data(), bytes);
-            } else if (b.type == DescriptorType::CombinedImageSampler || b.type == DescriptorType::SampledImage || b.type == DescriptorType::StorageImage) {
-                const VkFormat f = format_for(b, &why);
-                if (f == VK_FORMAT_UNDEFINED) return false;
-                if (!make_image(b, f, rng, r)) { why = "image creation failed"; return false; }
-                r.output = b.type == DescriptorType::StorageImage;
             } else {
-                why = "descriptor type " + std::to_string(static_cast<uint32_t>(b.type));
-                return false;
+                std::string unused;
+                const VkFormat f = format_for(b, &unused);
+                if (!make_image(b, f, rng, r)) { why = "image creation failed"; release(); return false; }
+                r.output = b.type == DescriptorType::StorageImage;
+                r.nan_ok = f == VK_FORMAT_R32G32B32A32_SFLOAT || f == VK_FORMAT_R32_SFLOAT;
             }
-            res.push_back(std::move(r));
         }
         const bool ok = dispatch(m, res, groups, why);
         if (ok)
             for (const Resource& r : res)
                 if (r.output) {
                     const auto* p = static_cast<const uint32_t*>(r.buf.map);
-                    out[r.key].assign(p, p + r.buf.size / 4);
+                    Output& o = out[r.key];
+                    o.words.assign(p, p + r.buf.size / 4);
+                    o.init = r.init;
+                    o.nan_ok = r.nan_ok;
                 }
-        for (Resource& r : res) r.buf.free(g), r.image.free(g);
+        release();
         return ok;
     }
 
@@ -422,13 +493,28 @@ private:
     }
 
     bool dispatch(const Module& m, std::vector<Resource>& res, uint32_t groups, std::string& why) {
+        // every object of this dispatch, destroyed on every way out
+        struct Objs {
+            VkDevice d;
+            std::vector<VkDescriptorSetLayout> dsl;
+            VkPipelineLayout layout = VK_NULL_HANDLE;
+            VkPipeline pipe = VK_NULL_HANDLE;
+            VkDescriptorPool dp = VK_NULL_HANDLE;
+            ~Objs() {
+                if (pipe) vkDestroyPipeline(d, pipe, nullptr);
+                if (dp) vkDestroyDescriptorPool(d, dp, nullptr);
+                if (layout) vkDestroyPipelineLayout(d, layout, nullptr);
+                for (VkDescriptorSetLayout l : dsl) if (l) vkDestroyDescriptorSetLayout(d, l, nullptr);
+            }
+        } o{g.dev};
         // descriptor set layouts by set number, from the reflection
         uint32_t max_set = 0;
         for (const DescriptorBinding& b : m.refl.bindings) max_set = std::max(max_set, b.set);
         std::vector<std::vector<VkDescriptorSetLayoutBinding>> per_set(m.refl.bindings.empty() ? 0 : max_set + 1);
         for (const DescriptorBinding& b : m.refl.bindings)
             per_set[b.set].push_back({b.binding, static_cast<VkDescriptorType>(b.type), 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
-        std::vector<VkDescriptorSetLayout> dsl(per_set.size());
+        std::vector<VkDescriptorSetLayout>& dsl = o.dsl;
+        dsl.assign(per_set.size(), VK_NULL_HANDLE);
         for (size_t s = 0; s < per_set.size(); ++s) {
             VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
             li.bindingCount = static_cast<uint32_t>(per_set[s].size());
@@ -438,7 +524,7 @@ private:
         VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pli.setLayoutCount = static_cast<uint32_t>(dsl.size());
         pli.pSetLayouts = dsl.data();
-        VkPipelineLayout layout;
+        VkPipelineLayout& layout = o.layout;
         VKC(vkCreatePipelineLayout(g.dev, &pli, nullptr, &layout));
         VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         smi.codeSize = m.words.size() * 4;
@@ -450,18 +536,14 @@ private:
         ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
         ci.stage.module = sm;
         ci.stage.pName = m.refl.entry.empty() ? "main" : m.refl.entry.c_str();
-        // the game's shaders assume 32-lane warps: ask for them where the GPU can (the runtime does the same, nvn_subgroup.h)
-        VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO};
-        rs.requiredSubgroupSize = 32;
-        VkPhysicalDeviceSubgroupSizeControlProperties sp = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
-        VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &sp};
-        vkGetPhysicalDeviceProperties2(g.pd, &p2);
-        if (sp.minSubgroupSize <= 32 && sp.maxSubgroupSize >= 32 && (sp.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT)) ci.stage.pNext = &rs;
+        // the game's shaders assume 32-lane warps: the runtime's own rule (nvn_subgroup.h), for shaders that use subgroups
+        VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rs{};
+        gpu::require_guest_subgroup(ci.stage, rs, gpu::subgroup_shader(m.words), g.feat, g.limits);
         ci.layout = layout;
-        VkPipeline pipe;
+        VkPipeline& pipe = o.pipe;
         const VkResult pr = vkCreateComputePipelines(g.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &pipe);
         vkDestroyShaderModule(g.dev, sm, nullptr);
-        if (pr != VK_SUCCESS) { why = "pipeline creation failed (" + std::to_string(pr) + ")"; vkDestroyPipelineLayout(g.dev, layout, nullptr); return false; }
+        if (pr != VK_SUCCESS) { pipe = VK_NULL_HANDLE; why = "pipeline creation failed (" + std::to_string(pr) + ")"; return false; }
 
         // descriptors
         std::vector<VkDescriptorPoolSize> sizes = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 64}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 64},
@@ -471,7 +553,7 @@ private:
         dpi.maxSets = static_cast<uint32_t>(std::max<size_t>(1, dsl.size()));
         dpi.poolSizeCount = static_cast<uint32_t>(sizes.size());
         dpi.pPoolSizes = sizes.data();
-        VkDescriptorPool dp;
+        VkDescriptorPool& dp = o.dp;
         VKC(vkCreateDescriptorPool(g.dev, &dpi, nullptr, &dp));
         std::vector<VkDescriptorSet> sets(dsl.size());
         if (!dsl.empty()) {
@@ -511,7 +593,7 @@ private:
         VKC(vkAllocateCommandBuffers(g.dev, &cai, &cb));
         VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        vkBeginCommandBuffer(cb, &bi);
+        if (vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) { vkFreeCommandBuffers(g.dev, g.pool, 1, &cb); why = "vkBeginCommandBuffer failed"; return false; }
         auto barrier = [&](VkImage img, uint32_t layers, VkImageLayout from, VkImageLayout to) {
             VkImageMemoryBarrier2 ib = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
             ib.srcStageMask = ib.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -558,18 +640,15 @@ private:
             vkCmdCopyImageToBuffer(cb, im.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, res[i].buf.buf, 1, &c);
         }
         vkCmdPipelineBarrier2(cb, &dep);
-        vkEndCommandBuffer(cb);
+        if (vkEndCommandBuffer(cb) != VK_SUCCESS) { vkFreeCommandBuffers(g.dev, g.pool, 1, &cb); why = "vkEndCommandBuffer failed"; return false; }
         VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cb;
         const VkResult sr = vkQueueSubmit(g.queue, 1, &si, VK_NULL_HANDLE);
         const VkResult wr = sr == VK_SUCCESS ? vkQueueWaitIdle(g.queue) : sr;
         vkFreeCommandBuffers(g.dev, g.pool, 1, &cb);
-        vkDestroyPipeline(g.dev, pipe, nullptr);
-        vkDestroyDescriptorPool(g.dev, dp, nullptr);
-        vkDestroyPipelineLayout(g.dev, layout, nullptr);
-        for (VkDescriptorSetLayout l : dsl) vkDestroyDescriptorSetLayout(g.dev, l, nullptr);
         if (wr != VK_SUCCESS) {
+            device_lost = wr == VK_ERROR_DEVICE_LOST;
             why = "GPU error " + std::to_string(wr) + (wr == VK_ERROR_DEVICE_LOST ? " (device lost: the run stops)" : "");
             return false;
         }
@@ -577,60 +656,81 @@ private:
     }
 };
 
-// First difference between two output sets, or empty when equal.
-std::string first_difference(const std::map<std::string, std::vector<uint32_t>>& a, const std::map<std::string, std::vector<uint32_t>>& b,
-                             size_t* differing) {
+// First difference between two output sets, or empty when equal; *differing counts the differing words (a size or key mismatch counts).
+std::string first_difference(const Outputs& a, const Outputs& b, size_t* differing) {
     std::string first;
     *differing = 0;
-    for (const auto& [key, wa] : a) {
+    auto note = [&](const std::string& t, size_t n) { if (first.empty()) first = t; *differing += n; };
+    for (const auto& [key, oa] : a) {
         auto it = b.find(key);
-        if (it == b.end()) { if (first.empty()) first = key + ": not written by B"; ++*differing; continue; }
-        const auto& wb = it->second;
+        if (it == b.end()) { note(key + ": not written by B", 1); continue; }
+        const auto& wa = oa.words;
+        const auto& wb = it->second.words;
+        if (wa.size() != wb.size())
+            note(key + ": " + std::to_string(wa.size()) + " words in A, " + std::to_string(wb.size()) + " in B", 1);
         for (size_t i = 0; i < std::min(wa.size(), wb.size()); ++i)
-            if (!words_equal(wa[i], wb[i])) {
-                if (first.empty()) {
-                    char t[160];
-                    std::snprintf(t, sizeof t, "%s word %zu: A 0x%08x B 0x%08x", key.c_str(), i, wa[i], wb[i]);
-                    first = t;
-                }
-                ++*differing;
+            if (!words_equal(wa[i], wb[i], oa.nan_ok)) {
+                char t[160];
+                std::snprintf(t, sizeof t, "%s word %zu: A 0x%08x B 0x%08x", key.c_str(), i, wa[i], wb[i]);
+                note(t, 1);
             }
     }
     for (const auto& kv : b)
-        if (!a.count(kv.first)) { if (first.empty()) first = kv.first + ": not written by A"; ++*differing; }
+        if (!a.count(kv.first)) note(kv.first + ": not written by A", 1);
     return first;
+}
+
+// Output words the dispatch changed (0: the shader wrote nothing these inputs could show, so a pass would prove nothing).
+size_t changed_words(const Outputs& o) {
+    size_t n = 0;
+    for (const auto& kv : o)
+        for (size_t i = 0; i < std::min(kv.second.words.size(), kv.second.init.size()); ++i) n += kv.second.words[i] != kv.second.init[i];
+    return n;
 }
 
 Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string& hash, const Args& args) {
     Result r;
     const Module a = load_module(fa, hash);
     if (!a.error.empty()) { r.detail = "A: " + a.error; return r; }
-    const Module b = fb ? load_module(*fb, hash) : a;
-    if (!b.error.empty()) { r.detail = "B: " + b.error; return r; }
+    Module b;
+    if (fb) {
+        if (!fs::exists(fb->dir / (hash + ".spv"))) { r.status = "missing"; r.detail = "not in B"; return r; }
+        b = load_module(*fb, hash);
+        if (!b.error.empty()) { r.detail = "B: " + b.error; return r; }
+    }
+    // one side without a results.tsv row: storage buffers are matched by the translator's slot on both sides
+    const bool by_slot = fb && a.has_record != b.has_record;
+    std::string why = v.unsupported(a, by_slot);
+    if (why.empty() && fb) why = v.unsupported(b, by_slot);
+    if (!why.empty()) { r.status = "unsupported"; r.detail = why; return r; }
+    size_t changed = 0;
     for (int s = 0; s < args.seeds; ++s) {
-        std::map<std::string, std::vector<uint32_t>> oa, oa2, ob;
-        std::string why;
-        if (!v.run(a, static_cast<uint32_t>(s + 1), args.groups, oa, why)) {
-            r.status = why.find("GPU error") != std::string::npos || why.find("failed") != std::string::npos ? "error" : "unsupported";
-            r.detail = why;
-            return r;
-        }
-        // A twice: output that differs between two runs of the same module is not deterministic and cannot be compared
-        if (!v.run(a, static_cast<uint32_t>(s + 1), args.groups, oa2, why)) { r.detail = "A second run: " + why; return r; }
+        const uint32_t seed = static_cast<uint32_t>(s + 1);
+        // each module twice: output that differs between two runs of one module is not deterministic and cannot be compared
+        Outputs oa, oa2, ob, ob2;
         size_t n = 0;
+        if (!v.run(a, by_slot, seed, args.groups, oa, why) || !v.run(a, by_slot, seed, args.groups, oa2, why)) { r.detail = "A: " + why; return r; }
         std::string d = first_difference(oa, oa2, &n);
-        if (!d.empty()) { r.status = "nondeterministic"; r.detail = d; return r; }
+        if (!d.empty()) { r.status = "nondeterministic"; r.detail = "A: " + d; return r; }
+        changed += changed_words(oa);
         if (!fb) continue;
-        if (!v.run(b, static_cast<uint32_t>(s + 1), args.groups, ob, why)) { r.status = "error"; r.detail = "B: " + why; return r; }
+        if (!v.run(b, by_slot, seed, args.groups, ob, why) || !v.run(b, by_slot, seed, args.groups, ob2, why)) { r.detail = "B: " + why; return r; }
+        d = first_difference(ob, ob2, &n);
+        if (!d.empty()) { r.status = "nondeterministic"; r.detail = "B: " + d; return r; }
         d = first_difference(oa, ob, &n);
         if (!d.empty()) {
             r.status = "fail";
-            r.detail = "seed " + std::to_string(s + 1) + ": " + std::to_string(n) + " words differ; first " + d;
+            r.detail = "seed " + std::to_string(seed) + ": " + std::to_string(n) + " words differ; first " + d;
             return r;
         }
     }
+    if (changed == 0) {
+        r.status = "untested";
+        r.detail = "no output word changed in " + std::to_string(args.seeds) + " seeds";
+        return r;
+    }
     r.status = "pass";
-    r.detail = std::to_string(args.seeds) + " seeds";
+    r.detail = std::to_string(args.seeds) + " seeds, " + std::to_string(changed) + " output words written" + (by_slot ? ", buffers matched by slot" : "");
     return r;
 }
 
@@ -688,13 +788,18 @@ int main(int argc, char** argv) {
     std::fprintf(out, "hash\tstatus\tdetail\n");
     std::map<std::string, int> totals;
     for (const std::string& h : hashes) {
+        if (v.device_lost) {   // the device is gone: the rest are listed as not run, so a report never reads shorter than the list
+            ++totals["not-run"];
+            std::fprintf(out, "%s\tnot-run\tthe device was lost earlier in this run\n", h.c_str());
+            continue;
+        }
         const Result r = verify(v, fa, args.b.empty() ? nullptr : &fb, h, args);
         ++totals[r.status];
         std::fprintf(out, "%s\t%s\t%s\n", h.c_str(), r.status.c_str(), r.detail.c_str());
         std::fflush(out);
-        if (r.detail.find("device lost") != std::string::npos) { std::fprintf(stderr, "device lost at %s: stopping\n", h.c_str()); break; }
+        if (v.device_lost) std::fprintf(stderr, "device lost at %s: the remaining shaders are not run\n", h.c_str());
     }
     for (const auto& [k, n] : totals) std::fprintf(stderr, "%s %d\n", k.c_str(), n);
     if (out != stdout) std::fclose(out);
-    return totals.count("fail") || totals.count("error") ? 1 : 0;
+    return totals.count("fail") || totals.count("error") || totals.count("not-run") ? 1 : 0;
 }
