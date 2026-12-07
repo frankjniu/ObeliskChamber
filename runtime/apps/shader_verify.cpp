@@ -17,9 +17,11 @@
 // Fragment shaders (second stage): drawn as one triangle over 32x32 R32G32B32A32 colour targets (one per output location, filled with
 // a pattern first) by our own vertex shader (verify_stub_vs.h), which feeds every Location input per-vertex seeded values (interpolated
 // floats, flat integers); the targets are compared like storage images, so a discarded pixel keeps the pattern in both.
+// Vertex shaders are drawn with seeded attributes and their outputs captured by transform feedback (verify_xfb.h). Texture pool arrays
+// (handles the translator could not pin) get 8 distinct seeded textures repeated over every element, and the point sampler.
 // --capture (buffers a game session wrote, [nvn] verify_capture) replaces the seeds for compute shaders.
-// Not yet: vertex and geometry shaders, depth-only fragment shaders, input/output arrays, depth and multisampled textures, texel buffers,
-// texture pool arrays (reported "unsupported"). Nothing from the game is written by this tool except the report (hashes and counts).
+// Not yet: geometry and tessellation shaders, depth-only fragment shaders, input/output arrays, depth and multisampled textures, texel
+// buffers, descriptor arrays other than the pools (reported "unsupported"). Nothing from the game is written by this tool except the report (hashes and counts).
 #include <volk.h>
 
 #include <algorithm>
@@ -110,7 +112,11 @@ Module load_module(const Folder& f, const std::string& hash) {
     return m;
 }
 
-std::string meaning_key(const DescriptorBinding& b, bool by_slot) { return verify_meaning_key(b, by_slot); }   // nvn_verify_key.h
+std::string meaning_key(const DescriptorBinding& b, bool by_slot) {   // nvn_verify_key.h; the pool arrays by their pool binding
+    if (b.nvn.source == NvnSource::SamplerPoolArray) return "pool.samplers";
+    if (b.nvn.source == NvnSource::TexturePoolArray) return pool_binding_of(b) == int(kPoolTexCube) ? "pool.cube" : "pool.2d";
+    return verify_meaning_key(b, by_slot);
+}
 
 // ---- seeded inputs ----------------------------------------------------------------------------------------------------------------
 
@@ -171,6 +177,7 @@ struct Gpu {
     nxrt::gfx::DeviceFeatures feat;       // the fields require_guest_subgroup reads
     nxrt::gfx::DeviceLimitsExt limits;
     bool cube_array = false;
+    VkPhysicalDeviceLimits vk_limits{};   // descriptor counts, for the texture pool arrays
     bool xfb = false;   // VK_EXT_transform_feedback: vertex shaders can be verified
     uint32_t xfb_buffers = 0, xfb_stride = 0, xfb_stream = 0;   // its limits: buffers, bytes per vertex in a buffer / in stream 0
 
@@ -207,6 +214,7 @@ struct Gpu {
             }
         VkPhysicalDeviceProperties props;
         vkGetPhysicalDeviceProperties(pd, &props);
+        vk_limits = props.limits;
         name = props.deviceName;
         if (props.apiVersion < VK_API_VERSION_1_3) { std::fprintf(stderr, "%s: Vulkan 1.3 is needed\n", name.c_str()); return false; }
         vkGetPhysicalDeviceMemoryProperties(pd, &mem);
@@ -326,6 +334,7 @@ struct Image {
     }
 };
 
+constexpr uint32_t kPoolTextures = 8;           // texture pool arrays: distinct seeded textures, element i is texture i % 8
 constexpr uint32_t kVerts = 63;                 // vertex shaders: vertices drawn (21 triangles)
 constexpr uint32_t kTargetSize = 32;           // fragment shaders: colour targets this many pixels square
 constexpr uint32_t kTexSize = 16;               // texels per side (layers: 6 for cubes, 2 for arrays, 4 deep for 3D)
@@ -383,7 +392,12 @@ struct Resource {
     bool attribute = false;       // vertex shaders: a vertex buffer (one R32G32B32A32 element per vertex)
     int xfb = -1;                 // vertex shaders: transform feedback buffer 0 (Location outputs) or 1 (gl_Position)
     std::vector<uint8_t> nan_words;   // when set: per word, whether any NaN equals any NaN there (overrides nan_ok)
+    int pool_binding = -1;        // texture pool arrays: the extra textures of binding i (res[i] is the first)
 };
+
+// A texture or sampler pool array: a handle the translator could not pin to one binding indexes the pool (nvn_shaders.h, kPoolSet). The
+// verifier keeps them where the translator put them and fills every element (no partially bound descriptors needed).
+bool is_pool_array(const DescriptorBinding& b) { return b.nvn.source == NvnSource::TexturePoolArray || b.nvn.source == NvnSource::SamplerPoolArray; }
 
 // One output of a run: its words, what it held before the dispatch, and the comparison rule.
 struct Output {
@@ -493,9 +507,21 @@ public:
             if (m.refl.outputs.empty()) return "fragment shader with no colour output (depth-only)";
         }
         std::map<std::string, int> keys;
+        uint64_t images = 0, samplers = 0;   // descriptors per stage, against the GPU's limits
         for (const DescriptorBinding& b : m.refl.bindings) {
-            if (b.set == kPoolSet || b.count != 1) return "texture pool array or descriptor array";
-            if (b.type == DescriptorType::CombinedImageSampler || b.type == DescriptorType::SampledImage || b.type == DescriptorType::StorageImage) {
+            if (is_pool_array(b)) {
+                const int to = pool_binding_of(b);
+                if (to < 0) return "texture pool array with an image shape the pool set does not have";
+                const uint32_t cap = to == int(kPoolSamplers) ? kPoolSamplerCount : kPoolTextureCount;
+                if (b.count == 0 || b.count > cap) return "texture pool array of " + std::to_string(b.count) + " elements";
+            } else if (b.count != 1) {
+                return "descriptor array";
+            }
+            (b.type == DescriptorType::Sampler ? samplers : images) += b.type == DescriptorType::Sampler || b.type == DescriptorType::SampledImage ||
+                                                                       b.type == DescriptorType::CombinedImageSampler ? b.count : 0;
+            if (b.type == DescriptorType::Sampler) {
+                // a separate sampler: our point sampler
+            } else if (b.type == DescriptorType::CombinedImageSampler || b.type == DescriptorType::SampledImage || b.type == DescriptorType::StorageImage) {
                 std::string why;
                 if (format_for(b, &why) == VK_FORMAT_UNDEFINED) return why;
                 if (b.image.dim == 3 && b.image.arrayed && !g.cube_array) return "cube array texture (the GPU has no imageCubeArray)";
@@ -504,6 +530,10 @@ public:
             }
             if (++keys[meaning_key(b, by_slot)] > 1) return "two bindings with the same meaning (" + meaning_key(b, by_slot) + ")";
         }
+        const VkPhysicalDeviceLimits& l = g.vk_limits;
+        if (images > l.maxPerStageDescriptorSampledImages || images > l.maxDescriptorSetSampledImages ||
+            samplers > l.maxPerStageDescriptorSamplers || samplers > l.maxDescriptorSetSamplers || images + samplers > l.maxPerStageResources)
+            return "texture pool arrays exceed the GPU's descriptor limits (" + std::to_string(images) + " textures, " + std::to_string(samplers) + " samplers)";
         return {};
     }
 
@@ -543,12 +573,30 @@ public:
                     }
                 }
                 std::memcpy(r.buf.map, r.init.data(), bytes);
+            } else if (b.type == DescriptorType::Sampler) {
+                // nothing to make: the descriptor is the point sampler
             } else {
                 std::string unused;
                 const VkFormat f = format_for(b, &unused);
                 if (!make_image(b, f, rng, r)) { why = "image creation failed"; release(); return false; }
                 r.output = b.type == DescriptorType::StorageImage;
                 r.nan_ok = f == VK_FORMAT_R32G32B32A32_SFLOAT || f == VK_FORMAT_R32_SFLOAT;
+            }
+        }
+        for (size_t i = 0; i < m.refl.bindings.size(); ++i) {   // texture pool arrays: kPoolTextures distinct textures (res[i] is the first)
+            const DescriptorBinding& b = m.refl.bindings[i];
+            if (!is_pool_array(b) || b.type != DescriptorType::SampledImage) continue;
+            const std::string base = res[i].key;
+            std::string unused;
+            const VkFormat f = format_for(b, &unused);
+            for (uint32_t k = 1; k < kPoolTextures; ++k) {
+                res.emplace_back();
+                Resource& r = res.back();
+                r.key = base + "#" + std::to_string(k);
+                r.type = b.type;
+                r.pool_binding = static_cast<int>(i);
+                std::mt19937 rng(seed * 2654435761u ^ fnv(r.key));
+                if (!make_image(b, f, rng, r)) { why = "image creation failed"; release(); return false; }
             }
         }
         if (m.refl.stage == ShaderStage::Fragment) {
@@ -922,7 +970,7 @@ private:
         for (const DescriptorBinding& b : m.refl.bindings) max_set = std::max(max_set, b.set);
         std::vector<std::vector<VkDescriptorSetLayoutBinding>> per_set(m.refl.bindings.empty() ? 0 : max_set + 1);
         for (const DescriptorBinding& b : m.refl.bindings)
-            per_set[b.set].push_back({b.binding, static_cast<VkDescriptorType>(b.type), 1, stage_bit, nullptr});
+            per_set[b.set].push_back({b.binding, static_cast<VkDescriptorType>(b.type), b.count, stage_bit, nullptr});
         std::vector<VkDescriptorSetLayout>& dsl = o.dsl;
         dsl.assign(per_set.size(), VK_NULL_HANDLE);
         for (size_t s = 0; s < per_set.size(); ++s) {
@@ -964,7 +1012,10 @@ private:
         // descriptors
         std::vector<VkDescriptorPoolSize> sizes = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 64}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 64},
                                                    {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64}, {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 64},
-                                                   {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 64}};
+                                                   {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 64}, {VK_DESCRIPTOR_TYPE_SAMPLER, 64}};
+        for (const DescriptorBinding& b : m.refl.bindings)   // the pool arrays' elements
+            for (VkDescriptorPoolSize& ps : sizes)
+                if (ps.type == static_cast<VkDescriptorType>(b.type)) ps.descriptorCount += b.count;
         VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         dpi.maxSets = static_cast<uint32_t>(std::max<size_t>(1, dsl.size()));
         dpi.poolSizeCount = static_cast<uint32_t>(sizes.size());
@@ -982,6 +1033,7 @@ private:
         std::vector<VkDescriptorBufferInfo> bis(res.size());
         std::vector<VkDescriptorImageInfo> iis(res.size());
         std::vector<VkWriteDescriptorSet> writes;
+        std::vector<std::vector<VkDescriptorImageInfo>> pool_infos;   // every element of each pool array
         for (size_t i = 0; i < m.refl.bindings.size(); ++i) {   // the colour targets after them are not descriptors
             const DescriptorBinding& b = m.refl.bindings[i];
             VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -989,7 +1041,15 @@ private:
             w.dstBinding = b.binding;
             w.descriptorCount = 1;
             w.descriptorType = static_cast<VkDescriptorType>(b.type);
-            if (b.type == DescriptorType::UniformBuffer || b.type == DescriptorType::StorageBuffer) {
+            if (b.count > 1) {   // a pool array: element e is texture e % kPoolTextures (samplers: all the point sampler)
+                std::vector<VkImageView> views = {res[i].image.view};
+                for (const Resource& r : res) if (r.pool_binding == static_cast<int>(i)) views.push_back(r.image.view);
+                pool_infos.emplace_back(b.count);
+                for (uint32_t e = 0; e < b.count; ++e)
+                    pool_infos.back()[e] = {sampler, views[e % views.size()], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                w.descriptorCount = b.count;
+                w.pImageInfo = pool_infos.back().data();
+            } else if (b.type == DescriptorType::UniformBuffer || b.type == DescriptorType::StorageBuffer) {
                 bis[i] = {res[i].buf.buf, 0, VK_WHOLE_SIZE};
                 w.pBufferInfo = &bis[i];
             } else {
