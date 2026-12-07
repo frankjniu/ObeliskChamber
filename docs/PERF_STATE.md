@@ -62,7 +62,7 @@ Switches of ideas that weren't merged (`zero_skip`, `NX_FP_FAST`, `fp_byval`, `c
 | Multi-threaded render thread | Rejected: weeks of work, capped by the main thread |
 | ThinLTO for players; flat call table into the SDK | Not possible with zig 0.17; about 0 calls |
 
-**Worked (already merged, don't redo):** `[sched] pool = fast` (hybrid CPUs' E-cores out of the guest threads' pool; 13700K area 5 1% low +2.7%), G2 async ASTC transcode (1% low +10.1% desktop), S1 build all pipelines ahead, kind pools (render thread −1 to −4.5%), defrag with thresholds, RomFS scan on threads and prescan (first frame 6.81 → 4.72 s), render trims B1/B2, native culling, write-watch coalescing (−23% faults), runtime PGO in releases (about −10% render thread), Stephen Jayakar's CPU work (main thread about −25% on his PC), 0.3.0 texture streaming and tracked barriers.
+**Worked (already merged, don't redo):** `[sched] pool = fast` (E-cores out of the guest threads' pool on 8-P-core hybrids; 13700K area 5 1% low +2.7%, one batch; untested on 6-P-core and no-SMT hybrids, so off there), G2 async ASTC transcode (1% low +10.1% desktop), S1 build all pipelines ahead, kind pools (render thread −1 to −4.5%), defrag with thresholds, RomFS scan on threads and prescan (first frame 6.81 → 4.72 s), render trims B1/B2, native culling, write-watch coalescing (−23% faults), runtime PGO in releases (about −10% render thread), Stephen Jayakar's CPU work (main thread about −25% on his PC), 0.3.0 texture streaming and tracked barriers.
 
 **Promising but unfinished:** dropping NaN checks gave the CPU-heavy areas +5.0% and +5.9% mean fps (1% low +4.0% and +3.0%). That was a timing-only build that ignored correctness. A per-function analysis of where NaN can't matter is the open step.
 

@@ -23,7 +23,6 @@
 #include "nxrt/gauge.h"
 #include "nxrt/kernel.h"
 #include "nxrt/log.h"
-#include "nxrt/memory.h"
 #include "nxrt/module.h"
 
 namespace nxrt::kernel {
@@ -44,8 +43,9 @@ std::atomic<uint64_t> g_sync_wakes{0};
 // a sleeping waiter, how often a thread came for it while it was handed over and its new owner had not run yet (a convoy), and
 // lock_spin_us polls (time, how many ended with the owner's release); the 10 words with the most
 // time blocked plus polled and the guest call chains that take each, every <seconds>. Counted under g_k.
-// Each word also keeps its most frequent guest call chains into ArbitrateLock (the return address in x30 and two more from the frame-pointer
-// chain), so a hot word can be named by the code that takes it.
+// Each word also keeps its most frequent guest call chains into ArbitrateLock: the first three return addresses in the game's own module
+// (main) found from x30 and the frame-pointer chain, the way [diag] wait_sites names its wait sites (svc.cpp wait_site_record), so a hot
+// word is named by the game code that takes it rather than by the SDK's lock function.
 struct LockChain { uint64_t ra[3] = {}; uint64_t n = 0; };
 struct LockStat {
     uint64_t calls = 0, free_at_entry = 0, blocked = 0, blocked_ticks = 0, main_blocked = 0, main_ticks = 0, handovers = 0, convoys = 0,
@@ -53,18 +53,27 @@ struct LockStat {
     LockChain chains[4];          // the first 4 distinct chains seen in the window, with their counts
     uint64_t other_chains = 0;    // calls from chains beyond those
 };
-// The calling guest thread's chain: x30, then the return addresses of the next two frames by the frame-pointer chain. Read without g_k
-// (is_mapped may take the memory lock). Zeros where the chain ends or leaves mapped memory.
+// The calling guest thread's chain. Frames live just above sp on the thread's own stack, so a frame pointer outside [sp, sp + 256 KiB) or
+// not above the last one ends the walk: no memory query per step (svc.cpp does the same). Zeros where fewer than three are found.
 LockChain guest_chain() {
     LockChain c;
     const ::Ctx* ctx = current_ctx();
-    if (!ctx) return c;
-    c.ra[0] = ctx->x[30];
+    static std::atomic<const Module*> s_main{nullptr};   // looked up until the game's module is loaded
+    const Module* main_mod = s_main.load(std::memory_order_acquire);
+    if (!main_mod && (main_mod = module_by_name("main"))) s_main.store(main_mod, std::memory_order_release);
+    if (!ctx || !main_mod) return c;
+    int k = 0;
+    if (main_mod->contains(ctx->x[30])) c.ra[k++] = ctx->x[30];
     uint64_t fp = ctx->x[29];
-    for (int i = 1; i < 3; i++) {
-        if (!fp || (fp & 7) || !mem::is_mapped(fp, 16)) break;
-        c.ra[i] = *reinterpret_cast<const uint64_t*>(fp + 8);
-        fp = *reinterpret_cast<const uint64_t*>(fp);
+    const uint64_t sp = ctx->x[31];
+    for (int depth = 0; depth < 12 && k < 3 && fp && (fp & 7) == 0; ++depth) {
+        if (fp < sp || fp - sp > (256u << 10)) break;
+        uint64_t next, lr;
+        std::memcpy(&next, reinterpret_cast<const void*>(fp), 8);
+        std::memcpy(&lr, reinterpret_cast<const void*>(fp + 8), 8);
+        if (main_mod->contains(lr) && (k == 0 || c.ra[k - 1] != lr)) c.ra[k++] = lr;
+        if (next <= fp) break;
+        fp = next;
     }
     return c;
 }
