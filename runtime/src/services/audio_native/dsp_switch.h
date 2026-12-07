@@ -21,8 +21,8 @@ void set_modes_for_tests(DspMode dsp, GenMode gen);
 enum class UpdMode;  // update_hook.h
 void set_updater_mode_for_tests(UpdMode upd);
 
-// Read once from [audio] fast_dsp (default false): use the faster DSP paths that give the same bits as the plain ones (Reverb3d, voice
-// data sources). For A/B; off by default.
+// Read once from [audio] fast_dsp (default false): use the faster DSP paths that give the same bits as the plain ones (for now the
+// voice data sources). For A/B; off by default.
 bool fast_dsp();
 // Tests only: use this instead of the setting from now on.
 void set_fast_dsp_for_tests(bool);

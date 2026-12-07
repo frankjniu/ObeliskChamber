@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstring>
 #include <emmintrin.h>
+#include <memory>
 
 #include "adpcm.h"
 #include "dsp_switch.h"
@@ -180,8 +181,16 @@ inline float fir4_one(const float* x, const float* k) {
 // written and `fraction` unchanged, when the filter would read past it (the caller then clears the rest and runs the plain one).
 inline bool resample_fir4_fast(float* out, const int16_t* in, int32_t limit, const int16_t* table, float ratio, float& fraction, int32_t n) {
     if (n <= 0) return true;
-    alignas(16) static thread_local float fin[kTemp];
-    static thread_local int32_t posv[kFastMaxCount], rowv[kFastMaxCount];
+    // Allocated on first use, so only threads that render (the audio thread) pay for them, not every thread in the process.
+    struct Scratch {
+        alignas(16) float fin[kTemp];
+        int32_t posv[kFastMaxCount], rowv[kFastMaxCount];
+    };
+    static thread_local std::unique_ptr<Scratch> scratch;
+    if (!scratch) scratch = std::make_unique<Scratch>();
+    float* const fin = scratch->fin;
+    int32_t* const posv = scratch->posv;
+    int32_t* const rowv = scratch->rowv;
     const float* curve = curve_f(table);
 
     float f = fraction;
@@ -299,8 +308,14 @@ inline void render_source_impl(float* out, int32_t count, uint32_t target_rate, 
 
     const int32_t per_chunk = std::min(trunc_i32(std::trunc((static_cast<float>(kTemp) - fraction) / ratio)), count);
     if constexpr (Fast) {
+#if defined(__FMA__) || defined(__AVX2__) || defined(__FP_FAST_FMAF)
+        // With FMA allowed the compiler may contract the plain path's multiply-adds, which the SSE2 path never does: the bits could
+        // differ, so use the plain path.
+        render_source_impl<false>(out, count, target_rate, p, wbs, st);
+        return;
+#endif
         // One chunk (to_decode == needed), with room for the cleared margin and the eight-at-a-time conversion past it.
-        if (p.quality != SrcQuality::Default || skip || !(ratio > 0.0f) || !(fraction >= 0.0f && fraction < 1.0f) || per_chunk < count ||
+        if (p.quality != SrcQuality::Default || skip || !(ratio > 0.0f) || !(fraction >= 0.0f && fraction < 1.0f) || std::signbit(fraction) || per_chunk < count ||
             count > kFastMaxCount || needed + taps + kFastMargin + 8 > kTemp) {
             render_source_impl<false>(out, count, target_rate, p, wbs, st);
             return;
@@ -368,7 +383,7 @@ inline void render_source_impl(float* out, int32_t count, uint32_t target_rate, 
                     const size_t start = static_cast<size_t>(p.channels) * static_cast<size_t>(first + offset);
                     if (p.format == SourceFormat::Pcm16) {
                         const auto* src = reinterpret_cast<const int16_t*>(static_cast<uintptr_t>(wb.buffer)) + start;
-                        if (Fast && p.channels == 1)
+                        if (Fast && p.channels == 1 && p.channel == 0)
                             std::memcpy(dst, src, static_cast<size_t>(n) * sizeof(int16_t));
                         else
                             for (int32_t i = 0; i < n; i++) dst[i] = src[i * p.channels + p.channel];

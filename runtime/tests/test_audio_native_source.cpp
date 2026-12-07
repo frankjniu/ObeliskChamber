@@ -5,6 +5,7 @@
 // Every output sample (bit for bit) and every piece of carried state must match after every frame.
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -304,6 +305,8 @@ NXTEST(fast_source_matches_plain) {
 
 // Not a check: plain and fast path times for the voices the game plays most (5 ms frames, default quality, looping buffers).
 NXTEST(fast_source_timing) {
+    // Timing only (no pass/fail); off unless NXRT_AUDIO_TIMING is set, so CI stays quick.
+    if (!std::getenv("NXRT_AUDIO_TIMING")) return;
     struct Kind {
         const char* name;
         an::SourceFormat format;
