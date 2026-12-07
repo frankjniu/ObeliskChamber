@@ -9,6 +9,9 @@
 #include <mmsystem.h>
 
 #include <atomic>
+#include <cstdint>
+
+#include "nxrt/log.h"
 
 #pragma comment(lib, "avrt.lib")
 #pragma comment(lib, "winmm.lib")
@@ -50,6 +53,18 @@ class ScopedAudioLockBoost {
 };
 
 // Holds the 1 ms timer resolution for as long as any renderer runs (reference counted).
+// Our addition (not in Ryujinx): one log line, when an audio thread ends, with the CPU time it used (user + kernel), so the
+// [audio] thread modes can be compared. `start` is the thread's start on the steady clock, in ns.
+inline void LogAudioThreadCpu(const char* name, int64_t startNs, int64_t endNs, uint64_t frames) {
+    FILETIME created{}, exited{}, kernelTime{}, userTime{};
+    if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernelTime, &userTime)) return;
+    auto ms = [](const FILETIME& f) { return static_cast<double>((static_cast<uint64_t>(f.dwHighDateTime) << 32) | f.dwLowDateTime) / 1e4; };
+    const double cpuMs = ms(kernelTime) + ms(userTime), wallMs = static_cast<double>(endNs - startNs) / 1e6;
+    NXLOG_I("AudioRenderer", "audio thread cpu: %s used %.0f ms (user %.0f, kernel %.0f) in %.1f s, %.2f%% of a core, %llu frames, %.1f us a frame",
+            name, cpuMs, ms(userTime), ms(kernelTime), wallMs / 1e3, wallMs > 0 ? 100.0 * cpuMs / wallMs : 0.0,
+            static_cast<unsigned long long>(frames), frames ? 1e3 * cpuMs / static_cast<double>(frames) : 0.0);
+}
+
 class TimerResolutionScope {
   public:
     static void Acquire() {

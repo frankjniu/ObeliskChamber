@@ -108,6 +108,8 @@ class AudioProcessor {
         NXLOG_I("AudioRenderer", "Starting audio processor");
 
         int slowLogs = 0;
+        const int64_t threadStart = ElapsedNanoseconds();  // ours: audio thread cpu line
+        uint64_t frames = 0;
 
         while (true) {
             MailboxMessage message = _mailbox.ReceiveMessage();
@@ -117,6 +119,7 @@ class AudioProcessor {
             }
 
             if (message == MailboxMessage::RenderStart) {
+                frames++;
                 int64_t startTicks = ElapsedNanoseconds();
 
                 std::lock_guard<std::mutex> guard(_slotMutex);
@@ -146,6 +149,7 @@ class AudioProcessor {
             }
         }
 
+        LogAudioThreadCpu("port dsp thread", threadStart, ElapsedNanoseconds(), frames);
         NXLOG_I("AudioRenderer", "Stopping audio processor");
         _mailbox.SendResponse(MailboxMessage::Stop);
     }

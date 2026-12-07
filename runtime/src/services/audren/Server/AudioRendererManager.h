@@ -271,8 +271,11 @@ class AudioRendererManager {
         Processor.Wait();
 
         int stallLogs = 0;
+        const auto threadStart = std::chrono::steady_clock::now();  // ours: audio thread cpu line
+        uint64_t frames = 0;
 
         while (_isRunning.load()) {
+            frames++;
             const auto frameStart = std::chrono::steady_clock::now();
 
             {
@@ -308,6 +311,10 @@ class AudioRendererManager {
             }
         }
 
+        auto ns = [](std::chrono::steady_clock::time_point t) {
+            return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());
+        };
+        LogAudioThreadCpu("port manager thread", ns(threadStart), ns(std::chrono::steady_clock::now()), frames);
         TimerResolutionScope::Release();
     }
 

@@ -102,7 +102,10 @@ void run_audio_thread(audren::AudioProcessor& p, const std::atomic<bool>& runnin
     Pacer pacer(now_ns());
     pacer.wait(queued, now_ns, sleep);  // the port's thread also waits once before the first frame
     int slow_dsp_logs = 0, slow_frame_logs = 0;
+    const int64_t thread_start = now_ns();
+    uint64_t frames = 0;
     while (running.load()) {
+        frames++;
         const int64_t start = now_ns();
         send_commands();
         const int64_t generated = now_ns();
@@ -126,6 +129,7 @@ void run_audio_thread(audren::AudioProcessor& p, const std::atomic<bool>& runnin
             NXLOG_W("AudioRenderer", "slow frame: generating the commands took %.1f ms, rendering and waiting %.1f ms", generate_ms, rest_ms);
         }
     }
+    audren::LogAudioThreadCpu("native audio thread", thread_start, now_ns(), frames);
 }
 
 }  // namespace nxrt::audio_native
