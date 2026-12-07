@@ -16,6 +16,7 @@
 #include "../src/services/audren/Server/AudioRendererManager.h"
 #include "../src/services/audio_native/dsp_switch.h"
 #include "../src/services/audio_native/server_hook.h"
+#include "../src/services/audio_native/update_hook.h"
 #include "test_framework.h"
 
 namespace nxrt::audren {
@@ -148,6 +149,7 @@ std::vector<uint8_t> build_update(uint32_t frame) {
         v.node_id = node(1, i);
         v.is_new = first;
         v.in_use = i != 7 || frame < 40;  // voice 7 is freed at frame 40
+        v.flush_wave_buffer_count = i == 5 && (frame == 70 || frame == 71) ? 1 : 0;  // voice 5 drops queued buffers twice in a row
         const uint32_t phase = (frame / 25 + i) % 4;
         v.play_state = phase == 3 && i % 3 == 1 ? PlayState::Pause : (frame >= 60 && i == 6 ? PlayState::Stop : PlayState::Start);
         v.priority = i == 0 ? 0 : 8;
@@ -294,6 +296,13 @@ std::vector<uint8_t> build_update(uint32_t frame) {
                 break;
             }
         }
+        // The buffer mix turns into an empty slot for frames 80-84 (the server replaces the effect object), then comes back new.
+        if (i == 3 && frame >= 80 && frame < 85) {
+            e = EffectInParameterVersion2{};
+            e.type = EffectType::Invalid;
+            e.mix_id = Constants::UnusedMixId;
+        }
+        if (i == 3 && frame == 85) e.is_new = true;
         put(body, e);
     }
     h.effects_size = kEffects * sizeof(EffectInParameterVersion2);
@@ -347,7 +356,7 @@ std::vector<uint8_t> build_update(uint32_t frame) {
             MixParameter p{};
             p.mix_id = static_cast<int32_t>(m);
             p.node_id = node(2, m);
-            p.is_used = true;
+            p.is_used = !(m == 3 && frame >= 90 && frame < 95);  // mix 3 is unused for a while (the mixes get sorted again)
             p.is_dirty = true;
             p.sample_rate = 48000;
             p.volume = m == 0 ? (frame % 50 < 25 ? 1.0f : 0.8f) : 0.9f;
@@ -435,10 +444,16 @@ struct Session {
     }
 };
 
-// Sets the renderer and generator modes for one test and puts them back however the test ends.
+// Sets the renderer, generator and updater modes for one test and puts them back however the test ends.
 struct Modes {
-    Modes(an::DspMode d, an::GenMode g) { an::set_modes_for_tests(d, g); }
-    ~Modes() { an::set_modes_for_tests(an::DspMode::Ryujinx, an::GenMode::Ryujinx); }
+    Modes(an::DspMode d, an::GenMode g, an::UpdMode u = an::UpdMode::Ryujinx) {
+        an::set_modes_for_tests(d, g);
+        an::set_updater_mode_for_tests(u);
+    }
+    ~Modes() {
+        an::set_modes_for_tests(an::DspMode::Ryujinx, an::GenMode::Ryujinx);
+        an::set_updater_mode_for_tests(an::UpdMode::Ryujinx);
+    }
 };
 
 }  // namespace
@@ -482,5 +497,46 @@ NXTEST(native_generator_and_dsp_match_the_port_on_game_shaped_updates) {
         size_t loud = 0;
         for (int16_t v : port_out) loud += v > 500 || v < -500;
         CHECK_MSG(loud > port_out.size() / 4, "the test mix is mostly silent");
+    }
+}
+
+NXTEST(native_updater_shadow_matches_the_port_on_game_shaped_updates) {
+    for (uint32_t perf_frames : {0u, 4u}) {
+        fill_guest();
+        Modes modes(an::DspMode::Ryujinx, an::GenMode::Ryujinx, an::UpdMode::Shadow);
+        const an::UpdStats before = an::updater_stats();
+        {
+            Session s(perf_frames);
+            for (uint32_t f = 0; f < 120; f++) REQUIRE(s.frame(f));
+        }
+        const an::UpdStats after = an::updater_stats();
+        CHECK_EQ(after.updates - before.updates, 120u);
+        CHECK_EQ(after.result_differs - before.result_differs, 0u);
+        CHECK_EQ(after.reply_differs - before.reply_differs, 0u);
+        CHECK_EQ(after.state_differs - before.state_differs, 0u);
+        if (after.state_differs != before.state_differs) CHECK_MSG(false, std::string("state first differed in the ") + after.last_state_where);
+    }
+}
+
+// Our whole server path (reader, generator, DSP) against the port's: same replies to the game, same sound.
+NXTEST(native_updater_generator_and_dsp_match_the_port_on_game_shaped_updates) {
+    for (uint32_t perf_frames : {0u, 4u}) {
+        std::vector<int16_t> out[2];
+        std::vector<uint8_t> circular[2], replies[2];
+        for (int pass = 0; pass < 2; pass++) {
+            fill_guest();
+            Modes modes(an::DspMode::Ryujinx, pass ? an::GenMode::Native : an::GenMode::Ryujinx, pass ? an::UpdMode::Native : an::UpdMode::Ryujinx);
+            Session s(perf_frames);
+            for (uint32_t f = 0; f < 120; f++) {
+                REQUIRE(s.frame(f));
+                replies[pass].insert(replies[pass].end(), s.output.begin(), s.output.end());
+            }
+            out[pass] = s.device->out;
+            circular[pass].assign(gArena + kCircular, gArena + kCircular + kCircularSize);
+        }
+        REQUIRE(out[0].size() == 120u * 240 * 2);
+        CHECK(replies[0] == replies[1]);
+        CHECK(out[0] == out[1]);
+        CHECK(circular[0] == circular[1]);
     }
 }

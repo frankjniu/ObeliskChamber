@@ -528,8 +528,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `cmd.h` (187) Our own command list: what one audio frame asks the DSP to do, as plain records.
 - `compressor.h` (109) Our own audio renderer: the compressor (linked across channels: mean-square level, soft knee 3 dB wide around the threshold, attack and release smoothing with a hold band, optio...
 - `delay.h` (151) Our own audio renderer: the delay effect (echo with feedback, channel spread and a one-pole low pass in the loop) for 1, 2, 4 or 6 channels, and the delay line the reverbs share.
-- `dsp_switch.cpp` (140) [audio] renderer (see dsp_switch.h): one NativeDsp for all renderer sessions (its effect state is keyed by the port's state addresses, which differ between sessions), behind a l...
-- `dsp_switch.h` (28) [audio] renderer: who runs the audio renderer's DSP commands each frame.
+- `dsp_switch.cpp` (185) [audio] renderer (see dsp_switch.h): one NativeDsp for all renderer sessions (its effect state is keyed by the port's state addresses, which differ between sessions), behind a l...
+- `dsp_switch.h` (30) [audio] renderer: who runs the audio renderer's DSP commands each frame.
 - `generator.h` (662) Step 2b of replacing the Ryujinx.Audio port: our own command generator.
 - `limiter.h` (75) Our own audio renderer: the limiter (peak detector and gain smoother with attack/release coefficients, plus a look-ahead delay) for 1, 2, 4 or 6 channels.
 - `mix.h` (171) Our own audio renderer: the per-buffer mixing steps of the console DSP.
@@ -537,6 +537,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `reverb3d.h` (214) Our own audio renderer: the I3DL2 reverb (the "3D" reverb with room, reflections and late-reverb levels in millibels, decay and damping in seconds and ratios, density and diffus...
 - `server_hook.h` (175) [audio] generator (CONFIG_DEV.md): who builds each frame's command list.
 - `src_tables.h` (311) Our own audio renderer: the coefficient tables of the console DSP's resampler (4-tap "default" and 8-tap "high" quality, three curves each, picked by the rate ratio).
+- `update_hook.h` (205) [audio] updater (CONFIG_DEV.md): who reads the game's renderer updates.
+- `updater.h` (757) Step 2c of replacing the Ryujinx.Audio port: our own reader for the game's renderer updates (RequestUpdate).
 - `voice_source.h` (285) Our own audio renderer: one voice channel's data source.
 
 ## runtime/src/services/audren
@@ -630,9 +632,9 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## runtime/src/services/audren/Server
 
-- `AudioRenderSystem.h` (937) Port of Ryujinx.Audio/Renderer/Server/AudioRenderSystem.cs (Ryubing fork, MIT): one audio renderer session.
+- `AudioRenderSystem.h` (983) Port of Ryujinx.Audio/Renderer/Server/AudioRenderSystem.cs (Ryubing fork, MIT): one audio renderer session.
 - `AudioRendererManager.h` (399) Port of Ryujinx.Audio/Renderer/Server/AudioRendererManager.cs (Ryubing fork, MIT): the session table of the audio renderer service and the worker thread that drives every open A...
-- `BehaviourInfo.h` (215) Port of Ryujinx.Audio/Renderer/Server/BehaviourInfo.cs (Ryubing fork, MIT).
+- `BehaviourInfo.h` (216) Port of Ryujinx.Audio/Renderer/Server/BehaviourInfo.cs (Ryubing fork, MIT).
 - `CommandBuffer.h` (317) Port of Ryujinx.Audio/Renderer/Server/CommandBuffer.cs (Ryubing fork, MIT).
 - `CommandGenerator.h` (973) Port of Ryujinx.Audio/Renderer/Server/CommandGenerator.cs (Ryubing fork, MIT).
 - `CommandProcessingTimeEstimatorVersion1.h` (126) Port of Ryujinx.Audio/Renderer/Server/CommandProcessingTimeEstimatorVersion1.cs (Ryubing fork, MIT).
@@ -647,7 +649,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## runtime/src/services/audren/Server/Effect
 
 - `AuxiliaryBufferEffect.h` (77) Port of Ryujinx.Audio/Renderer/Server/Effect/AuxiliaryBufferEffect.cs (Ryubing fork, MIT).
-- `BaseEffect.h` (174) Port of Ryujinx.Audio/Renderer/Server/Effect/BaseEffect.cs (Ryubing fork, MIT).
+- `BaseEffect.h` (180) Port of Ryujinx.Audio/Renderer/Server/Effect/BaseEffect.cs (Ryubing fork, MIT).
 - `BiquadFilterEffect.h` (77) Port of Ryujinx.Audio/Renderer/Server/Effect/BiquadFilterEffect.cs (Ryubing fork, MIT).
 - `BufferMixEffect.h` (45) Port of Ryujinx.Audio/Renderer/Server/Effect/BufferMixEffect.cs (Ryubing fork, MIT).
 - `CaptureBufferEffect.h` (72) Port of Ryujinx.Audio/Renderer/Server/Effect/CaptureBufferEffect.cs (Ryubing fork, MIT).
@@ -684,13 +686,13 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `PerformanceEntryVersion2.h` (34) Port of Ryujinx.Audio/Renderer/Server/Performance/PerformanceEntryVersion2.cs (Ryubing fork, MIT).
 - `PerformanceFrameHeaderVersion1.h` (48) Port of Ryujinx.Audio/Renderer/Server/Performance/PerformanceFrameHeaderVersion1.cs (Ryubing fork, MIT).
 - `PerformanceFrameHeaderVersion2.h` (50) Port of Ryujinx.Audio/Renderer/Server/Performance/PerformanceFrameHeaderVersion2.cs (Ryubing fork, MIT).
-- `PerformanceManager.h` (62) Port of Ryujinx.Audio/Renderer/Server/Performance/PerformanceManager.cs (Ryubing fork, MIT).
-- `PerformanceManagerGeneric.h` (338) Port of Ryujinx.Audio/Renderer/Server/Performance/PerformanceManagerGeneric.cs (Ryubing fork, MIT).
+- `PerformanceManager.h` (65) Port of Ryujinx.Audio/Renderer/Server/Performance/PerformanceManager.cs (Ryubing fork, MIT).
+- `PerformanceManagerGeneric.h` (346) Port of Ryujinx.Audio/Renderer/Server/Performance/PerformanceManagerGeneric.cs (Ryubing fork, MIT).
 
 ## runtime/src/services/audren/Server/Sink
 
 - `BaseSink.h` (66) Port of Ryujinx.Audio/Renderer/Server/Sink/BaseSink.cs (Ryubing fork, MIT).
-- `CircularBufferSink.h` (97) Port of Ryujinx.Audio/Renderer/Server/Sink/CircularBufferSink.cs (Ryubing fork, MIT).
+- `CircularBufferSink.h` (103) Port of Ryujinx.Audio/Renderer/Server/Sink/CircularBufferSink.cs (Ryubing fork, MIT).
 - `DeviceSink.h` (71) Port of Ryujinx.Audio/Renderer/Server/Sink/DeviceSink.cs (Ryubing fork, MIT).
 - `SinkContext.h` (55) Port of Ryujinx.Audio/Renderer/Server/Sink/SinkContext.cs (Ryubing fork, MIT).
 

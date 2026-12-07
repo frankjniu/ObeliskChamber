@@ -47,6 +47,9 @@ class PerformanceManager {
     // a generation pass. The entries themselves live in the performance buffer, inside the work buffer.
     virtual uint64_t GetEntryCursor() const = 0;
     virtual void SetEntryCursor(uint64_t cursor) = 0;
+    // The same for an update ([audio] updater = shadow): the history read position and the profiled node.
+    virtual uint64_t GetUpdateCursor() const = 0;
+    virtual void SetUpdateCursor(uint64_t cursor) = 0;
 
     // Finalize the current performance frame.
     virtual void TapFrame(bool dspRunningBehind, uint32_t voiceDropCount, uint64_t startRenderingTicks) = 0;

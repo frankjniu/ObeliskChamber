@@ -12,18 +12,63 @@
 
 #include "bridge.h"
 #include "server_hook.h"
+#include "update_hook.h"
 #include "nxrt/config.h"
 #include "nxrt/log.h"
 
 namespace nxrt::audio_native {
 
 namespace {
-std::atomic<int> g_test_dsp{-1}, g_test_gen{-1};  // set_modes_for_tests
+std::atomic<int> g_test_dsp{-1}, g_test_gen{-1}, g_test_upd{-1};  // set_modes_for_tests, set_updater_mode_for_tests
 }  // namespace
 
 void set_modes_for_tests(DspMode dsp, GenMode gen) {
     g_test_dsp.store(static_cast<int>(dsp));
     g_test_gen.store(static_cast<int>(gen));
+}
+
+void set_updater_mode_for_tests(UpdMode upd) { g_test_upd.store(static_cast<int>(upd)); }
+
+UpdMode upd_mode() {
+    if (const int t = g_test_upd.load(std::memory_order_relaxed); t >= 0) return static_cast<UpdMode>(t);
+    static const UpdMode mode = [] {
+        const std::string v = nxrt::config_get_str("audio", "updater", "ryujinx");
+        if (v == "native") return UpdMode::Native;
+        if (v == "shadow") return UpdMode::Shadow;
+        if (v != "ryujinx") nxrt::logf(nxrt::LogLevel::Warn, "audren", "[audio] updater = %s: unknown, using ryujinx", v.c_str());
+        return UpdMode::Ryujinx;
+    }();
+    return mode;
+}
+
+namespace {
+std::mutex& g_upd_lock = *new std::mutex;
+UpdStats g_upd{}, g_upd_last{};
+}  // namespace
+
+UpdStats updater_stats() {
+    std::lock_guard<std::mutex> hold(g_upd_lock);
+    return g_upd;
+}
+
+// The game sends about one update per rendered frame of its own (30-60 a second), so the summary goes out every 600 updates.
+void note_updater_shadow(bool result_differs, bool reply_differs, bool state_differs, const char* where) {
+    std::lock_guard<std::mutex> hold(g_upd_lock);
+    g_upd.updates++;
+    g_upd.result_differs += result_differs;
+    g_upd.reply_differs += reply_differs;
+    if (state_differs) g_upd.state_differs++, g_upd.last_state_where = where;
+    g_upd.differ_updates += result_differs || reply_differs || state_differs;
+    if (g_upd.updates - g_upd_last.updates < 600) return;
+    const uint64_t sd = g_upd.state_differs - g_upd_last.state_differs;
+    nxrt::logf(nxrt::LogLevel::Info, "audren",
+               "updater shadow: %llu updates, %llu results differed, %llu replies differed, %llu states differed%s%s; since start %llu of %llu updates differed",
+               static_cast<unsigned long long>(g_upd.updates - g_upd_last.updates),
+               static_cast<unsigned long long>(g_upd.result_differs - g_upd_last.result_differs),
+               static_cast<unsigned long long>(g_upd.reply_differs - g_upd_last.reply_differs), static_cast<unsigned long long>(sd),
+               sd ? ", last in the " : "", sd ? g_upd.last_state_where : "", static_cast<unsigned long long>(g_upd.differ_updates),
+               static_cast<unsigned long long>(g_upd.updates));
+    g_upd_last = g_upd;
 }
 
 DspMode dsp_mode() {

@@ -18,6 +18,8 @@ DspMode dsp_mode();
 enum class GenMode;  // server_hook.h
 // Tests only: use these modes instead of the settings from now on.
 void set_modes_for_tests(DspMode dsp, GenMode gen);
+enum class UpdMode;  // update_hook.h
+void set_updater_mode_for_tests(UpdMode upd);
 
 // Runs the frame's enabled commands in native or shadow mode (the caller runs them itself in ryujinx mode).
 void run_frame(audren::CommandList& list, bool shadow);

@@ -59,6 +59,7 @@
 #include "Voice/VoiceInfo.h"
 #include "nxrt/log.h"
 #include "../../audio_native/server_hook.h"
+#include "../../audio_native/update_hook.h"
 
 namespace nxrt::audren {
 
@@ -696,6 +697,49 @@ class AudioRenderSystem {
     ResultCode Update(Span<uint8_t> output, Span<uint8_t> performanceOutput, Span<const uint8_t> input) {
         std::lock_guard<std::mutex> guard(_lock);
 
+        // [audio] updater (our own; not in the C#): our update reader instead of, or compared with, this one (update_hook.h).
+        const audio_native::UpdMode updMode = audio_native::upd_mode();
+        if (updMode == audio_native::UpdMode::Ryujinx) return UpdateLocked(output, performanceOutput, input);
+        audio_native::UpdateRefs refs{Span<uint8_t>(_workBufferMemory), _behaviourInfo, _memoryPools, _voiceContext, _mixContext,
+                                      _effectContext, _sinkContext, _splitterContext, _performanceManager.get(), GetMixBufferCount(),
+                                      _isActive, _elapsedFrameCount};
+        if (updMode == audio_native::UpdMode::Native) {
+            uint64_t updateStartTicks = GetSystemTicks();
+            output.Clear();
+            ResultCode result = audio_native::update(refs, input, output, performanceOutput);
+            if (result != ResultCode::Success) return result;
+            if (_systemEvent != nullptr) _systemEvent->Clear();
+            TrackUsage();
+            _totalElapsedTicksUpdating += GetSystemTicks() - updateStartTicks;
+            return result;
+        }
+
+        // Shadow: ours on the real state with private reply buffers, then the state goes back and the port's reader runs as always.
+        thread_local audio_native::UpdateSnapshot before, ours, theirs;
+        thread_local std::vector<uint8_t> oursOut, oursPerf;
+        oursOut.assign(output.Length, 0);
+        oursPerf.assign(performanceOutput.Length, 0);
+        std::vector<uint8_t> perfBefore(performanceOutput.begin(), performanceOutput.end());
+        audio_native::Replaced replaced;
+        before.take(refs);
+        const ResultCode oursResult = audio_native::update(refs, input, Span<uint8_t>(oursOut), Span<uint8_t>(oursPerf), &replaced);
+        ours.take(refs);
+        before.restore(refs, replaced);
+        const ResultCode result = UpdateLocked(output, performanceOutput, input);
+        theirs.take(refs);
+        const char* where = "";
+        const bool stateDiffers = !ours.same(theirs, where);
+        // The port leaves the performance output as it was where it wrote nothing; ours started from zeros.
+        bool replyDiffers = std::memcmp(oursOut.data(), output.Data, output.Length) != 0;
+        for (size_t i = 0; i < performanceOutput.Length && !replyDiffers; i++)
+            replyDiffers = oursPerf[i] != performanceOutput[i] && !(oursPerf[i] == 0 && performanceOutput[i] == perfBefore[i]);
+        audio_native::note_updater_shadow(oursResult != result, replyDiffers, stateDiffers, where);
+        return result;
+    }
+
+  private:
+    // C# Update, run with _lock held.
+    ResultCode UpdateLocked(Span<uint8_t> output, Span<uint8_t> performanceOutput, Span<const uint8_t> input) {
         uint64_t updateStartTicks = GetSystemTicks();
 
         output.Clear();
@@ -798,6 +842,8 @@ class AudioRenderSystem {
 
         return result;
     }
+
+  public:
 
     // C# SendCommands: generates the frame's command list and queues it for the AudioProcessor. Defined in AudioRendererManager.h.
     void SendCommands();
