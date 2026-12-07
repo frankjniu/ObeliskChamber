@@ -181,6 +181,8 @@ bool prewarm_build_all(const nxrt::nvn::PipelineBuildOptions& o, nxrt::nvn::Pipe
 // `ints`: samplers that read integer textures (spirv_int_samplers); null when that variant cannot be made (the caller then uses the
 // translated module with float views).
 VkPipeline compute_pipeline(const ShaderInfo* cs, const ProgLayout& layout, const std::vector<SpvIntSampler>& ints = {});
+// [nvn] lighting_compute: the compute variant of a fragment shader (nvn_replay.cpp) with its own pipeline layout; null on failure.
+VkPipeline lighting_compute_pipeline(const ShaderInfo* cs, VkPipelineLayout layout);
 // [nvn] compute_async (default prebuild): a compute program's pipeline is built on a background thread as soon as the game sets its shader, so
 // the first dispatch (render thread) takes it ready instead of compiling it (tens to hundreds of ms on a cold driver cache). The dispatch waits
 // for a build under way and builds one still queued itself; `skip` skips the dispatch instead while a build runs and frames are flowing (visual

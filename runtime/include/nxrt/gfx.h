@@ -138,6 +138,7 @@ struct DeviceFeatures {
     bool transform_feedback = false, transform_feedback_queries = false;   // VK_EXT_transform_feedback (the feedback queries: transformFeedbackQueries)
     bool index_type_uint8 = false;        // VK_EXT/KHR_index_type_uint8 (8-bit index buffers, indexTypeUint8)
     bool pipeline_executable_info = false;    // VK_KHR_pipeline_executable_properties, enabled only for [nvn] pipeline_stats (nvn_pipeline_stats.cpp)
+    bool compute_derivative_quads = false;    // VK_KHR/NV_compute_shader_derivatives computeDerivativeGroupQuads ([nvn] lighting_compute)
     bool device_fault = false;                // VK_EXT_device_fault: after a device loss the driver can say what faulted (vk_renderer.cpp)
     bool gpu_checkpoints = false;             // VK_NV_device_diagnostic_checkpoints, enabled by [gfx] gpu_checkpoints (nvn_checkpoints.cpp)
     bool buffer_marker_amd = false;           // VK_AMD_buffer_marker, enabled by [gfx] gpu_checkpoints where the NVIDIA extension is missing (#157)

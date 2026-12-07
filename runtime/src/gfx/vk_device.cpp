@@ -954,7 +954,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     const bool x_fsr = add_ext(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME, &afsr);
     // the FSR SDK v2.4.0 upscaler builds compute shaders with derivative groups wherever the GPU offers them (it does not check that the
     // device enabled them: VUID-VkShaderModuleCreateInfo-pCode-08740 / 08742 otherwise); the NV extension shares the feature struct
-    if (!add_ext(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME, &acsd)) add_ext(VK_NV_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME, &acsd);
+    const bool x_csd = add_ext(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME, &acsd) || add_ext(VK_NV_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME, &acsd);
     // FSR 3's DLLs take the last device-local type an image allows that the CPU cannot map. Mesa 26.3.1's RADV lists the device coherent
     // types for an image only on a device with this feature, which left a protected type last on a Ryzen Z1 Extreme: the upscaled scene
     // was plain white. With it, FSR gets the type it got from earlier Mesa. VMA leaves those types alone (its allocator flag is not set)
@@ -1037,6 +1037,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     features_.buffer_float32_atomic_add = x_af && aaf.shaderBufferFloat32AtomicAdd;
     features_.device_fault = x_fault && afault.deviceFault;
     features_.pipeline_executable_info = x_pexe && apexe.pipelineExecutableInfo;
+    features_.compute_derivative_quads = x_csd && acsd.computeDerivativeGroupQuads;
     if (!config_get_str("nvn", "pipeline_stats", "").empty())
         NXLOG_I(kTag, "pipeline statistics ([nvn] pipeline_stats): %s", features_.pipeline_executable_info ? "on" :
                 x_pexe ? "the driver lists VK_KHR_pipeline_executable_properties but not its feature: off" :
