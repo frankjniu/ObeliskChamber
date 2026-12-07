@@ -64,6 +64,10 @@ constexpr const char* kTag = "fefw.optmenu";
 constexpr uint64_t kCreate = 0x16a3f80, kBuild = 0x16a4a00, kOnInit = 0x16a4620, kHelp = 0x16a4710, kMinus = 0x16a48e0, kKeyHelp = 0x16a5940;
 constexpr uint64_t kAllocate = 0x652310, kAddItem = 0x1714cc0, kVecAppend = 0x6e7500, kGetPart = 0x1592df0, kSetupText = 0x171aec0;
 constexpr uint64_t kReleaseWeak = 0x1a41fb0, kSetText = 0x1594ed0, kFindAlign = 0x1596b80, kAlignUpdate = 0x56b600, kArrow = 0x15d1600;
+// The value box's two arrows (panes L_ArrowL / L_ArrowR, with their key glyphs): 0x15a50f0(part, visible), as the game's own value-row
+// setup (0x15a45e0) hides them on a row whose value can't change.
+constexpr uint64_t kArrowsShow = 0x15a50f0;
+bool g_arrows_ok = false;
 constexpr uint64_t kMapNotify = 0x82a660, kItemNext = 0x16a6a40, kItemPrev = 0x16a6b10, kItemValue = 0x16a6d50, kTabInvoke = 0x16a5d30;
 // data
 constexpr uint64_t kHeapGot = 0x2169fa8, kVtMenu = 0x20ba658, kVtList = 0x20bb2a8, kVtTabFn = 0x20bac60, kMapInfo = 0x220d188, kUiCount = 0x2231f30;
@@ -744,6 +748,8 @@ void list_value(::Ctx* c) {
     g_list_value[0] = 0;
     if (g_list.value) g_list.value(i, g_list_value, sizeof g_list_value);
     call(c, g_base + kSetText, {base, g_base + kStrTxt, ptr(g_list_value)});
+    // a list whose rows have no left / right (one item per row: the save slots, the mods) shows no arrows on them
+    if (!g_list.side && g_arrows_ok) call(c, g_base + kArrowsShow, {base, 0});
 }
 // Left / right on a row (slots 40 / 39, as the Options rows' "previous / next value"): the owner changes the row's value and says so; the
 // value is drawn again and the row's arrow moves, as on an Options row. Without an owner's function: no value, no change.
@@ -1484,6 +1490,8 @@ void optmenu_frame() {
                 vtables, strings, functions);
         return;
     }
+    g_arrows_ok = fn_lookup(g_base + kArrowsShow) != nullptr;
+    if (!g_arrows_ok) NXLOG_W(kTag, "the value box's arrow switch is not where expected: pick lists keep their arrows");
     std::memcpy(g_mvt, reinterpret_cast<const void*>(g_base + kVtMenu - 16), sizeof g_mvt);
     std::memcpy(g_ivt, reinterpret_cast<const void*>(g_base + kVtList - 16), sizeof g_ivt);
     std::memcpy(g_fvt, reinterpret_cast<const void*>(g_base + kVtTabFn - 16), sizeof g_fvt);
@@ -1658,7 +1666,7 @@ int mod_open_list(::Ctx* c, uint64_t item, const ::NxModList* list) {
     l.help = mod_help;
     l.pick = mod_pick;
     l.back = mod_back;
-    l.side = mod_side;
+    l.side = list->side ? mod_side : nullptr;
     return optmenu_open_list(c, item, l) ? 1 : 0;
 }
 }  // namespace
