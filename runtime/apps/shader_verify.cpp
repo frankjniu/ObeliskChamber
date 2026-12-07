@@ -136,12 +136,18 @@ uint32_t edge_word(std::mt19937& r) {
 
 void fill(std::vector<uint32_t>& w, std::mt19937& r) {
     std::uniform_real_distribution<float> f(-4.0f, 4.0f);
+    // Counts and times are often floats (a particle update returns unless gid < trunc(c) with c a float word, then compares ages): raw
+    // bits or (-4, 4) almost never make such a guard pass, so a quarter of the words are whole floats 1..64 or times 0..1000.
+    std::uniform_real_distribution<float> t(0.0f, 1000.0f);
     for (uint32_t& x : w) {
         const uint32_t kind = r() % 16;
+        float v;
         if (kind == 0) x = edge_word(r);
         else if (kind < 4) x = r() % 64;     // small integers: indices, counts, enum values
-        else if (kind < 6) x = r();          // any bits
-        else { const float v = f(r); std::memcpy(&x, &v, 4); }
+        else if (kind < 5) x = r();          // any bits
+        else if (kind < 8) { v = static_cast<float>(1 + r() % 64); std::memcpy(&x, &v, 4); }   // float counts
+        else if (kind < 9) { v = t(r); std::memcpy(&x, &v, 4); }                               // times, lifetimes
+        else { v = f(r); std::memcpy(&x, &v, 4); }
     }
 }
 
