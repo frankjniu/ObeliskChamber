@@ -11,11 +11,15 @@ build no longer clone Ryujinx and patch it at build time. This is the first step
 - Ryujinx's structurizer (`StructuredIr`: StructuredProgram, StructuredProgramContext, PhiFunctions, GotoElimination, GotoStatement, AstOptimizer;
   IR basic blocks to the if/loop AST) is gone; ours is `../structure` (`Nx.Shaders.Structure`), also compiled in. The AST node types
   and the resource definitions in `StructuredIr` are still Ryujinx's.
+- Ryujinx's IR optimizations (`Translation/Optimizations`: Optimizer, Utils, ConstantFolding, Simplification, BranchElimination,
+  DoubleToFloat, XmadOptimizer, GlobalToStorage, BindlessElimination, BindlessToArray) are gone; ours are `../passes` (`Nx.Shaders.Passes`),
+  also compiled in. The game corpus check for them is pending. GlobalToStorage and the bindless passes were also compared on a scratch set
+  of 101 synthetic programs under 6 setups, since the sample corpus reaches none of their helper or bindless paths.
 
 Each replacement writes byte-identical output to the code it replaced, checked on the game corpus on a PC (12,009 of 12,009 modules
 identical in a byte comparison of the two `spirv` folders, also with `--debug-mode` for the structurizer) and in any build on the 45 synthetic programs of `--warp-tests` and the 222 code blocks of `corpus/sascha_dksh`
 (`scripts/dksh_to_corpus.py`, then `--batch`, also with `--no-float64`, `--host moltenvk`, `--no-divergent-barriers`, `--debug-mode`, `--native-iabs` and a combination).
-What is left of Ryujinx here: the decoder and instruction emitters for Maxwell, the IR and its passes, the AST node types and the
+What is left of Ryujinx here: the decoder and instruction emitters for Maxwell, the IR, its SSA/CFG builders and transforms, the AST node types and the
 resource definitions, and the GLSL back end (`CodeGen/Glsl`, used only by the harness's `--glsl`).
 
 | Folder | Upstream | Changes |
@@ -51,7 +55,7 @@ again, and a `translator_regress.py` run (`../README.md`, "After a translator up
 | `spirv-g2s-c0-base` | `Translation/Optimizations/GlobalToStorage.cs` (now `../passes/GlobalToStorage.cs`) | a global address made of two constant-buffer values prefers the c[0] (driver) addend as the storage descriptor |
 | `ampere-resource-slots` | `Translation/ResourceManager.cs` | NVN2's 32 constant banks (push constants in c[0x18]) and up to 32 storage buffers |
 | `ampere-bindless-pool` | `Translation/Optimizations/BindlessElimination.cs` (now `../passes/BindlessElimination.cs`) | bindless handles not pinned to one constant-buffer word index the texture and sampler pools, whatever produced them |
-| `ampere-no-bindless-to-array` | `Translation/Optimizations/Optimizer.cs` | no BindlessToArray on Vulkan (an NVN2 uniform block's size is not known offline); fine derivatives from NVN2's SHFL.BFLY + FSWZADD spelling become OpDPdx/OpDPdy (helper lanes take part) |
+| `ampere-no-bindless-to-array` | `../passes/Optimizer.cs` | no BindlessToArray on Vulkan (an NVN2 uniform block's size is not known offline); fine derivatives from NVN2's SHFL.BFLY + FSWZADD spelling become OpDPdx/OpDPdy (helper lanes take part) |
 | `ampere-bindless-offsets` | `Translation/Transforms/TexturePass.cs` | texture offset emulation for pool-indexed textures keeps the sampler binding and index (a bindless sample with a non-constant offset threw) |
 
 `spirv-nan.patch` (Maxwell clamp/min/max drop NaN, from SuperMarioWonderRecomp) was carried in the repo but never applied by the
