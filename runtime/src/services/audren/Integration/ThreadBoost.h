@@ -53,8 +53,9 @@ class ScopedAudioLockBoost {
 };
 
 // Holds the 1 ms timer resolution for as long as any renderer runs (reference counted).
-// Our addition (not in Ryujinx): one log line, when an audio thread ends, with the CPU time it used (user + kernel), so the
-// [audio] thread modes can be compared. `start` is the thread's start on the steady clock, in ns.
+// Our addition (not in Ryujinx): a log line with the CPU time an audio thread has used so far (user + kernel), so the [audio] thread
+// modes can be compared. Written every 12,000 frames (about a minute) and when the thread ends: a game closed by killing the process
+// never ends its audio threads. `start` is the thread's start on the steady clock, in ns.
 inline void LogAudioThreadCpu(const char* name, int64_t startNs, int64_t endNs, uint64_t frames) {
     FILETIME created{}, exited{}, kernelTime{}, userTime{};
     if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernelTime, &userTime)) return;

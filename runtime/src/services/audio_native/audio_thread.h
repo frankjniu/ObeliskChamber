@@ -105,7 +105,7 @@ void run_audio_thread(audren::AudioProcessor& p, const std::atomic<bool>& runnin
     const int64_t thread_start = now_ns();
     uint64_t frames = 0;
     while (running.load()) {
-        frames++;
+        if (++frames % 12000 == 0) audren::LogAudioThreadCpu("native audio thread", thread_start, now_ns(), frames);
         const int64_t start = now_ns();
         send_commands();
         const int64_t generated = now_ns();

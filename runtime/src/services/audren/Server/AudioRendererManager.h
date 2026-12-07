@@ -275,7 +275,10 @@ class AudioRendererManager {
         uint64_t frames = 0;
 
         while (_isRunning.load()) {
-            frames++;
+            if (++frames % 12000 == 0) {
+                LogAudioThreadCpu("port manager thread", static_cast<int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(threadStart.time_since_epoch()).count()),
+                                  static_cast<int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()), frames);
+            }
             const auto frameStart = std::chrono::steady_clock::now();
 
             {

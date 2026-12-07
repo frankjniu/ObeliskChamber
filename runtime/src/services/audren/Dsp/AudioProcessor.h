@@ -119,7 +119,7 @@ class AudioProcessor {
             }
 
             if (message == MailboxMessage::RenderStart) {
-                frames++;
+                if (++frames % 12000 == 0) LogAudioThreadCpu("port dsp thread", threadStart, ElapsedNanoseconds(), frames);
                 int64_t startTicks = ElapsedNanoseconds();
 
                 std::lock_guard<std::mutex> guard(_slotMutex);
