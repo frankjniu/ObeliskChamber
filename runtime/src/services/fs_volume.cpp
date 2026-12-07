@@ -162,6 +162,16 @@ private:
 // first run moved in, and its F would find no work file left to move, so X was lost. So an F whose work file is gone and whose committed
 // file is there was already moved, and a D keeps it (and the folders on its way), deleting everything else under the D's path.
 namespace {
+// The work folder a marker names (its W line); empty when it can't be read.
+stdfs::path marker_work(const stdfs::path& marker) {
+    std::ifstream in(marker, std::ios::binary);
+    std::string line;
+    while (std::getline(in, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+        if (line.size() > 2 && line[0] == 'W') return u8(line.substr(2));
+    }
+    return {};
+}
 // Deletes `at` (the committed copy of `rel`) except the kept paths at or below it; true when something was kept.
 bool remove_all_but(const stdfs::path& at, const std::string& rel, const std::set<std::string>& kept) {
     bool inside = false;
@@ -295,7 +305,6 @@ struct Volume::Impl {
     stdfs::path root, work, marker, journal_file;
     std::mutex mu;
     std::set<std::string> tomb;   // committed paths deleted since the last commit (journalled volumes)
-    std::set<std::string> decided_tomb;   // the tombstones in a decided commit whose apply failed (commit finishes it first)
     bool journal = false, ro = false, ok = false;
 
     bool direct() const { return !journal; }
@@ -427,6 +436,7 @@ Volume::Volume(const std::string& root, bool journal, bool read_only, uint64_t c
         // same save, so it must not touch that folder (it removed the writable mount's uncommitted writes): it reads the committed
         // folder as a direct volume, after finishing a decided commit like any mount.
         s.journal = false;
+        stdfs::create_directories(s.root, ec);      // as a writable mount would (an empty save reads as empty)
         recover(root);
         s.ok = stdfs::is_directory(s.root, ec);
     } else if (journal) {
@@ -435,7 +445,9 @@ Volume::Volume(const std::string& root, bool journal, bool read_only, uint64_t c
         s.marker = stdfs::path(s.root.string() + ".commit");
         s.work = stdfs::path(s.root.string() + ".work." + std::to_string(GetCurrentProcessId()));
         s.journal_file = stdfs::path(s.root.string() + ".journal." + std::to_string(GetCurrentProcessId()));
-        stdfs::remove_all(s.work, ec);   // a second open in this process starts from the committed state
+        // A second open in this process starts from the committed state, unless a decided commit that could not be finished still needs
+        // this work folder: its files then stay and go into this mount's next commit.
+        if (!(stdfs::exists(s.marker, ec) && marker_work(s.marker) == s.work)) stdfs::remove_all(s.work, ec);
         stdfs::create_directories(s.work, ec);
         s.ok = stdfs::is_directory(s.root, ec) && stdfs::is_directory(s.work, ec);
     } else {
@@ -467,12 +479,12 @@ void Volume::recover(const std::string& root_s) {
     if (stdfs::exists(marker, ec)) {
         const int n = apply_marker(marker);
         if (n < 0) {
-            // The rest of the decided commit is in its work folder: nothing is discarded, the next mount runs the marker again.
+            // The rest of the decided commit is in the work folder its marker names: that folder is kept (the leftovers of other
+            // processes are still cleaned below), and the next start runs the marker again.
             NXLOG_E("fs", "a commit of %s was interrupted after it was decided and could not be finished now: it is kept for the next start",
                     root_s.c_str());
-            return;
-        }
-        NXLOG_W("fs", "a commit of %s was interrupted after it was decided: finished now (%d changes)", root_s.c_str(), n);
+        } else
+            NXLOG_W("fs", "a commit of %s was interrupted after it was decided: finished now (%d changes)", root_s.c_str(), n);
     }
     // Work folders and journals of processes that no longer run.
     const stdfs::path dir = root.parent_path();
@@ -485,6 +497,7 @@ void Volume::recover(const std::string& root_s) {
         if (!is_work && !is_journal) continue;
         const DWORD pid = static_cast<DWORD>(std::strtoul(tail.c_str() + (is_work ? 6 : 9), nullptr, 10));
         if (!pid || pid == GetCurrentProcessId() || pid_alive(pid)) continue;
+        if (is_work && stdfs::exists(marker, ec) && marker_work(marker) == it->path()) continue;   // a kept commit's files
         std::error_code e2;
         stdfs::remove_all(it->path(), e2);
         NXLOG_I("fs", "uncommitted %s of process %lu discarded (%s)", is_work ? "work folder" : "journal", static_cast<unsigned long>(pid), name.c_str());
@@ -628,12 +641,12 @@ uint32_t Volume::open_file(const std::string& path, uint32_t mode, std::shared_p
         host = p_->wpath(path);
     }
     // The file is there (lookup found it). Another program can hold it for a moment (antivirus scanning it, OneDrive or Steam Cloud
-    // syncing it, a cloud-only file being downloaded): try again for up to about 0.2 s. "Not found" (0x202) is kept for a file that
-    // really is gone: it is the one result the game acts on, by creating the file afresh (its Global then starts over). Anything else
-    // is "target locked", which the game treats as a failed read or write, the save on disk untouched.
+    // syncing it, a cloud-only file being downloaded): try again for up to about 2 s before failing. The failure is still "not found"
+    // (0x202), the one open result the game handles (it then creates the file afresh); another result could stop the game in the SDK's
+    // fs abort, which it never turns off.
     HANDLE h = INVALID_HANDLE_VALUE;
     DWORD err = 0;
-    for (int tries = 0; tries < 20; ++tries) {
+    for (int tries = 0; tries < 100; ++tries) {
         h = open_host(host, write, OPEN_EXISTING);
         if (h != INVALID_HANDLE_VALUE) break;
         err = GetLastError();
@@ -643,8 +656,8 @@ uint32_t Volume::open_file(const std::string& path, uint32_t mode, std::shared_p
     if (h == INVALID_HANDLE_VALUE) {
         const bool gone = err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND;
         NXLOG_W("fs", "opening %s %s failed (Windows error %lu)%s", path.c_str(), write ? "for writing" : "for reading", static_cast<unsigned long>(err),
-                gone ? "" : ": another program holds it; the game is told it is locked");
-        return gone ? rc::kPathNotFound : rc::kTargetLocked;
+                gone ? "" : ": it could not be opened for 2 s (another program holding it?)");
+        return rc::kPathNotFound;
     }
     *out = std::make_shared<HostFile>(h, mode);
     return 0;
@@ -747,13 +760,6 @@ uint32_t Volume::commit() {
     std::lock_guard<std::mutex> lk(s.mu);
     RootLock lock(to_u8(s.root));
     std::error_code ec;
-    // A decided commit of this mount whose apply failed (a file held by another program) is finished first; its deletions are done then.
-    if (stdfs::exists(s.marker, ec)) {
-        if (apply_marker(s.marker) < 0) return rc::kGenericFailure;
-        for (const std::string& t : s.decided_tomb) s.tomb.erase(t);
-        s.decided_tomb.clear();
-        NXLOG_I("fs", "commit %s: the earlier commit that could not be finished is finished now", to_u8(s.root).c_str());
-    }
     if (s.tomb.empty() && !stdfs::exists(s.work, ec)) return 0;
 
     // Phase 1: flush the changed files, write the change list, make it the decided marker with one rename.
@@ -761,7 +767,10 @@ uint32_t Volume::commit() {
     for (const std::string& t : s.tomb) body += "D " + rel_of(t) + "\n";
     int changes = static_cast<int>(s.tomb.size());
     std::vector<std::string> files, dirs;
-    for (stdfs::recursive_directory_iterator it(s.work, ec), end; !ec && it != end; it.increment(ec)) {
+    const bool have_work = stdfs::is_directory(s.work, ec);
+    ec.clear();
+    for (stdfs::recursive_directory_iterator it = have_work ? stdfs::recursive_directory_iterator(s.work, ec) : stdfs::recursive_directory_iterator(), end;
+         !ec && it != end; it.increment(ec)) {
         std::error_code e2;
         const std::string rel = to_u8(stdfs::relative(it->path(), s.work, e2));
         if (e2 || rel.empty()) {
@@ -809,12 +818,8 @@ uint32_t Volume::commit() {
     // Phase 2: apply. A crash in here is repaired by the next recover().
     const int applied = apply_marker(s.marker, g_crash_point >= 2 ? g_crash_point - 1 : 0);   // tests: stop after point - 1 steps
     if (g_crash_point >= 2) return rc::kGenericFailure;
-    if (applied < 0) {
-        s.decided_tomb = s.tomb;      // the marker stays: the next commit (or the next start) finishes it
-        return rc::kGenericFailure;
-    }
+    if (applied < 0) return rc::kGenericFailure;
     s.tomb.clear();
-    s.decided_tomb.clear();
     stdfs::remove_all(s.work, ec);
     stdfs::create_directories(s.work, ec);
     NXLOG_I("fs", "commit %s: %d changes", to_u8(s.root).c_str(), changes);

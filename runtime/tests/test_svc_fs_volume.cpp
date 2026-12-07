@@ -300,11 +300,13 @@ NXTEST(journal_crash_after_recreate_moved_keeps_new_file) {
         Volume v(t.root("save"), true, false, 0);
         CHECK(put(v, "/f", "old"));
         CHECK_EQ(v.commit(), 0u);
+        CHECK(put(v, "/tmp", "new"));
         CHECK_EQ(v.delete_file("/f"), 0u);
-        CHECK(put(v, "/f", "new"));
+        CHECK_EQ(v.rename_file("/tmp", "/f"), 0u);     // a rename onto a deleted path keeps its tombstone: D f and F f
         Volume::set_crash_point_for_tests(3);       // stop after two steps: D f, F f
         CHECK(v.commit() != 0);
         Volume::set_crash_point_for_tests(0);
+        CHECK(stdfs::exists(t.p / "save.commit"));  // stopped before the end
     }
     Volume v(t.root("save"), true, false, 0);
     CHECK_EQ(read_all(v, "/f"), std::string("new"));
