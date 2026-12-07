@@ -838,7 +838,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `GlobalToStorage.cs` (556) Global memory to storage buffers: Maxwell/Ampere shaders read and write buffers through 64-bit global addresses, which a Vulkan shader has no way to dereference.
 - `GlobalToStorageHelpers.cs` (518) The helper functions of the global-to-storage pass (GlobalToStorage.cs), for accesses it can't rewrite in place.
 - `IrUtil.cs` (180) Small IR helpers shared by our passes and the translator's transforms: input-load tests, "all sources are the same value", finding which phi source reaches a block under the sam...
-- `Optimizer.cs` (331) Our IR passes: the optimizer the translator runs on each function in SSA form.
+- `Optimizer.cs` (332) Our IR passes: the optimizer the translator runs on each function in SSA form.
 - `Simplification.cs` (176) Algebraic simplification of one operation: identities (x + 0, x * 1, x & ~0, x / 0, x - 0, x / 1, shifts by 0), absorbing constants (x & 0, x / ~0), a select on a constant condi...
 - `XmadOptimizer.cs` (234) XMAD folding: Maxwell has no 32-bit integer multiply, so compilers spell x * y (+ z) as 16-bit XMAD partial products.
 

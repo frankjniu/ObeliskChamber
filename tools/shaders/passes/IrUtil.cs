@@ -1,7 +1,7 @@
 // Small IR helpers shared by our passes and the translator's transforms: input-load tests, "all sources are the same value",
 // finding which phi source reaches a block under the same branch condition, and node deletion.
 //
-// Replaced Ryujinx's Translation/Optimizations/Utils (MIT, Copyright (c) Ryujinx Team and Contributors) with the same results.
+// Derived from Ryujinx's Translation/Optimizations/Utils (MIT, Copyright (c) Ryujinx Team and Contributors) with the same results.
 
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using System.Collections.Generic;

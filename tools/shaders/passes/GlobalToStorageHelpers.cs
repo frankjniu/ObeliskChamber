@@ -7,7 +7,7 @@
 //   load that matches none reads 0, a store does nothing.
 // One helper per (instruction, storage kind, single or multi, buffers), shared by all accesses that need it.
 //
-// Replaced Ryujinx's Translation/Optimizations/GlobalToStorage (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// Derived from Ryujinx's Translation/Optimizations/GlobalToStorage (MIT, Copyright (c) Ryujinx Team and Contributors) with the
 // same results (see GlobalToStorage.cs).
 
 using Ryujinx.Graphics.Shader;

@@ -2,7 +2,7 @@
 // constants (x & 0, x | ~0), a select on a constant condition, "comparison != 0" (a comparison already gives 0 or ~0), and the
 // XOR swap idiom. Each turns the operation into a copy, which the optimizer then propagates.
 //
-// Replaced Ryujinx's Translation/Optimizations/Simplification (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
+// Derived from Ryujinx's Translation/Optimizations/Simplification (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
 // results.
 
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;

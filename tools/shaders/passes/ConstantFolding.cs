@@ -1,7 +1,7 @@
 // Constant folding: an operation whose sources are all constants becomes a copy of its result, computed here with the
 // shader's 32-bit integer and float rules. A constant-buffer load at constant indices becomes the constant-buffer operand.
 //
-// Replaced Ryujinx's Translation/Optimizations/ConstantFolding (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// Derived from Ryujinx's Translation/Optimizations/ConstantFolding (MIT, Copyright (c) Ryujinx Team and Contributors) with the
 // same results, including where .NET throws (Math.Clamp with min > max, int.MinValue / -1): the translation then fails as before.
 
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;

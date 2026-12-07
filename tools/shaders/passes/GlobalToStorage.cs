@@ -6,7 +6,7 @@
 // express, the access calls a generated helper function instead (GlobalToStorageHelpers.cs). Bases that the code parks in
 // shared or local memory before using them are tracked too.
 //
-// Replaced Ryujinx's Translation/Optimizations/GlobalToStorage (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// Derived from Ryujinx's Translation/Optimizations/GlobalToStorage (MIT, Copyright (c) Ryujinx Team and Contributors) with the
 // same results, including our former spirv-g2s-c0-base change (an address made of two constant-buffer values prefers the c[0]
 // addend as the base). Same results needs the same order of every IR change and every resource and helper registration:
 // the order of registration decides bindings and SPIR-V ids.

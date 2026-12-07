@@ -3,7 +3,7 @@
 // removal, around the passes that look for patterns once (global memory to storage buffers, bindless to bound textures,
 // perspective-divide removal, doubles to floats where the host has none).
 //
-// Replaced Ryujinx's Translation/Optimizations/Optimizer (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
+// Derived from Ryujinx's Translation/Optimizations/Optimizer (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
 // results, including our former ampere-no-bindless-to-array change (fine derivatives from NVN2's SHFL.BFLY + FSWZADD become
 // Ddx/Ddy). The IR (Operation, Operand, BasicBlock) is still Ryujinx's. Same results needs the same order of every IR change:
 // operands' use lists are hash sets whose order follows insertion, and later passes walk them.
@@ -263,7 +263,8 @@ namespace Nx.Shaders.Passes
             }
         }
 
-        /// <summary>Removes a node, and any node left without uses by that, transitively (their use lists updated).</summary>
+        /// <summary>Unlinks the node from its block and clears its sources; source nodes left without uses lose their use-list
+        /// entries transitively but stay in their blocks until a later dead-code sweep removes them.</summary>
         public static void RemoveNode(BasicBlock block, LinkedListNode<INode> llNode)
         {
             block.Operations.Remove(llNode);

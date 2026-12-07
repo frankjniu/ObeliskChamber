@@ -1,7 +1,7 @@
 // Redundant branch removal: a block ending in a branch to the same target as the unconditional branch that is all of the next
 // non-empty block loses its branch edge (the optimizer then removes the branch operation), since falling through gets there too.
 //
-// Replaced Ryujinx's Translation/Optimizations/BranchElimination (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// Derived from Ryujinx's Translation/Optimizations/BranchElimination (MIT, Copyright (c) Ryujinx Team and Contributors) with the
 // same results.
 
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;

@@ -1,7 +1,7 @@
 // Doubles for hosts without 64-bit floats: FP64 operations become their FP32 forms, and the double pack/unpack operations
 // become calls to helper functions that convert between a double's two 32-bit halves and a float.
 //
-// Replaced Ryujinx's Translation/Optimizations/DoubleToFloat (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
+// Derived from Ryujinx's Translation/Optimizations/DoubleToFloat (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
 // results.
 
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;

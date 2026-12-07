@@ -5,7 +5,7 @@
 //   translator: on Vulkan an NVN2 uniform block's size is not known offline (our former ampere-no-bindless-to-array change).
 // Also holds MinimumArrayLength, which BindlessElimination uses for its pool arrays.
 //
-// Replaced Ryujinx's Translation/Optimizations/BindlessToArray (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// Derived from Ryujinx's Translation/Optimizations/BindlessToArray (MIT, Copyright (c) Ryujinx Team and Contributors) with the
 // same results.
 
 using Ryujinx.Graphics.Shader;

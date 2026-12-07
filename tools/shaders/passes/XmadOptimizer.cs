@@ -6,7 +6,7 @@
 //   32x16 with a 16-bit constant y: ((xHigh * yLow) << 16) + lowTimesLow
 // where lowTimesLow = xLow * yLow, optionally + z, and a "copy" (Copy, or Add of constant 0) may stand between the pieces.
 //
-// Replaced Ryujinx's Translation/Optimizations/XmadOptimizer (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
+// Derived from Ryujinx's Translation/Optimizations/XmadOptimizer (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
 // results. That includes its null dereferences: a partial match whose expected shift or mask is missing at a few places throws
 // (see the comments there), which fails the translation as before.
 

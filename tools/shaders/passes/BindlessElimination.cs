@@ -8,7 +8,7 @@
 //   bits (the constant's low 20 bits zero);
 // for images, only a handle that is a word itself.
 //
-// Replaced Ryujinx's Translation/Optimizations/BindlessElimination (MIT, Copyright (c) Ryujinx Team and Contributors) with
+// Derived from Ryujinx's Translation/Optimizations/BindlessElimination (MIT, Copyright (c) Ryujinx Team and Contributors) with
 // the same results, including our former ampere-bindless-pool change: any handle not traced to a word indexes the pools,
 // whatever produced it (Ryujinx allowed only handles loaded from a constant buffer).
 
@@ -350,7 +350,7 @@ namespace Nx.Shaders.Passes
 
         /// <summary>
         /// The constant-buffer word of "word &amp; mask" (either order), or null. Of two words, the mask can't be checked: the
-        /// one not in c[1] (where the official drivers keep compiler constants) is taken, the first if both are.
+        /// one not in c[1] (where the official drivers keep compiler constants) is taken; if both are in c[1], the second.
         /// </summary>
         private static Operand GetMaskedWord(Operation and, uint mask)
         {
