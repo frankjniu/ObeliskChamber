@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "audio_gap_fade.h"
 #include "nxrt/audio_sink.h"
 #include "nxrt/config.h"
 #include "nxrt/log.h"
@@ -110,7 +111,9 @@ private:
         void STDMETHODCALLTYPE OnStreamEnd() noexcept override {}
         void STDMETHODCALLTYPE OnBufferStart(void*) noexcept override {}
         void STDMETHODCALLTYPE OnBufferEnd(void* ctx) noexcept override {
-            owner->release_slot(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ctx)));
+            const uint32_t idx = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ctx));
+            if (idx == kTailCtx) owner->tail_busy_.store(false);
+            else owner->release_slot(idx);
         }
         void STDMETHODCALLTYPE OnLoopEnd(void*) noexcept override {}
         void STDMETHODCALLTYPE OnVoiceError(void*, HRESULT error) noexcept override {
@@ -135,7 +138,7 @@ private:
     void note_queued(uint32_t buffers) noexcept;
     uint32_t queued_now() noexcept;                  // submitted frames minus the frames the device has played
     void note_queue_frames(bool playing) noexcept;   // peak and low water marks of queued_now()
-    uint32_t submit(const int16_t* pcm, uint32_t frames);
+    uint32_t submit(const int16_t* pcm, uint32_t frames, bool boosted = false);   // boosted: the volume boost is already applied
     void teardown();   // destroys the voices and the engine and undoes our COM initialisation; safe when nothing is open
 
     IXAudio2* engine_ = nullptr;
@@ -172,9 +175,29 @@ private:
     std::atomic<uint32_t> queue_low_frames_{0xffffffffu};
     std::atomic<bool> started_{false};   // a buffer has been submitted since open()
     std::atomic<bool> starved_{false};   // the device is out of buffers now; an underrun is counted once per such stretch
+
+    // [audio] gap_fades (audio_gap_fade.h): read at open(). write() keeps the last 2 ms back; when the voice runs dry, the callback
+    // plays that tail faded to zero (from tail_pcm_, outside the pool), and what follows fades in. submit_mu_ orders the two submitters:
+    // write() holds it while it submits, the callback only try-locks it (a write in progress means the voice is about to get data).
+    static constexpr uint32_t kTailCtx = 0xFFFFu;
+    bool fades_ = false;
+    GapFade fade_;                       // under submit_mu_
+    std::vector<int16_t> boosted_in_;    // write(): the new frames with the boost applied
+    std::vector<int16_t> staged_;        // write(): the frames to submit now
+    std::vector<int16_t> tail_pcm_;      // the faded tail while the voice plays it
+    std::atomic<bool> tail_busy_{false};
+    std::mutex submit_mu_;
+    std::atomic<uint64_t> gap_fades_{0}; // tails faded into a gap (logged at close)
 };
 
 bool XAudio2Sink::open(uint32_t sample_rate, uint32_t channels) {
+    // With gap_fades the start-up probe (audio_sink.cpp) leaves the device open; the first real open at the same format, before any
+    // frame was written, keeps it instead of closing and opening it again (two opens at start can be heard as a click). Later opens
+    // (device follow, a reopen by audren/audout) close and open as always.
+    if (fades_ && source_ && !lost_.load() && frames_written_.load() == 0 && sample_rate == rate_ && channels == channels_ &&
+        config_get_str("audio", "device", "default") == opened_want_) {
+        return true;
+    }
     close_device();
     if (channels != 2 && channels != 6) {
         NXLOG_W("audio", "xaudio2: %u channels not supported (2 or 6)", channels);
@@ -247,6 +270,13 @@ bool XAudio2Sink::open(uint32_t sample_rate, uint32_t channels) {
         wfx.SubFormat = kSubtypePcm;
     }
 
+    {  // before the voice exists: its callback reads fades_
+        std::lock_guard<std::mutex> sl(submit_mu_);
+        fades_ = config_get_bool("audio", "gap_fades", false);
+        fade_.reset(channels);
+        tail_busy_.store(false);
+        if (fades_) NXLOG_I("audio", "xaudio2: gap fades on (2 ms held back; fade out into a gap, fade in after it)");
+    }
     started_.store(false);
     starved_.store(false);
     submitted_frames_.store(0);
@@ -307,6 +337,12 @@ void XAudio2Sink::close_device() {
     if (!engine_ && !com_owned_) return;
     if (source_) {
         NXLOG_I("audio", "%s", format_stats(name(), stats()).c_str());
+        if (fades_) {
+            NXLOG_I("audio", "xaudio2: gap fades: %llu gaps faded out", static_cast<unsigned long long>(gap_fades_.load()));
+            std::lock_guard<std::mutex> sl(submit_mu_);
+            frames_dropped_.fetch_add(fade_.held_frames(), std::memory_order_relaxed);  // the held 2 ms never play
+            fade_.reset(channels_);
+        }
         started_.store(false);
         source_->Stop(0);
         source_->FlushSourceBuffers();
@@ -347,14 +383,28 @@ void XAudio2Sink::teardown() {
 
 uint32_t XAudio2Sink::write(const int16_t* pcm, uint32_t frames) {
     follow_device();
-    const uint32_t accepted = (pcm && frames) ? submit(pcm, frames) : 0;
+    uint32_t accepted = 0;
+    if (fades_ && pcm && frames) {
+        std::lock_guard<std::mutex> sl(submit_mu_);
+        // The boost goes on before the hold, so the tail the callback plays into a gap has it too.
+        boosted_in_.assign(pcm, pcm + static_cast<size_t>(frames) * channels_);
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            apply_boost(boosted_in_.data(), frames, channels_, effective_volume(), rate_, boost_);
+        }
+        const uint32_t ready = fade_.push(boosted_in_.data(), frames, staged_);
+        const uint32_t sent = ready ? submit(staged_.data(), ready, true) : 0;
+        accepted = frames - std::min(frames, ready - sent);  // what didn't fit in the voice counts as dropped
+    } else if (pcm && frames) {
+        accepted = submit(pcm, frames);
+    }
     frames_written_.fetch_add(frames, std::memory_order_relaxed);
     frames_accepted_.fetch_add(accepted, std::memory_order_relaxed);
     frames_dropped_.fetch_add(frames - accepted, std::memory_order_relaxed);
     return accepted;
 }
 
-uint32_t XAudio2Sink::submit(const int16_t* pcm, uint32_t frames) {
+uint32_t XAudio2Sink::submit(const int16_t* pcm, uint32_t frames, bool boosted) {
     if (!source_) return 0;
     const float boost = effective_volume();   // > 1: the software part of the volume, below
     const float volume = std::min(boost, 1.0f);
@@ -384,7 +434,7 @@ uint32_t XAudio2Sink::submit(const int16_t* pcm, uint32_t frames) {
             s.busy = true;
             s.frames = n;
             std::memcpy(s.pcm.data(), pcm + static_cast<size_t>(accepted) * ch, static_cast<size_t>(n) * ch * sizeof(int16_t));
-            apply_boost(s.pcm.data(), n, static_cast<uint32_t>(ch), boost, rate_, boost_);
+            if (!boosted) apply_boost(s.pcm.data(), n, static_cast<uint32_t>(ch), boost, rate_, boost_);
         }
 
         XAUDIO2_BUFFER buf{};
@@ -413,9 +463,27 @@ void XAudio2Sink::on_pass_start(UINT32 bytes_required) noexcept {
     source_->GetState(&state);
     note_queued(state.BuffersQueued);
     note_queue_frames(true);
-    if (state.BuffersQueued == 0) {
+    const UINT32 queued_before = state.BuffersQueued;  // underruns are counted on this, as with fades off
+    // bytes_required > 0 means this pass will run out of queued audio: with fades, the held tail goes in now, so it plays right after
+    // the last buffer (a buffer submitted in this callback is used by this pass) and the gap starts with it fading to zero.
+    if (fades_ && !tail_busy_.load() && submit_mu_.try_lock()) {
+        {
+            const uint32_t n = fade_.drain_faded(tail_pcm_);
+            if (n > 0) {
+                XAUDIO2_BUFFER buf{};
+                buf.AudioBytes = n * static_cast<UINT32>(channels_) * 2;
+                buf.pAudioData = reinterpret_cast<const BYTE*>(tail_pcm_.data());
+                buf.pContext = reinterpret_cast<void*>(static_cast<uintptr_t>(kTailCtx));
+                tail_busy_.store(true);
+                if (FAILED(source_->SubmitSourceBuffer(&buf))) tail_busy_.store(false);
+                else gap_fades_.fetch_add(1, std::memory_order_relaxed), submitted_frames_.fetch_add(n, std::memory_order_relaxed);
+            }
+        }
+        submit_mu_.unlock();
+    }
+    if (queued_before == 0) {
         if (!starved_.exchange(true)) underruns_.fetch_add(1, std::memory_order_relaxed);
-    } else {
+    } else if (!(fades_ && tail_busy_.load() && queued_before == 1)) {  // the faded tail alone doesn't end the gap
         starved_.store(false);
     }
 }

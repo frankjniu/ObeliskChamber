@@ -90,9 +90,9 @@ std::shared_ptr<AudioSink> sink() {
             } else if (!chosen->open(48000, 2)) {   // the real open comes with the first frames; this only finds out whether a device is there
                 NXLOG_W("audio", "XAudio2 cannot open an output device: using the null sink (no sound)");
                 chosen.reset();
-            } else {
+            } else if (!config_get_bool("audio", "gap_fades", false)) {
                 chosen->close();
-            }
+            }  // with gap_fades the probe stays open and the first real open at 48 kHz stereo keeps it (one device open at start)
         } else if (want != "null") {
             NXLOG_W("audio", "[audio] sink = %s is not a sink name (auto, xaudio2, paced, null): using the null sink", want.c_str());
         }
