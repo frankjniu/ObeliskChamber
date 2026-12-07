@@ -27,7 +27,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `build_fefw.ps1` (42) Configure + build ObeliskChamber.exe into game-build\fefw\build\<config> (runtime sources are compiled in;
 - `make-release-linux.sh` (171)
-- `make-release.ps1` (248) Packs the player zip: no game code or data in it.
+- `make-release.ps1` (251) Packs the player zip: no game code or data in it.
 
 ## launcher
 
@@ -759,11 +759,12 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `fp16_census.py` (167)
 - `inspect_subgroups.py` (64) Count subgroup-dependent modules in a translated shader cache.
 - `instruction_forms.py` (139)
-- `lighting_edit.py` (645)
+- `lighting_edit.py` (655)
 - `pipeline_stats_report.py` (185)
 - `redux_or_edit.py` (167)
 - `remat_edit.py` (376)
 - `shader_usage.py` (202)
+- `translator_regress.py` (377)
 
 ## tools/shaders/ampere
 

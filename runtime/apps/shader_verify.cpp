@@ -518,7 +518,7 @@ public:
             if (vkGetPipelineExecutableStatisticsKHR(g.dev, &ei, &ns, nullptr) != VK_SUCCESS || ns == 0) continue;
             std::vector<VkPipelineExecutableStatisticKHR> st(ns, {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR});
             if (vkGetPipelineExecutableStatisticsKHR(g.dev, &ei, &ns, st.data()) < VK_SUCCESS) continue;
-            std::string regs, bin;
+            std::string regs, bin, extra;
             for (const auto& x : st) {
                 const std::string n = x.name;
                 uint64_t v = 0;
@@ -527,8 +527,12 @@ public:
                 else continue;
                 if (regs.empty() && n.find("Register") != std::string::npos) regs = std::to_string(v);   // NVIDIA "Register Count"
                 if (bin.empty() && n.find("Binary Size") != std::string::npos) bin = std::to_string(v);
+                // spills and scratch (NVIDIA: "Stack Size", "Local Memory Size"; others name them "Spill..." / "Scratch...")
+                if (n.find("Stack") != std::string::npos || n.find("Local") != std::string::npos || n.find("Spill") != std::string::npos ||
+                    n.find("Scratch") != std::string::npos)
+                    extra += ", " + n + " " + std::to_string(v);
             }
-            last_stats = "regs " + (regs.empty() ? std::string("?") : regs) + ", binary " + (bin.empty() ? std::string("?") : bin);
+            last_stats = "regs " + (regs.empty() ? std::string("?") : regs) + ", binary " + (bin.empty() ? std::string("?") : bin) + extra;
             return;
         }
     }
