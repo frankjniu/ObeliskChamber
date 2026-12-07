@@ -267,6 +267,8 @@ when `ObeliskChamber.ini` doesn't set the same key.
 | `[fps] show` | `0` | Frame rate counter (F2) | You want it on at start |
 | `[audio] volume` | `1.0` | Master volume, up to `2.0` (200 %) | Taste |
 | `[audio] channels` | `2` | `6` for 5.1 speakers | You have 5.1 |
+| `[audio] spatial` | `false` | `true` plays through Windows spatial audio (Windows Sonic / Dolby Atmos for Headphones, turned on in Windows' sound settings); use with `[audio] channels = 6` for surround on headphones | You use headphones with Windows Sonic or Atmos |
+| `[audio] upmix` | `off` | `7.1` fills the side speakers of a 7.1 setup from the game's 5.1 surrounds (needs `[audio] channels = 6`) | You have 7.1 speakers |
 | `[audio] mute_unfocused` | `0` | `1` silences the game when its window isn't focused | Taste |
 
 ## Logs for bug reports

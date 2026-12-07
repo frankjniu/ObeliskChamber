@@ -93,6 +93,8 @@ std::shared_ptr<AudioSink> sink() {
             } else {
                 chosen->close();
             }
+            // [audio] spatial = on (off by default): Windows spatial audio, with the XAudio2 sink as its fallback.
+            if (chosen && config_get_bool("audio", "spatial", false)) chosen = make_spatial_sink(chosen);
         } else if (want != "null") {
             NXLOG_W("audio", "[audio] sink = %s is not a sink name (auto, xaudio2, paced, null): using the null sink", want.c_str());
         }
