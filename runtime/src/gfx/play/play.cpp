@@ -1095,6 +1095,20 @@ void keyboard_service() {
     if (t - last_ms < 8 || t_in_update) return;
     last_ms = t;
     G& st = g();
+    // [play] blocked_pump_sent (A/B, off): the messages other threads send to the window (a driver from inside a present on the render
+    // thread: exclusive fullscreen, alt-tab) are handled here while the window's thread is blocked; otherwise that sender waits until this
+    // thread's next update_hook, and if this thread waits on it in turn, both wait for good (a suspected cause of freezes with the render
+    // thread inside the NVIDIA driver). PM_QS_SENDMESSAGE: only sent messages; posted input stays queued for update_hook.
+    static const bool pump_sent = config_get_bool("play", "blocked_pump_sent", false);
+    if (pump_sent && st.window && (HIWORD(GetQueueStatus(QS_SENDMESSAGE)) & QS_SENDMESSAGE)) {
+        MSG m;
+        PeekMessageW(&m, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);   // delivers the sent messages
+        static std::atomic<uint64_t> handled{0};
+        const uint64_t n = handled.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 3 || (n & (n - 1)) == 0)
+            NXLOG_W(kTag, "a message sent to the window was handled while its thread was blocked (%llu so far; [play] blocked_pump_sent)",
+                    static_cast<unsigned long long>(n));
+    }
     if (!st.started || !st.overlay || !st.overlay->keyboard_open()) return;
     const uint64_t now = now_ns();
     platform::pump_events();          // also headless (scripted runs): SDL's virtual pads update here

@@ -35,6 +35,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -63,6 +64,10 @@ constexpr const char* kTag = "fefw.optmenu";
 constexpr uint64_t kCreate = 0x16a3f80, kBuild = 0x16a4a00, kOnInit = 0x16a4620, kHelp = 0x16a4710, kMinus = 0x16a48e0, kKeyHelp = 0x16a5940;
 constexpr uint64_t kAllocate = 0x652310, kAddItem = 0x1714cc0, kVecAppend = 0x6e7500, kGetPart = 0x1592df0, kSetupText = 0x171aec0;
 constexpr uint64_t kReleaseWeak = 0x1a41fb0, kSetText = 0x1594ed0, kFindAlign = 0x1596b80, kAlignUpdate = 0x56b600, kArrow = 0x15d1600;
+// The value box's two arrows (panes L_ArrowL / L_ArrowR, with their key glyphs): 0x15a50f0(part, visible), as the game's own value-row
+// setup (0x15a45e0) hides them on a row whose value can't change.
+constexpr uint64_t kArrowsShow = 0x15a50f0;
+bool g_arrows_ok = false;
 constexpr uint64_t kMapNotify = 0x82a660, kItemNext = 0x16a6a40, kItemPrev = 0x16a6b10, kItemValue = 0x16a6d50, kTabInvoke = 0x16a5d30;
 // data
 constexpr uint64_t kHeapGot = 0x2169fa8, kVtMenu = 0x20ba658, kVtList = 0x20bb2a8, kVtTabFn = 0x20bac60, kMapInfo = 0x220d188, kUiCount = 0x2231f30;
@@ -645,20 +650,25 @@ constexpr uint64_t kMenuItemsVec = 0xe8, kMenuTop = 0x228, kMenuLines = 0x248;
 constexpr uint64_t kItemMenu = 0x8, kISlotShownOff = 6 * 8;   // item: its menu; vtable slot 6: shown on the menu's current page
 // The page's shown rows and their positions k, worked out once per redraw generation; whether a row is on screen is checked against the
 // menu's first row on screen at the moment it would draw (a scroll inside a generation moves it).
-std::vector<std::pair<uint64_t, uint32_t>> g_row_pos;
-uint64_t g_row_pos_menu = 0;
-uint32_t g_row_lines = 0;
-void rows_positions(::Ctx* c, uint64_t menu) {
-    g_row_pos.clear();
-    g_row_pos_menu = 0;
+// The pick list (list_update) has the same row update and so the same need: it keeps its own positions.
+struct RowPos {
+    std::unordered_map<uint64_t, uint32_t> pos;   // item -> its line on the page
+    uint64_t menu = 0;
+    uint32_t lines = 0;
+    int told = 0;
+    bool warned = false;
+};
+RowPos g_opt_pos, g_list_pos;
+void rows_positions(::Ctx* c, uint64_t menu, RowPos& rp, const char* what, const char* without) {
+    rp.pos.clear();
+    rp.menu = 0;
     uint64_t b = 0, e = 0;
     uint32_t lines = 0;
     if (!menu || !rd(menu + kMenuItemsVec, &b) || !rd(menu + kMenuItemsVec + 8, &e) || e <= b || (e - b) % 8 || e - b > 8 * 4096 ||
         !mem::is_mapped(b, e - b) || !rd(menu + kMenuLines, &lines) || lines == 0 || lines > 64) {
-        static bool warned = false;
-        if (!warned) {
-            warned = true;
-            NXLOG_W(kTag, "options rows: the menu's rows or line count do not read as expected: rows are not drawn again after a preset step");
+        if (!rp.warned) {
+            rp.warned = true;
+            NXLOG_W(kTag, "%s rows: the menu's rows or line count do not read as expected: %s", what, without);
         }
         return;
     }
@@ -667,23 +677,21 @@ void rows_positions(::Ctx* c, uint64_t menu) {
         uint64_t it = 0, vt = 0, shown_fn = 0;
         if (!rd(p, &it) || !it || !rd(it, &vt) || !rd(vt + kISlotShownOff, &shown_fn) || !shown_fn || !fn_lookup(shown_fn)) continue;
         if (!(call(c, shown_fn, {it}) & 1)) continue;
-        g_row_pos.emplace_back(it, k++);
+        rp.pos.emplace(it, k++);
     }
-    g_row_pos_menu = menu, g_row_lines = lines;
-    static int told = 0;
+    rp.menu = menu, rp.lines = lines;
     uint32_t top = 0;
-    if (told < 8 && rd(menu + kMenuTop, &top)) {
-        ++told;
-        NXLOG_I(kTag, "options rows: %u shown on the page, first on screen %u, %u lines", k, top, lines);
+    if (rp.told < 8 && rd(menu + kMenuTop, &top)) {
+        ++rp.told;
+        NXLOG_I(kTag, "%s rows: %u shown on the page, first on screen %u, %u lines", what, k, top, lines);
     }
 }
 // `item` is on screen now: top <= k < top + N.
-bool row_on_screen(uint64_t item) {
+bool row_on_screen(uint64_t item, const RowPos& rp) {
     uint32_t top = 0;
-    if (!g_row_pos_menu || !rd(g_row_pos_menu + kMenuTop, &top)) return false;
-    for (const auto& [it, k] : g_row_pos)
-        if (it == item) return k >= top && k < top + g_row_lines;
-    return false;
+    if (!rp.menu || !rd(rp.menu + kMenuTop, &top)) return false;
+    const auto f = rp.pos.find(item);
+    return f != rp.pos.end() && f->second >= top && f->second < top + rp.lines;
 }
 void rows_redraw_soon() { g_rows_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500); }
 void item_update(::Ctx* c) {
@@ -697,12 +705,12 @@ void item_update(::Ctx* c) {
         ++g_rows_gen;
         uint64_t menu = 0;
         rd(item + kItemMenu, &menu);
-        rows_positions(c, menu);
+        rows_positions(c, menu, g_opt_pos, "options", "rows are not drawn again after a preset step");
     }
     uint32_t& seen = g_row_seen[r - kRows];
     if (seen == g_rows_gen) return;
     seen = g_rows_gen;
-    if (!row_on_screen(item)) return;   // off screen: its part shows another row
+    if (!row_on_screen(item, g_opt_pos)) return;   // off screen: its part shows another row
     if (part_alive(item + kItemBase)) call(c, g_ivt[2 + kISlotRedraw], {item});
 }
 
@@ -740,6 +748,8 @@ void list_value(::Ctx* c) {
     g_list_value[0] = 0;
     if (g_list.value) g_list.value(i, g_list_value, sizeof g_list_value);
     call(c, g_base + kSetText, {base, g_base + kStrTxt, ptr(g_list_value)});
+    // a list whose rows have no left / right (one item per row: the save slots, the mods) shows no arrows on them
+    if (!g_list.side && g_arrows_ok) call(c, g_base + kArrowsShow, {base, 0});
 }
 // Left / right on a row (slots 40 / 39, as the Options rows' "previous / next value"): the owner changes the row's value and says so; the
 // value is drawn again and the row's arrow moves, as on an Options row. Without an owner's function: no value, no change.
@@ -781,7 +791,8 @@ constexpr auto kAfterWait = std::chrono::seconds(4);
 uint64_t g_prompt_snap[16] = {};   // the processes over the list when the prompt was first seen
 int g_prompt_snap_n = 0;
 int g_guard_logs = 0;              // the guard's per-pick lines: the first 32 of a run
-int g_prompt = kPromptNone, g_prompt_ignored = 0;
+std::atomic<int> g_prompt{kPromptNone};   // also read by the save code on the game's save thread (optmenu_prompt_up)
+int g_prompt_ignored = 0;
 constexpr uint64_t kReportWindow = 0x22a10c0, kReportClose = 0x1618dc0;
 constexpr uint64_t kReportStores[] = {0x16da9f4, 0x16daf54};
 constexpr auto kWindowWait = std::chrono::seconds(5);      // then the window is closed by hand ...
@@ -958,7 +969,7 @@ void list_acall(::Ctx* c) {
 }
 
 // B on a row: the list's owner hears of it, then the game's own slot (it answers "close"). Under a prompt it is the prompt's B: the owner
-// hears of it too (what the row armed is forgotten) and the list stays.
+// hears of it too (it forgets what the row armed, unless the game is already acting on it) and the list stays.
 void list_bcall(::Ctx* c) {
     const uint64_t item = c->x[0];
     if (list_row(item) >= 0 && g_list.back) g_list.back();
@@ -993,8 +1004,8 @@ void list_y(::Ctx* c, uint64_t item, int i, bool prompt) {
 }
 
 // The row's update (slot 18): while the owner says its values may have changed, they are drawn again a few times a second.
-uint32_t g_list_gen = 0, g_list_seen[kListMax] = {};
-std::chrono::steady_clock::time_point g_list_gen_at;
+uint32_t g_list_gen = 0, g_list_seen[kListMax] = {}, g_list_pos_gen = 0;
+std::chrono::steady_clock::time_point g_list_gen_at, g_list_pos_at, g_list_opened_at;
 void list_update(::Ctx* c) {
     const uint64_t item = c->x[0];
     pass(c, g_update_orig);
@@ -1022,6 +1033,20 @@ void list_update(::Ctx* c) {
     // slot's details on the New Slot row, seen on a PC). A row whose part is not there yet is tried again on its next update.
     if (g_list_seen[i] == g_list_gen) return;
     if (!part_alive(item + kItemBase)) return;
+    // The game runs this update for every row of the page, on screen or not, and a row's part shows whichever row is in that line now:
+    // a redraw of a row below the screen wrote its slot's details into a row on screen (the options menu's stale values, #304). So a row
+    // off screen waits until it is on screen. Without positions (the menu does not read as expected) every row draws, as before.
+    if (g_list_pos_gen != g_list_gen || now - g_list_pos_at > std::chrono::milliseconds(100)) {
+        g_list_pos_gen = g_list_gen, g_list_pos_at = now;
+        uint64_t menu = 0;
+        rd(item + kItemMenu, &menu);
+        rows_positions(c, menu, g_list_pos, "pick list", "every row is drawn again, on screen or not");
+    }
+    // No row reading as shown yet (the first frames after the list opens): wait, without marking the row, so that rows k and k + N
+    // are not drawn into one line. Still none after a second (slot 6 means something else here): every row draws, as before.
+    const bool none_shown = g_list_pos.menu && g_list_pos.pos.empty();
+    if (none_shown && now - g_list_opened_at < std::chrono::seconds(1)) return;
+    if (g_list_pos.menu && !none_shown && !row_on_screen(item, g_list_pos)) return;
     g_list_seen[i] = g_list_gen;
     call(c, g_ivt2[2 + kISlotRedraw], {item});
 }
@@ -1383,8 +1408,11 @@ void build_ours(::Ctx* c, uint64_t menu, int screen) {
         g_report_at_open = 0, g_report_seen = 0;
         if (g_report_ok) rd(g_base + kReportWindow, &g_report_at_open);
     }
-    if (list) std::fill(std::begin(g_list_seen), std::end(g_list_seen), g_list_gen - 1);   // each row is drawn again once (list_update)
-    else
+    if (list) {
+        std::fill(std::begin(g_list_seen), std::end(g_list_seen), g_list_gen - 1);   // each row is drawn again once (list_update)
+        g_list_pos.menu = 0, g_list_pos.pos.clear(), g_list_pos_at = {};          // the old list's rows are gone: positions read again
+        g_list_opened_at = std::chrono::steady_clock::now();
+    } else
         for (int i = 0; i < kRowCount; ++i) g_entries[i].page = row_shown(kRows[i]) ? static_cast<uint8_t>(kRows[i].page) : 0xff;   // 0xff: on no tab
     wr<uint64_t>(menu, ptr(list ? &g_mvt2[2] : &g_mvt[2]));
     wr<int32_t>(menu + kMenuTab, list ? std::clamp(g_list.pages, 1, kListPages) - 1 : kPages - 1);   // the last tab's index
@@ -1462,6 +1490,8 @@ void optmenu_frame() {
                 vtables, strings, functions);
         return;
     }
+    g_arrows_ok = fn_lookup(g_base + kArrowsShow) != nullptr;
+    if (!g_arrows_ok) NXLOG_W(kTag, "the value box's arrow switch is not where expected: pick lists keep their arrows");
     std::memcpy(g_mvt, reinterpret_cast<const void*>(g_base + kVtMenu - 16), sizeof g_mvt);
     std::memcpy(g_ivt, reinterpret_cast<const void*>(g_base + kVtList - 16), sizeof g_ivt);
     std::memcpy(g_fvt, reinterpret_cast<const void*>(g_base + kVtTabFn - 16), sizeof g_fvt);
@@ -1636,13 +1666,15 @@ int mod_open_list(::Ctx* c, uint64_t item, const ::NxModList* list) {
     l.help = mod_help;
     l.pick = mod_pick;
     l.back = mod_back;
-    l.side = mod_side;
+    l.side = list->side ? mod_side : nullptr;
     return optmenu_open_list(c, item, l) ? 1 : 0;
 }
 }  // namespace
 // The pick list closes as B on a row closes it (the menu's handler with the answer 3), when it is open. For a pick whose prompt decided
 // something the list must not stay over.
 // A Load from the pick list is going ahead: the game ends with our menus open, so give back the details box block they hold.
+bool optmenu_prompt_up() { return g_prompt != kPromptNone; }
+
 void optmenu_release_help() {
     if (!help_fix_on() || g_help_holds.empty()) return;
     int32_t n = 0;

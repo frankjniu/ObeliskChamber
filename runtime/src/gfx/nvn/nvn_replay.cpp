@@ -904,6 +904,7 @@ uint64_t g_split_t0 = 0;
 uint32_t g_split_draws = 0;
 uint64_t split_ticks() {
     static const uint64_t t = [] {
+        if (split_auto_on()) return uint64_t{0};      // "auto" is not a number: not read as one (the effective-config dump keeps "auto")
         const double ms = nxrt::config_get_double("nvn", "split_submit_ms", 0.0);
         if (ms > 0) NXLOG_I(kTag, "split_submit_ms %.2f: long submissions go to the GPU in parts at pass boundaries", ms);
         return ms > 0 ? static_cast<uint64_t>(ms * 1e6) : 0;     // ns
@@ -917,11 +918,17 @@ uint64_t qpc_now() {     // ns, steady
 }
 void maybe_split() {
     const uint64_t ticks = split_ticks();
+    static const bool autom = split_auto_on();      // split_submit_ms = auto: 1 ms parts, only while recent frames waited on the GPU
     static const uint32_t min_draws = static_cast<uint32_t>(std::max<int64_t>(0, nxrt::config_get_int("nvn", "split_min_draws", 16)));   // tests use 0
-    if (!ticks || P.open || g_split_draws < min_draws) return;
+    if ((!ticks && !autom) || P.open || g_split_draws < min_draws) return;
     if (g_occ_active >= 0 || g_cw[0].active >= 0 || g_cw[1].active >= 0 || g_xfb_active || g_xfb_began) return;   // queries, stream-out: one buffer
     const uint64_t now = qpc_now();
-    if (now - g_split_t0 < ticks) return;
+    if (autom) {
+        constexpr uint64_t kMinPartNs = 1000000;    // as split_submit_ms = 1 (desktop 4K Dec 8: 1 and 2 ms both +7-9%, 1 ms a little ahead in the street)
+        if (now - g_split_t0 < kMinPartNs || !split_auto_now()) return;
+    } else if (now - g_split_t0 < ticks) {
+        return;
+    }
     const int labels = g_dbg_depth;
     for (int i = 0; i < labels; ++i) vkCmdEndDebugUtilsLabelEXT(F->cb);     // labels cannot outlive their command buffer (later pops close nothing)
     if (labels) g_dbg_depth = 0;
@@ -929,7 +936,10 @@ void maybe_split() {
     // different command buffer for "a full barrier lies between", which holds for a new submission but not for the second part of a split one.
     cs_close();
     wm_close();
-    if (!split_submission(*F)) return;
+    if (!split_submission(*F)) {
+        if (autom) g_split_t0 = now;     // refused (a pool copy, a foreign buffer): auto asks again a part later, not at every boundary
+        return;
+    }
     // the new command buffer has no state: everything is bound again
     g_bound_pipeline = VK_NULL_HANDLE;
     g_dirty = kAllDirty;
@@ -2660,7 +2670,7 @@ VkDescriptorSet build_set(const ProgLayout& pl, uint32_t set) {
                             bi = {br.buffer, br.offset, std::min<VkDeviceSize>({bind.size ? bind.size : 65536, br.avail, 65536})};
                         } else if (br.ok) {
                             // unaligned binding: copy into the upload ring
-                            const VkDeviceSize n = std::min<VkDeviceSize>(bind.size ? bind.size : 65536, 65536);
+                            const VkDeviceSize n = std::min<VkDeviceSize>({bind.size ? bind.size : 65536, br.avail, 65536});   // not past the pool (as above)
                             UploadAlloc u = F->upload(n, std::max<VkDeviceSize>(align, 256));
                             if (u) {
                                 std::memcpy(u.ptr, host_ptr(bind.addr), n);
@@ -5623,6 +5633,15 @@ void do_copy_buffer_texture(const P_CopyBufTex& p, bool to_texture) {
     SubRes s = sub_of(p.view, p.has_view);
     const VkExtent3D ext = tex_extent(t, s.level);
     P_CopyRegion r = p.has_region ? p.region : P_CopyRegion{0, 0, 0, static_cast<int32_t>(ext.width), static_cast<int32_t>(ext.height), static_cast<int32_t>(ext.depth)};
+    const uint32_t nvn_w = static_cast<uint32_t>(r.w);   // the buffer's row length without a row stride: the NVN width, not the clipped one
+    if (tex_scale(t) != 1.0f) {
+        // clipped to the image, as the texture-to-texture copy does: below scale 1 the NVN region runs past the smaller image (out of
+        // bounds for Vulkan; AMD and Intel may fault). The copy still uses NVN texel coordinates (the warning above).
+        const VkExtent3D ie = tex_image_extent(t, s.level);
+        r.w = std::max(0, std::min<int32_t>(r.x + r.w, static_cast<int32_t>(ie.width)) - r.x);
+        r.h = std::max(0, std::min<int32_t>(r.y + r.h, static_cast<int32_t>(ie.height)) - r.y);
+        if (r.w <= 0 || r.h <= 0) return;
+    }
     if (const uint32_t drop = tex_level_drop(t)) {   // an image stored without its top level: that level has no texels to copy
         if (s.level < drop) { NVN_LOG_ONCE("copy-dropped-level", "a buffer copy names the level a texture is stored without ([gfx] texture_detail): skipped"); return; }
         s.level -= drop;
@@ -5631,7 +5650,7 @@ void do_copy_buffer_texture(const P_CopyBufTex& p, bool to_texture) {
     const uint32_t bw = fi ? fi->block_w : 1, bh = fi ? fi->block_h : 1, bpb = fi ? fi->bytes : 4;
     uint32_t rw = static_cast<uint32_t>(r.w), rh = static_cast<uint32_t>(r.h), rd = std::max<int32_t>(1, r.d);
     VkBufferImageCopy c = {};
-    const uint64_t row_blocks = (rw + bw - 1) / bw;
+    const uint64_t row_blocks = (nvn_w + bw - 1) / bw;
     const uint64_t row_bytes = row_blocks * bpb;
     const uint64_t stride = p.row_stride > 0 ? static_cast<uint64_t>(p.row_stride) : row_bytes;
     c.bufferRowLength = static_cast<uint32_t>(stride / bpb * bw);
