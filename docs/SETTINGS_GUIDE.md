@@ -205,7 +205,7 @@ the cache, not a setting to keep. A driver update clears this cache by itself, s
 | `[sched] starvation_lean` | `true` | A cheaper guard for starved threads | Leave it |
 | `[gfx] texture_eco` | `true` | Texture conversions off the render thread run in efficiency mode | Leave it |
 | Environment `FEFW_HLE_CULL_SCREEN`, `FEFW_HLE_CULL_LOOPS`, `FEFW_HLE_OBJECT_PASSES`, `FEFW_HLE_PHYSX_RAYCAST`, `FEFW_HLE_PHYSX_SWEEP`, `FEFW_HLE_G3D_BONES` | on | Native versions of some of the game's busiest main-thread code (culling, world object updates, collision queries, bone axes); 1-3 % more fps where the CPU is the limit | Something looks or behaves wrong (objects popping, walking through walls, twisted limbs): set the matching one to `0` before starting the game (Steam: `FEFW_HLE_G3D_BONES=0 %command%`) and report it. A mod that patches one of these functions keeps the game's own code automatically |
-| Environment `FEFW_HLE_SMALL_ALLOC` | on | The game's many tiny memory requests are served by our own code; loads about 5-10 % shorter | The game crashes or behaves wrong after a load and the same happens with it off: set `FEFW_HLE_SMALL_ALLOC=0` before starting the game (Steam: `FEFW_HLE_SMALL_ALLOC=0 %command%`) and report it |
+| Environment `FEFW_HLE_SMALL_ALLOC` | on | The game's many tiny memory requests are served by our own code; loads about 5-10 % shorter | The game crashes or behaves wrong after a load: set `FEFW_HLE_SMALL_ALLOC=0` before starting the game (Steam: `FEFW_HLE_SMALL_ALLOC=0 %command%`), and if that helps, report it |
 
 ## GPU work (`[nvn]`)
 

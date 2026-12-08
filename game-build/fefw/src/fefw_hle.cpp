@@ -1093,11 +1093,13 @@ extern "C" void nx_hle_g3d_bone_axes(Ctx* c, void (*orig)(Ctx*)) {
 
 // ---- Small allocations: nn::mem::StandardAllocator ----------------------------------------------------------------------------------------
 // The SDK's StandardAllocator::Allocate / Free / Reallocate / GetSizeOf, replaced in the sdk module itself (config.py inline_replace), so
-// every caller, the game's and the SDK's own, reaches this code at the cost of a direct call. On by default since 0.4.0; FEFW_HLE_SMALL_ALLOC=0
-// turns it off (everything goes to the lifted original). Measured Dec 7-8 2026: loads -9.8% on the desktop (4K, 5/side) and 16.6 -> 15.6 s
-// on the laptop (ranges apart), fps and 1% lows within noise on both; a 60-minute one-session soak kept working set and private bytes flat.
+// every caller, the game's and the SDK's own, reaches this code at the cost of a direct call. On by default since 0.4.0;
+// FEFW_HLE_SMALL_ALLOC=0 turns it off (everything goes to the lifted original). Dec 7-8 2026: loads shorter on the desktop (4K, 5/side,
+// total 6.57 -> 5.92 s, loads 2 and 9 ranges apart) and the laptop (16.6 -> 15.6 s), fps within noise on both; one laptop batch of
+// Dec 3-4 had walking -5.5% in area 3. A 60-minute desktop session kept private bytes flat (13,163 -> 13,173 MB from 5 to 50 min).
 // Requests of 64 bytes or less with alignment 16 or less are served from 16/32/48/64-byte slots; anything else, and any pointer that is
-// not one of ours, goes to the lifted original unchanged. The freeze on the frame before a loading screen makes 8-12 million such calls (desktop, Dec 2 2026), and the runtime-side wrappers of the same idea ([memory] small_alloc)
+// not one of ours, goes to the lifted original unchanged. The freeze on the frame before a loading screen makes 8-12 million such calls
+// (desktop, Dec 2 2026), and the runtime-side wrappers of the same idea ([memory] small_alloc)
 // halved it but cost 2-3% walking fps in their thunk round trips, which this avoids.
 // Each thread keeps free lists per size and trades batches of 256 with a central list, so a thread that frees what another allocated does
 // not grow without bound (thread caches with batch transfer to a central free list, as in TCMalloc's design: idea only, no code taken).
