@@ -617,6 +617,18 @@ class NativeDsp {
     struct Profile {
         uint64_t frames = 0;
         uint64_t ns[64] = {}, count[64] = {};
+        // Commands whose mix-buffer inputs were all zero before they ran, and whose outputs were all zero after (types with
+        // inputs / outputs only): how much work a skip for silence could save.
+        uint64_t silent_in[64] = {}, silent_out[64] = {}, has_in[64] = {}, has_out[64] = {};
+        // The Reverb3d effects seen (latest settings each), for process_fast()'s block lengths.
+        struct Reverb3dSeen {
+            const void* key = nullptr;
+            uint16_t channels = 0;
+            uint32_t rate = 0, min_tap = 0, max_tap = 0, reflection_tap = 0, line_max = 0;
+            uint64_t runs = 0;
+        };
+        Reverb3dSeen r3[4];
+        uint32_t r3_count = 0;
     };
 
     // Run a frame our generator built (native only: there is no port list to compare with). With `prof`, each record is timed.
@@ -631,11 +643,23 @@ class NativeDsp {
                 execute(r, list, list.Buffers.Data);
                 continue;
             }
+            const BufRefs refs = buf_refs(r.cmd);
+            const uint8_t t = r.port_type & 63;
+            if (refs.nin) {
+                prof->has_in[t]++;
+                prof->silent_in[t] += all_zero(list, list.Buffers.Data, refs.in, refs.nin);
+            }
+            prof_ = prof;
             const auto t0 = std::chrono::steady_clock::now();
             execute(r, list, list.Buffers.Data);
             const auto dt = std::chrono::steady_clock::now() - t0;
-            prof->ns[r.port_type & 63] += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(dt).count());
-            prof->count[r.port_type & 63]++;
+            prof_ = nullptr;
+            prof->ns[t] += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(dt).count());
+            prof->count[t]++;
+            if (refs.nout) {
+                prof->has_out[t]++;
+                prof->silent_out[t] += all_zero(list, list.Buffers.Data, refs.out, refs.nout);
+            }
         }
         if (stats_.frames % 200 == 0) {
             sweep(delays_), sweep(reverbs_), sweep(reverbs3d_), sweep(limiters_), sweep(compressors_);
@@ -645,6 +669,43 @@ class NativeDsp {
     const Stats& stats() const { return stats_; }
 
   private:
+    // [audio] profile: the mix buffers a record reads and writes (types that name them).
+    struct BufRefs {
+        int32_t in[24], out[24];
+        int nin = 0, nout = 0;
+        void add_in(int32_t i) { if (nin < 24) in[nin++] = i; }
+        void add_out(int32_t o) { if (nout < 24) out[nout++] = o; }
+    };
+    static BufRefs buf_refs(const Cmd& cmd) {
+        BufRefs b;
+        if (auto* c = std::get_if<SourceCmd>(&cmd)) b.add_out(c->out);
+        else if (auto* c = std::get_if<VolumeCmd>(&cmd)) b.add_in(c->in), b.add_out(c->out);
+        else if (auto* c = std::get_if<MixCmd>(&cmd)) b.add_in(c->in), b.add_out(c->out);
+        else if (auto* c = std::get_if<MixRampCmd>(&cmd)) b.add_in(c->in), b.add_out(c->out);
+        else if (auto* c = std::get_if<MixRampGroupedCmd>(&cmd))
+            for (uint32_t k = 0; k < c->count && k < 24; k++) b.add_in(c->in[k]), b.add_out(c->out[k]);
+        else if (auto* c = std::get_if<DownMixCmd>(&cmd))
+            for (int k = 0; k < 6; k++) b.add_in(c->in[k]), b.add_out(c->out[k]);
+        else if (auto* c = std::get_if<BiquadCmd>(&cmd)) b.add_in(c->in), b.add_out(c->out);
+        else if (auto* c = std::get_if<BiquadMixCmd>(&cmd)) b.add_in(c->in), b.add_out(c->out);
+        else if (auto* c = std::get_if<CopyCmd>(&cmd)) b.add_in(c->in), b.add_out(c->out);
+        else if (auto* c = std::get_if<EffectCmd>(&cmd))
+            for (uint16_t k = 0; k < c->channels && k < 6; k++) b.add_in(c->in[k]), b.add_out(c->out[k]);
+        else if (auto* c = std::get_if<AuxCmd>(&cmd)) b.add_in(c->in), b.add_out(c->out);
+        else if (auto* c = std::get_if<CircularSinkCmd>(&cmd))
+            for (uint32_t k = 0; k < c->count && k < 6; k++) b.add_in(c->in[k]);
+        return b;
+    }
+    bool all_zero(ar::CommandList& list, float* base, const int32_t* idx, int count) {
+        for (int k = 0; k < count; k++) {
+            const float* p = buf(list, base, idx[k]);
+            if (!p) continue;
+            for (uint32_t s = 0; s < list.SampleCount; s++)
+                if (p[s] != 0.0f) return false;
+        }
+        return true;
+    }
+
     float* buf(ar::CommandList& list, float* base, int32_t index) {
         if (index < 0 || static_cast<uint32_t>(index) >= list.BufferCount) return nullptr;
         return base + static_cast<size_t>(index) * list.SampleCount;
@@ -724,9 +785,26 @@ class NativeDsp {
         }
     }
 
+    void note_reverb3d(const void* key, const ar::Reverb3dParameter& p, const Reverb3dEffect& fx) {
+        Profile::Reverb3dSeen* e = nullptr;
+        for (uint32_t k = 0; k < prof_->r3_count; k++)
+            if (prof_->r3[k].key == key) e = &prof_->r3[k];
+        if (!e && prof_->r3_count < 4) e = &prof_->r3[prof_->r3_count++];
+        if (!e) return;
+        e->key = key;
+        e->channels = p.channel_count;
+        e->rate = p.sample_rate;
+        e->min_tap = fx.min_early_tap();
+        e->max_tap = fx.max_early_tap();
+        e->reflection_tap = fx.reflection_tap();
+        e->line_max = fx.pre_delay_max();
+        e->runs++;
+    }
+
     void execute(const Record& r, ar::CommandList& list, float* base);
     void effect_cmd(const EffectCmd& c, ar::CommandList& list, float* base);
 
+    Profile* prof_ = nullptr;  // while run_records() runs a record with [audio] profile on
     Memory mem_;
     Record rec_;
     std::vector<float> mix_;
@@ -949,6 +1027,7 @@ inline void NativeDsp::effect_cmd(const EffectCmd& c, ar::CommandList& list, flo
                                         [&](Reverb3dEffect& e) { e.update(mp); });
             run_effect(list, base, c.enabled && Reverb3dEffect::valid_channels(p.channel_count), p.channel_count, c.in, c.out,
                        [&](float* const* o, const float* const* i) {
+                           if (prof_) note_reverb3d(c.key, p, fx);
                            if (fast_dsp())
                                fx.process_fast(p.channel_count, o, i, n);  // same bits ([audio] fast_dsp)
                            else

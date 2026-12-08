@@ -176,7 +176,10 @@ const char* const kProfileTypeNames[] = {
 };
 constexpr size_t kProfileTypeCount = sizeof(kProfileTypeNames) / sizeof(kProfileTypeNames[0]);
 
+std::atomic<int64_t> g_test_profile{-1};  // set_profile_seconds_for_tests
+
 int64_t profile_seconds() {
+    if (const int64_t t = g_test_profile.load(std::memory_order_relaxed); t >= 0) return t;
     static const int64_t s = nxrt::config_get_int("audio", "profile", 0);
     return s;
 }
@@ -202,10 +205,38 @@ void log_profile() {
     }
     NXLOG_I("AudioRenderer", "audio profile: %llu frames, native DSP %.1f us/frame:%s", static_cast<unsigned long long>(g_prof.frames),
             static_cast<double>(total) / 1000.0 / frames, line.c_str());
+    // Silence: per type, the share of commands whose inputs were all zero before and whose outputs were all zero after.
+    line.clear();
+    for (size_t t : order) {
+        if (!g_prof.has_in[t] && !g_prof.has_out[t]) continue;
+        auto pct = [](uint64_t a, uint64_t b) { return b ? 100.0 * static_cast<double>(a) / static_cast<double>(b) : -1.0; };
+        char part[160];
+        std::snprintf(part, sizeof(part), " %s in %.0f%% out %.0f%%;", t < kProfileTypeCount ? kProfileTypeNames[t] : "?",
+                      pct(g_prof.silent_in[t], g_prof.has_in[t]), pct(g_prof.silent_out[t], g_prof.has_out[t]));
+        line += part;
+    }
+    NXLOG_I("AudioRenderer", "audio profile: silent (-1: none):%s", line.c_str());
+    // Reverb3d: samples in fast blocks vs through the plain path, and each effect's settings that decide the blocks.
+    const uint64_t fast = g_reverb3d_fast_samples.exchange(0), plain = g_reverb3d_plain_samples.exchange(0);
+    if (fast + plain || g_prof.r3_count) {
+        line.clear();
+        for (uint32_t k = 0; k < g_prof.r3_count; k++) {
+            const auto& e = g_prof.r3[k];
+            char part[200];
+            std::snprintf(part, sizeof(part), " [%u ch %u Hz, early taps %u-%u, reflection tap %u, line %u, %.1f/frame]", e.channels, e.rate,
+                          e.min_tap, e.max_tap, e.reflection_tap, e.line_max, static_cast<double>(e.runs) / frames);
+            line += part;
+        }
+        NXLOG_I("AudioRenderer", "audio profile: reverb3d fast blocks %.1f%% of %llu samples;%s",
+                fast + plain ? 100.0 * static_cast<double>(fast) / static_cast<double>(fast + plain) : 0.0,
+                static_cast<unsigned long long>(fast + plain), line.c_str());
+    }
     g_prof = NativeDsp::Profile{};
 }
 
 }  // namespace
+
+void set_profile_seconds_for_tests(int64_t s) { g_test_profile.store(s); }
 
 void run_native_frame(audren::CommandList& list) {
     std::lock_guard<std::mutex> hold(g_lock);

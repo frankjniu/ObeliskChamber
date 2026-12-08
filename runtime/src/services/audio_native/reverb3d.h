@@ -10,6 +10,7 @@
 //  - the 5.1 centre output adds to what the buffer already holds.
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -111,6 +112,9 @@ inline constexpr int kEarlyOutQuad[20] = {0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1,
 inline constexpr int kEarlyOutSurround[20] = {4, 5, 0, 5, 0, 5, 1, 5, 1, 5, 1, 5, 1, 5, 2, 5, 2, 5, 2, 5};
 inline constexpr int kFdnOutSurround[6] = {0, 1, 2, 3, -1, 3};
 }  // namespace reverb3d_tables
+
+// [audio] profile: samples process_fast() ran in SSE2 blocks vs through process() (whole calls included), since the last read.
+inline std::atomic<uint64_t> g_reverb3d_fast_samples{0}, g_reverb3d_plain_samples{0};
 
 inline float cos_deg(float d) { return std::cos(d * 3.14159265358979323846f / 180.0f); }
 inline float sin_deg(float d) { return std::sin(d * 3.14159265358979323846f / 180.0f); }
@@ -230,21 +234,31 @@ class Reverb3dEffect {
     void process_fast(uint16_t channels, float* const* out, const float* const* in, uint32_t n) {
 #if defined(__FMA__) || defined(__AVX2__) || defined(__FP_FAST_FMAF) || defined(__FAST_MATH__) || defined(_M_FP_FAST)
         // FMA or fast-math could change process()'s scalar multiply-adds but not the SSE2 ones: keep the bits the same.
+        g_reverb3d_plain_samples.fetch_add(n, std::memory_order_relaxed);
         process(channels, out, in, n);
         return;
 #endif
         // A reflection delay under 3 samples leaves no block of four: process() is as fast then.
         uint32_t lo = early_tap_[0];
         for (int e = 1; e < 20; e++) lo = std::min(lo, early_tap_[e]);
-        if (lo < 3) return process(channels, out, in, n);
+        if (lo < 3) {
+            g_reverb3d_plain_samples.fetch_add(n, std::memory_order_relaxed);
+            return process(channels, out, in, n);
+        }
         switch (channels) {
             case 1: return process_fast_ch<1>(out, in, n);
             case 2: return process_fast_ch<2>(out, in, n);
             case 4: return process_fast_ch<4>(out, in, n);
             case 6: return process_fast_ch<6>(out, in, n);
-            default: return process(channels, out, in, n);
+            default: g_reverb3d_plain_samples.fetch_add(n, std::memory_order_relaxed); return process(channels, out, in, n);
         }
     }
+
+    // [audio] profile: the latched settings that decide process_fast()'s blocks.
+    uint32_t min_early_tap() const { return *std::min_element(early_tap_, early_tap_ + 20); }
+    uint32_t max_early_tap() const { return *std::max_element(early_tap_, early_tap_ + 20); }
+    uint32_t reflection_tap() const { return reflection_tap_; }
+    uint32_t pre_delay_max() const { return pre_.max(); }
 
   private:
     static constexpr uint32_t kBlock = 64;
@@ -288,6 +302,7 @@ class Reverb3dEffect {
         alignas(16) float centre[kBlock];
         float* oo[6];
         const float* ii[6];
+        uint32_t plain = 0;
         for (uint32_t done = 0; done < n;) {
             const uint32_t end0 = pre_.end();
             uint32_t b = std::min<uint32_t>(n - done, kBlock);
@@ -306,6 +321,7 @@ class Reverb3dEffect {
                 }
                 process(C, oo, ii, 1);
                 done++;
+                plain++;
                 continue;
             }
             const float* buf = pre_.data();
@@ -404,6 +420,8 @@ class Reverb3dEffect {
             }
             done += b;
         }
+        g_reverb3d_plain_samples.fetch_add(plain, std::memory_order_relaxed);
+        g_reverb3d_fast_samples.fetch_add(n - plain, std::memory_order_relaxed);
     }
 
   private:

@@ -514,6 +514,24 @@ NXTEST(native_generator_and_dsp_match_the_port_on_game_shaped_updates) {
     }
 }
 
+// [audio] profile (with fast_dsp): the timing, silence and Reverb3d counters only watch; the output stays the port's.
+NXTEST(native_generator_with_profile_matches_the_port) {
+    std::vector<int16_t> out[2];
+    for (int pass = 0; pass < 2; pass++) {
+        fill_guest();
+        Modes modes(an::DspMode::Ryujinx, pass ? an::GenMode::Native : an::GenMode::Ryujinx);
+        an::set_profile_seconds_for_tests(pass ? 1 : 0);
+        an::set_fast_dsp_for_tests(pass == 1);
+        Session s(0);
+        for (uint32_t f = 0; f < 210; f++) REQUIRE(s.frame(f));  // past 200 frames: one profile window logs
+        out[pass] = s.device->out;
+    }
+    an::set_profile_seconds_for_tests(-1);
+    an::set_fast_dsp_for_tests(false);
+    REQUIRE(out[0].size() == 210u * 240 * 2);
+    CHECK(out[0] == out[1]);
+}
+
 NXTEST(native_updater_shadow_matches_the_port_on_game_shaped_updates) {
     for (uint32_t perf_frames : {0u, 4u}) {
         fill_guest();
