@@ -5719,7 +5719,15 @@ void check_draw(const ProgLayout& pl) {
 // dispatches that the segment, recorded later, then reads from the pool; any held result in P's pages counts.
 void note_write(uint64_t addr, uint64_t size) {
     const CsRange r = pages(addr, size >= UINT64_MAX - addr ? UINT64_MAX : addr + size);
-    if (st.swapped) { st.seg.wr.push_back(r); return; }
+    if (st.swapped) {
+        // out_flush copies back whole held results sharing a page with the range, not only the range: record all of them as the segment's
+        // writes (main dispatches beside the segment are checked against this set by main_free). Called before out_flush, so the held
+        // results are still there to measure.
+        st.seg.wr.push_back(r);
+        uint64_t lo = 0, hi = 0;
+        if (size && size < UINT64_MAX - addr && out_overlaps(addr, size) && out_extent(addr, size, &lo, &hi)) st.seg.wr.push_back(pages(lo, hi));
+        return;
+    }
     if (!tracking()) return;
     CsSet& n = st.tmp;
     n.clear();
