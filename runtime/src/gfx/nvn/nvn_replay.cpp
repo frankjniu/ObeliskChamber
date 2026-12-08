@@ -2655,7 +2655,7 @@ Entry* lookup(const ProgLayout& pl, uint32_t set, bool& eligible) {
     if (e.pl != &pl || e.set != set || e.b.size() != c.handles.size()) { ++c.n[kNew]; return nullptr; }
     for (size_t i = 0; i < e.b.size(); ++i)
         if (e.b[i].handle != c.handles[i] || e.b[i].int_comp != c.int_comps[i]) { ++c.n[kNew]; return nullptr; }
-    if (e.tp.get() != S.tpool.get() || e.sp.get() != S.spool.get()) {   // other pools bound: let go of the old ones
+    if (e.tp.get() != S.tpool.get() || e.sp.get() != S.spool.get()) {   // a key collision across pools (the pools are in the key)
         ++c.n[kPool];
         c.map.erase(it);
         return nullptr;
@@ -2701,7 +2701,7 @@ void store(const ProgLayout& pl, uint32_t set) {
         tv = S.tpool->version;
         sv = S.spool->version;
     }
-    if (c.map.size() >= 16384) { c.map.clear(); ++c.cleared; }   // bounded: begins again
+    if (c.map.size() >= 16384 && !c.map.count(c.key)) { c.map.clear(); ++c.cleared; }   // bounded: begins again
     Entry& e = c.map[c.key];
     e.tp = S.tpool;
     e.sp = S.spool;
@@ -2725,6 +2725,16 @@ void present() {
             static_cast<unsigned long long>(c.cleared));
     std::fill(std::begin(c.n), std::end(c.n), 0);
     c.sets = c.frames = 0;
+    // Let go of pools the game has finalized: a pool whose only references are the kept entries' is never bound again, and its entries
+    // would hold its textures until the next clear.
+    std::unordered_map<const Obj*, int> held;
+    for (const auto& kv : c.map) { ++held[kv.second.tp.get()]; ++held[kv.second.sp.get()]; }
+    for (auto it = c.map.begin(); it != c.map.end();) {
+        const Entry& e = it->second;
+        const bool dead = e.tp->refs.load(std::memory_order_relaxed) == held[e.tp.get()] ||
+                          e.sp->refs.load(std::memory_order_relaxed) == held[e.sp.get()];
+        it = dead ? c.map.erase(it) : std::next(it);
+    }
 }
 }  // namespace texmemo
 
