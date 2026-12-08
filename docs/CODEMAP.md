@@ -522,13 +522,13 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## runtime/src/services/audio_native
 
-- `adpcm.h` (142) Our own audio renderer (replacing the Ryujinx.Audio port in src/services/audren step by step;
+- `adpcm.h` (78) Our own audio renderer (replacing the Ryujinx.Audio port in src/services/audren step by step;
 - `audio_thread.h` (110) Our audio thread: runs each 5 ms audio frame on one thread: build every session's frame, render it to the session's device, then wait until the device needs the next frame.
 - `aux_io.h` (137) Our own audio renderer: the steps that hand mix buffers to the game's own code and back.
 - `bridge.h` (724) Our own DSP: runs a frame's records (cmd.h) on its mix buffers (FrameBuffers), with the voice, filter, depop and effect-result memory the records point at.
 - `cmd.h` (287) Our own command list: what one audio frame asks the DSP to do, as plain records.
 - `compressor.h` (109) Our own audio renderer: the compressor (linked across channels: mean-square level, soft knee 3 dB wide around the threshold, attack and release smoothing with a hold band, optio...
-- `delay.h` (243) Our own audio renderer: the delay effect (echo with feedback, channel spread and a one-pole low pass in the loop) for 1, 2, 4 or 6 channels, and the delay line the reverbs share.
+- `delay.h` (151) Our own audio renderer: the delay effect (echo with feedback, channel spread and a one-pole low pass in the loop) for 1, 2, 4 or 6 channels, and the delay line the reverbs share.
 - `dsp_switch.cpp` (163) [audio] renderer, fast_dsp and profile (see dsp_switch.h).
 - `dsp_switch.h` (38) [audio] renderer: which audio renderer the game's audren sessions get.
 - `estimate.h` (359) The console DSP's estimated processing time of each of our records (cmd.h), for voice dropping (session.h): what the Ryujinx.Audio port's CommandProcessingTimeEstimatorVersion1 ...
@@ -542,14 +542,14 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `port_thread.h` (30) [audio] thread = native for the Ryujinx.Audio port ([audio] renderer = ryujinx): the port's sessions rendered on our audio thread (audio_thread.h) instead of the port's manager ...
 - `protocol.h` (128) Formats the game reads or writes that the Ryujinx.Audio port keeps inside its server headers (audren/Server), copied here so that our own renderer (state.h, session.h) does not ...
 - `reverb.h` (188) Our own audio renderer: the standard reverb effect (early reflections tapped off a pre-delay line, then a 4-line feedback delay network with decaying all-pass stages and a high-...
-- `reverb3d.h` (438) Our own audio renderer: the I3DL2 reverb (the "3D" reverb with room, reflections and late-reverb levels in millibels, decay and damping in seconds and ratios, density and diffus...
+- `reverb3d.h` (214) Our own audio renderer: the I3DL2 reverb (the "3D" reverb with room, reflections and late-reverb levels in millibels, decay and damping in seconds and ratios, density and diffus...
 - `session.h` (467) One audio renderer session of our own ([audio] renderer = native): what the Ryujinx.Audio port's AudioRenderSystem does for a session, on our own state (state.h), update reader ...
 - `sort.h` (108) .NET's Array.Sort for int keys with a comparison (introsort: insertion sort up to 16 elements, median-of-three quicksort, heap sort past the depth limit).
 - `src_tables.h` (311) Our own audio renderer: the coefficient tables of the console DSP's resampler (4-tap "default" and 8-tap "high" quality, three curves each, picked by the rate ratio).
 - `state.h` (1016) Our own audio renderer's server state: everything a session keeps between the game's updates and the frames it renders.
 - `updater.h` (759) Our own reader for the game's renderer updates (RequestUpdate).
 - `upsample.h` (129) Step 5 of replacing the Ryujinx.Audio port: our own upsampler, device output and performance markers (the last three commands the native path ran through the port's own command ...
-- `voice_source.h` (487) Our own audio renderer: one voice channel's data source.
+- `voice_source.h` (285) Our own audio renderer: one voice channel's data source.
 
 ## runtime/src/services/audren
 
