@@ -116,13 +116,20 @@ void frame_wait_async(Frame& f, VkSemaphore sem, uint64_t value);
 // signals the next value of the main -> async timeline (returned; 0: not split). chain_begin: a begun command buffer of f's slot for the
 // async queue (stamp: its timestamp pair with [prof] gpu_stats, else -1). chain_submit: ends it and submits it on the async queue, waiting
 // for main value `mark` and signalling the returned async value (always signalled, from the host if the queues refuse it). chain_wait: the
-// parts of f handed to the GPU from now on wait for async value `value`. chain_wait_host: the host waits for it (a recording that threw).
+// parts of f handed to the GPU from now on wait for async value `value`. chain_wait_host: the host waits for it (a recording that threw;
+// bounded to 1 s). A value is only handed out once the submission signalling it was accepted (chain_split_mark *split: the main command
+// buffer was handed over even when 0 comes back; chain_submit 0: its commands were lost, nothing to wait for); a refused submission turns
+// the chains off (chain_alive false from then on). chain_discard: the command buffer of chain_begin is not submitted (a recording that
+// threw). chain_done_value: the async timeline's current value (UINT64_MAX if it cannot be read).
 bool chain_init(std::string* why);
-uint64_t chain_split_mark(Frame& f);
+bool chain_alive();
+uint64_t chain_split_mark(Frame& f, bool* split);
 VkCommandBuffer chain_begin(Frame& f, int* stamp);
 uint64_t chain_submit(Frame& f, VkCommandBuffer cb, int stamp, uint64_t mark);
+void chain_discard();
 void chain_wait(Frame& f, uint64_t value);
 void chain_wait_host(uint64_t value);
+uint64_t chain_done_value();
 
 // Destruction: fn runs once every submission made so far (and the one being recorded) has completed.
 void defer_destroy(std::function<void()> fn);

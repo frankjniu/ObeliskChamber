@@ -11,6 +11,8 @@ void ckpt_draw(VkCommandBuffer cb, const char* vs, const char* fs, const char* g
 // after the recording queue's wrappers are in (cmdq::install). A no-op otherwise.
 void ckpt_install();
 void ckpt_dispatch(VkCommandBuffer cb, const char* cs);
+// [nvn] async_chains: no markers go into cb (an async command buffer being recorded; null: none) — the checkpoint record is the main queue's.
+void ckpt_skip(VkCommandBuffer cb);
 // The draw call the last ckpt_draw marked: its name and counts (draw: vertices, instances, first vertex, first instance; indexed: indices,
 // instances, first index, vertex offset, first instance; indirect: draw count, stride, max count, index type; xfb: stride, slot) and, for an
 // indirect draw, the argument buffer's address and up to five words of the CPU's copy of it. A no-op when checkpoints are off.

@@ -2135,10 +2135,10 @@ inline void out_full_slot(int idx, const GState::Bind& b, bool copy_ok, int why,
 }
 
 // The reads of a draw's bound buffers (out_before_op).
-// [nvn] async_chains on (decl): only the uniform and storage slots the stage's shader declares count. A slot still bound from earlier
-// draws that the shader never reads (Fortune's Weave's shadow-pass fragment shaders keep the light culling's output bound) is no read: its
-// held result is not copied back for it, and so no chain has to be joined for it. The short path (out_memo_dirty) keeps no per-shader
-// state, so it is not taken then.
+// [nvn] declared_slots (decl; [nvn] async_chains turns it on): only the uniform and storage slots the stage's shader declares count. A
+// slot still bound from earlier draws that the shader never reads (Fortune's Weave's shadow-pass fragment shaders keep the light culling's
+// output bound) is no read: its held result is not copied back for it, and so no chain has to be joined for it. The short path
+// (out_memo_dirty) keeps no per-shader state, so it is taken only with the filter off.
 void out_draw_bindings() {
     const bool decl = achain::decl_filter();
     auto decl_mask = [&](int st) -> uint32_t { return decl && S.stage[st] ? achain::declared(S.stage[st], st) : ~0u; };
@@ -5396,8 +5396,9 @@ void verify_capture_dispatch(const ShaderInfo& cs, const ProgLayout& pl, uint32_
 //    it (the anchor). From the anchor on, every main command is checked against P, and the first pass begin with no conflict since is
 //    split with a mark. When the segment then comes with the arm clean and touches nothing outside P, it waits for that earlier mark
 //    and overlaps the passes recorded between the mark and itself. A conflict after the mark spoils the arm: the next pass begin arms
-//    again (at most kMaxArms times a submission) and the anchor moves after the conflict for the next frames; a segment that finds the
-//    arm spoiled splits a mark of its own (as in the early case). Starting the segment ahead of its place is exact: the commands
+//    again (at most kMaxArms times a submission) and the anchor moves after the conflict for the next frames (and back again after
+//    kAnchorBack frames without a conflict or without a late segment, end_submit); a segment that finds the arm spoiled splits a mark
+//    of its own (as in the early case). Starting the segment ahead of its place is exact: the commands
 //    recorded between the mark and the segment touch nothing it touches, and the state it was recorded with (layouts, pending barriers,
 //    held compute results, pool copy pages) is state of the things those commands do not touch. Each submission logs nothing; the
 //    periodic line counts early and late segments and the passes between mark, segment and join.
@@ -5408,10 +5409,11 @@ void verify_capture_dispatch(const ShaderInfo& cs, const ProgLayout& pl, uint32_
 // at that point (submit_batch, a pending pool copy, an open query or transform feedback section).
 // The queue: only the async queue of the graphics family ([gfx] async_compute = on; nvn_gpu.cpp chain_init refuses async_family =
 // compute, which would need queue family ownership transfers). NVIDIA offers it; AMD's Windows driver has one graphics queue and most
-// Intel GPUs none to spare, so the chains stay off there (one log line); RADV has several graphics queues (not measured). Empty: nothing
-// of this runs; every hook below starts with live(), false then.
+// Intel GPUs none to spare, so the chains stay off there (one log line); RADV also exposes one graphics queue (its others are
+// compute-only). Empty: nothing of this runs; every hook below starts with live(), false then.
 namespace achain {
 constexpr uint32_t kMaxArms = 6;
+constexpr uint32_t kAnchorBack = 8;   // frames in a row before the learned anchor moves back (end_submit)
 enum Fallback { kFbIndirect, kFbTrace, kFbBinding, kFbPool, kFbOverlapList, kFbSplit, kFbCb, kFbN };
 const char* const kFbName[kFbN] = {"indirect", "traced submission", "binding not followed", "texture pool", "also in compute_overlap", "no split here",
                                    "no command buffer"};
@@ -5419,7 +5421,7 @@ enum Join { kJoinDraw, kJoinDispatch, kJoinOp, kJoinOut, kJoinEnd, kJoinN };
 const char* const kJoinName[kJoinN] = {"draw", "main dispatch", "other command", "compute result copy or fill", "end of submission"};
 
 struct State {
-    bool loaded = false, on = false;
+    bool loaded = false, on = false, decl = false;   // decl: [nvn] declared_slots (or turned on by the chains)
     std::string spec;
     std::vector<std::string> prefixes;
     // this submission (render thread)
@@ -5442,22 +5444,31 @@ struct State {
     CsSet R;                            // what the submitted, not yet joined segments touch
     uint32_t run_b = 0;
     uint64_t async_max = 0;             // the last async value of this submission
-    bool first_done = false, first_all = false;
+    bool first_done = false, first_all = false, first_late = false;
+    uint32_t seg_arm_b = 0, first_arm_b = 0;   // the pass begin of the armed mark a late segment used
     CsSet first;                        // the first segment's set (learned into P at the end of the submission)
     CsSet tmp;
     // learned from earlier submissions
     bool learn_valid = false;
     uint32_t learn_sub = 0, learn_anchor = 1, learn_miss = 0;
+    uint32_t learn_good = 0;            // the earliest pass begin whose mark a late segment used in a frame with no conflict (0: none)
+    uint32_t learn_clean = 0;           // such frames in a row
     CsSet P;
     // statistics (periodic line)
     uint64_t n_seg = 0, n_disp = 0, n_early = 0, n_late = 0, late_passes = 0, n_join = 0, join_passes = 0, n_arms = 0, n_rearms = 0;
+    uint64_t n_join_busy = 0, n_anchor_back = 0;   // joins that found the async work unfinished (a GPU wait); anchor moves back
     uint64_t fb[kFbN] = {}, jn[kJoinN] = {};
     uint64_t log_at = 0;
 };
 State st;
 
+// Read at the first submission (begin_submit), so the line saying why the chains are off comes with the first frame.
 void load() {
     st.loaded = true;
+    st.decl = nxrt::config_get_bool("nvn", "declared_slots", false);
+    if (st.decl)
+        NXLOG_I(kTag, "declared slots on ([nvn] declared_slots): a draw's uniform and storage buffer slots its shaders do not declare are no reads "
+                "(no compute-result copy-back for them)");
     st.spec = nxrt::config_get_str("nvn", "async_chains", "");
     std::string cur;
     for (char c : st.spec + ",") {
@@ -5467,20 +5478,28 @@ void load() {
     if (st.prefixes.empty()) return;
     std::string why;
     if (!chain_init(&why)) {
-        NXLOG_I(kTag, "async chains: [nvn] async_chains = %s, but off: %s", st.spec.c_str(), why.c_str());
+        NXLOG_W(kTag, "async chains: [nvn] async_chains = %s is set, but the chains are off: %s", st.spec.c_str(), why.c_str());
         return;
     }
     st.on = true;
     NXLOG_I(kTag, "async chains on: dispatches of %s run on the async queue (a second queue of graphics family %u, [gfx] async_compute), "
-            "joined before the first main-queue command that touches what they touch; draws count only the buffer slots their shaders declare",
+            "joined before the first main-queue command that touches what they touch",
             st.spec.c_str(), device().queue_family());
+    if (!st.decl) {
+        st.decl = true;
+        NXLOG_I(kTag, "declared slots on: turned on by [nvn] async_chains, which needs it (a slot left bound but not declared would join every "
+                "chain early)");
+    }
 }
 bool on() {
     if (!st.loaded) load();
     return st.on;
 }
 bool live() { return st.live; }
-bool decl_filter() { return on(); }
+bool decl_filter() {
+    if (!st.loaded) load();
+    return st.decl;
+}
 
 bool listed(const ShaderInfo& cs) {
     for (const auto& p : st.prefixes)
@@ -5584,22 +5603,28 @@ uint64_t split_main(bool mark) {
     cs_close();
     wm_close();
     covl::flush();
-    const uint64_t v = mark ? chain_split_mark(*F) : (split_submission(*F) ? 1 : 0);
-    if (!v) return 0;
+    bool split = false;
+    const uint64_t v = mark ? chain_split_mark(*F, &split) : ((split = split_submission(*F)) ? 1 : 0);
+    if (!split) return 0;
     g_bound_pipeline = VK_NULL_HANDLE;
     g_dirty = kAllDirty;
     g_topo = VK_PRIMITIVE_TOPOLOGY_MAX_ENUM;
     g_restart_valid = false;
     g_vb_bound_in_cb = false;
     vrs_reset();
-    return v;
+    return v;      // 0 with the split done: the mark was refused (nvn_gpu.cpp turned the chains off)
 }
 
+// split: the parts after this point wait (a split here). At the end of the submission (kJoinEnd) no split is needed: its last part waits
+// for chain_wait anyway (flush_batch).
 void join(int why) {
     if (!st.running) return;
-    end_pass();
-    split_main(false);
+    if (why != kJoinEnd) {
+        end_pass();
+        split_main(false);
+    }
     chain_wait(*F, st.async_max);
+    if (chain_done_value() < st.async_max) ++st.n_join_busy;   // the main queue will wait on the GPU for it (the async work is still running)
     ++st.n_join;
     ++st.jn[why];
     st.join_passes += st.bidx - st.run_b;
@@ -5627,6 +5652,7 @@ void close_segment() {
     const uint64_t v = chain_submit(*F, st.acb, st.seg_stamp, st.seg_mark);
     st.acb = VK_NULL_HANDLE;
     ++st.n_seg;
+    if (!v) return;      // refused (logged; the chains are off now): nothing on the GPU to wait for, nothing learned
     if (!st.running) {
         st.running = true;
         st.run_b = st.seg_b;
@@ -5638,6 +5664,8 @@ void close_segment() {
         st.first_done = true;
         st.first = st.seg;
         st.first_all = st.seg_all;
+        st.first_late = st.seg_late;
+        st.first_arm_b = st.seg_arm_b;
     }
 }
 
@@ -5701,8 +5729,8 @@ void before_op(const RecordReader& r) {
     const Op op = r.op();
     if (st.seg_open) {
         if (op < Op::DrawArrays || op == Op::Dispatch || op == Op::DispatchIndirect || op == Op::FenceSync || op == Op::WaitSync ||
-            op == Op::CallCommands || op == Op::PushConstants)
-            return;                                  // the segment stays open (state, syncs, the next dispatch decides for itself)
+            op == Op::CallCommands || op == Op::PushConstants || op == Op::PushDebugGroup || op == Op::PopDebugGroup)
+            return;                                  // the segment stays open (state, syncs, labels, the next dispatch decides for itself)
         if (op == Op::Barrier) {
             // the game's barrier between two dispatches of the segment goes into the segment too, where the replay would record one
             if (!(game_barriers_tracked() && g_tracked && !g_pass_unsafe && !g_xfb_active && (!g_cs_open || cs_tracked_on()))) memory_barrier(st.acb);
@@ -5823,6 +5851,7 @@ bool start(const ShaderInfo& cs, const ProgLayout& pl, uint64_t indirect) {
         st.seg_stamp = stamp;
         st.seg_b = st.bidx;
         st.seg.clear();
+        st.seg_arm_b = late ? st.arm_b : 0;
         if (late) { ++st.n_late; st.late_passes += st.bidx - st.arm_b; } else ++st.n_early;
         st.armed = false;
     }
@@ -5864,7 +5893,7 @@ void begin_submit(const Frame& f) {
     st.seg_open = st.swapped = st.running = st.r_all = st.first_done = st.first_all = false;
     st.R.clear();
     st.async_max = 0;
-    st.live = f.split_ok && !g_trace;
+    st.live = f.split_ok && !g_trace && chain_alive();
     if (f.split_ok && g_trace) ++st.fb[kFbTrace];
     st.want_arm = st.live && st.learn_valid && st.learn_sub == st.sub_idx;
 }
@@ -5877,14 +5906,34 @@ void end_submit() {
         if (!st.learn_valid || st.learn_sub != st.sub_idx || st.P.size() + st.first.size() > 512) {
             st.P.clear();
             st.learn_anchor = 1;
+            st.learn_good = st.learn_clean = st.learn_miss = 0;
         }
         add_new(st.P, st.first);
         st.learn_valid = !st.first_all;
         st.learn_sub = st.sub_idx;
+        // The anchor moves later after a conflict, and back again: to the earliest anchor that gave a clean late segment after kAnchorBack
+        // frames in a row without a conflict, or (that anchor unknown or no better) to the first pass begin after kAnchorBack frames in a
+        // row whose first segment could not use an armed mark (the anchor may have been pushed past the segment by a one-off conflict).
+        if (st.pre_conflict) {
+            st.learn_anchor = std::max(st.learn_anchor, st.conflict_b + 1);
+            if (st.learn_good && st.learn_good <= st.conflict_b) st.learn_good = 0;   // that anchor met a conflict since: no longer known good
+            st.learn_clean = 0;
+        } else if (st.first_late) {
+            st.learn_good = st.learn_good ? std::min(st.learn_good, st.first_arm_b) : st.first_arm_b;
+            if (++st.learn_clean >= kAnchorBack) {
+                st.learn_clean = 0;
+                if (st.learn_good < st.learn_anchor) { st.learn_anchor = st.learn_good; ++st.n_anchor_back; }
+            }
+        }
+        if (st.first_late) st.learn_miss = 0;
+        else if (st.want_arm && ++st.learn_miss >= kAnchorBack) {
+            st.learn_miss = 0;
+            const uint32_t back = st.learn_good && st.learn_good < st.learn_anchor ? st.learn_good : 1;
+            if (back < st.learn_anchor) { st.learn_anchor = back; ++st.n_anchor_back; }
+        }
+    } else if (st.want_arm && ++st.learn_miss >= kAnchorBack) {
+        st.learn_valid = false;      // the expected segment did not come in this submission kAnchorBack times in a row
         st.learn_miss = 0;
-        if (st.pre_conflict) st.learn_anchor = std::max(st.learn_anchor, st.conflict_b + 1);
-    } else if (st.want_arm && ++st.learn_miss >= 8) {
-        st.learn_valid = false;
     }
     st.live = false;
 }
@@ -5893,7 +5942,9 @@ void end_submit() {
 void abort_submit() {
     if (!st.live) return;
     if (st.swapped && F) F->cb = st.main_cb;
-    if (st.async_max) chain_wait_host(st.async_max);
+    if (st.seg_open) chain_discard();     // its command buffer is never submitted
+    st.acb = VK_NULL_HANDLE;
+    if (st.async_max) chain_wait_host(st.async_max);   // bounded (1 s)
     st.swapped = st.seg_open = st.running = false;
     st.R.clear();
     st.live = false;
@@ -5920,12 +5971,15 @@ void frame_presented() {
     }
     NXLOG_I(kTag, "async chains: %llu segments (%llu dispatches) on the async queue; early %llu (mark right before), late %llu (armed mark, %.1f pass "
             "begins recorded between mark and segment on average); arms %llu, re-arms %llu; joins %llu after %.1f pass begins on average, "
-            "by what: %s; fallbacks to the main queue: %s",
+            "by what: %s; %llu of them found the async work unfinished (the main queue waited on the GPU); learned anchor moved back %llu "
+            "times; fallbacks to the main queue: %s",
             static_cast<unsigned long long>(st.n_seg), static_cast<unsigned long long>(st.n_disp), static_cast<unsigned long long>(st.n_early),
             static_cast<unsigned long long>(st.n_late), st.n_late ? static_cast<double>(st.late_passes) / static_cast<double>(st.n_late) : 0.0,
             static_cast<unsigned long long>(st.n_arms), static_cast<unsigned long long>(st.n_rearms), static_cast<unsigned long long>(st.n_join),
-            st.n_join ? static_cast<double>(st.join_passes) / static_cast<double>(st.n_join) : 0.0, jns.c_str(), fbs.empty() ? "none" : fbs.c_str());
+            st.n_join ? static_cast<double>(st.join_passes) / static_cast<double>(st.n_join) : 0.0, jns.c_str(),
+            static_cast<unsigned long long>(st.n_join_busy), static_cast<unsigned long long>(st.n_anchor_back), fbs.empty() ? "none" : fbs.c_str());
     st.n_seg = st.n_disp = st.n_early = st.n_late = st.late_passes = st.n_join = st.join_passes = st.n_arms = st.n_rearms = 0;
+    st.n_join_busy = st.n_anchor_back = 0;
     std::fill(std::begin(st.fb), std::end(st.fb), 0);
     std::fill(std::begin(st.jn), std::end(st.jn), 0);
 }
