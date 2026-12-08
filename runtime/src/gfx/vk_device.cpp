@@ -666,6 +666,15 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
         return false;
     };
 
+    if (want_validation && has_layer(kValidationLayer)) {
+        // the layer's own instance extensions (VK_EXT_validation_features: SyncVal below) are listed only when asked by layer name
+        uint32_t ln = 0;
+        vkEnumerateInstanceExtensionProperties(kValidationLayer, &ln, nullptr);
+        std::vector<VkExtensionProperties> lexts(ln);
+        vkEnumerateInstanceExtensionProperties(kValidationLayer, &ln, lexts.data());
+        lexts.resize(ln);
+        iexts.insert(iexts.end(), lexts.begin(), lexts.end());
+    }
     nxrt::gpu_capture::layer_check(has_layer("VK_LAYER_RENDERDOC_Capture"));   // [gfx] renderdoc: no layer, no captures
     std::vector<const char*> inst_layers, inst_exts;
     if (want_validation) {
@@ -700,6 +709,10 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     vfeat.pEnabledValidationFeatures = enables;
     const bool vfeat_ok = validation_ && has_iext(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
     if (vfeat_ok) inst_exts.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+    // the validation suite (tools/test/suites/validation.json) checks for this line: without the extension the layer runs without SyncVal.
+    // SyncVal over the extra queues (async compute, frame generation): idea from Dark-Emblem's v1.2.0 release notes (closed source:
+    // the idea only)
+    if (validation_) NXLOG_I(kTag, "validation: synchronization validation %s", vfeat_ok ? "on" : "off (no VK_EXT_validation_features)");
     extras::xess_instance_setup(iexts, inst_exts);   // XeSS's instance extensions, when it is chosen (temporal_xess.cpp)
 
     VkDebugUtilsMessengerCreateInfoEXT dbg = {VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};

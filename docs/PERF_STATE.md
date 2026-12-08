@@ -50,6 +50,7 @@ Switches of ideas that weren't merged (`zero_skip`, `NX_FP_FAST`, `fp_byval`, `c
 | `loading_draws` (#229) | Big load 4.00 vs 4.03 s |
 | Registers as named locals (xregs, vregs, x0–x7, SP) | Larger code from host spills (+27% on the hottest function) |
 | `preserve_none` calling convention | +0.4% static only |
+| Lifter modes `nvlocalv` (v8–v15 in locals), `nofn` (no `c->fn` store at entry), `leaflr` (no x30 store before a call to a proven leaf), on top of `nvlocal` | Laptop Dec 6, 3 runs a side: same fps as `nvlocal` alone (area 1 86.35 vs 86.06, area 5 86.18 vs 85.60, area 7 overlapping); removed from PR 331 |
 | NX_FP_FAST fast vector conversions (exact) | −3.8 to +0.4% fps by area: no gain |
 | JCC-erratum padding; back-end -O3 | Within noise |
 | Ring rewind (B3) | No gain; switch being removed (#257) |
