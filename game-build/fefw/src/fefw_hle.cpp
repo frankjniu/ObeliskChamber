@@ -1349,7 +1349,7 @@ extern "C" void nx_hle_sa_get_size_of(Ctx* c, void (*orig)(Ctx*)) {
 // takes any run), but the original always updates each run's neighbours one after another on one thread (with count >= 2 (W + 1), for
 // example, components 0 and 1 always share the first run); mode 2 can update such neighbours at the same time. A hidden dependency between
 // neighbours would show as a picture or behaviour difference, so mode 2 needs its own screenshot check.
-// FEFW_HLE_JOB_STATS (off by default; needs FEFW_HLE_JOB_GROUPS): every 5 s job_stats.log (in the working folder, as cull_verify.log) gets one line: groups,
+// FEFW_HLE_JOB_STATS (off by default; needs FEFW_HLE_JOB_GROUPS): every 5 s job_stats.log (next to NXRT_LOG's file when set, else the working folder) gets one line: groups,
 // components and time run by the main thread and by the workers, Drain and Wait time on the main thread, and (FEFW_HLE_JOB_STATS=2)
 // the heaviest single component of each main-thread run. Drain and Wait keep the lifted originals; the switch only times them.
 namespace {
@@ -1407,7 +1407,16 @@ void js_maybe_log(uint64_t t) {
     for (size_t i = 0; i < sizeof s / 8; ++i) to[i] = __atomic_exchange_n(&from[i], 0, __ATOMIC_RELAXED);   // no add lost between read and reset
     const double secs = double(t - g_js_since) / 1e9, ms = 1e-6;
     g_js_since = t;
-    FILE* f = fopen("job_stats.log", "a");
+    static char path[1024];
+    if (!path[0]) {   // next to NXRT_LOG's file when it is set (test runs keep logs out of the run folder), else the working folder
+        const char* e = getenv("NXRT_LOG");
+        size_t dir = 0;
+        if (e) for (size_t i = 0; e[i]; ++i) if (e[i] == '/' || e[i] == '\\') dir = i + 1;
+        if (dir >= sizeof path - 16) dir = 0;
+        if (dir) memcpy(path, e, dir);
+        memcpy(path + dir, "job_stats.log", 14);
+    }
+    FILE* f = fopen(path, "a");
     if (!f) return;
     const uint64_t comps = s.main_comps + s.worker_comps;
     fprintf(f, "%.1f s: groups %.0f/s; components %.0f/s, main ran %.1f%%; main in groups %.2f ms/s, workers %.2f ms/s; worker joins %.0f/s "
