@@ -54,7 +54,10 @@ builds come from the developer build, which applies none).
 The game is started with the case's environment (`NXRT_<SECTION>_<KEY>`), its own log, run record, screenshot and script output folders
 inside the case folder, the mouse kept off the menus, screenshot thumbnails on and the display kept awake. A run still going at the
 case's `timeout_s` is stopped. The game window is kept in the foreground for the whole run: once a second the runner checks it and
-raises it again when another window is in front, and writes the count and the seconds away to `focus.txt` in the case folder. A crash or freeze report the game wrote next to its exe during the run is copied into the case folder.
+raises it again when another program's window is in front, and writes the count and the seconds away to `focus.txt` in the case
+folder. It counts a loss only after the game's window first had the foreground and only after two samples in a row away (no
+foreground at all, as on the lock screen, is skipped), so a loss shorter than about 2 s is not seen. Machine file
+`"keep_focus": false` turns it off (on a PC someone works at during a suite: raising sends their keys to the game). A crash or freeze report the game wrote next to its exe during the run is copied into the case folder.
 Then the case's checks read what the run left behind, the result is compared with the last good run of the same case on this PC
 (`work\tests\history.jsonl`: new error lines, first frame, load time, frame rates, the driver), and a case with `reruns` is tried again
 when it fails: passing on a rerun is "flaky", not "pass".
