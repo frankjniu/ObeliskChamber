@@ -23,6 +23,7 @@
 #include "nxrt/gauge.h"
 #include "nxrt/kernel.h"
 #include "nxrt/log.h"
+#include "nxrt/module.h"
 
 namespace nxrt::kernel {
 namespace detail {
@@ -36,6 +37,56 @@ std::vector<KThread*> g_cv_waiters;      // waiting on a process-wide key
 std::vector<KThread*> g_addr_waiters;    // WaitForAddress
 
 std::atomic<uint64_t> g_sync_wakes{0};
+
+// [kernel] lock_stats = <seconds> (env NXRT_KERNEL_LOCK_STATS, default 0 = off): per guest mutex word, how often ArbitrateLock was entered,
+// how often it found the mutex free already (after lock_spin_us or the race), queued and for how long, how often an unlock handed it over to
+// a sleeping waiter, how often a thread came for it while it was handed over and its new owner had not run yet (a convoy), and
+// lock_spin_us polls (time, how many ended with the owner's release); the 10 words with the most
+// time blocked plus polled and the guest call chains that take each, every <seconds>. Counted under g_k.
+// Each word also keeps its most frequent guest call chains into ArbitrateLock: the first three return addresses in the game's own module
+// (main) found from x30 and the frame-pointer chain, the way [diag] wait_sites names its wait sites (svc.cpp wait_site_record), so a hot
+// word is named by the game code that takes it rather than by the SDK's lock function.
+struct LockChain { uint64_t ra[3] = {}; uint64_t n = 0; };
+struct LockStat {
+    uint64_t calls = 0, free_at_entry = 0, blocked = 0, blocked_ticks = 0, main_blocked = 0, main_ticks = 0, handovers = 0, convoys = 0,
+             spins = 0, spin_free = 0, spin_ticks = 0, main_spin_ticks = 0;
+    LockChain chains[4];          // the first 4 distinct chains seen in the window, with their counts
+    uint64_t other_chains = 0;    // calls from chains beyond those
+};
+// The calling guest thread's chain. Frames live just above sp on the thread's own stack, so a frame pointer outside [sp, sp + 256 KiB) or
+// not above the last one ends the walk: no memory query per step (svc.cpp does the same). Zeros where fewer than three are found.
+LockChain guest_chain() {
+    LockChain c;
+    const ::Ctx* ctx = current_ctx();
+    static std::atomic<const Module*> s_main{nullptr};   // looked up until the game's module is loaded
+    const Module* main_mod = s_main.load(std::memory_order_acquire);
+    if (!main_mod && (main_mod = module_by_name("main"))) s_main.store(main_mod, std::memory_order_release);
+    if (!ctx || !main_mod) return c;
+    int k = 0;
+    if (main_mod->contains(ctx->x[30])) c.ra[k++] = ctx->x[30];
+    uint64_t fp = ctx->x[29];
+    const uint64_t sp = ctx->x[31];
+    for (int depth = 0; depth < 12 && k < 3 && fp && (fp & 7) == 0; ++depth) {
+        if (fp < sp || fp - sp > (256u << 10)) break;
+        uint64_t next, lr;
+        std::memcpy(&next, reinterpret_cast<const void*>(fp), 8);
+        std::memcpy(&lr, reinterpret_cast<const void*>(fp + 8), 8);
+        if (main_mod->contains(lr) && (k == 0 || c.ra[k - 1] != lr)) c.ra[k++] = lr;
+        if (next <= fp) break;
+        fp = next;
+    }
+    return c;
+}
+void note_chain(LockStat& l, const LockChain& c) {
+    for (LockChain& e : l.chains) {
+        if (e.n && e.ra[0] == c.ra[0] && e.ra[1] == c.ra[1] && e.ra[2] == c.ra[2]) { e.n++; return; }
+        if (!e.n) { e = c; e.n = 1; return; }
+    }
+    l.other_chains++;
+}
+std::atomic<std::unordered_map<uint64_t, LockStat>*> g_lock_stats{nullptr};
+std::unordered_map<uint64_t, const KThread*> g_handed;   // word -> thread an unlock handed it to, until that thread runs (lock_stats only)
+bool is_main(const KThread& t) { return t.occ_group == 1 || t.name == "main"; }
 
 struct Guard {
     Guard() {
@@ -79,8 +130,13 @@ void unlock_mutex(uint64_t addr) {
     for (KThread* t : g_mutex_waiters)
         if (t != next && t->wait_mutex == addr) more++;
     remove_from(g_mutex_waiters, next);
+    auto* ls = g_lock_stats.load(std::memory_order_relaxed);
     store32(addr, next->wait_tag | (more ? kHandleWaitMask : 0));
     wake_thread(*next);
+    if (ls) {
+        (*ls)[addr].handovers++;
+        g_handed[addr] = next;
+    }
 }
 
 // Monotonic nanoseconds from the registered console's tick frequency, split so the multiplication cannot overflow.
@@ -144,6 +200,7 @@ bool name_listed(const std::vector<std::string>& v, const char* name) {
     return false;
 }
 void stats_report_loop(int64_t seconds);
+void lock_report_loop(int64_t seconds);
 // Physical cores of processor group 0 (SMT siblings counted once). 0 when the call fails.
 int physical_core_count() {
     DWORD len = 0;
@@ -202,6 +259,11 @@ const WaitTuning& wait_tuning() {      // first called before g_k is taken (conf
             g_stats.store(new std::unordered_map<const KThread*, WaitStats>, std::memory_order_release);
             std::thread(stats_report_loop, v.stats_s).detach();
         }
+        if (const int64_t ls = config_get_int("kernel", "lock_stats", 0); ls > 0) {
+            g_lock_stats.store(new std::unordered_map<uint64_t, LockStat>, std::memory_order_release);
+            std::thread(lock_report_loop, ls).detach();
+            NXLOG_I("kernel", "[kernel] lock_stats: per guest mutex counts every %lld s", static_cast<long long>(ls));
+        }
         return v;
     }();
     return w;
@@ -243,6 +305,55 @@ void stats_report_loop(int64_t seconds) {
         NXLOG_I("kernel", "wakes in %llds: event and session signals woke %llu waiters", static_cast<long long>(seconds),
                 static_cast<unsigned long long>(w - prev_w));
         prev_w = w;
+    }
+}
+
+void lock_report_loop(int64_t seconds) {
+    const double ms_per_tick = 1e3 / static_cast<double>(wait_tuning().hz);
+    for (;;) {
+        Sleep(static_cast<DWORD>(seconds * 1000));
+        std::unordered_map<uint64_t, LockStat> snap;
+        AcquireSRWLockExclusive(&g_k);
+        snap.swap(*g_lock_stats.load(std::memory_order_acquire));
+        g_handed.clear();
+        ReleaseSRWLockExclusive(&g_k);
+        std::vector<std::pair<uint64_t, const LockStat*>> rows;
+        LockStat all;
+        for (auto& kv : snap) {
+            rows.emplace_back(kv.first, &kv.second);
+            const LockStat& l = kv.second;
+            all.calls += l.calls, all.free_at_entry += l.free_at_entry, all.blocked += l.blocked, all.blocked_ticks += l.blocked_ticks;
+            all.main_blocked += l.main_blocked, all.main_ticks += l.main_ticks, all.handovers += l.handovers, all.convoys += l.convoys;
+            all.spins += l.spins, all.spin_free += l.spin_free, all.spin_ticks += l.spin_ticks;
+            all.main_spin_ticks += l.main_spin_ticks;
+        }
+        std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {   // blocked plus polled: a lock main only polls for still ranks
+            return a.second->blocked_ticks + a.second->spin_ticks > b.second->blocked_ticks + b.second->spin_ticks;
+        });
+        auto line = [&](const char* what, const LockStat& l) {
+            NXLOG_I("kernel", "locks in %llds: %s: ArbitrateLock %llu (found free %llu), blocked %llu for %.2f ms (main %llu for %.2f ms), "
+                    "handed to a sleeper %llu, convoys %llu; lock_spin_us polls %llu (owner released %llu) %.2f ms (main %.2f ms)",
+                    static_cast<long long>(seconds), what,
+                    static_cast<unsigned long long>(l.calls), static_cast<unsigned long long>(l.free_at_entry),
+                    static_cast<unsigned long long>(l.blocked), l.blocked_ticks * ms_per_tick, static_cast<unsigned long long>(l.main_blocked),
+                    l.main_ticks * ms_per_tick, static_cast<unsigned long long>(l.handovers), static_cast<unsigned long long>(l.convoys),
+                    static_cast<unsigned long long>(l.spins), static_cast<unsigned long long>(l.spin_free),
+                    l.spin_ticks * ms_per_tick, l.main_spin_ticks * ms_per_tick);
+        };
+        line("all mutexes", all);
+        NXLOG_I("kernel", "locks in %llds: lock_spin_us polls %llu (the owner released during it %llu) for %.2f ms (main %.2f ms)",
+                static_cast<long long>(seconds), static_cast<unsigned long long>(all.spins), static_cast<unsigned long long>(all.spin_free),
+                all.spin_ticks * ms_per_tick, all.main_spin_ticks * ms_per_tick);
+        for (size_t i = 0; i < rows.size() && i < 10; i++) {
+            const LockStat& l = *rows[i].second;
+            line(module_describe(rows[i].first).c_str(), l);
+            for (const LockChain& c : l.chains)
+                if (c.n)
+                    NXLOG_I("kernel", "locks in %llds:   %llu calls from %s <- %s <- %s", static_cast<long long>(seconds), static_cast<unsigned long long>(c.n),
+                            module_describe(c.ra[0]).c_str(), c.ra[1] ? module_describe(c.ra[1]).c_str() : "-", c.ra[2] ? module_describe(c.ra[2]).c_str() : "-");
+            if (l.other_chains)
+                NXLOG_I("kernel", "locks in %llds:   %llu calls from other chains", static_cast<long long>(seconds), static_cast<unsigned long long>(l.other_chains));
+        }
     }
 }
 
@@ -342,6 +453,7 @@ void sync_reset() {
     g_mutex_waiters.clear();
     g_cv_waiters.clear();
     g_addr_waiters.clear();
+    g_handed.clear();
 }
 
 }  // namespace detail
@@ -373,30 +485,65 @@ std::string sync_wait_report() {
 uint32_t arbitrate_lock(uint32_t owner, uint64_t addr, uint32_t tag) {
     if (addr & 3) return kInvalidAddress;
     const WaitTuning& wt = wait_tuning();
+    int64_t spin_t0 = 0, spin_t1 = 0;
+    bool spun_free = false;
     if (wt.lock_spin && (wt.lock_names.empty() || self().lock_spin_ok)) {
-        const int64_t end = qpc_now() + wt.lock_spin;
+        const int64_t start = qpc_now(), end = start + wt.lock_spin;
         for (uint32_t i = 0; load32(addr) == (owner | kHandleWaitMask); i++) {
             if ((i & 15) == 15 && qpc_now() >= end) break;
             YieldProcessor();
         }
+        if (g_lock_stats.load(std::memory_order_relaxed)) {        // [kernel] lock_stats: the poll's time, added under g_k below
+            spin_t0 = start, spin_t1 = qpc_now();
+            spun_free = load32(addr) != (owner | kHandleWaitMask);
+        }
     }
+    const LockChain chain = g_lock_stats.load(std::memory_order_relaxed) ? guest_chain() : LockChain{};
     Guard g;
     KThread& me = self();
-    if (load32(addr) != (owner | kHandleWaitMask)) return kOk;      // the owner already released it: the caller retries in guest code
+    auto* ls = g_lock_stats.load(std::memory_order_relaxed);
+    if (ls) {
+        LockStat& l = (*ls)[addr];
+        l.calls++;
+        note_chain(l, chain);
+        if (spin_t0) {
+            l.spins++, l.spin_free += spun_free, l.spin_ticks += static_cast<uint64_t>(spin_t1 - spin_t0);
+            if (is_main(me)) l.main_spin_ticks += static_cast<uint64_t>(spin_t1 - spin_t0);
+        }
+    }
+    if (load32(addr) != (owner | kHandleWaitMask)) {                // the owner already released it: the caller retries in guest code
+        if (ls) (*ls)[addr].free_at_entry++;
+        return kOk;
+    }
+    if (ls) {
+        auto h = g_handed.find(addr);
+        if (h != g_handed.end() && h->second != &me) (*ls)[addr].convoys++;   // its owner was handed it and has not run yet
+    }
     me.wake = false;
     me.wait_mutex = addr;
     me.wait_tag = tag;
     g_mutex_waiters.push_back(&me);
+    const int64_t t0 = ls ? qpc_now() : 0;
     block_on_wake(me, -1, 1);
+    if (auto* ls2 = g_lock_stats.load(std::memory_order_relaxed)) {   // g_k was released while asleep: the report may have swapped the map
+        const uint64_t dt = t0 ? static_cast<uint64_t>(std::max<int64_t>(0, qpc_now() - t0)) : 0;
+        LockStat& l = (*ls2)[addr];
+        l.blocked++, l.blocked_ticks += dt;
+        if (is_main(me)) l.main_blocked++, l.main_ticks += dt;
+        auto h = g_handed.find(addr);
+        if (h != g_handed.end() && h->second == &me) g_handed.erase(h);
+    }
     return me.wait_result;
 }
 
 uint32_t arbitrate_unlock(uint64_t addr) {
     if (addr & 3) return kInvalidAddress;
+    wait_tuning();          // reads the config (and logs) before g_k is taken
     Guard g;
     unlock_mutex(addr);
     return kOk;
 }
+
 
 uint32_t wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t tag, int64_t timeout_ns) {
     if (mutex & 3 || key & 3) return kInvalidAddress;
@@ -414,7 +561,12 @@ uint32_t wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t tag, int64
     g_cv_waiters.push_back(&me);
     store32(key, 1);
     unlock_mutex(mutex);
-    if (timeout_ns == 0 || !block_on_wake(me, timeout_ns, 2)) {
+    const bool woken = timeout_ns != 0 && block_on_wake(me, timeout_ns, 2);
+    if (g_lock_stats.load(std::memory_order_relaxed)) {
+        auto h = g_handed.find(mutex);
+        if (h != g_handed.end() && h->second == &me) g_handed.erase(h);
+    }
+    if (!woken) {
         // Timed out (not handed the mutex): leave the condition variable or the mutex queue a signal moved us to, return without
         // the mutex (the SDK re-locks it itself: TimedWait -> InternalCriticalSection::Enter).
         remove_from(g_cv_waiters, &me);
