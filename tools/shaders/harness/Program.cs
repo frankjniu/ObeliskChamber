@@ -1,4 +1,4 @@
-// spirv_harness: run our shader translator (Ampere front end, tools/shaders/translator) offline on extracted code blocks.
+// spirv_harness: run our shader translator (Ampere front end, tools/shaders/translate/NxShaderTranslator.csproj) offline on extracted code blocks.
 //
 //   spirv_harness <code.bin> <ctrl.bin> [-o out.spv]
 //       one stage: code block + control section (as ampere/extract_corpus.py writes them)

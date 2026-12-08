@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- Offline Ampere (NVN2) -> SPIR-V through our shader translator, built on Ryujinx's (MIT). See tools/shaders/README.md.
-       The translator is vendored in tools/shaders/translator (Ryubing a82350bb77 with our changes; see its README.md). -->
+  <!-- Offline Ampere (NVN2) -> SPIR-V through our shader translator (../translate/NxShaderTranslator.csproj), derived from
+       Ryujinx's (MIT). See tools/shaders/README.md. -->
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -16,7 +16,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../translator/Ryujinx.Graphics.Shader/Ryujinx.Graphics.Shader.csproj" />
+    <ProjectReference Include="../translate/NxShaderTranslator.csproj" />
   </ItemGroup>
 
 </Project>

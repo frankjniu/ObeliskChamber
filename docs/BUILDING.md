@@ -34,7 +34,7 @@ which build tools it found and runs, in order, with the log on screen:
 3. the recompile: lift and compile the six modules into `work\build\fefw` (the long step)
 4. the texture transcoder sources (astc-encoder, bc7enc_rdo)
 5. `ObeliskChamber.exe` in `game-build\fefw\build\release`
-6. the shader translator (Ryujinx's shader code, MIT, vendored in `tools\shaders\translator`): builds it
+6. the shader translator (our code in `tools\shaders`, derived from Ryujinx's, MIT): builds it
 7. the shaders: found in your romfs and translated to SPIR-V in `work\shaders\spirv`
 8. `ObeliskChamber.ini` in the run folder (`work\play` unless you choose another)
 
@@ -57,7 +57,7 @@ recomp\scripts\build_game.cmd fefw
 pwsh -File tools\textures\scripts\fetch_third_party.ps1
 pwsh -File game-build\scripts\build_fefw.ps1
 
-:: 5. the shader translator (Ryujinx's, vendored in tools\shaders\translator)
+:: 5. the shader translator (tools\shaders\translate, derived from Ryujinx's)
 dotnet build tools\shaders\harness\SpirvHarness.csproj -c Release
 
 :: 6. the shaders of your romfs, translated to SPIR-V

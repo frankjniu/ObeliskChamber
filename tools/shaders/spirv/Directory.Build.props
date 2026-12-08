@@ -1,5 +1,5 @@
 <Project>
-  <!-- Build products go to tools/shaders/build like the harness's and the translator's, never next to the sources. -->
+  <!-- Build products go to tools/shaders/build like the harness's and the translator's (../translate), never next to the sources. -->
   <PropertyGroup>
     <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)../build/obj/$(MSBuildProjectName)/</BaseIntermediateOutputPath>
     <BaseOutputPath>$(MSBuildThisFileDirectory)../build/bin/</BaseOutputPath>

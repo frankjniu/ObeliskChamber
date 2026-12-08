@@ -10,7 +10,7 @@
 //!            plus the installed mods' exefs/*.sites (lift_sites_file); not done while a mod has a site the build lacks
 //!   textures tools/textures/third_party: astc-encoder and bc7enc sources for the ASTC to BC7 transcoder (fetch_third_party.ps1)
 //!   exe      game-build/fefw/build/release/ObeliskChamber.exe (game-build/scripts/build_fefw.ps1)
-//!   harness  the shader translator (tools/shaders: vendored Ryujinx translator, dotnet build)
+//!   harness  the shader translator (tools/shaders: our translator, derived from Ryujinx's; dotnet build)
 //!   shaders  work/shaders/spirv: shaders found in the romfs and main, translated to SPIR-V
 //!   ini      ObeliskChamber.ini in the run folder (settings.rs)
 //! Pause kills the running step's process tree; the build tools keep finished work (ninja, the harness's results.tsv).
@@ -1096,7 +1096,7 @@ fn run_steps(r: &Runner, p: &Paths, jobs: usize) -> Result<bool, String> {
         }
     }
     if !p.harness().is_file() || !shaders_ok(p) {
-        // The translator's sources are in the repo (tools/shaders/translator, vendored from Ryubing, MIT).
+        // The translator's sources are in the repo (tools/shaders/translate/NxShaderTranslator.csproj, derived from Ryubing's, MIT).
         let mut c = Command::new("dotnet");
         c.args(["build", "tools\\shaders\\harness\\SpirvHarness.csproj", "-c", "Release"]);
         if !r.run("harness", "Building the shader translator", c, repo)? {

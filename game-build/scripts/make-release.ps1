@@ -8,7 +8,7 @@
 #   fefw_rt.dll + fefw_rt.lib   pwsh game-build\scripts\build_fefw.ps1 -Target fefw_rt -BuildDir build\rtdll -CMakeArgs "-DFEFW_RT_DLL=ON -DNXRT_DAV1D_ASM=ON"
 #                               (NASM 2.14+ on PATH: the movie decoder's assembly; docs/BUILDING.md)
 #   ObeliskChamber-launcher.exe           built here (npm, Rust) with the build machine's paths remapped, unless -Launcher names one
-#   the shader translator       vendored in tools\shaders\translator; this script runs dotnet publish
+#   the shader translator       tools\shaders\translate (the harness project references it); this script runs dotnet publish
 # Third-party payload, downloaded into the cache folder from the official sites: Zig (checked against ziglang.org's sha256), the Python
 # embeddable package, and the wheels of capstone, lz4, zbic and zstandard (pip, for CPython 3.13 win_amd64).
 param(
