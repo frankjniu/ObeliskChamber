@@ -136,6 +136,9 @@ namespace SpirvHarness
                 ("e", TargetLanguage.Spirv, TargetApi.Vulkan, true, () => State(InputTopology.Points, AlphaTestOp.GreaterOrEqual, 0.25f, false, true, true, false, false), true, true, false, false, false, true, false, false),
                 ("h", TargetLanguage.Spirv, TargetApi.OpenGL, false, () => State(InputTopology.Lines, AlphaTestOp.LessOrEqual, 0.1f, false, false, false, false, false), false, false, true, false, true, false, true, false),
                 ("i", TargetLanguage.Spirv, TargetApi.Vulkan, false, () => State(InputTopology.Triangles, AlphaTestOp.Greater, 0.6f, false, true, true, true, false), false, true, false, true, false, false, true, true),
+                // the state setups of the former GLSL variants c and f (the only TrianglesAdjacency, Equal and NotEqual runs), as SPIR-V
+                ("cv", TargetLanguage.Spirv, TargetApi.OpenGL, false, () => State(InputTopology.TrianglesAdjacency, AlphaTestOp.Equal, 1f, true, true, false, true, false), false, true, false, true, true, false, false, true),
+                ("fv", TargetLanguage.Spirv, TargetApi.Vulkan, false, () => State(InputTopology.Triangles, AlphaTestOp.NotEqual, 0.75f, true, false, false, true, true), false, true, false, true, false, false, true, true),
             };
 
             var scenarios = new List<(string name, Action<Env> run)>();

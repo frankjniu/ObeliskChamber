@@ -39,7 +39,9 @@ build no longer clone Ryujinx and patch it at build time. This is the first step
 - Ryujinx's GLSL back end (`CodeGen/Glsl` with its helper functions, and `Ryujinx.Common`'s `EmbeddedResources` that loaded them) is
   gone, with no replacement: `TargetLanguage.Glsl` now throws `NotSupportedException`, and the harness has no `--glsl` any more. For
   GLSL text to read, run `spirv-cross --vulkan-semantics` on the SPIR-V. The self-tests' GLSL variants went with it (5,796 of the
-  24,500 expectations); every other expectation is unchanged.
+  24,500 expectations); every other expectation is unchanged. The setups only they ran (driver `c` and `f`: TrianglesAdjacency,
+  alpha test Equal and NotEqual; texture `g` and `gd`: their format and flag combinations; memory `ogl`: the OpenGL API) came
+  back as SPIR-V variants `cv`, `fv`, `gv`, `gdv` and `spvgl` (4,347 expectations, made by the build before the GLSL removal).
 - The Ampere front end no longer is a partial of Ryujinx's `InstEmit`: the Maxwell emitter helpers it used (constant-buffer,
   local and shared loads and stores, atomics, votes and ballots, float and integer comparisons, predicate logic, half
   immediates) and the decoder enums it names are our copies in `../ampere/frontend/EmitHelpers.cs`, the LOP3 truth tables in
@@ -53,7 +55,7 @@ Each replacement writes byte-identical output to the code it replaced, checked o
 identical in a byte comparison of the two `spirv` folders, also with `--debug-mode` for the structurizer) and in any build on the 45 synthetic programs of `--warp-tests` and the 222 code blocks of `corpus/sascha_dksh`
 (`scripts/dksh_to_corpus.py`, then `--batch`, also with `--no-float64`, `--host moltenvk`, `--no-divergent-barriers`, `--debug-mode`, `--native-iabs` and a combination).
 Since then the check after a translator change is `../scripts/check_translator.sh` (build, `--warp-tests`, `--self-tests`: about
-2,700 synthetic Ampere programs under the same 7 option sets against `../harness/selftests_expected.tsv`; `../README.md`, Translator check),
+3,300 synthetic Ampere programs under the same 7 option sets against `../harness/selftests_expected.tsv`; `../README.md`, Translator check),
 which reaches everything the sascha corpus reaches through Ampere code.
 What is left of Ryujinx here: the decoder and instruction emitters for Maxwell (the Ampere front end still runs five of them), the IR types, the AST node types and the resource
 definitions, the shared types at the assembly root (the gpu accessor interface, graphics state, program info and descriptors, the

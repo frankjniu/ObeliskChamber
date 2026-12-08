@@ -61,7 +61,7 @@ uniform buffers with binding 0 reserved for the support buffer, set 1 storage bu
 tools/shaders/scripts/check_translator.sh [out dir] [--no-build]   # build, --warp-tests, --self-tests; exit 0 = pass (about 10 s)
 ```
 
-`--self-tests <out dir> [--update] [--expected <tsv>] [--only <name part>] [flags]` translates about 2,700 synthetic Ampere programs
+`--self-tests <out dir> [--update] [--expected <tsv>] [--only <name part>] [flags]` translates about 3,300 synthetic Ampere programs
 (warp ops, driver scenarios, every stage's attributes and system registers, memory and atomics, textures, LOP3/PLOP3, half ops,
 control flow including BRX, fixed-seed random branchy programs, the emitter helpers through reflection) under 7 option sets (none,
 `--no-float64`, `--host moltenvk`, `--no-divergent-barriers`, `--debug-mode`, `--native-iabs`, all combined) and compares the sha256

@@ -152,6 +152,9 @@ namespace SpirvHarness
                 ("h2", TargetLanguage.Spirv, true,  4, true,  false, false, true,  true,  true,  TextureFormat.R16Snorm, true,  false),
                 ("hb", TargetLanguage.Spirv, false, 2, true,  true,  false, false, false, true,  TextureFormat.R16G16B16A16Snorm, true,  true),
                 ("hn", TargetLanguage.Spirv, true,  0, true,  false, false, true,  false, true,  TextureFormat.R8Unorm, false, false),
+                // the format and flag combinations of the former GLSL variants g and gd, as SPIR-V
+                ("gv",  TargetLanguage.Spirv, true,  8, true,  true,  true,  false, false, true,  TextureFormat.R8G8Snorm, false, false),
+                ("gdv", TargetLanguage.Spirv, false, 0, false, false, false, false, false, false, TextureFormat.R8G8B8A8Unorm, true,  false),
             };
             // vertex attribute formats for vertex-as-compute: 0 float, 1 packed, 2 packed rgb10a2 signed sint, 3 rgb10a2 signed
             // normalized (float), 4 sint, 5 uint, 6..7 float
@@ -298,6 +301,7 @@ namespace SpirvHarness
                 ("unal", TargetLanguage.Spirv, TargetApi.Vulkan, true, false, false),
                 ("nosep", TargetLanguage.Spirv, TargetApi.Vulkan, false, true, false),
                 ("s1d", TargetLanguage.Spirv, TargetApi.Vulkan, false, false, true),
+                ("spvgl", TargetLanguage.Spirv, TargetApi.OpenGL, false, false, false), // the former GLSL variant ogl's API, as SPIR-V
             };
             foreach (var (name, stage, emit) in progs)
             foreach (var v in variants)
