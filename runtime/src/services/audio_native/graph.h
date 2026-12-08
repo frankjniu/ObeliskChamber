@@ -1,129 +1,111 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Step 3 of replacing the Ryujinx.Audio port: our own update of the mix graph. It reads the splitter part of the game's update (splitter
-// states and their destination lists), updates each mix's volumes, destination and effect order, keeps the mix graph's edges, and sorts
-// the mixes (by distance from the final mix, or topologically when splitters are in use). The state stays in the port's objects in the
-// work buffer, laid out byte for byte as the port lays it out, because the port's generator, its DSP and the shadow comparison read it;
-// GraphAccess (a friend of MixContext, NodeStates and SplitterContext) reaches the parts the port keeps private.
+// Our own update of the mix graph. It reads the splitter part of the game's update (splitter states and their destination lists), updates
+// each mix's volumes, destination and effect order, keeps the mix graph's edges, and sorts the mixes (by distance from the final mix, or
+// topologically when splitters are in use). The state is our own (state.h).
 //
 // The rules follow Ryujinx.Audio's SplitterContext, SplitterState, SplitterDestination, MixInfo, MixContext and NodeStates (Ryujinx,
-// MIT). Our code. On valid input the result is the same as the port's, checked in tests/test_audio_native_server.cpp and
-// test_audio_native_graph.cpp and, in play, by [audio] updater = shadow. Deliberate differences, on bad game input only: a splitter
-// destination id out of range is skipped (the port reads past its array), a splitter destination's mix id at or past the mix count adds
-// no edge, and an effect whose processing order equals the order array's size ends the walk (the port writes the next mix's first slot).
-// A mix's own id and its destination mix id are used unchecked, as in the port (the update's mix checks bound the destination).
+// MIT). Our code. On valid input the result is the same as the port's, checked in tests/test_audio_native_graph.cpp and, update for
+// update, in tests/test_audio_native_session.cpp. Deliberate differences, on bad game input only: a splitter destination id out of range
+// is skipped (the port reads past its array), a splitter destination's mix id at or past the mix count adds no edge, and an effect whose
+// processing order equals the order array's size ends the walk (the port writes the next mix's first slot). A mix's own id and its
+// destination mix id are used unchecked, as in the port (the update's mix checks bound the destination).
 #pragma once
 #include <algorithm>
 #include <cstdint>
 #include <type_traits>
 #include <vector>
 
-#include "../audren/Server/StateUpdater.h"
+#include "../audren/Server/Splitter/SequenceReader.h"
+#include "../audren/Utils/BitUtils.h"
+#include "sort.h"
+#include "state.h"
 
 namespace nxrt::audio_native {
 
 namespace ar = ::nxrt::audren;
 
-struct GraphAccess {
-    static uint32_t splitter_count(const ar::SplitterContext& s) { return static_cast<uint32_t>(s._splitters.Length); }
-    static uint32_t destination_total(const ar::SplitterContext& s) {
-        return static_cast<uint32_t>(s._splitterDestinationsV2.IsEmpty() ? s._splitterDestinationsV1.Length : s._splitterDestinationsV2.Length);
+// Depth-first topological sort of the mix graph. Mixes are pushed in index order and finished after their destinations; a mix reached
+// again while still open is a cycle, which clears the result and fails. The result lists the mixes in the order they finished. As on the
+// console (and in Ryujinx's NodeStates), the walk's stack is not emptied when a cycle stops it: the next sort starts with what was left.
+inline bool tsort(MixContext& m) {
+    const int32_t n = m.Edges.GetNodeCount();
+    enum : uint8_t { Unknown, Open, Done };
+    std::vector<uint8_t>& state = m.NodeState;
+    std::vector<int32_t>& result = m.TsortResult;
+    std::vector<int32_t>& stack = m.Stack;
+    if (n <= 0) {
+        state.clear(), result.clear();
+        return true;
     }
-    static ar::Span<int32_t> sorted(ar::MixContext& m) { return m._sortedMixes; }
-    // The sort's counters kept in the NodeStates object itself (not in the work buffer), for tests.
-    static int32_t tsort_count(const ar::NodeStates& n) { return n._tsortResultIndex; }
-    static int32_t stack_depth(const ar::NodeStates& n) { return n._stack.GetCurrentCount(); }
-
-    // Depth-first topological sort of the mix graph into the node states' own storage (bit sets, result array and stack), so the work
-    // buffer ends up as the port leaves it. Mixes are pushed in index order and finished after their destinations; a mix reached again
-    // while still open is a cycle, which clears the result and fails.
-    static bool tsort(ar::NodeStates& n, const ar::EdgeMatrix& edges) {
-        auto reset = [&] {
-            n._discovered.Reset();
-            n._finished.Reset();
-            n._tsortResultIndex = 0;
-            n._resultArray.Fill(-1);
-        };
-        reset();
-        if (n._nodeCount <= 0) return true;
-        auto& open = n._discovered;
-        auto& done = n._finished;
-        auto& stack = n._stack;
-        for (int32_t i = 0; i < n._nodeCount; i++) {
-            if (!open.Test(i) && !done.Test(i)) stack.Push(i);
-            while (stack.GetCurrentCount() > 0) {
-                const int32_t top = stack.Top();
-                if (open.Test(top)) {  // all its destinations are done
-                    open.Reset(top);
-                    done.Set(top);
-                    n._resultArray[static_cast<size_t>(n._tsortResultIndex++)] = top;
-                    stack.Pop();
-                } else if (done.Test(top)) {  // pushed twice, finished through the other path
-                    stack.Pop();
-                } else {
-                    open.Set(top);
-                    for (int32_t j = 0; j < edges.GetNodeCount(); j++) {
-                        if (!edges.Connected(top, j)) continue;
-                        if (open.Test(j)) {
-                            reset();
-                            return false;
-                        }
-                        if (!done.Test(j)) stack.Push(j);
+    state.assign(static_cast<size_t>(n), Unknown);
+    result.clear();
+    for (int32_t i = 0; i < n; i++) {
+        if (state[static_cast<size_t>(i)] == Unknown) stack.push_back(i);
+        while (!stack.empty()) {
+            const int32_t top = stack.back();
+            uint8_t& st = state[static_cast<size_t>(top)];
+            if (st == Open) {  // all its destinations are done
+                st = Done;
+                result.push_back(top);
+                stack.pop_back();
+            } else if (st == Done) {  // pushed twice, finished through the other path
+                stack.pop_back();
+            } else {
+                st = Open;
+                for (int32_t j = 0; j < n; j++) {
+                    if (!m.Edges.Connected(top, j)) continue;
+                    if (state[static_cast<size_t>(j)] == Open) {
+                        state.assign(static_cast<size_t>(n), Unknown);
+                        result.clear();
+                        return false;
                     }
+                    if (state[static_cast<size_t>(j)] != Done) stack.push_back(j);
                 }
             }
         }
-        return true;
     }
-};
+    return true;
+}
 
 // The splitter destination at `id`, or a null one when the id is out of range.
-inline ar::SplitterDestination splitter_destination(ar::SplitterContext& sp, int32_t id) {
-    if (id < 0 || static_cast<uint32_t>(id) >= GraphAccess::destination_total(sp)) return ar::SplitterDestination();
+inline SplitterDestination splitter_destination(SplitterContext& sp, int32_t id) {
+    if (id < 0 || static_cast<uint32_t>(id) >= sp.destination_total()) return SplitterDestination();
     return sp.GetDestination(id);
 }
 
 // One splitter destination's volumes, destination mix and (version 2) filters.
 template <class P>
-void splitter_destination_update(ar::SplitterContext& sp, const P& p) {
-    using I = ar::ISplitterDestinationInParameter<P>;
-    ar::SplitterDestination d = splitter_destination(sp, I::Id(p));
+void splitter_destination_update(SplitterContext& sp, const P& p) {
+    using I = DestinationParam<P>;
+    SplitterDestination d = splitter_destination(sp, I::id(p));
     if (d.IsNull()) return;
-    auto apply = [&](auto& dst) {
-        if (dst.Id != I::Id(p)) return;
-        dst.DestinationId = I::DestinationId(p);
-        I::MixBufferVolume(p).CopyTo(dst.MixBufferVolume());
-        if constexpr (std::is_same_v<std::decay_t<decltype(dst)>, ar::SplitterDestinationVersion2>) {
-            const auto f = I::BiquadFilters2(p);
-            dst.GetBiquadFilterParameter(0) = f[0];
-            dst.GetBiquadFilterParameter(1) = f[1];
-        }
-        // Without the explicit reset flag, the ramp restarts when the destination comes into use.
-        const bool reset = sp.IsSplitterPrevVolumeResetSupported ? I::ResetPrevVolume(p) : (!dst.IsUsed && I::IsUsed(p));
-        if (reset) {
-            dst.MixBufferVolume().CopyTo(dst.PreviousMixBufferVolume());
-            dst.NeedToUpdateInternalState = false;
-        }
-        dst.IsUsed = I::IsUsed(p);
-    };
-    if (auto* v2 = d.GetV2RefOrNull()) apply(*v2);
-    else apply(*d.GetV1RefOrNull());
+    SplitterDestinationData& dst = *d.Data();
+    if (dst.Id != I::id(p)) return;
+    dst.DestinationId = I::destination(p);
+    std::copy(I::volumes(p), I::volumes(p) + ar::MixBufferCountMax, dst.Mix.begin());
+    if (sp.Version == 2) dst.Filters = I::filters(p);
+    // Without the explicit reset flag, the ramp restarts when the destination comes into use.
+    const bool reset = sp.IsSplitterPrevVolumeResetSupported ? I::reset_prev_volume(p) : (!dst.IsUsed && I::used(p));
+    if (reset) {
+        dst.PreviousMix = dst.Mix;
+        dst.NeedToUpdateInternalState = false;
+    }
+    dst.IsUsed = I::used(p);
 }
-
 // One splitter: its destination list is rebuilt from the ids that follow the parameter. Before the splitter bug fix revision, the
 // count is capped at the destinations per splitter. A splitter given no destinations keeps its old count (as the port does).
-inline void splitter_state_update(ar::SplitterContext& sp, ar::SplitterState& s, const ar::SplitterInParameter& p, ar::SequenceReader& in) {
+inline void splitter_state_update(SplitterContext& sp, SplitterState& s, const ar::SplitterInParameter& p, ar::SequenceReader& in) {
     s.ClearLinks();
     const int32_t count = sp.IsBugFixed ? p.destination_count : std::min(sp.GetDestinationCountPerStateForCompatibility(), p.destination_count);
     if (count > 0) {
-        ar::SplitterDestination prev;
+        SplitterDestination prev;
         for (int32_t i = 0; i < count; i++) {
             int32_t id = 0;
             in.ReadLittleEndian(id);
-            ar::SplitterDestination d = splitter_destination(sp, id);
+            SplitterDestination d = splitter_destination(sp, id);
             if (d.IsNull()) continue;
             if (prev.IsNull()) s.SetDestination(d);
-            else if (auto* v2 = prev.GetV2RefOrNull()) v2->Link(*d.GetV2RefOrNull());
-            else prev.GetV1RefOrNull()->Link(*d.GetV1RefOrNull());
+            else prev.Link(d);
             prev = d;
         }
         s.DestinationCount = count;
@@ -136,7 +118,7 @@ inline void splitter_state_update(ar::SplitterContext& sp, ar::SplitterState& s,
 }
 
 template <class P>
-bool splitter_destination_read(ar::SplitterContext& sp, ar::SequenceReader& in) {
+bool splitter_destination_read(SplitterContext& sp, ar::SequenceReader& in) {
     const P p = in.GetRefOrRefToCopy<P>();
     if (!p.IsMagicValid()) {
         in.Rewind(static_cast<int64_t>(sizeof(P)));
@@ -147,14 +129,14 @@ bool splitter_destination_read(ar::SplitterContext& sp, ar::SequenceReader& in) 
 }
 
 // The splitter part of the update. Returns false when the header's magic is wrong (the update then fails).
-inline bool splitters_update(ar::SplitterContext& sp, ar::SequenceReader& in) {
+inline bool splitters_update(SplitterContext& sp, ar::SequenceReader& in) {
     if (!sp.UsingSplitter()) return true;
     const ar::SplitterInParameterHeader h = in.GetRefOrRefToCopy<ar::SplitterInParameterHeader>();
     if (!h.IsMagicValid()) {
         in.Rewind(static_cast<int64_t>(sizeof(h)));
         return false;
     }
-    const uint32_t states = GraphAccess::splitter_count(sp);
+    const uint32_t states = sp.splitter_count();
     for (uint32_t i = 0; i < states; i++) sp.GetState(static_cast<int32_t>(i)).ClearNewConnectionFlag();
     for (uint32_t i = 0; i < h.splitter_count; i++) {
         const ar::SplitterInParameter p = in.GetRefOrRefToCopy<ar::SplitterInParameter>();
@@ -179,8 +161,8 @@ inline bool splitters_update(ar::SplitterContext& sp, ar::SequenceReader& in) {
 
 // Point the mix at its destination (a mix, or a splitter's destination mixes) in the graph. Returns true when the graph changed:
 // another destination, or the splitter it sends to was given a new destination list this update.
-inline bool mix_connect(ar::MixInfo& m, ar::EdgeMatrix& edges, const ar::MixParameter& p, ar::SplitterContext& sp) {
-    const uint32_t splitters = GraphAccess::splitter_count(sp);
+inline bool mix_connect(MixInfo& m, EdgeMatrix& edges, const ar::MixParameter& p, SplitterContext& sp) {
+    const uint32_t splitters = sp.splitter_count();
     const bool relinked = m.DestinationSplitterId < splitters && sp.GetState(static_cast<int32_t>(m.DestinationSplitterId)).HasNewConnection;
     if (m.DestinationMixId == p.destination_mix_id && m.DestinationSplitterId == p.destination_splitter_id && !relinked) return false;
     edges.RemoveEdges(m.MixId);
@@ -188,9 +170,9 @@ inline bool mix_connect(ar::MixInfo& m, ar::EdgeMatrix& edges, const ar::MixPara
     if (p.destination_mix_id != ar::Constants::UnusedMixId) {
         edges.Connect(m.MixId, p.destination_mix_id);
     } else if (p.destination_splitter_id < splitters) {
-        ar::SplitterState& s = sp.GetState(static_cast<int32_t>(p.destination_splitter_id));
+        SplitterState& s = sp.GetState(static_cast<int32_t>(p.destination_splitter_id));
         for (int32_t i = 0; i < s.DestinationCount; i++) {
-            const ar::SplitterDestination d = s.GetData(i);
+            const SplitterDestination d = s.GetData(i);
             if (d.IsNull()) continue;
             const int32_t to = d.DestinationId();
             if (to != ar::Constants::UnusedMixId && to >= 0 && to < nodes) edges.Connect(m.MixId, to);
@@ -203,7 +185,7 @@ inline bool mix_connect(ar::MixInfo& m, ar::EdgeMatrix& edges, const ar::MixPara
 
 // One used mix's update. Returns true when the mix graph changed (so the mixes are sorted again).
 template <class Effects>
-bool mix_update(ar::MixInfo& m, ar::EdgeMatrix& edges, const ar::MixParameter& p, Effects& fx, ar::SplitterContext& sp, ar::BehaviourInfo& b) {
+bool mix_update(MixInfo& m, EdgeMatrix& edges, const ar::MixParameter& p, Effects& fx, SplitterContext& sp, BehaviourInfo& b) {
     m.Volume = p.volume;
     m.SampleRate = p.sample_rate;
     m.BufferCount = p.buffer_count;
@@ -232,10 +214,10 @@ bool mix_update(ar::MixInfo& m, ar::EdgeMatrix& edges, const ar::MixParameter& p
 }
 
 // Each mix's first buffer: the mixes' buffers follow each other in mix id order.
-inline void mix_buffer_offsets(ar::MixContext& mixes) {
+inline void mix_buffer_offsets(MixContext& mixes) {
     uint32_t offset = 0;
     for (uint32_t i = 0; i < mixes.GetCount(); i++) {
-        ar::MixInfo& m = mixes.GetState(static_cast<int32_t>(i));
+        MixInfo& m = mixes.GetState(static_cast<int32_t>(i));
         m.BufferOffset = offset;
         offset += m.BufferCount;
     }
@@ -243,52 +225,52 @@ inline void mix_buffer_offsets(ar::MixContext& mixes) {
 
 // Without splitters: each used mix's distance from the final mix (along destination mixes), then the mixes farthest first. Equal
 // distances keep .NET Array.Sort's order (ArraySortHelper, a port of .NET's introsort), as the port's order of commands depends on it.
-inline void mix_sort_by_distance(ar::MixContext& mixes) {
+inline void mix_sort_by_distance(MixContext& mixes) {
     const uint32_t n = mixes.GetCount();
-    const ar::Span<int32_t> sorted = GraphAccess::sorted(mixes);
+    std::vector<int32_t>& sorted = mixes.Sorted();
     for (uint32_t i = 0; i < n; i++) mixes.GetState(static_cast<int32_t>(i)).ClearDistanceFromFinalMix();
     for (uint32_t i = 0; i < n; i++) {
-        ar::MixInfo& m = mixes.GetState(static_cast<int32_t>(i));
+        MixInfo& m = mixes.GetState(static_cast<int32_t>(i));
         sorted[i] = static_cast<int32_t>(i);
         if (!m.IsUsed) continue;
-        uint32_t distance = ar::MixInfo::InvalidDistanceFromFinalMix;
+        uint32_t distance = MixInfo::InvalidDistanceFromFinalMix;
         if (m.MixId != ar::Constants::FinalMixId) {
             // Walk towards the final mix until a mix with a known distance; a walk longer than the mix count is a loop.
             int32_t id = m.MixId;
             for (distance = 0; distance < n; distance++) {
                 if (id == ar::Constants::UnusedMixId) {
-                    distance = ar::MixInfo::InvalidDistanceFromFinalMix;
+                    distance = MixInfo::InvalidDistanceFromFinalMix;
                     break;
                 }
-                const ar::MixInfo& step = mixes.GetState(id);
-                if (step.DistanceFromFinalMix != ar::MixInfo::InvalidDistanceFromFinalMix) {
+                const MixInfo& step = mixes.GetState(id);
+                if (step.DistanceFromFinalMix != MixInfo::InvalidDistanceFromFinalMix) {
                     distance = step.DistanceFromFinalMix + 1;
                     break;
                 }
                 id = step.DestinationMixId;
                 if (id == ar::Constants::FinalMixId) break;
             }
-            if (distance > n) distance = ar::MixInfo::InvalidDistanceFromFinalMix;
+            if (distance > n) distance = MixInfo::InvalidDistanceFromFinalMix;
         }
         m.DistanceFromFinalMix = distance;
     }
-    std::vector<int32_t> order(sorted.Data, sorted.Data + n);
-    ar::ArraySortHelper::IntrospectiveSort(ar::Span<int32_t>(order), [&](int32_t a, int32_t b) {
+    std::vector<int32_t> order(sorted.begin(), sorted.begin() + n);
+    netsort::sort(order.data(), static_cast<int32_t>(n), [&](int32_t a, int32_t b) {
         const uint32_t da = mixes.GetState(a).DistanceFromFinalMix, db = mixes.GetState(b).DistanceFromFinalMix;
         return db < da ? -1 : (db > da ? 1 : 0);
     });
-    ar::Span<int32_t>(order).CopyTo(sorted);
+    std::copy(order.begin(), order.end(), sorted.begin());
     mix_buffer_offsets(mixes);
 }
 
 // With splitters: the topological order of the graph, sources first. Returns false for a graph with a cycle (the update then fails and
 // the old order stays).
-inline bool mix_sort_by_graph(ar::MixContext& mixes, ar::SplitterContext& sp) {
+inline bool mix_sort_by_graph(MixContext& mixes, SplitterContext& sp) {
     if (sp.UsingSplitter()) {
-        if (!GraphAccess::tsort(mixes.NodeStates, mixes.EdgeMatrix)) return false;
-        const ar::Span<const int32_t> done = mixes.NodeStates.GetTsortResult();
-        const ar::Span<int32_t> sorted = GraphAccess::sorted(mixes);
-        for (size_t i = 0; i < done.Length; i++) sorted[i] = done[done.Length - 1 - i];
+        if (!tsort(mixes)) return false;
+        const std::vector<int32_t>& done = mixes.TsortResult;
+        std::vector<int32_t>& sorted = mixes.Sorted();
+        for (size_t i = 0; i < done.size(); i++) sorted[i] = done[done.size() - 1 - i];
     }
     mix_buffer_offsets(mixes);
     return true;

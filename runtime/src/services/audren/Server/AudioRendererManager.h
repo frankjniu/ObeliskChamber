@@ -25,7 +25,7 @@
 #include "../Integration/IWritableEvent.h"
 #include "../audren_types.h"
 #include "AudioRenderSystem.h"
-#include "../../audio_native/audio_thread.h"
+#include "../../audio_native/port_thread.h"
 #include "nxrt/kernel.h"
 #include "nxrt/log.h"
 
@@ -253,7 +253,7 @@ class AudioRendererManager {
         // Our addition: [audio] thread = native builds, renders and paces each frame on this one thread (audio_native/audio_thread.h).
         if (audio_native::thread_mode() == audio_native::ThreadMode::Native) {
             audio_native::run_audio_thread(
-                Processor, _isRunning,
+                "native audio thread", _isRunning,
                 [this] {
                     std::lock_guard<std::mutex> guard(_sessionLock);
                     for (AudioRenderSystem* renderer : _sessions) {
@@ -262,7 +262,7 @@ class AudioRendererManager {
                         }
                     }
                 },
-                [] { return audio_native::upd_mode() == audio_native::UpdMode::Shadow; });
+                [this] { return audio_native::ThreadAccess::render_sessions(Processor); }, [this] { return Processor.DeviceQueuedNanoseconds(); });
             TimerResolutionScope::Release();
             return;
         }
@@ -293,14 +293,8 @@ class AudioRendererManager {
 
             const auto generated = std::chrono::steady_clock::now();
 
-            {
-                // [audio] updater = shadow (our own; not in the C#): a shadow update copies and puts back the whole work buffer, so the
-                // DSP must not run during one (update_hook.h). Other modes take no lock here.
-                std::unique_lock<std::mutex> gate;
-                if (audio_native::upd_mode() == audio_native::UpdMode::Shadow) gate = std::unique_lock<std::mutex>(audio_native::shadow_dsp_gate());
-                Processor.Signal();
-                Processor.Wait();
-            }
+            Processor.Signal();
+            Processor.Wait();
 
             // Diagnostics, not in the C#: a frame that took long to generate (waiting for the renderer's lock, which the guest's update holds)
             // or to render and pace is where a sound card would starve.

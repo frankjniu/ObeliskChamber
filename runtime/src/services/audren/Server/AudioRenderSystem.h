@@ -58,8 +58,6 @@
 #include "Voice/VoiceContext.h"
 #include "Voice/VoiceInfo.h"
 #include "nxrt/log.h"
-#include "../../audio_native/server_hook.h"
-#include "../../audio_native/update_hook.h"
 
 namespace nxrt::audren {
 
@@ -76,10 +74,16 @@ inline void gauge_set(std::atomic<int64_t>& total, int64_t& mine, int64_t now) {
 
 class AudioRendererManager;
 
-struct AudioRenderSystemTestAccess;  // tests only (tests/test_audio_native_server.cpp): runs GenerateCommandList one frame at a time
+struct AudioRenderSystemTestAccess;  // tests only (tests/test_audio_native_session.cpp): runs GenerateCommandList one frame at a time
+}  // namespace nxrt::audren
+namespace nxrt::audio_native {
+struct PortAccess;  // our addition (not in Ryujinx): [audio] renderer = shadow runs a port session frame by frame (audio_native/port_shadow.h)
+}  // namespace nxrt::audio_native
+namespace nxrt::audren {
 
 class AudioRenderSystem {
     friend struct AudioRenderSystemTestAccess;
+    friend struct ::nxrt::audio_native::PortAccess;
   private:
     std::mutex _lock;
 
@@ -223,71 +227,31 @@ class AudioRenderSystem {
 
         RendererSystemContext context = GetContext();
 
-        // [audio] generator (our own; not in the C#): our command generator instead of, or compared with, this one (server_hook.h).
-        const audio_native::GenMode genMode = audio_native::gen_mode();
-        audio_native::ServerRefs nativeRefs{_workBufferMemory, context, _voiceContext, _mixContext, _effectContext, _sinkContext, _splitterContext,
-                                            _performanceManager.get(), _sampleCount};
+        CommandGenerator commandGenerator(commandBuffer, context, _voiceContext, _mixContext, _effectContext, _sinkContext, _splitterContext,
+                                          _performanceManager.get());
 
-        if (genMode == audio_native::GenMode::Native) {
-            auto frame = std::make_shared<audio_native::Frame>();
-            audio_native::generate(nativeRefs, *commandList, *frame);
-            commandList->NativeFrame = std::move(frame);
-            _voiceDropCount = 0;  // no voice dropping: the PC renders every voice
-        } else {
-            thread_local audio_native::Frame shadowFrame;
-            thread_local audio_native::Snapshot shadowBefore, shadowOurs, shadowPort;
-            const bool shadow = genMode == audio_native::GenMode::Shadow && audio_native::shadow_supported(nativeRefs, *commandList);
-            if (shadow) {
-                shadowBefore.take(nativeRefs);
-                audio_native::generate(nativeRefs, *commandList, shadowFrame);
-                shadowOurs.take(nativeRefs);
-                shadowBefore.restore(nativeRefs);
-            }
+        _voiceContext.Sort();
+        commandGenerator.GenerateVoices();
 
-            CommandGenerator commandGenerator(commandBuffer, context, _voiceContext, _mixContext, _effectContext, _sinkContext, _splitterContext,
-                                              _performanceManager.get());
+        uint32_t voicesEstimatedTime = static_cast<uint32_t>(_voiceDropParameter * static_cast<float>(commandBuffer.EstimatedProcessingTime));
 
-            _voiceContext.Sort();
-            commandGenerator.GenerateVoices();
+        commandGenerator.GenerateSubMixes();
+        commandGenerator.GenerateFinalMixes();
+        commandGenerator.GenerateSinks();
 
-            uint32_t voicesEstimatedTime = static_cast<uint32_t>(_voiceDropParameter * static_cast<float>(commandBuffer.EstimatedProcessingTime));
+        uint32_t totalEstimatedTime = static_cast<uint32_t>(_voiceDropParameter * static_cast<float>(commandBuffer.EstimatedProcessingTime));
 
-            commandGenerator.GenerateSubMixes();
-            commandGenerator.GenerateFinalMixes();
-            commandGenerator.GenerateSinks();
+        if (_voiceDropEnabled) {
+            int64_t maxDspTime = GetMaxAllocatedTimeForDsp();
 
-            if (genMode == audio_native::GenMode::Shadow) {
-                int64_t firstDiff = -1;
-                uint8_t diffType = 0;
-                const char* stateWhere = nullptr;
-                if (shadow) {
-                    firstDiff = audio_native::first_difference(shadowFrame, *commandList);
-                    if (firstDiff >= 0) {
-                        const size_t at = static_cast<size_t>(firstDiff);
-                        diffType = at < commandList->Commands.size() ? static_cast<uint8_t>(commandList->Commands[at]->GetCommandType())
-                                                                     : static_cast<uint8_t>(shadowFrame.records[at].port_type);
-                    }
-                    shadowPort.take(nativeRefs);
-                    const char* where = nullptr;
-                    if (!shadowOurs.same(shadowPort, where)) stateWhere = where;
-                }
-                audio_native::note_generator_shadow(!shadow, firstDiff, diffType, stateWhere, *commandList);
-            }
+            // C# computes this difference in uint (it wraps) and widens it to long afterwards.
+            uint32_t restEstimateTimeUnsigned = totalEstimatedTime - voicesEstimatedTime;
+            int64_t restEstimateTime = static_cast<int64_t>(restEstimateTimeUnsigned);
 
-            uint32_t totalEstimatedTime = static_cast<uint32_t>(_voiceDropParameter * static_cast<float>(commandBuffer.EstimatedProcessingTime));
+            int64_t deltaTimeDsp = std::max<int64_t>(maxDspTime - restEstimateTime, 0);
 
-            if (_voiceDropEnabled) {
-                int64_t maxDspTime = GetMaxAllocatedTimeForDsp();
-
-                // C# computes this difference in uint (it wraps) and widens it to long afterwards.
-                uint32_t restEstimateTimeUnsigned = totalEstimatedTime - voicesEstimatedTime;
-                int64_t restEstimateTime = static_cast<int64_t>(restEstimateTimeUnsigned);
-
-                int64_t deltaTimeDsp = std::max<int64_t>(maxDspTime - restEstimateTime, 0);
-
-                _voiceDropCount = ComputeVoiceDrop(commandBuffer, voicesEstimatedTime, deltaTimeDsp);
-            }
-        }  // [audio] generator != native
+            _voiceDropCount = ComputeVoiceDrop(commandBuffer, voicesEstimatedTime, deltaTimeDsp);
+        }
 
         _voiceContext.UpdateForCommandGeneration();
 
@@ -697,43 +661,7 @@ class AudioRenderSystem {
     ResultCode Update(Span<uint8_t> output, Span<uint8_t> performanceOutput, Span<const uint8_t> input) {
         std::lock_guard<std::mutex> guard(_lock);
 
-        // [audio] updater (our own; not in the C#): our update reader instead of, or compared with, this one (update_hook.h).
-        const audio_native::UpdMode updMode = audio_native::upd_mode();
-        if (updMode == audio_native::UpdMode::Ryujinx) return UpdateLocked(output, performanceOutput, input);
-        audio_native::UpdateRefs refs{Span<uint8_t>(_workBufferMemory), _behaviourInfo, _memoryPools, _voiceContext, _mixContext,
-                                      _effectContext, _sinkContext, _splitterContext, _performanceManager.get(), GetMixBufferCount(),
-                                      _isActive, _elapsedFrameCount};
-        if (updMode == audio_native::UpdMode::Native) {
-            uint64_t updateStartTicks = GetSystemTicks();
-            output.Clear();
-            ResultCode result = audio_native::update(refs, input, output, performanceOutput);
-            if (result != ResultCode::Success) return result;
-            if (_systemEvent != nullptr) _systemEvent->Clear();
-            TrackUsage();
-            _totalElapsedTicksUpdating += GetSystemTicks() - updateStartTicks;
-            return result;
-        }
-
-        // Shadow: ours on the real state with private reply buffers, then the state goes back and the port's reader runs as always.
-        // The DSP thread writes the work buffer without _lock, so it is held off for the whole comparison.
-        std::lock_guard<std::mutex> dspGate(audio_native::shadow_dsp_gate());
-        thread_local audio_native::UpdateSnapshot before, ours, theirs;
-        thread_local std::vector<uint8_t> oursOut, oursPerf;
-        oursOut.assign(output.Length, 0);
-        oursPerf.assign(performanceOutput.begin(), performanceOutput.end());  // as the port's run starts from
-        audio_native::Replaced replaced;
-        before.take(refs);
-        const ResultCode oursResult = audio_native::update(refs, input, Span<uint8_t>(oursOut), Span<uint8_t>(oursPerf), &replaced);
-        ours.take(refs);
-        before.restore(refs, replaced);
-        const ResultCode result = UpdateLocked(output, performanceOutput, input);
-        theirs.take(refs);
-        const char* where = "";
-        const bool stateDiffers = !ours.same(theirs, where);
-        const bool replyDiffers = std::memcmp(oursOut.data(), output.Data, output.Length) != 0 ||
-                                  std::memcmp(oursPerf.data(), performanceOutput.Data, performanceOutput.Length) != 0;
-        audio_native::note_updater_shadow(oursResult != result, replyDiffers, stateDiffers, where);
-        return result;
+        return UpdateLocked(output, performanceOutput, input);
     }
 
   private:

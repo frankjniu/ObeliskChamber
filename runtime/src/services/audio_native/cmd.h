@@ -1,27 +1,90 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Our own command list: what one audio frame asks the DSP to do, as plain records. Step 2 of replacing the Ryujinx.Audio port: the
-// bridge (bridge.h) runs these records, so whoever builds them (today a conversion of the port's command list, next our own command
-// generator) is independent of the DSP. Field meanings follow the console's DSP commands; the order and contents of a frame's list
-// must match what the port's CommandGenerator builds (Ryujinx, MIT), which the shadow mode checks.
+// Our own command list: what one audio frame asks the DSP to do, as plain records. Our generator (generator.h) builds them and our DSP
+// (bridge.h) runs them on a frame's mix buffers (FrameBuffers); port_bridge.h converts the port's command lists into the same records
+// (tests). Field meanings follow the console's DSP commands; the order and contents of a frame's list match what the Ryujinx.Audio port's
+// CommandGenerator builds (Ryujinx, MIT; CommandType's values are its), checked in tests/test_audio_native_session.cpp.
 //
-// Voice, filter, depop and effect-result memory is still the port's layout (audren_types.h / VoiceState); the records point at it.
+// Voice, filter, depop and effect-result memory has the console's layout (audren_types.h: VoiceState, BiquadFilterState,
+// EffectResultState); the records point at the session's copies.
 #pragma once
 #include <cstdint>
 #include <cstring>
 #include <variant>
 #include <vector>
 
-#include "../audren/Dsp/Command/ICommand.h"
 #include "../audren/audren_types.h"
+#include "protocol.h"
 #include "voice_source.h"
 
 namespace nxrt::audren {
-class UpsamplerInfo;
+class IHardwareDevice;
+class ICommand;
 }
 
 namespace nxrt::audio_native {
 
 namespace ar = ::nxrt::audren;
+
+// The console's DSP command types (the values Ryujinx.Audio's CommandType uses), for logs and per-type counts.
+enum class CommandType : uint8_t {
+    Invalid,
+    PcmInt16DataSourceVersion1,
+    PcmInt16DataSourceVersion2,
+    PcmFloatDataSourceVersion1,
+    PcmFloatDataSourceVersion2,
+    AdpcmDataSourceVersion1,
+    AdpcmDataSourceVersion2,
+    Volume,
+    VolumeRamp,
+    BiquadFilter,
+    BiquadFilterFloatCoeff,
+    Mix,
+    MixRamp,
+    MixRampGrouped,
+    DepopPrepare,
+    DepopForMixBuffers,
+    Delay,
+    Upsample,
+    DownMixSurroundToStereo,
+    AuxiliaryBuffer,
+    DeviceSink,
+    CircularBufferSink,
+    Reverb,
+    Reverb3d,
+    Performance,
+    ClearMixBuffer,
+    CopyMixBuffer,
+    LimiterVersion1,
+    LimiterVersion2,
+    MultiTapBiquadFilter,
+    MultiTapBiquadFilterFloatCoeff,
+    CaptureBuffer,
+    Compressor,
+    BiquadFilterAndMix,
+    BiquadFilterAndMixFloatCoeff,
+    MultiTapBiquadFilterAndMix,
+    MultiTapBiquadFilterAndMixFloatCoef,
+    AuxiliaryBufferGrouped,
+    FillMixBuffer,
+    BiquadFilterCrossFade,
+    MultiTapBiquadFilterCrossFade,
+    FillBuffer,
+};
+
+// The DSP's clock (steady clock nanoseconds, or the tests' clock: dsp_switch.cpp).
+uint64_t dsp_now_ns();
+void set_dsp_clock_for_tests(uint64_t (*now)());  // null: the steady clock again
+
+// One frame's mix buffers and where it goes: BufferCount buffers of SampleCount floats (voice channels after the mixes').
+struct FrameBuffers {
+    ar::Span<float> Buffers;
+    uint32_t SampleCount = 0;
+    uint32_t SampleRate = 0;
+    uint32_t BufferCount = 0;
+    ar::IHardwareDevice* OutputDevice = nullptr;
+    uint64_t StartTime = 0;  // dsp_now_ns() when the frame began (performance markers count from it)
+    uint64_t GetTimeElapsedSinceDspStartedProcessing() const { return dsp_now_ns() - StartTime; }
+};
 
 // Field-wise equality for the port's wire structs the records carry (filters, aux addresses).
 inline bool operator==(const ar::BiquadFilterParameter2& a, const ar::BiquadFilterParameter2& b) {
@@ -174,7 +237,16 @@ struct CircularSinkCmd {
 };
 // Step 5 (upsample.h): the upsampler, the device sink and performance markers.
 struct UpsampleCmd {
-    ar::UpsamplerInfo* info = nullptr;  // the session's upsampler: input buffer indices, per-channel state, output buffer
+    // The session's upsampler: its output (48 kHz frames, one per channel slot), its inputs (source count and buffer indices, as the
+    // sink set them) and each channel's history.
+    float* out = nullptr;
+    size_t out_len = 0;
+    uint32_t out_samples = 0;
+    uint32_t source_count = 0;
+    const uint16_t* indices = nullptr;
+    size_t indices_len = 0;
+    UpsamplerChannelState* states = nullptr;
+    size_t states_len = 0;
     uint32_t buffer_count = 0;          // the frame's mix buffer count (caps the channels upsampled)
     uint32_t in_samples = 0;            // the frame's sample count at the renderer's rate
     uint32_t count = 0;                 // inputs, and their buffer indices (copied for the list comparison)

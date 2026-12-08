@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Our mix sort (src/services/audio_native/graph.h) against the Ryujinx.Audio port's MixContext, on random mix graphs: the topological
 // sort used with splitters (acyclic graphs, graphs with a cycle, self edges, nodes reached twice) and the distance sort used without
-// them (chains, loops, unused mixes, equal distances). The sorted order, every mix's distance and buffer offset, and the whole node-state
-// storage (bit sets, result array, stack) must match byte for byte.
+// them (chains, loops, unused mixes, equal distances). The sorted order and every mix's distance and buffer offset must match.
 #include <cstdint>
 #include <algorithm>
 #include <cstring>
@@ -12,6 +11,8 @@
 #include <vector>
 
 #include "../src/services/audio_native/graph.h"
+#include "../src/services/audren/Server/Mix/MixContext.h"
+#include "../src/services/audren/Server/Splitter/SplitterContext.h"
 #include "test_framework.h"
 
 NXTEST_GROUP(svc_audio_native_graph)
@@ -21,8 +22,8 @@ namespace ar = nxrt::audren;
 
 namespace {
 
-// One mix context over its own storage, built as the renderer builds it.
-struct Graph {
+// One mix context of the port's over its own storage, built as the renderer builds it.
+struct PortGraph {
     int32_t n;
     std::vector<int32_t> sorted, order;
     std::vector<ar::MixInfo> mixes;
@@ -30,7 +31,7 @@ struct Graph {
     ar::MixContext ctx;
     ar::BehaviourInfo behaviour;
 
-    explicit Graph(int32_t count)
+    explicit PortGraph(int32_t count)
         : n(count),
           sorted(static_cast<size_t>(count)),
           order(static_cast<size_t>(count) * 4),
@@ -42,12 +43,21 @@ struct Graph {
         ctx.Initialize(ar::Span<int32_t>(sorted), ar::Span<ar::MixInfo>(mixes), ar::Span<uint8_t>(nodes), ar::Span<uint8_t>(edges));
     }
 };
+// Ours.
+struct OurGraph {
+    int32_t n;
+    an::BehaviourInfo behaviour;
+    an::MixContext ctx;
+    explicit OurGraph(int32_t count) : n(count) {
+        behaviour.SetUserRevision(ar::BehaviourInfo::BaseRevisionMagic + ar::BehaviourInfo::Revision15);
+        ctx.Initialize(static_cast<uint32_t>(count), 4, behaviour);
+    }
+};
 
 // A random mix setup, the same on both graphs: used flags, buffer counts, destinations (sometimes a loop or an unused id), edges.
-void setup(Graph& a, Graph& b, std::mt19937& r, bool allow_cycles) {
+void setup(OurGraph& a, PortGraph& b, std::mt19937& r, bool allow_cycles) {
     const int32_t n = a.n;
     for (int32_t i = 0; i < n; i++) {
-        ar::MixInfo* m[2] = {&a.ctx.GetState(i), &b.ctx.GetState(i)};
         const bool used = i == 0 || r() % 5 != 0;
         const uint32_t buffers = 1 + r() % 6;
         int32_t dest = ar::Constants::UnusedMixId;
@@ -58,25 +68,28 @@ void setup(Graph& a, Graph& b, std::mt19937& r, bool allow_cycles) {
                 default: dest = static_cast<int32_t>(r() % static_cast<uint32_t>(i)); break;  // towards the final mix
             }
         }
-        for (ar::MixInfo* x : m) x->IsUsed = used, x->MixId = i, x->BufferCount = buffers, x->DestinationMixId = dest;
+        an::MixInfo& x = a.ctx.GetState(i);
+        x.IsUsed = used, x.MixId = i, x.BufferCount = buffers, x.DestinationMixId = dest;
+        ar::MixInfo& y = b.ctx.GetState(i);
+        y.IsUsed = used, y.MixId = i, y.BufferCount = buffers, y.DestinationMixId = dest;
     }
-    for (Graph* g : {&a, &b}) g->ctx.EdgeMatrix.Initialize(ar::Span<uint8_t>(g->edges), n);
+    a.ctx.Edges.Initialize(n);
+    b.ctx.EdgeMatrix.Initialize(ar::Span<uint8_t>(b.edges), n);
     // Edges: mostly towards lower ids (acyclic); with cycles on, some back edges and self edges.
     for (int32_t s = 0; s < n; s++) {
         for (int32_t d = 0; d < n; d++) {
             bool on = d < s && r() % 3 == 0;
             if (allow_cycles && d >= s && r() % (n * 3) == 0) on = true;
-            if (on) a.ctx.EdgeMatrix.Connect(s, d), b.ctx.EdgeMatrix.Connect(s, d);
+            if (on) a.ctx.Edges.Connect(s, d), b.ctx.EdgeMatrix.Connect(s, d);
         }
     }
 }
 
-bool same(Graph& a, Graph& b) {
-    if (a.sorted != b.sorted || a.nodes != b.nodes || a.edges != b.edges) return false;
-    if (an::GraphAccess::tsort_count(a.ctx.NodeStates) != an::GraphAccess::tsort_count(b.ctx.NodeStates)) return false;
-    if (an::GraphAccess::stack_depth(a.ctx.NodeStates) != an::GraphAccess::stack_depth(b.ctx.NodeStates)) return false;
+bool same(OurGraph& a, PortGraph& b) {
+    if (a.ctx.Sorted() != b.sorted) return false;
     for (int32_t i = 0; i < a.n; i++) {
-        const ar::MixInfo &x = a.ctx.GetState(i), &y = b.ctx.GetState(i);
+        const an::MixInfo& x = a.ctx.GetState(i);
+        const ar::MixInfo& y = b.ctx.GetState(i);
         if (x.DistanceFromFinalMix != y.DistanceFromFinalMix || x.BufferOffset != y.BufferOffset) return false;
     }
     return true;
@@ -94,7 +107,11 @@ struct Splitters {
         c.splitter_count = 1, c.splitter_destination_count = 1;
         ar::WorkBufferAllocator alloc{ar::Span<uint8_t>(work)};
         ctx.Initialize(b, c, alloc, ar::Span<ar::BiquadFilterState>(bqf));
+        an::BehaviourInfo ob;
+        ob.SetUserRevision(ar::BehaviourInfo::BaseRevisionMagic + ar::BehaviourInfo::Revision15);
+        ours.Initialize(ob, 1, 1);
     }
+    an::SplitterContext ours;
 };
 
 }  // namespace
@@ -103,23 +120,25 @@ NXTEST(native_graph_sort_matches_the_port) {
     std::mt19937 r(11);
     Splitters sp;
     REQUIRE(sp.ctx.UsingSplitter());
+    REQUIRE(sp.ours.UsingSplitter());
     int cycles = 0, sorted_ok = 0;
     for (int t = 0; t < 3000; t++) {
         const int32_t n = 1 + static_cast<int32_t>(r() % 24);
         const bool allow_cycles = t % 3 == 0;
-        Graph a(n), b(n);
+        OurGraph a(n);
+        PortGraph b(n);
         setup(a, b, r, allow_cycles);
-        // Leftovers from an earlier sort stay in the storage; both start from the same bytes.
-        for (size_t k = 0; k < a.nodes.size(); k++) a.nodes[k] = b.nodes[k] = static_cast<uint8_t>(r());
-        a.ctx.NodeStates.Initialize(ar::Span<uint8_t>(a.nodes), n);
+        // Leftovers from an earlier sort stay in the port's storage.
+        for (size_t k = 0; k < b.nodes.size(); k++) b.nodes[k] = static_cast<uint8_t>(r());
         b.ctx.NodeStates.Initialize(ar::Span<uint8_t>(b.nodes), n);
-        const bool ours = an::mix_sort_by_graph(a.ctx, sp.ctx);
+        const bool ours = an::mix_sort_by_graph(a.ctx, sp.ours);
         const bool theirs = b.ctx.Sort(sp.ctx);
         CHECK_EQ(ours, theirs);
         CHECK_MSG(same(a, b), "topological sort differs");
         (ours ? sorted_ok : cycles)++;
 
-        Graph c(n), d(n);
+        OurGraph c(n);
+        PortGraph d(n);
         setup(c, d, r, allow_cycles);
         an::mix_sort_by_distance(c.ctx);
         d.ctx.Sort();
@@ -165,6 +184,16 @@ struct Side {
         sp.Initialize(b, c, alloc, ar::Span<ar::BiquadFilterState>(bqf));
         for (int32_t i = 0; i < kMx; i++) mixes[static_cast<size_t>(i)] = ar::MixInfo(ar::Span<int32_t>(order.data() + i * kOrder, kOrder), b);
         mx.Initialize(ar::Span<int32_t>(sorted), ar::Span<ar::MixInfo>(mixes), ar::Span<uint8_t>(nodes), ar::Span<uint8_t>(edges));
+    }
+};
+struct OurSide {
+    an::BehaviourInfo b;
+    an::SplitterContext sp;
+    an::MixContext mx;
+    explicit OurSide(int32_t rev) {
+        b.SetUserRevision(ar::BehaviourInfo::BaseRevisionMagic + (rev << 24));
+        sp.Initialize(b, kSp, kDst);
+        mx.Initialize(kMx, kOrder, b);
     }
 };
 
@@ -228,48 +257,60 @@ std::vector<uint8_t> splitter_input(std::mt19937& r, int32_t version, bool float
     return v;
 }
 
-// Field by field (the destination lists hold pointers into each side's own buffer, so lists compare by id).
-bool same_graph(Side& a, Side& b) {
+// Field by field (the destination lists hold pointers into each side's own storage, so lists compare by id).
+int g_why = 0;  // which check failed (for the failure message)
+bool same_graph(Side& a, OurSide& b) {
+    if (a.sp.UsingSplitter() != b.sp.UsingSplitter()) return (g_why = 1, false);
     for (int32_t i = 0; a.sp.UsingSplitter() && i < kSp; i++) {
-        ar::SplitterState &x = a.sp.GetState(i), &y = b.sp.GetState(i);
+        ar::SplitterState& x = a.sp.GetState(i);
+        an::SplitterState& y = b.sp.GetState(i);
         if (x.Id != y.Id || x.SampleRate != y.SampleRate || x.DestinationCount != y.DestinationCount || x.HasNewConnection != y.HasNewConnection)
-            return false;
-        ar::SplitterDestination dx = x.Destination(), dy = y.Destination();
+            return (g_why = 2, false);
+        ar::SplitterDestination dx = x.Destination();
+        an::SplitterDestination dy(y.First);
         for (int k = 0; k < kDst + 2; k++) {
-            if (dx.IsNull() != dy.IsNull()) return false;
+            if (dx.IsNull() != dy.IsNull()) return (g_why = 3, false);
             if (dx.IsNull()) break;
-            if (dx.Id() != dy.Id()) return false;
+            if (dx.Id() != dy.Id()) return (g_why = 4, false);
             dx = dx.Next(), dy = dy.Next();
         }
     }
     for (int32_t i = 0; a.sp.UsingSplitter() && i < kDst; i++) {
-        ar::SplitterDestination x = a.sp.GetDestination(i), y = b.sp.GetDestination(i);
-        if (x.Id() != y.Id() || x.DestinationId() != y.DestinationId() || x.IsConfigured() != y.IsConfigured()) return false;
-        if (std::memcmp(x.MixBufferVolume().Data, y.MixBufferVolume().Data, x.MixBufferVolume().Length * 4) != 0) return false;
-        if (std::memcmp(x.PreviousMixBufferVolume().Data, y.PreviousMixBufferVolume().Data, x.PreviousMixBufferVolume().Length * 4) != 0) return false;
-        if (x.Next().IsNull() != y.Next().IsNull() || (!x.Next().IsNull() && x.Next().Id() != y.Next().Id())) return false;
+        ar::SplitterDestination x = a.sp.GetDestination(i);
+        an::SplitterDestination y = b.sp.GetDestination(i);
+        if (x.Id() != y.Id() || x.DestinationId() != y.DestinationId() || x.IsConfigured() != y.IsConfigured()) return (g_why = 5, false);
+        if (std::memcmp(x.MixBufferVolume().Data, y.MixBufferVolume().Data, x.MixBufferVolume().Length * 4) != 0) return (g_why = 6, false);
+        if (std::memcmp(x.PreviousMixBufferVolume().Data, y.PreviousMixBufferVolume().Data, x.PreviousMixBufferVolume().Length * 4) != 0) return (g_why = 7, false);
+        if (x.Next().IsNull() != y.Next().IsNull() || (!x.Next().IsNull() && x.Next().Id() != y.Next().Id())) return (g_why = 8, false);
+        const an::SplitterDestinationData& d = *y.Data();
         if (auto* v1 = x.GetV1RefOrNull()) {
-            auto* w1 = y.GetV1RefOrNull();
-            if (v1->IsUsed != w1->IsUsed || v1->NeedToUpdateInternalState != w1->NeedToUpdateInternalState) return false;
+            if (v1->IsUsed != d.IsUsed || v1->NeedToUpdateInternalState != d.NeedToUpdateInternalState) return (g_why = 9, false);
         } else {
-            auto *v2 = x.GetV2RefOrNull(), *w2 = y.GetV2RefOrNull();
-            if (v2->IsUsed != w2->IsUsed || v2->NeedToUpdateInternalState != w2->NeedToUpdateInternalState) return false;
+            auto* v2 = x.GetV2RefOrNull();
+            if (v2->IsUsed != d.IsUsed || v2->NeedToUpdateInternalState != d.NeedToUpdateInternalState) return (g_why = 10, false);
             for (int32_t f = 0; f < 2; f++)
-                if (std::memcmp(&v2->GetBiquadFilterParameter(f), &w2->GetBiquadFilterParameter(f), sizeof(ar::BiquadFilterParameter2)) != 0)
-                    return false;
+                if (std::memcmp(&v2->GetBiquadFilterParameter(f), &y.GetBiquadFilterParameter(f), sizeof(ar::BiquadFilterParameter2)) != 0)
+                    return (g_why = 11, false);
         }
     }
     for (int32_t i = 0; i < kMx; i++) {
-        const ar::MixInfo &x = a.mx.GetState(i), &y = b.mx.GetState(i);
+        ar::MixInfo& x = a.mx.GetState(i);
+        an::MixInfo& y = b.mx.GetState(i);
         if (x.Volume != y.Volume || x.SampleRate != y.SampleRate || x.BufferCount != y.BufferCount || x.IsUsed != y.IsUsed ||
             x.MixId != y.MixId || x.NodeId != y.NodeId || x.BufferOffset != y.BufferOffset || x.DistanceFromFinalMix != y.DistanceFromFinalMix ||
             x.DestinationMixId != y.DestinationMixId || x.DestinationSplitterId != y.DestinationSplitterId)
-            return false;
-        if (std::memcmp(x.MixBufferVolume().Data, y.MixBufferVolume().Data, x.MixBufferVolume().Length * 4) != 0) return false;
+            return (g_why = 12, false);
+        if (std::memcmp(x.MixBufferVolume().Data, y.MixBufferVolume().Data, x.MixBufferVolume().Length * 4) != 0) return (g_why = 13, false);
+        const ar::Span<int32_t> ox = x.EffectProcessingOrderArray(), oy = y.EffectProcessingOrderArray();
+        if (ox.Length != oy.Length || std::memcmp(ox.Data, oy.Data, ox.Length * 4) != 0) return (g_why = 14, false);
     }
-    return a.order == b.order && a.sorted == b.sorted && a.nodes == b.nodes && a.edges == b.edges &&
-           an::GraphAccess::tsort_count(a.mx.NodeStates) == an::GraphAccess::tsort_count(b.mx.NodeStates) &&
-           an::GraphAccess::stack_depth(a.mx.NodeStates) == an::GraphAccess::stack_depth(b.mx.NodeStates);
+    if (a.sorted != b.mx.Sorted()) return (g_why = 15, false);
+    // The edges (with splitters): every pair, and the bit one past the last mix that a destination id equal to the count sets.
+    if (a.b.IsSplitterSupported())
+        for (int32_t s = 0; s < kMx; s++)
+            for (int32_t d = 0; d < kMx; d++)
+                if (a.mx.EdgeMatrix.Connected(s, d) != b.mx.Edges.Connected(s, d)) return (g_why = 16, false);
+    return true;
 }
 
 }  // namespace
@@ -279,7 +320,8 @@ bool same_graph(Side& a, Side& b) {
 NXTEST(native_graph_updates_match_the_port_at_every_revision) {
     for (int32_t rev : {1, 2, 4, 5, 11, 12, 13, 14, 15}) {
         std::mt19937 r(static_cast<uint32_t>(100 + rev));
-        Side a(rev), b(rev);
+        Side a(rev);
+        OurSide b(rev);
         CHECK_EQ(a.sp.UsingSplitter(), rev >= 2);
         int failures = 0, sorts = 0;
         for (int frame = 0; frame < 300; frame++) {
@@ -309,24 +351,22 @@ NXTEST(native_graph_updates_match_the_port_at_every_revision) {
                     }
                 }
                 // The update reader's steps around the mix's own update (updater.h mixes()).
-                for (Side* s : {&a, &b}) {
-                    ar::MixInfo& mi = s->mx.GetState(m);
-                    bool& dirty = s == &a ? dirty_a : dirty_b;
+                auto step = [&](auto& mi, bool& dirty, auto&& update) {
                     if (p.is_used != mi.IsUsed) {
                         mi.IsUsed = p.is_used;
                         if (p.is_used) mi.ClearEffectProcessingOrder();
                         dirty = true;
                     }
-                    if (!mi.IsUsed) continue;
-                    if (s == &a) dirty |= mi.Update(s->mx.EdgeMatrix, p, fx, s->sp, s->b);
-                    else dirty |= an::mix_update(mi, s->mx.EdgeMatrix, p, fx, s->sp, s->b);
-                }
+                    if (mi.IsUsed) dirty |= update(mi);
+                };
+                step(a.mx.GetState(m), dirty_a, [&](ar::MixInfo& mi) { return mi.Update(a.mx.EdgeMatrix, p, fx, a.sp, a.b); });
+                step(b.mx.GetState(m), dirty_b, [&](an::MixInfo& mi) { return an::mix_update(mi, b.mx.Edges, p, fx, b.sp, b.b); });
             }
             CHECK_EQ(dirty_a, dirty_b);
             if (dirty_a) {
                 sorts++;
                 bool ok_a = true, ok_b = true;
-                if (a.b.IsSplitterSupported() && a.sp.UsingSplitter()) {
+                if (a.b.IsSplitterSupported() && b.sp.UsingSplitter()) {
                     ok_a = a.mx.Sort(a.sp);
                     ok_b = an::mix_sort_by_graph(b.mx, b.sp);
                 } else {
@@ -336,7 +376,7 @@ NXTEST(native_graph_updates_match_the_port_at_every_revision) {
                 CHECK_EQ(ok_a, ok_b);
             }
             if (!same_graph(a, b)) {
-                if (failures++ < 3) CHECK_MSG(false, "revision " + std::to_string(rev) + " frame " + std::to_string(frame) + " differs");
+                if (failures++ < 3) CHECK_MSG(false, "revision " + std::to_string(rev) + " frame " + std::to_string(frame) + " differs at check " + std::to_string(g_why));
             }
         }
         CHECK_EQ(failures, 0);

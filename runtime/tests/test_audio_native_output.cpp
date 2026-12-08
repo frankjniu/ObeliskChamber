@@ -49,7 +49,8 @@ NXTEST(upsampler_matches_the_port_from_8_16_and_32_khz) {
     for (int in_count : {40, 80, 160}) {
         std::mt19937 r(static_cast<uint32_t>(in_count));
         std::uniform_real_distribution<float> d(-30000.0f, 30000.0f);
-        ar::UpsamplerBufferState port{}, ours{};
+        ar::UpsamplerBufferState port{};
+        an::UpsamplerChannelState ours{};
         std::vector<float> in(static_cast<size_t>(in_count)), a(240), b(240);
         for (int frame = 0; frame < 400; frame++) {
             for (float& v : in) v = d(r);
@@ -72,7 +73,8 @@ NXTEST(upsampler_banks_match_the_port_bit_for_bit) {
     // Through the filter on unit impulses: each output is one tap of the bank, so any coefficient difference shows.
     for (int in_count : {40, 80, 160}) {
         for (int pos = 0; pos < 20; pos++) {
-            ar::UpsamplerBufferState port{}, ours{};
+            ar::UpsamplerBufferState port{};
+        an::UpsamplerChannelState ours{};
             std::vector<float> in(static_cast<size_t>(in_count) * 2, 0.0f), a(480), b(480);
             in[static_cast<size_t>(pos)] = 1.0f;
             for (int half = 0; half < 2; half++) {

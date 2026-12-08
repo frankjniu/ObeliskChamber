@@ -31,7 +31,7 @@
 #include "nxrt/log.h"
 
 namespace nxrt::audio_native {
-struct ThreadAccess;  // our audio thread (audio_native/audio_thread.h)
+struct ThreadAccess;  // our audio thread (audio_native/port_thread.h)
 }
 
 namespace nxrt::audren {
@@ -167,7 +167,7 @@ class AudioProcessor {
     }
 
     // Start the worker thread and open one output device per session (C# Start). Our addition: with ownThread false, only the devices
-    // and slots are set up, and our audio thread renders the sessions itself ([audio] thread = native, audio_native/audio_thread.h).
+    // and slots are set up, and our audio thread renders the sessions itself ([audio] thread = native, audio_native/port_thread.h).
     void Start(IHardwareDeviceDriver* deviceDriver, bool ownThread = true) {
         OutputDevices.clear();
         OutputDevices.resize(static_cast<size_t>(Constants::AudioRendererSessionCountMax));

@@ -20,7 +20,7 @@
 #include <cstring>
 #include <vector>
 
-#include "../audren/Dsp/UpsamplerHelper.h"  // UpsamplerBufferState: the per-channel state the session keeps
+#include "protocol.h"  // UpsamplerChannelState: the per-channel history the session keeps
 #include "../audren/Integration/IHardwareDevice.h"
 #include "../audren/audren_common.h"
 
@@ -58,13 +58,13 @@ inline const std::array<Bank, 6>& banks() {
     return b;
 }
 
-inline float filter(const ar::UpsamplerBufferState& s, const Bank& b) {
+inline float filter(const UpsamplerChannelState& s, const Bank& b) {
     float sum = 0.0f;
     for (int i = 0; i < kTaps; i++) sum += b[i] * s.History[i];
     return sum;
 }
 
-inline void push(ar::UpsamplerBufferState& s, float v) {
+inline void push(UpsamplerChannelState& s, float v) {
     std::memmove(s.History.data(), s.History.data() + 1, sizeof(float) * (kTaps - 1));
     s.History[kTaps - 1] = v;
 }
@@ -73,7 +73,7 @@ inline void push(ar::UpsamplerBufferState& s, float v) {
 
 // Upsamples one channel's frame: `in_count` input samples (40, 80 or 160 for 8, 16 or 32 kHz at 5 ms) to `out_count` samples.
 // Each output phase uses a fixed bank; phase 0 takes in a new input sample (1.5x also takes one at phase 2).
-inline void upsample(float* out, const float* in, int out_count, int in_count, ar::UpsamplerBufferState& s) {
+inline void upsample(float* out, const float* in, int out_count, int in_count, UpsamplerChannelState& s) {
     using namespace upsampler;
     if (!s.Initialized) {
         if (in_count == 40) s.Scale = 6.0f;

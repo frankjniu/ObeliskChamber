@@ -11,7 +11,7 @@
 #include <random>
 #include <vector>
 
-#include "../src/services/audio_native/bridge.h"
+#include "../src/services/audio_native/port_bridge.h"
 #include "../src/services/audren/Dsp/Command/ClearMixBufferCommand.h"
 #include "test_framework.h"
 

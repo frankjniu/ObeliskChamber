@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Step 2c of replacing the Ryujinx.Audio port: our own reader for the game's renderer updates (RequestUpdate). It reads the input
-// buffer into the server's state and writes the reply the game reads back, in the same order and with the same results as the port's
-// StateUpdater. The state is still the port's objects (voices, mixes, effects, splitters, sinks, memory pools); a later step replaces
-// those with our own types once nothing of the port reads them. The splitter and mix graph part is in graph.h.
+// Our own reader for the game's renderer updates (RequestUpdate). It reads the input buffer into our session's state (state.h) and writes
+// the reply the game reads back, in the same order and with the same results as the Ryujinx.Audio port's StateUpdater. The splitter and
+// mix graph part is in graph.h.
 //
 // The rules here (validity checks, the play-state machine, wave-buffer attachment, effect resets, mix sorting, error reporting) follow
-// Ryujinx.Audio's StateUpdater and the server objects' Update methods (Ryujinx, MIT). Our code; checked against the port in
-// tests/test_audio_native_server.cpp and, in play, by [audio] updater = shadow (update_hook.h).
+// Ryujinx.Audio's StateUpdater and the server objects' Update methods (Ryujinx, MIT). Our code; checked against the port, update for
+// update, in tests/test_audio_native_session.cpp and, in play, by [audio] renderer = shadow (session_shadow.h).
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -16,7 +15,9 @@
 #include <type_traits>
 #include <vector>
 
-#include "../audren/Server/StateUpdater.h"
+#include "../audren/Server/Splitter/SequenceReader.h"
+#include "../audren/Utils/SpanIOHelper.h"
+#include "nxrt/log.h"
 #include "graph.h"
 
 namespace nxrt::audio_native {
@@ -26,11 +27,11 @@ namespace ar = ::nxrt::audren;
 // Memory pools: which guest ranges the renderer may read. The DSP shares the host's address space, so mapping is the identity.
 class Pools {
   public:
-    Pools(ar::Span<ar::MemoryPoolInfo> pools, bool force_map) : pools_(pools), force_(force_map) {}
+    Pools(Span<MemoryPoolInfo> pools, bool force_map) : pools_(pools), force_(force_map) {}
 
     // A pool's attach/detach request. Returns false for a malformed request (the update then fails).
     enum class Result { Ok, Bad, MapError, UnmapError };
-    Result update(ar::MemoryPoolInfo& pool, const ar::MemoryPoolInParameter& in, ar::MemoryPoolOutStatus& out) const {
+    Result update(MemoryPoolInfo& pool, const ar::MemoryPoolInParameter& in, ar::MemoryPoolOutStatus& out) const {
         constexpr uint64_t kPage = 0x1000;
         if (in.state != ar::MemoryPoolUserState::RequestAttach && in.state != ar::MemoryPoolUserState::RequestDetach) return Result::Ok;
         if (in.cpu_address == 0 || in.cpu_address % kPage != 0 || in.size == 0 || in.size % kPage != 0) return Result::Bad;
@@ -54,7 +55,7 @@ class Pools {
 
     // Point `a` at [cpu, cpu + size). Succeeds when a pool holds the range; otherwise the error names the address and the attach still
     // counts as done when forced mapping is on.
-    bool attach(ar::BehaviourParameter::ErrorInfo& err, ar::AddressInfo& a, uint64_t cpu, uint64_t size) const {
+    bool attach(ar::BehaviourParameter::ErrorInfo& err, AddressInfo& a, uint64_t cpu, uint64_t size) const {
         err = ar::BehaviourParameter::ErrorInfo{};
         a.Setup(cpu, size);
         if (assign(a)) return true;
@@ -63,50 +64,49 @@ class Pools {
         return force_;
     }
     // Releasing a buffer has nothing to undo with identity mapping.
-    void release(ar::AddressInfo&) const {}
+    void release(AddressInfo&) const {}
 
-    ar::Span<ar::MemoryPoolInfo> pools() const { return pools_; }
+    Span<MemoryPoolInfo> pools() const { return pools_; }
     bool force_map() const { return force_; }
 
   private:
-    bool assign(ar::AddressInfo& a) const {
+    bool assign(AddressInfo& a) const {
         if (a.CpuAddress == 0) return false;
         for (size_t i = 0; i < pools_.Length; i++)
             if (pools_.Data[i].Contains(a.CpuAddress, a.Size)) {
-                a.SetupMemoryPool(pools_.Slice(i, 1));
+                a.SetupMemoryPool(&pools_.Data[i]);
                 return true;
             }
         if (force_) a.ForceMappedDspAddress = a.CpuAddress;
-        else a.SetupMemoryPool(ar::MemoryPoolInfo::Null());
+        else a.SetupMemoryPool(nullptr);
         return false;
     }
 
-    ar::Span<ar::MemoryPoolInfo> pools_;
+    Span<MemoryPoolInfo> pools_;
     bool force_;
 };
 
 
-// The effects' work buffers are protected in the port's BaseEffect; our reader sets them.
-struct EffectAccess {
-    static std::vector<ar::AddressInfo>& work(ar::BaseEffect& e) { return e.WorkBuffers; }
+// Effects and sinks an update replaced (their type changed). The session keeps them until its next frame is generated, because the frame
+// being rendered may still point at their state.
+struct Retired {
+    std::vector<std::unique_ptr<BaseEffect>> effects;
+    std::vector<std::unique_ptr<BaseSink>> sinks;
+    void clear() { effects.clear(), sinks.clear(); }
 };
 
-// A circular sink's last written offset is private in the port; our reader reports it to the game.
-struct SinkAccess {
-    static uint32_t last_written(const ar::CircularBufferSink& k) { return k._lastWrittenOffset; }
-};
-
-// Objects an update replaced, kept alive (instead of destroyed) so that a shadow run can be undone.
-struct Replaced {
-    std::vector<std::unique_ptr<ar::BaseEffect>> effects;
-    std::vector<std::unique_ptr<ar::BaseSink>> sinks;
+// The effects as the mix update walks them.
+struct EffectView {
+    EffectContext& fx;
+    int32_t GetCount() const { return static_cast<int32_t>(fx.GetCount()); }
+    const BaseEffect& GetEffect(int32_t i) const { return *fx.GetEffect(i); }
 };
 
 // One update: reads `in` into the server state, writes the reply into `out`. Mirrors the port's StateUpdater call by call.
 class Updater {
   public:
-    Updater(ar::Span<const uint8_t> in, ar::Span<uint8_t> out, ar::BehaviourInfo& behaviour, Replaced* keep = nullptr)
-        : in_(in), out_base_(out), out_(out), behaviour_(behaviour), keep_(keep) {
+    Updater(ar::Span<const uint8_t> in, ar::Span<uint8_t> out, BehaviourInfo& behaviour, Retired* retired = nullptr)
+        : in_(in), out_base_(out), out_(out), behaviour_(behaviour), retired_(retired) {
         hdr_ = in_.GetRefOrRefToCopy<ar::UpdateDataHeader>();
         out_hdr_ = &out_.GetWriteRef<ar::UpdateDataHeader>()[0];
         out_hdr_->revision = behaviour_.UserRevision;
@@ -115,17 +115,17 @@ class Updater {
 
     ar::ResultCode behaviour() {
         const ar::BehaviourParameter p = in_.GetRefOrRefToCopy<ar::BehaviourParameter>();
-        if (!ar::BehaviourInfo::CheckValidRevision(p.user_revision) ||
-            ar::BehaviourInfo::GetRevisionNumber(p.user_revision) != ar::BehaviourInfo::GetRevisionNumber(behaviour_.UserRevision))
+        if (!BehaviourInfo::CheckValidRevision(p.user_revision) ||
+            BehaviourInfo::GetRevisionNumber(p.user_revision) != BehaviourInfo::GetRevisionNumber(behaviour_.UserRevision))
             return ar::ResultCode::InvalidUpdateInfo;
         behaviour_.ClearError();
         behaviour_.UpdateFlags(p.flags);
         return hdr_.behaviour_size == sizeof(ar::BehaviourParameter) ? ar::ResultCode::Success : ar::ResultCode::InvalidUpdateInfo;
     }
 
-    ar::ResultCode memory_pools(ar::Span<ar::MemoryPoolInfo> pools) {
+    ar::ResultCode memory_pools(Span<MemoryPoolInfo> pools) {
         if (pools.Length * sizeof(ar::MemoryPoolInParameter) != hdr_.memory_pools_size) return ar::ResultCode::InvalidUpdateInfo;
-        const Pools mapper(ar::Span<ar::MemoryPoolInfo>(), behaviour_.IsMemoryPoolForceMappingEnabled());
+        const Pools mapper(Span<MemoryPoolInfo>(), behaviour_.IsMemoryPoolForceMappingEnabled());
         for (size_t i = 0; i < pools.Length; i++) {
             const ar::MemoryPoolInParameter p = in_.GetRefOrRefToCopy<ar::MemoryPoolInParameter>();
             ar::MemoryPoolOutStatus& st = out_.GetWriteRef<ar::MemoryPoolOutStatus>()[0];
@@ -135,12 +135,12 @@ class Updater {
         return ar::ResultCode::Success;
     }
 
-    ar::ResultCode channel_resources(ar::VoiceContext& voices) {
+    ar::ResultCode channel_resources(VoiceContext& voices) {
         if (static_cast<uint64_t>(voices.GetCount()) * sizeof(ar::VoiceChannelResourceInParameter) != hdr_.voice_resources_size)
             return ar::ResultCode::InvalidUpdateInfo;
         for (uint32_t i = 0; i < voices.GetCount(); i++) {
             const ar::VoiceChannelResourceInParameter p = in_.GetRefOrRefToCopy<ar::VoiceChannelResourceInParameter>();
-            ar::VoiceChannelResource& r = voices.GetChannelResource(static_cast<int32_t>(i));
+            VoiceChannelResource& r = voices.GetChannelResource(static_cast<int32_t>(i));
             r.Id = p.id;
             std::memcpy(r.Mix.data(), p.mix, sizeof(float) * r.Mix.size());
             r.IsUsed = p.is_used;
@@ -150,7 +150,7 @@ class Updater {
 
     // Voices, in the layout the revision uses (version 2 has float biquad coefficients).
     template <class P>
-    ar::ResultCode voices(ar::VoiceContext& voices, const Pools& pools) {
+    ar::ResultCode voices(VoiceContext& voices, const Pools& pools) {
         if (static_cast<uint64_t>(voices.GetCount()) * sizeof(P) != hdr_.voices_size) return ar::ResultCode::InvalidUpdateInfo;
         const int64_t start = in_.Consumed();
         for (uint32_t i = 0; i < voices.GetCount(); i++) voices.GetState(static_cast<int32_t>(i)).InUse = false;
@@ -158,7 +158,7 @@ class Updater {
             const P p = in_.GetRefOrRefToCopy<P>();
             ar::VoiceOutStatus& st = out_.GetWriteRef<ar::VoiceOutStatus>()[0];
             if (!p.in_use) continue;
-            ar::VoiceInfo& v = voices.GetState(static_cast<int32_t>(i));
+            VoiceInfo& v = voices.GetState(static_cast<int32_t>(i));
             ar::VoiceState* states[ar::VoiceChannelCountMax] = {};
             for (uint32_t c = 0; c < p.channel_count; c++) {
                 const int32_t id = p.channel_resource_ids[c];
@@ -180,15 +180,15 @@ class Updater {
 
     // Effects, in the layout the revision uses. An effect whose type changed is replaced by a fresh one of the new type.
     template <class P, class O>
-    ar::ResultCode effects(ar::EffectContext& fx, bool renderer_active, const Pools& pools) {
+    ar::ResultCode effects(EffectContext& fx, bool renderer_active, const Pools& pools) {
         if (static_cast<uint64_t>(fx.GetCount()) * sizeof(P) != hdr_.effects_size) return ar::ResultCode::InvalidUpdateInfo;
         const int64_t start = in_.Consumed();
         for (uint32_t i = 0; i < fx.GetCount(); i++) {
             const P p = in_.GetRefOrRefToCopy<P>();
             O& st = out_.GetWriteRef<O>()[0];
-            std::unique_ptr<ar::BaseEffect>& slot = fx.GetEffect(static_cast<int32_t>(i));
+            std::unique_ptr<BaseEffect>& slot = fx.GetEffect(static_cast<int32_t>(i));
             if (slot->Type != p.type) {
-                if (keep_) keep_->effects.push_back(std::move(slot));  // shadow: the old object goes back on restore
+                if (retired_) retired_->effects.push_back(std::move(slot));
                 slot = make_effect(p.type);
             }
             ar::BehaviourParameter::ErrorInfo err{};
@@ -211,7 +211,7 @@ class Updater {
     }
 
     // Splitters: their states and destination lists (graph.h).
-    ar::ResultCode splitters(ar::SplitterContext& sp) {
+    ar::ResultCode splitters(SplitterContext& sp) {
         const int64_t start = in_.Consumed();
         if (!splitters_update(sp, in_)) return ar::ResultCode::InvalidUpdateInfo;
         in_.SetConsumed(start + hdr_.splitter_size);
@@ -219,7 +219,7 @@ class Updater {
     }
 
     // Mixes: the checks, the use flags, each mix's update and the sort when the graph changed (graph.h).
-    ar::ResultCode mixes(ar::MixContext& mixes, uint32_t buffer_count, ar::EffectContext& fx, ar::SplitterContext& sp) {
+    ar::ResultCode mixes(MixContext& mixes, uint32_t buffer_count, EffectContext& fx, SplitterContext& sp) {
         const bool dirty_only = behaviour_.IsMixInParameterDirtyOnlyUpdateSupported();
         uint32_t count = mixes.GetCount(), size = 0;
         if (dirty_only) {
@@ -231,16 +231,16 @@ class Updater {
         const int64_t start = in_.Consumed();
         if (!mixes_valid(mixes.GetCount(), buffer_count, count, in_)) return ar::ResultCode::InvalidUpdateInfo;
         bool dirty = false;
-        ar::EffectContextForMixUpdate view(fx);
+        EffectView view{fx};
         for (uint32_t i = 0; i < mix_bytes / sizeof(ar::MixParameter); i++) {
             const ar::MixParameter p = in_.GetRefOrRefToCopy<ar::MixParameter>();
-            ar::MixInfo& m = mixes.GetState(dirty_only ? p.mix_id : static_cast<int32_t>(i));
+            MixInfo& m = mixes.GetState(dirty_only ? p.mix_id : static_cast<int32_t>(i));
             if (p.is_used != m.IsUsed) {
                 m.IsUsed = p.is_used;
                 if (p.is_used) m.ClearEffectProcessingOrder();
                 dirty = true;
             }
-            if (m.IsUsed) dirty |= mix_update(m, mixes.EdgeMatrix, p, view, sp, behaviour_);
+            if (m.IsUsed) dirty |= mix_update(m, mixes.Edges, p, view, sp, behaviour_);
         }
         if (dirty) {
             if (behaviour_.IsSplitterSupported() && sp.UsingSplitter()) {
@@ -254,20 +254,20 @@ class Updater {
     }
 
     // Sinks. A sink whose type changed is cleaned up and replaced.
-    ar::ResultCode sinks(ar::SinkContext& sinks, const Pools& pools) {
+    ar::ResultCode sinks(SinkContext& sinks, const Pools& pools) {
         if (static_cast<uint64_t>(sinks.GetCount()) * sizeof(ar::SinkInParameter) != hdr_.sinks_size) return ar::ResultCode::InvalidUpdateInfo;
         const int64_t start = in_.Consumed();
         for (uint32_t i = 0; i < sinks.GetCount(); i++) {
             const ar::SinkInParameter p = in_.GetRefOrRefToCopy<ar::SinkInParameter>();
             ar::SinkOutStatus& st = out_.GetWriteRef<ar::SinkOutStatus>()[0];
-            std::unique_ptr<ar::BaseSink>& slot = sinks.GetSinkSlot(static_cast<int32_t>(i));
+            std::unique_ptr<BaseSink>& slot = sinks.GetSinkSlot(static_cast<int32_t>(i));
             if (slot->Type != p.type) {
-                if (keep_) keep_->sinks.push_back(std::move(slot));  // shadow: kept as it was (its clean-up is the port's run's job)
-                else slot->CleanUp();
+                slot->CleanUp();
+                if (retired_) retired_->sinks.push_back(std::move(slot));
                 switch (p.type) {
-                    case ar::SinkType::Invalid: slot = std::make_unique<ar::BaseSink>(); break;
-                    case ar::SinkType::CircularBuffer: slot = std::make_unique<ar::CircularBufferSink>(); break;
-                    case ar::SinkType::Device: slot = std::make_unique<ar::DeviceSink>(); break;
+                    case ar::SinkType::Invalid: slot = std::make_unique<BaseSink>(); break;
+                    case ar::SinkType::CircularBuffer: slot = std::make_unique<CircularBufferSink>(); break;
+                    case ar::SinkType::Device: slot = std::make_unique<DeviceSink>(); break;
                     default: NXAUDREN_FATAL("StateUpdater::ResetSink: SinkType not implemented");
                 }
             }
@@ -280,7 +280,7 @@ class Updater {
         return ar::ResultCode::Success;
     }
 
-    ar::ResultCode performance(ar::PerformanceManager* perf, ar::Span<uint8_t> perf_out) {
+    ar::ResultCode performance(PerformanceManager* perf, ar::Span<uint8_t> perf_out) {
         if (sizeof(ar::PerformanceInParameter) != hdr_.performance_buffer_size) return ar::ResultCode::InvalidUpdateInfo;
         const ar::PerformanceInParameter p = in_.GetRefOrRefToCopy<ar::PerformanceInParameter>();
         ar::PerformanceOutStatus& st = out_.GetWriteRef<ar::PerformanceOutStatus>()[0];
@@ -296,7 +296,7 @@ class Updater {
 
     ar::ResultCode errors() {
         ar::BehaviourErrorInfoOutStatus& st = out_.GetWriteRef<ar::BehaviourErrorInfoOutStatus>()[0];
-        behaviour_.CopyErrorInfo(ar::Span<ar::BehaviourParameter::ErrorInfo>(st.error_infos, ar::MaxErrorInfos), st.error_infos_count);
+        behaviour_.CopyErrorInfo(st.error_infos, st.error_infos_count);
         add_out(out_hdr_->behaviour_size, sizeof(ar::BehaviourErrorInfoOutStatus));
         return ar::ResultCode::Success;
     }
@@ -338,7 +338,7 @@ class Updater {
     }
 
     template <class P>
-    void voice_parameters(ar::VoiceInfo& v, const P& p, const Pools& pools, ar::BehaviourParameter::ErrorInfo& err) {
+    void voice_parameters(VoiceInfo& v, const P& p, const Pools& pools, ar::BehaviourParameter::ErrorInfo& err) {
         v.InUse = p.in_use;
         v.Id = p.id;
         v.NodeId = p.node_id;
@@ -362,7 +362,7 @@ class Updater {
         if (p.reset_voice_drop_flag) v.VoiceDropFlag = false;
         // Re-attach the ADPCM context only when its address or size changed (as the port: a failed attach at the same place is not
         // retried).
-        const ar::AddressInfo& ds = v.DataSourceStateAddressInfo;
+        const AddressInfo& ds = v.DataSourceStateAddressInfo;
         if (ds.CpuAddress != p.data_source_state_address || ds.Size != p.data_source_state_size)
             v.DataSourceStateUnmapped = !pools.attach(err, v.DataSourceStateAddressInfo, p.data_source_state_address, p.data_source_state_size);
         else
@@ -371,7 +371,7 @@ class Updater {
 
     // The game's play state (start/stop/pause) to the server's; a stop of a stopped voice keeps it stopped (the previous state is still
     // recorded).
-    static void play_state(ar::VoiceInfo& v, ar::PlayState user) {
+    static void play_state(VoiceInfo& v, ar::PlayState user) {
         const ar::server::PlayState old = v.PlayState;
         v.PreviousPlayState = old;
         switch (user) {
@@ -401,9 +401,9 @@ class Updater {
     }
 
     template <class P>
-    void wave_buffers(ar::VoiceInfo& v, const P& p, ar::VoiceState* const* states, const Pools& pools) {
+    void wave_buffers(VoiceInfo& v, const P& p, ar::VoiceState* const* states, const Pools& pools) {
         if (p.is_new) {
-            for (ar::server::WaveBuffer& w : v.WaveBuffers) {  // loop points and counts are left as they were (as the port)
+            for (WaveBuffer& w : v.WaveBuffers) {  // loop points and counts are left as they were (as the port)
                 w.StartSampleOffset = w.EndSampleOffset = 0;
                 w.ShouldLoop = w.IsEndOfStream = false;
                 w.BufferAddressInfo.Setup(0, 0);
@@ -414,7 +414,7 @@ class Updater {
         }
         const ar::VoiceState& first = *states[0];
         for (size_t i = 0; i < ar::VoiceWaveBufferCount; i++) {
-            ar::server::WaveBuffer& w = v.WaveBuffers[i];
+            WaveBuffer& w = v.WaveBuffers[i];
             const ar::WaveBufferInternal& in = p.wave_buffers[i];
             // A buffer the DSP finished with is let go.
             if (!first.is_wave_buffer_valid[i] && w.IsSendToAudioProcessor && w.BufferAddressInfo.CpuAddress != 0) {
@@ -452,7 +452,7 @@ class Updater {
         }
     }
 
-    static void voice_status(ar::VoiceInfo& v, bool is_new, ar::VoiceState* const* states, ar::VoiceOutStatus& st) {
+    static void voice_status(VoiceInfo& v, bool is_new, ar::VoiceState* const* states, ar::VoiceOutStatus& st) {
         if (is_new || v.IsNew) {
             v.IsNew = true;
             st.voice_drop_flag = false;
@@ -465,18 +465,18 @@ class Updater {
         }
     }
 
-    std::unique_ptr<ar::BaseEffect> make_effect(ar::EffectType t) const {
+    std::unique_ptr<BaseEffect> make_effect(ar::EffectType t) const {
         switch (t) {
-            case ar::EffectType::Invalid: return std::make_unique<ar::BaseEffect>();
-            case ar::EffectType::BufferMix: return std::make_unique<ar::BufferMixEffect>();
-            case ar::EffectType::AuxiliaryBuffer: return std::make_unique<ar::AuxiliaryBufferEffect>();
-            case ar::EffectType::Delay: return std::make_unique<ar::DelayEffect>();
-            case ar::EffectType::Reverb: return std::make_unique<ar::ReverbEffect>();
-            case ar::EffectType::Reverb3d: return std::make_unique<ar::Reverb3dEffect>();
-            case ar::EffectType::BiquadFilter: return std::make_unique<ar::BiquadFilterEffect>(behaviour_.IsBiquadFilterParameterFloatSupported() ? 2 : 1);
-            case ar::EffectType::Limiter: return std::make_unique<ar::LimiterEffect>();
-            case ar::EffectType::CaptureBuffer: return std::make_unique<ar::CaptureBufferEffect>();
-            case ar::EffectType::Compressor: return std::make_unique<ar::CompressorEffect>();
+            case ar::EffectType::Invalid: return std::make_unique<BaseEffect>();
+            case ar::EffectType::BufferMix: return std::make_unique<BufferMixEffectInfo>();
+            case ar::EffectType::AuxiliaryBuffer: return std::make_unique<AuxiliaryBufferEffectInfo>();
+            case ar::EffectType::Delay: return std::make_unique<DelayEffectInfo>();
+            case ar::EffectType::Reverb: return std::make_unique<ReverbEffectInfo>();
+            case ar::EffectType::Reverb3d: return std::make_unique<Reverb3dEffectInfo>();
+            case ar::EffectType::BiquadFilter: return std::make_unique<BiquadFilterEffectInfo>(behaviour_.IsBiquadFilterParameterFloatSupported() ? 2 : 1);
+            case ar::EffectType::Limiter: return std::make_unique<LimiterEffectInfo>();
+            case ar::EffectType::CaptureBuffer: return std::make_unique<CaptureBufferEffectInfo>();
+            case ar::EffectType::Compressor: return std::make_unique<CompressorEffectInfo>();
             default: NXAUDREN_FATAL("StateUpdater::ResetEffect: EffectType not implemented");
         }
     }
@@ -504,22 +504,22 @@ class Updater {
         if (e.BufferUnmapped || p.is_new) {
             e.UsageState = ar::UsageState::New;
             e.Parameter.*status = ar::UsageState::Invalid;
-            e.BufferUnmapped = !pools.attach(err, EffectAccess::work(e)[0], p.buffer_base, p.buffer_size);
+            e.BufferUnmapped = !pools.attach(err, e.WorkBuffers[0], p.buffer_base, p.buffer_size);
         }
     }
 
     template <class P>
-    void effect_update(ar::BaseEffect& base, const P& p, const Pools& pools, ar::BehaviourParameter::ErrorInfo& err) const {
+    void effect_update(BaseEffect& base, const P& p, const Pools& pools, ar::BehaviourParameter::ErrorInfo& err) const {
         NXAUDREN_ASSERT(p.type == base.Type);
         err = ar::BehaviourParameter::ErrorInfo{};
-        auto common = [&](ar::BaseEffect& e) {
+        auto common = [&](BaseEffect& e) {
             e.MixId = p.mix_id, e.ProcessingOrder = p.processing_order;
             e.IsEnabled = p.is_enabled;
         };
         switch (base.Type) {
             case ar::EffectType::Invalid: break;
             case ar::EffectType::BufferMix: {
-                auto& e = static_cast<ar::BufferMixEffect&>(base);
+                auto& e = static_cast<BufferMixEffectInfo&>(base);
                 common(e);
                 e.Parameter = specific<ar::BufferMixParameter>(p);
                 break;
@@ -528,13 +528,13 @@ class Updater {
             case ar::EffectType::CaptureBuffer: {
                 // Both keep an AuxiliaryBufferParameter and AuxiliaryBufferAddresses; aux maps a send and a return ring, capture a send.
                 const bool aux = base.Type == ar::EffectType::AuxiliaryBuffer;
-                auto& prm = aux ? static_cast<ar::AuxiliaryBufferEffect&>(base).Parameter : static_cast<ar::CaptureBufferEffect&>(base).Parameter;
-                auto& state = aux ? static_cast<ar::AuxiliaryBufferEffect&>(base).State : static_cast<ar::CaptureBufferEffect&>(base).State;
+                auto& prm = aux ? static_cast<AuxiliaryBufferEffectInfo&>(base).Parameter : static_cast<CaptureBufferEffectInfo&>(base).Parameter;
+                auto& state = aux ? static_cast<AuxiliaryBufferEffectInfo&>(base).State : static_cast<CaptureBufferEffectInfo&>(base).State;
                 common(base);
                 prm = specific<ar::AuxiliaryBufferParameter>(p);
                 if (!(base.BufferUnmapped || p.is_new)) break;
-                const uint64_t size = sizeof(int32_t) * uint64_t(prm.buffer_storage_size) + sizeof(ar::AuxiliaryBufferHeader);
-                std::vector<ar::AddressInfo>& wb = EffectAccess::work(base);
+                const uint64_t size = sizeof(int32_t) * uint64_t(prm.buffer_storage_size) + kAuxHeaderSize;
+                std::array<AddressInfo, 2>& wb = base.WorkBuffers;
                 if (aux) {
                     ar::BehaviourParameter::ErrorInfo send_err{};  // the port reports only the return ring's error
                     const bool send_off = !pools.attach(send_err, wb[0], prm.send_buffer_info_address, size);
@@ -542,17 +542,17 @@ class Updater {
                     base.BufferUnmapped = send_off && ret_off;
                     if (!base.BufferUnmapped) {
                         const ar::DspAddress s = wb[0].GetReference(false), r = wb[1].GetReference(false);
-                        state.send_buffer_info = s + sizeof(ar::AuxiliaryBufferHeader::AuxiliaryBufferInfo);
-                        state.send_buffer_info_base = s + sizeof(ar::AuxiliaryBufferHeader);
-                        state.return_buffer_info = r + sizeof(ar::AuxiliaryBufferHeader::AuxiliaryBufferInfo);
-                        state.return_buffer_info_base = r + sizeof(ar::AuxiliaryBufferHeader);
+                        state.send_buffer_info = s + kAuxInfoSize;
+                        state.send_buffer_info_base = s + kAuxHeaderSize;
+                        state.return_buffer_info = r + kAuxInfoSize;
+                        state.return_buffer_info_base = r + kAuxHeaderSize;
                     }
                 } else {
                     base.BufferUnmapped = !pools.attach(err, wb[0], prm.send_buffer_info_address, size);
                     if (!base.BufferUnmapped) {
                         const ar::DspAddress s = wb[0].GetReference(false);
                         state.send_buffer_info = s;
-                        state.send_buffer_info_base = s + sizeof(ar::AuxiliaryBufferHeader);
+                        state.send_buffer_info_base = s + kAuxHeaderSize;
                         state.return_buffer_info = 0;
                         state.return_buffer_info_base = 0;
                     }
@@ -560,17 +560,17 @@ class Updater {
                 break;
             }
             case ar::EffectType::Delay:
-                reverb_like<ar::DelayEffect, ar::DelayParameter>(static_cast<ar::DelayEffect&>(base), p, pools, err, &ar::DelayParameter::status);
+                reverb_like<DelayEffectInfo, ar::DelayParameter>(static_cast<DelayEffectInfo&>(base), p, pools, err, &ar::DelayParameter::status);
                 break;
             case ar::EffectType::Reverb:
-                reverb_like<ar::ReverbEffect, ar::ReverbParameter>(static_cast<ar::ReverbEffect&>(base), p, pools, err, &ar::ReverbParameter::status);
+                reverb_like<ReverbEffectInfo, ar::ReverbParameter>(static_cast<ReverbEffectInfo&>(base), p, pools, err, &ar::ReverbParameter::status);
                 break;
             case ar::EffectType::Reverb3d:
-                reverb_like<ar::Reverb3dEffect, ar::Reverb3dParameter>(static_cast<ar::Reverb3dEffect&>(base), p, pools, err,
+                reverb_like<Reverb3dEffectInfo, ar::Reverb3dParameter>(static_cast<Reverb3dEffectInfo&>(base), p, pools, err,
                                                                          &ar::Reverb3dParameter::parameter_status);
                 break;
             case ar::EffectType::BiquadFilter: {
-                auto& e = static_cast<ar::BiquadFilterEffect&>(base);
+                auto& e = static_cast<BiquadFilterEffectInfo&>(base);
                 e.MixId = p.mix_id, e.ProcessingOrder = p.processing_order;
                 if (e.BiquadFilterEffectVersion == 2) {
                     e.Parameter = specific<ar::BiquadFilterEffectParameter2>(p);
@@ -589,20 +589,20 @@ class Updater {
                 break;
             }
             case ar::EffectType::Limiter: {
-                auto& e = static_cast<ar::LimiterEffect&>(base);
+                auto& e = static_cast<LimiterEffectInfo&>(base);
                 common(e);
                 e.Parameter = specific<ar::LimiterParameter>(p);
                 if (e.BufferUnmapped || p.is_new) {
                     e.UsageState = ar::UsageState::New;
                     e.Parameter.status = ar::UsageState::Invalid;
-                    e.BufferUnmapped = !pools.attach(err, EffectAccess::work(e)[0], p.buffer_base, p.buffer_size);
+                    e.BufferUnmapped = !pools.attach(err, e.WorkBuffers[0], p.buffer_base, p.buffer_size);
                 }
                 break;
             }
             case ar::EffectType::Compressor: {
                 // Only the version 2 layout carries a compressor; a version 1 update leaves it as it was.
                 if constexpr (std::is_same_v<P, ar::EffectInParameterVersion2>) {
-                    auto& e = static_cast<ar::CompressorEffect&>(base);
+                    auto& e = static_cast<CompressorEffectInfo&>(base);
                     common(e);
                     e.Parameter = specific<ar::CompressorParameter>(p);
                 }
@@ -614,13 +614,13 @@ class Updater {
 
     // What the game reads back: whether the effect is on. While the renderer is stopped, only a new effect reads as on.
     template <class O>
-    static void effect_status(const ar::BaseEffect& e, O& st, bool renderer_active) {
+    static void effect_status(const BaseEffect& e, O& st, bool renderer_active) {
         const bool on = renderer_active ? e.UsageState != ar::UsageState::Disabled : e.UsageState == ar::UsageState::New;
         st.state = on ? ar::EffectState::Enabled : ar::EffectState::Disabled;
     }
 
     // A new limiter or compressor starts its statistics over.
-    static void reset_result(const ar::BaseEffect& e, ar::EffectResultState& r) {
+    static void reset_result(const BaseEffect& e, ar::EffectResultState& r) {
         if (e.Type == ar::EffectType::Limiter) {
             ar::LimiterStatistics s;
             std::memcpy(&s, r.specific_data, sizeof(s));
@@ -628,7 +628,7 @@ class Updater {
             for (float& v : s.compression_gain_min) v = 1.0f;
             std::memcpy(r.specific_data, &s, sizeof(s));
         } else if (e.Type == ar::EffectType::Compressor) {
-            const uint16_t channels = static_cast<const ar::CompressorEffect&>(e).Parameter.channel_count;
+            const uint16_t channels = static_cast<const CompressorEffectInfo&>(e).Parameter.channel_count;
             if (channels > 6) NXAUDREN_FATAL("CompressorStatistics.Reset: channelCount above the 6 last samples");
             ar::CompressorStatistics s;
             std::memcpy(&s, r.specific_data, sizeof(s));
@@ -654,7 +654,7 @@ class Updater {
         return needed <= buffers;
     }
 
-    static void sink_update(ar::BaseSink& base, const ar::SinkInParameter& p, ar::SinkOutStatus& st, const Pools& pools,
+    static void sink_update(BaseSink& base, const ar::SinkInParameter& p, ar::SinkOutStatus& st, const Pools& pools,
                             ar::BehaviourParameter::ErrorInfo& err) {
         NXAUDREN_ASSERT(base.Type == p.type);
         err = ar::BehaviourParameter::ErrorInfo{};
@@ -664,7 +664,7 @@ class Updater {
         switch (base.Type) {
             case ar::SinkType::Invalid: break;
             case ar::SinkType::CircularBuffer: {
-                auto& k = static_cast<ar::CircularBufferSink&>(base);
+                auto& k = static_cast<CircularBufferSink&>(base);
                 st = ar::SinkOutStatus{};
                 ar::CircularBufferParameter prm{};
                 std::memcpy(&prm, p.specific_data, sizeof(prm));
@@ -676,11 +676,11 @@ class Updater {
                     }
                     k.Parameter = prm;
                 }
-                st.last_written_offset = SinkAccess::last_written(k);
+                st.last_written_offset = k.LastWrittenOffset;
                 break;
             }
             case ar::SinkType::Device: {
-                auto& d = static_cast<ar::DeviceSink&>(base);
+                auto& d = static_cast<DeviceSink&>(base);
                 ar::DeviceParameter prm{};
                 std::memcpy(&prm, p.specific_data, sizeof(prm));
                 if (p.is_used != d.IsUsed) {
@@ -704,31 +704,30 @@ class Updater {
     ar::SequenceReader in_;
     ar::Span<uint8_t> out_base_;
     ar::SpanIOHelper<uint8_t> out_;
-    ar::BehaviourInfo& behaviour_;
+    BehaviourInfo& behaviour_;
     ar::UpdateDataHeader hdr_{};
     ar::UpdateDataHeader* out_hdr_ = nullptr;
-    Replaced* keep_ = nullptr;
+    Retired* retired_ = nullptr;
 };
 
 // What one renderer session's update reads and writes.
 struct UpdateRefs {
-    ar::Span<uint8_t> work;  // the work buffer (voices, voice states, mixes, splitters, memory pools, performance frames)
-    ar::BehaviourInfo& behaviour;
-    ar::Span<ar::MemoryPoolInfo> pools;
-    ar::VoiceContext& voices;
-    ar::MixContext& mixes;
-    ar::EffectContext& effects;
-    ar::SinkContext& sinks;
-    ar::SplitterContext& splitters;
-    ar::PerformanceManager* perf;
+    BehaviourInfo& behaviour;
+    Span<MemoryPoolInfo> pools;
+    VoiceContext& voices;
+    MixContext& mixes;
+    EffectContext& effects;
+    SinkContext& sinks;
+    SplitterContext& splitters;
+    PerformanceManager* perf;
     uint32_t mix_buffer_count;
     bool active;
     uint64_t elapsed_frames;
 };
 
 // The whole update, in the port's order (AudioRenderSystem::Update). The output must be cleared by the caller.
-inline ar::ResultCode update(UpdateRefs& r, ar::Span<const uint8_t> in, ar::Span<uint8_t> out, ar::Span<uint8_t> perf_out, Replaced* keep = nullptr) {
-    Updater u(in, out, r.behaviour, keep);
+inline ar::ResultCode update(UpdateRefs& r, ar::Span<const uint8_t> in, ar::Span<uint8_t> out, ar::Span<uint8_t> perf_out, Retired* retired = nullptr) {
+    Updater u(in, out, r.behaviour, retired);
     ar::ResultCode rc;
 #define NXAN_STEP(x)                                       \
     do {                                                   \
