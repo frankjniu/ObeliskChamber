@@ -6,6 +6,7 @@
 #include <memory>
 #include <vector>
 
+#include "../../Integration/Census.h"
 #include "../../Integration/IHardwareDevice.h"
 #include "../../audren_common.h"
 #include "ICommand.h"
@@ -23,6 +24,9 @@ class CommandList {
     uint32_t BufferCount = 0;
     std::vector<std::unique_ptr<ICommand>> Commands;
     IHardwareDevice* OutputDevice = nullptr;
+
+    // Tests only (our addition, not in Ryujinx): a fake clock, so that performance entries can be compared byte for byte.
+    static inline uint64_t (*TestNowNs)() = nullptr;
 
     CommandList(Span<float> mixBuffer, uint32_t sampleCount, uint32_t sampleRate, uint32_t mixBufferCount, uint32_t voiceChannelCountMax)
         : SampleCount(sampleCount), SampleRate(sampleRate), Buffers(mixBuffer), BufferCount(mixBufferCount + voiceChannelCountMax) {
@@ -62,10 +66,12 @@ class CommandList {
             if (command->Enabled) command->Process(*this);
         }
         EndTime = NowNs();
+        if (census::Enabled()) census::OnFrame(*this);  // [audio] census (our own; not in the C# source)
     }
 
   private:
     static uint64_t NowNs() {
+        if (TestNowNs) return TestNowNs();
         return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
     }
     int32_t _sampleCount = 0;

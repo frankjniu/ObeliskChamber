@@ -53,13 +53,17 @@ builds come from the developer build, which applies none).
 
 The game is started with the case's environment (`NXRT_<SECTION>_<KEY>`), its own log, run record, screenshot and script output folders
 inside the case folder, the mouse kept off the menus, screenshot thumbnails on and the display kept awake. A run still going at the
-case's `timeout_s` is stopped. A crash or freeze report the game wrote next to its exe during the run is copied into the case folder.
+case's `timeout_s` is stopped. The game window is kept in the foreground for the whole run: once a second the runner checks it and
+raises it again when another program's window is in front, and writes the count and the seconds away to `focus.txt` in the case
+folder. It counts a loss only after the game's window first had the foreground and only after two samples in a row away (no
+foreground at all, as on the lock screen, is skipped), so a loss shorter than about 2 s is not seen. Machine file
+`"keep_focus": false` turns it off (on a PC someone works at during a suite: raising sends their keys to the game). A crash or freeze report the game wrote next to its exe during the run is copied into the case folder.
 Then the case's checks read what the run left behind, the result is compared with the last good run of the same case on this PC
 (`work\tests\history.jsonl`: new error lines, first frame, load time, frame rates, the driver), and a case with `reruns` is tried again
 when it fails: passing on a rerun is "flaky", not "pass".
 
 Output: `work\tests\runs\<time>_<suite>\` with `report.md` (read this), `summary.json` (for tools) and one folder per case: the log,
-`run_events.jsonl`, `frames.csv`, `env.txt` (every variable the run had), the ini copy, the save copy, the screenshots and the script's
+`run_events.jsonl`, `frames.csv`, `prof_samples.folded` (when the sampling profiler is on; the runner sets `[prof] sample_out` there over the base ini unless the case sets it), `env.txt` (every variable the run had), the ini copy, the save copy, the screenshots and the script's
 `tt\result.json`.
 
 ## Suites
@@ -70,7 +74,7 @@ Output: `work\tests\runs\<time>_<suite>\` with `report.md` (read this), `summary
 | `faults` | Failures made on purpose end as meant: five crash kinds (exit 4, a crash report ending with the last events), a freeze (exit 5, a freeze report), Vulkan allocation and pool import failures, render-thread exceptions, the ASTC fallback, a DLSS retry (NVIDIA RTX) | about 15 min |
 | `features` | Scripted steps of feature PRs: the slot in use for each save, Continue reads only that slot, the + menu save list, Save to New Slot (#277, #295) | about 10 min |
 | `setups` | Player settings other than the defaults (120 and 60 fps, handheld quality, 1080p and 4K output, upscalers, HDR, the game's own single save, mailbox) each draw real pictures | about 20 min |
-| `validation` | The Vulkan validation layer over the smoke route (needs the Vulkan SDK); counts what it reports | slow |
+| `validation` | The Vulkan validation layer with synchronization validation (SyncVal) over the smoke route (needs the Vulkan SDK); counts what it reports, hazards as `SYNC-HAZARD-...` errors in the log. Cases: saves 000 and 004 as players run them, the ASTC transcodes on the compute family's async queue, and FSR 3 frame generation (NVIDIA, vsync off, AMD's DLLs on the PC; no error budget, read its SYNC-HAZARD lines); each checks that SyncVal (and the queue or frame generation) was really on | slow |
 | `stability` | 30 minutes of play on two saves with telemetry: no crash or freeze, memory peaks under budget; a cold shader cache start | about 75 min |
 | `perf` | Frame rates of the default route against this PC's budgets: a guard, not an A/B | about 5 min |
 | `nightly` | smoke, faults, features, setups and stability in one go | about 2.5 h |
@@ -129,7 +133,8 @@ A and B alternating in pairs (A B, B A, ...) so drift falls on both sides, up to
 `walk`, `camera`) or `--route`. A run that did not pass is left out and named. The table compares the sides per scene (mean fps, 1% low,
 worst frame, render thread replay, frames over 50 ms) and per run (all loads, first frame, hitches, peak working set): a metric whose
 ranges are apart is a difference, overlapping ranges are noise. A run counts only when its route reached its end (`route_complete`):
-exit 0 alone also comes from a window closed by hand, and such a run is left out with the reason.
+exit 0 alone also comes from a window closed by hand, and such a run is left out with the reason. A run whose window lost the
+foreground after it first had it is left out too, with the count and seconds.
 
 Each row also has statistics, for reading: a two-sided Mann-Whitney `p` (exact over every split of the runs up to 8 + 8 runs, sampled with a fixed seed
 above; with 3 + 3 it can't go below 0.10, with 5 + 5 not below 0.008), a seeded 95% bootstrap interval of the median difference, the spread (pooled standard deviation in
@@ -156,7 +161,7 @@ game profile is worth saying so in the report. Build it in a worktree or with `-
 comes out plain without a warning), from docs/PGO.md:
 
 ```
-set NX_RT_FLAGS=-fprofile-instr-use=C:\pgo\rt.profdata -flto=thin
+set NX_RT_FLAGS=-fprofile-instr-use=C:\pgo\rt.profdata
 set NX_EXTRA_FLAGS=-fprofile-instr-use=C:\pgo\fefw.profdata -flto=thin
 set NX_LTO_JOBS=8
 recomp\scripts\build_game.cmd fefw
@@ -166,6 +171,9 @@ pwsh -File game-build\scripts\build_fefw.ps1 -BuildDir <its own folder>
 - The test exe links the runtime statically, so `NX_RT_FLAGS` must be set for this `build_fefw.ps1` run; the release DLL (`-Target
   fefw_rt`) is a different build and isn't used by it. Check the configure output for `fefw: runtime profile ... (id ...)` and
   `fefw: ThinLTO link`.
+- ThinLTO goes on the game code only, not in `NX_RT_FLAGS`: with `-flto=thin` in both, the static link fails (`lld-link: linking
+  module flags 'ProfileSummary': IDs have conflicting values`), because the runtime and game bitcode carry different profiles (desktop,
+  Dec 6). The runtime still gets its profile; only the release DLL is built with the runtime's own ThinLTO.
 - No `-march=native` (`/clang:-march=native`) or other instruction-set flag beyond the `-mfma` the build already adds, and never an
   instrumented build (`-fprofile-instr-generate`) for timing.
 - Both sides use the same profile files: name them, and each side's commit, in the report. A side whose runtime changed since the

@@ -73,7 +73,13 @@ uint32_t resid_ms() {
     return v ? v : resid_clock();      // before the first submission
 }
 
+// [nvn] tex_set_memo (nvn_replay.cpp): each image record's view generation (TexGpu::view_gen) takes the next value of this counter when
+// the record is made and whenever its views are dropped (image remade, defragmented, moved), so a sampled view kept from an earlier set is
+// known to still be the one tex_sampled_view would give while the record and its generation are the same. Never repeats a value.
+std::atomic<uint64_t> g_view_gen_next{1};
+
 struct TexGpu {
+    uint64_t view_gen = 0;                              // [nvn] tex_set_memo: from g_view_gen_next, new at creation and at every views drop
     bool promoted = false;                              // HDR scene pipeline: an 8-bit sRGB render target kept as RGBA16F (src/gfx/extras/hdr_nvn.h)
     gfx::Image img;                                     // the image; created without a view (views are cached below)
     const FormatInfo* fmt = nullptr;
@@ -774,6 +780,7 @@ TexGpu* create_texture_gpu(Texture* t, float want_scale) {
     RtPhase ht_image(nxrt::kHpRenderImage);
     if (ht_image.on) g_rt_images.fetch_add(1, std::memory_order_relaxed);
     auto* g = new TexGpu();
+    g->view_gen = g_view_gen_next.fetch_add(1, std::memory_order_relaxed);   // [nvn] tex_set_memo: a new record (its address may be an old one's)
     { std::lock_guard<std::mutex> lk(g_live_mu); g_live_set.insert(g); }
     g_gauge_textures_live.add(1);
     t->gpu = g;
@@ -2064,6 +2071,7 @@ bool tex_rescale(Texture* t, Frame& f, float to, const char* why) {
     std::vector<VkImageView> views;
     for (auto& kv : g->views) views.push_back(kv.second);
     g->views.clear();
+    g->view_gen = g_view_gen_next.fetch_add(1, std::memory_order_relaxed);   // [nvn] tex_set_memo
     g->last_view = VK_NULL_HANDLE;
     defer_destroy_vk([old, views]() mutable {
         for (VkImageView v : views) { vkDestroyImageView(vkdev(), v, nullptr); vk_gauge_image_views().sub(1); }
@@ -2163,6 +2171,7 @@ uint64_t tex_demote(Texture* t, TexGpu* g, Frame& f) {
     std::vector<VkImageView> views;
     for (auto& kv : g->views) views.push_back(kv.second);
     g->views.clear();
+    g->view_gen = g_view_gen_next.fetch_add(1, std::memory_order_relaxed);   // [nvn] tex_set_memo
     g->last_view = VK_NULL_HANDLE;
     g->last_key = {};
     defer_destroy_vk([old, views]() mutable {
@@ -2235,6 +2244,7 @@ uint64_t tex_move(Texture* t, TexGpu* g, Frame& f) {
     std::vector<VkImageView> views;
     for (auto& kv : g->views) views.push_back(kv.second);
     g->views.clear();
+    g->view_gen = g_view_gen_next.fetch_add(1, std::memory_order_relaxed);   // [nvn] tex_set_memo
     g->last_view = VK_NULL_HANDLE;
     g->last_key = {};
     defer_destroy_vk([old, views]() mutable {
@@ -2326,6 +2336,7 @@ bool tex_remake_from_bc5(Texture* t, TexGpu* g) {
     std::vector<VkImageView> views;
     for (auto& kv : g->views) views.push_back(kv.second);
     g->views.clear();
+    g->view_gen = g_view_gen_next.fetch_add(1, std::memory_order_relaxed);   // [nvn] tex_set_memo
     g->last_view = VK_NULL_HANDLE;
     g->last_key = {};
     g->sampled_formats.clear();
@@ -2452,6 +2463,7 @@ static bool tex_move_at(Texture* t, TexGpu* g, Frame& f, VmaAllocation dst, std:
     old_images.push_back(g->img.image);
     for (auto& kv : g->views) old_views.push_back(kv.second);
     g->views.clear();
+    g->view_gen = g_view_gen_next.fetch_add(1, std::memory_order_relaxed);   // [nvn] tex_set_memo
     g->last_view = VK_NULL_HANDLE;
     g->last_key = {};
     g->img.image = ni;
@@ -2596,9 +2608,10 @@ void tex_defrag_tick(Frame& f) {
     }
     // owners: the live textures by their image record (a TexGpu shared by several texture objects can't move: movable() wants refs == 1)
     std::unordered_map<const TexGpu*, Texture*> by_gpu;
+    std::vector<Ref<Texture>> keep;   // by_gpu's textures stay alive through the moves (#149)
     {
         std::unordered_set<const Texture*> reg;
-        pool_registered_textures(reg);
+        pool_registered_textures(reg, &keep);
         by_gpu.reserve(reg.size());
         for (const Texture* ct : reg)
             if (ct->gpu) by_gpu.emplace(ct->gpu, const_cast<Texture*>(ct));
@@ -2645,7 +2658,10 @@ void tex_load_uploads(Frame& f) {
     if (budget_ms <= 0 || !nxrt::frame_limiter_unpaced()) return;
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget_ms);
     std::unordered_set<const Texture*> reg;
-    pool_registered_textures(reg);
+    // keep: the game thread loading the next scene re-registers pool slots meanwhile and could free a texture of reg under this loop
+    // (#149: tex_first_upload_deferrable read a freed texture's format 10 hours into a session)
+    std::vector<Ref<Texture>> keep;
+    pool_registered_textures(reg, &keep);
     uint64_t n = 0;
     for (const Texture* ct : reg) {
         Texture* t = const_cast<Texture*>(ct);
@@ -2677,7 +2693,8 @@ void tex_defrag_test(Frame& f) {
     static size_t cursor = 0;
     static uint32_t logged_at = 0;
     std::unordered_set<const Texture*> reg;
-    pool_registered_textures(reg);
+    std::vector<Ref<Texture>> keep;   // reg's textures stay alive through the moves (#149)
+    pool_registered_textures(reg, &keep);
     std::vector<Texture*> cand;
     cand.reserve(reg.size());
     for (const Texture* ct : reg) {
@@ -2709,7 +2726,8 @@ void tex_residency_tick(Frame& f) {
     if (counters().textures_failed.load(std::memory_order_relaxed) > 0) {
         const uint32_t pnow = static_cast<uint32_t>(counters().presents.load(std::memory_order_relaxed));
         std::unordered_set<const Texture*> reg;
-        pool_registered_textures(reg);
+        std::vector<Ref<Texture>> keep;   // reg's textures stay alive while they are remade (#149)
+        pool_registered_textures(reg, &keep);
         int n = 0;
         for (const Texture* ct : reg) {
             const TexGpu* g = ct->gpu;
@@ -2780,7 +2798,8 @@ void tex_residency_tick(Frame& f) {
     const int max_n = trim ? 64 : 400;
     const bool cooldown = resid_pressure_pacing() && pct < 96;
     std::unordered_set<const Texture*> reg;
-    pool_registered_textures(reg);
+    std::vector<Ref<Texture>> keep;   // reg's textures (and so cand's) stay alive through the demotions (#149)
+    pool_registered_textures(reg, &keep);
     // A texture whose GPU transcode is still queued or in flight keeps its levels: the transcode's regions and copies were planned for
     // them, and a demoted image (same TexGpu, fewer levels, a new drop) would take them on the wrong mips or out of bounds.
     std::unordered_set<const Texture*> transcoding;
@@ -3665,6 +3684,19 @@ VkImageView tex_sampled_view(Texture* t, const ViewRequest& req) {
     }
     if (!g->last_sampled_ok) return bad_view(*t, "view format does not support sampling");
     return view_for(*g, req.type, bl, nl, bly, nly, fmt, asp, req.swizzle);
+}
+
+uint64_t tex_view_gen(Texture* t) {
+    const TexGpu* g = t ? t->gpu : nullptr;
+    return (g && !g->failed) ? g->view_gen : 0;
+}
+
+// What tex_sampled_view notes about a use, for a binding served from [nvn] tex_set_memo: the residency marks.
+void tex_note_sampled(Texture* t) {
+    TexGpu* g = t ? t->gpu : nullptr;
+    if (!g || g->failed) return;
+    g->sampled_at.store(static_cast<uint32_t>(counters().presents.load(std::memory_order_relaxed)) + 1, std::memory_order_relaxed);
+    if (!g_resid_pool_view) g->seen_ms.store(resid_ms(), std::memory_order_relaxed);
 }
 
 uint8_t tex_int_sampler_component(Texture* t, VkFormat requested) {

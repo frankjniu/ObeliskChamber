@@ -34,6 +34,9 @@ and recomp/tests/nxflags_test.cpp. The register modes ('xregs', 'vregs') are EXP
 differ, around jump tables and tail calls), and the code they give is larger: loading every register at entry and every
 caller-saved one right after each call stretches live ranges, and the host compiler spills them (it cannot reload a local from the
 context the way it reloads a context field). A version that loads lazily (at the first use after a sync point) would be needed.
+
+Two more passes run on optimize()'s output: temps_local ('tregs': x8..x17, AAPCS64 temporaries) and callee_saved_local ('nvlocal',
+experimental, 2026-12: x19..x28, AAPCS64 callee-saved, never meeting the context after entry outside boundary functions).
 """
 import re
 
@@ -481,6 +484,68 @@ def temps_local(text, nonabi=frozenset()):
     # the declaration goes after the leading `c->fn = ...;` / entry hook lines (they run before any register is read)
     k = 0
     while k < len(blines) and (blines[k].startswith('  c->fn = ') or blines[k].startswith('  if (nx_hook_entry(c, ')):
+        k += 1
+    decl = '  uint64_t ' + ', '.join('gx%d = c->x[%d]' % (r, r) for r in used) + ';'
+    return '\n'.join([lines[0]] + blines[:k] + [decl] + blines[k:] + ['}']), len(used)
+
+
+
+CSREG = re.compile(r'c->x\[(19|2[0-8])\]')
+CSREG_ADDR = re.compile(r'&c->x\[(19|2[0-8])\]')
+# anything after which the context's x19..x28 must be the function's own: an SVC, a site callout, a mid-function or entry hook
+CS_SYNC = re.compile(r'\bguest_svc\(c, |\bnx_site_inline\(c, |\bnx_site_midhook\(c, |\bnx_hook_entry\(c, ')
+
+
+def callee_saved_local(text, nonabi=frozenset()):
+    """'nvlocal' (EXPERIMENTAL, off by default): x19..x28 in function locals that never meet the context after entry.
+
+    AAPCS64: x19..x28 are callee-saved, so a caller may keep a value in them across a call and a callee that uses one saves the
+    caller's value at entry and restores it before returning. The plain output stores them to the context before every call and
+    reads them back after it, and a callee's epilogue writes its restored copies back there: an address computed from x19 after a
+    call (often `this`) waits on two store-to-load forwarding hops. Here the function loads each of them once at entry (only to
+    save it into its own guest stack frame, if it does) and never stores them to the context, at a call or a return, nor reads them
+    back after a call.
+
+    Why the context stays right for everyone else: a function in this mode never writes c->x[19..28], so the context holds the values
+    of the innermost frame that keeps the plain code (which stores them before its calls). The plain frames are the "boundary"
+    functions program.py leaves out of this mode: functions with landing pads or a catch (`u_`), those reached by a plain branch
+    (`nonabi` pieces), those with mod patches, sites or hooks, an SVC, or a `br` fallback (hand-written code that may not keep the
+    ABI), those whose CFI computes the CFA from one of x19..x28 (the unwinder reads the CFA register from the context), and callers
+    of setjmp / ucontext / fiber imports. A boundary function reads the context after each call and gets its own values back, because nothing in between wrote
+    them. The C++ unwinder (runtime eh/unwind.cpp) restores x19..x30 at a landing pad from the frames' save slots; every frame
+    between the throw and the landing (boundary) frame saved what the context held at its entry, which is that boundary frame's
+    value, so the landing frame gets its registers back. x29 (CFA base) and SP stay in the context.
+
+    What it cannot keep: guest code that reads a caller's x19..x28 without the ABI (setjmp, a context switch, a backtrace dumper)
+    sees the innermost boundary frame's values; so do a mod hook reached through an indirect call that reads its caller's x19..x28,
+    and the diagnostics that print the context (crash dump, trace sites, fn_record). Leaves are left as they are (no calls: nothing
+    to gain at calls; the locals only compete for host registers, as with tregs). Up to ten locals live across calls on top of the
+    tregs ones, against eight nonvolatile host registers on Win64: spills are possible (the 'Tried' result for xregs), so only an
+    A/B decides. Idea from XenonRecomp's non_volatile_as_local (hedge-dev, MIT). Runs on optimize()'s output of a function it did
+    not skip.
+
+    Not Unicorn-exact below SP: a callee saves the context's (innermost plain frame's) x19..x28 into its frame, not its caller's live
+    locals, so the save slots it leaves below SP after returning differ. That memory is dead under the AAPCS64 (no red zone); the
+    oracles compare the stack from the final SP up when 'nvlocal' is set. -> (text, registers made local)."""
+    lines = text.split('\n')
+    m = HEAD.match(lines[0])
+    if not m or lines[-1] != '}':
+        return text, 0
+    body = '\n'.join(lines[1:-1])
+    if not TREG_CALL.search(body) or CSREG_ADDR.search(body) or CS_SYNC.search(body) or 'L_dispatch:' in body:
+        return text, 0
+    if nonabi:
+        for mt in TREG_CALL.finditer(body):
+            s = mt.group(1)
+            if s.startswith('f_') and int(s[2:s.index('(')], 16) in nonabi:
+                return text, 0                         # a branch into a piece of this guest function: it reads the context
+    used = sorted({int(n) for n in CSREG.findall(body)})
+    if not used:
+        return text, 0
+    body = CSREG.sub(lambda mt: 'gx' + mt.group(1), body)
+    blines = body.split('\n')
+    k = 0
+    while k < len(blines) and blines[k].startswith('  c->fn = '):
         k += 1
     decl = '  uint64_t ' + ', '.join('gx%d = c->x[%d]' % (r, r) for r in used) + ';'
     return '\n'.join([lines[0]] + blines[:k] + [decl] + blines[k:] + ['}']), len(used)

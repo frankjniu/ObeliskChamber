@@ -151,9 +151,12 @@ class Env:
         self.pads = []                # sorted landing pad addresses
         self.catchers = set()         # entries of functions entered through nx_catch_call
         self.eh_starts = set()        # entries of functions that have an LSDA
+        self.cfa_cs = set()           # 'nvlocal': entries whose CFI computes the CFA from one of x19..x28 (load_eh)
+        self.cs_alien = frozenset()   # 'nvlocal': functions that touch x19..x28 before saving them (touches_cs_unsaved)
+        self.last_cs_alien = False    # touches_cs_unsaved of the function lift_function lifted last
         self._syms = None
         # function-level optimisation of the output (opt.py): the game config's `opt`, or NXRECOMP_OPT (comma-separated: flags, xregs,
-        # vregs; 'none' for none). Functions whose flags are live at their entry or after a call keep the context flags (noted here).
+        # vregs, nvlocal ...; 'none' for none). Functions whose flags are live at their entry or after a call keep the context flags (noted here).
         o = os.environ.get('NXRECOMP_OPT')
         self.opt = frozenset(x for x in (o.split(',') if o is not None else self.cfg.opt) if x and x != 'none')
         self.opt_flag_notes = []
@@ -288,6 +291,17 @@ class Env:
         self.pads = sorted(pads)
         self.catchers = catchers
         self.eh_starts = starts
+        if 'nvlocal' in self.opt:
+            # the unwinder computes a frame's CFA from the context's copy of its CFA register (runtime eh/unwind.cpp); under
+            # 'nvlocal' x19..x28 are not in the context, so a function that uses one of them as its CFA register keeps the plain code
+            for f in fdes:
+                try:
+                    rows = ehmod.cfi_rows(rd, f, cies[f.cie])
+                except (ValueError, KeyError, IndexError):
+                    self.cfa_cs.add(self.base + f.start)       # unreadable CFI: keep the plain code
+                    continue
+                if any(19 <= r[1] <= 28 for r in rows):
+                    self.cfa_cs.add(self.base + f.start)
         return fdes
 
     def _terminate_pad(self, pad):
@@ -353,9 +367,61 @@ def loop_barriers(lines):
     return out
 
 
+# Imports that read or write a caller's x19..x28 outside the AAPCS64 (setjmp / longjmp, ucontext, fibers): a caller of one keeps the
+# plain code under 'nvlocal', so the context holds its own registers when the import looks at them.
+_NON_ABI_IMPORT = re.compile(r'setjmp|longjmp|getcontext|setcontext|swapcontext|makecontext|Fiber', re.I)
+_DIRECT_CALL = re.compile(r'\bf_([0-9a-f]+)\(c\);')
+
+
+def calls_non_abi_import(env, text):
+    """True when the lifted text calls a PLT stub of an import _NON_ABI_IMPORT names."""
+    for mt in _DIRECT_CALL.finditer(text):
+        name = env.plt_symbol(int(mt.group(1), 16))
+        if name is not None:
+            if isinstance(name, bytes):
+                name = name.decode('latin-1')
+            if _NON_ABI_IMPORT.search(name):
+                return True
+    return False
+
+
+# 'nvlocal': a lifted function that touches one of x19..x28 before saving it is not an AAPCS64 callee for those registers: a cold part of a split function or a MachineOutliner function (OUTLINED_FUNCTION_n, reached by bl or b) runs in
+# its caller's frame and reads or sets the caller's callee-saved registers. Such a function keeps the plain code, and so does every
+# function that calls or tail calls it, so the context holds the caller's registers there. The test is on the plain lifted text, in
+# text order: the first mention of each register must be a save, a store of it to the guest stack (base sp or x29: the prologue's
+# stp / str). A store to any other base (an outlined `stp x19, x20, [x0, #16]`), a plain write first (a restore-only outlined
+# epilogue, a noreturn function that never saves) and an inline site or mid hook before the first save (a callout may read the
+# caller's registers) all count as touches: a false one costs only speed.
+_CS_SAVE_BLOCK = re.compile(r'\{[^{}]*\buint64_t a = c->x\[(?:29|31)\][^{}]*\}')
+_CS_SAVE_X = re.compile(r'wr64\(a(?: \+ \d+)?, c->x\[(19|2[0-8])\]\)')
+_CS_ANY_X = re.compile(r'c->x\[(19|2[0-8])\]')
+_CS_CALLOUT = re.compile(r'\bnx_site_(?:inline|midhook)\(')
+
+
+def touches_cs_unsaved(text):
+    """True when, for some register of x19..x28, its first mention in the plain lifted text is not a save to the guest stack, or an
+    inline site / mid hook comes before the function's first save (see the comment above)."""
+    saves = {}                                       # register -> position of its first stack save
+    for b in _CS_SAVE_BLOCK.finditer(text):
+        for m in _CS_SAVE_X.finditer(b.group(0)):
+            saves.setdefault(int(m.group(1)), b.start() + m.start())
+    touches = [(m.start(), int(m.group(1))) for m in _CS_ANY_X.finditer(text)]
+    first_save = min(saves.values()) if saves else None
+    for m in _CS_CALLOUT.finditer(text):
+        if first_save is None or m.start() < first_save:
+            return True
+    for pos, key in touches:
+        at = saves.get(key)
+        # a save's own mention of the register lies inside the save, after the position recorded for it
+        if at is None or pos < at:
+            return True
+    return False
+
+
 def lift_function(env, entry):
     """-> (text, instruction count, [(pc, word, reason)], [(pad, entry)])."""
     img = env.img
+    env.last_cs_alien = False                        # PLT stubs and native replacements keep the ABI (with NX_ORIG: the original's)
     if env.full and env.plt_entry(entry):
         sym, shndx, value = env.plt_entry(entry)
         if shndx:                                    # symbol defined inside this module
@@ -369,7 +435,9 @@ def lift_function(env, entry):
     if rep is not None:
         body, words = rep
         have = tuple(env.word(entry + 4 * i) for i in range(len(words)))
-        if have == tuple(words):
+        # a mod's exefs patch anywhere in the function keeps the lifted original, so the patch takes effect (the native routine
+        # would ignore it); it is reported with the mismatches below
+        if have == tuple(words) and not env.holds_plain(entry, env.extent(entry)):
             sec = env.section_attr(entry)
             orig = ''
             if 'NX_ORIG' in body:            # the body may hand the call to the lifted original: o_<entry>, in the same unit
@@ -454,6 +522,8 @@ def lift_function(env, entry):
         out.append('  default: if (jt == lr0) return; call_indirect(c, jt); return; }')
     out.append('}')
     text = '\n'.join(out)
+    if 'nvlocal' in env.opt:
+        env.last_cs_alien = touches_cs_unsaved(text)
     if env.opt:
         modded = env.holds_plain(entry, end)
         text, info = opt.optimize(text, flags_abi='flags' in env.opt and not modded, xregs='xregs' in env.opt,
@@ -462,6 +532,13 @@ def lift_function(env, entry):
             env.opt_flag_notes.append((entry, bool(info.get('flag_entry')), bool(info.get('flag_after_call'))))
         if 'tregs' in env.opt and not info.get('skipped') and not modded:
             text, _ = opt.temps_local(text, env.nonabi)
+        # 'nvlocal' (experimental): x19..x28 in locals; boundary functions keep the plain code (opt.callee_saved_local)
+        # (not with 'xregs': it would declare gx19..gx28 too)
+        if 'nvlocal' in env.opt and 'xregs' not in env.opt and not info.get('skipped') and not modded and not two \
+                and not fn.has_br_fallback and entry not in env.nonabi and entry not in env.cfa_cs \
+                and entry not in env.cs_alien and not env.last_cs_alien and not calls_non_abi_import(env, text):
+            # a call or tail call of a cs_alien function returns the text unchanged, as a branch into a piece does
+            text, _ = opt.callee_saved_local(text, env.nonabi | env.cs_alien)
     if two:
         text += '\n%svoid f_%x(Ctx *__restrict NX_NOESC c) { %s }' % (sec, entry, 'nx_catch_call(c, u_%x);' % entry if entry in env.catchers else 'u_%x(c, 0);' % entry)
     return text, len(lines), bad, [(lp, entry) for lp in pads]
@@ -487,6 +564,8 @@ def make_env(spec):
     env.plain = [(img.base + lo, img.base + hi) for lo, hi in spec.get('plain', ())] if spec.get('plain') else []
     env.pads = spec['pads']
     env.catchers = set(spec['catchers'])
+    env.cfa_cs = set(spec.get('cfa_cs', ()))
+    env.cs_alien = frozenset(spec.get('cs_alien', ()))
     env.full = True
     return env
 
@@ -523,13 +602,16 @@ def _worker_scan(entries):
     env = _worker_env
     env.wanted = collections.OrderedDict()
     total = bad = 0
+    alien = {}
     for a, end in entries:
         if end is not None:
             env.ends[a] = end
-        _, n, b, _ = lift_function(env, a)
+        t, n, b, _ = lift_function(env, a)
         total += n
         bad += len(b)
-    return total, bad, list(env.wanted)
+        if 'nvlocal' in env.opt:
+            alien[a] = (env.last_cs_alien, [int(x, 16) for x in _DIRECT_CALL.findall(t)])
+    return total, bad, list(env.wanted), alien
 
 
 def _worker_text(entries):
@@ -609,7 +691,7 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     jumptables.resolve(env)
     starts = env.starts
     log('%s: %d function entries, %d landing pads, %d jump tables  (%.1fs)' % (img.name, len(starts), len(env.pads), len(env.jt), time.time() - t0))
-    spec = dict(spec, ends=env.ends, jt={str(k): v for k, v in env.jt.items()}, tailbr=sorted(env.tailbr), pads=env.pads, catchers=sorted(env.catchers))
+    spec = dict(spec, ends=env.ends, jt={str(k): v for k, v in env.jt.items()}, tailbr=sorted(env.tailbr), pads=env.pads, catchers=sorted(env.catchers), cfa_cs=sorted(env.cfa_cs))
     os.makedirs(outdir, exist_ok=True)
     known = set(starts)
     pending = list(starts)
@@ -624,13 +706,15 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
         # find entries inside earlier found ones (code without unwind tables); those shrink and are scanned again, so no stretch of
         # code is lifted into more than one function.
         found, listed = set(), set()
+        alien_of = {}                      # 'nvlocal': entry -> touches_cs_unsaved, from the latest scan of each function
         while pending:
             pending.sort()
             parts = [[(a, env.ends.get(a) if a in found else None) for a in pending[i:i + 400]] for i in range(0, len(pending), 400)]
             new = set()
-            for n, b, wanted in mapper(_worker_scan, parts):
+            for n, b, wanted, al in mapper(_worker_scan, parts):
                 total += n
                 bad += b
+                alien_of.update(al)
                 new.update(w for w in wanted if w not in known and env.text_lo <= w < env.text_hi)
             all_funcs += [a for a in pending if a not in listed]
             listed.update(pending)
@@ -655,7 +739,21 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
         # they are most of what discovery finds (5,509 branches to one stub in Fortune's Weave's main).
         nonabi = sorted(a for a in found | set(env.sites['midhook']) | set(env.sites['entryhook']) if env.plt_symbol(a) is None)
         # workers must know the new entries too (their extents are by the next start): rebuild the spec
-        if len(all_funcs) != len(starts) or nonabi:
+        nonabi_set = set(nonabi)
+        cs_alien = []
+        if 'nvlocal' in env.opt:
+            # also a function that branches into a piece of another listed function (a cold part returning into its hot part through
+            # a nonabi entry): the piece reads the hot part's x19..x28, so the hot part (this function's caller) must keep the plain code
+            fde = sorted(a for a in all_funcs if a not in found)
+            def piece_of_other(t, a):
+                i = bisect.bisect_right(fde, t) - 1
+                return i >= 0 and fde[i] != t and fde[i] != a and t < env.ends.get(fde[i], fde[i])
+            cs_alien = sorted(a for a, (v, calls) in alien_of.items()
+                              if v or any(t in nonabi_set and piece_of_other(t, a) for t in calls))
+            log('nvlocal: %d functions touch x19..x28 unsaved or branch into another function; they and their callers stay plain'
+                % len(cs_alien))
+        if len(all_funcs) != len(starts) or nonabi or cs_alien:
+            spec['cs_alien'] = cs_alien
             spec['nonabi'] = nonabi
             spec['ends'] = {a: env.ends.get(a, env.extent(a)) for a in all_funcs}
             if pool:
@@ -715,7 +813,7 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     replaced = sum(1 for a in all_funcs if a in env.cfg.inline_replace) - len(mism)
     if env.cfg.inline_replace and (replaced or mism):
         log('%s: inline_replace: %d functions replaced by native routines%s' % (img.name, replaced, (
-            '; NOT replaced (instruction words differ, lifted as usual): ' + ' '.join('%x' % a for a in sorted(mism))) if mism else ''))
+            '; NOT replaced (instruction words differ or a mod patches the function; lifted as usual): ' + ' '.join('%x' % a for a in sorted(mism))) if mism else ''))
     return {'functions': len(all_funcs), 'files': files, 'instructions': insns, 'not_translated': bad, 'opt_flag_notes': sorted(notes),
             'replace_mismatch': sorted(mism)}
 

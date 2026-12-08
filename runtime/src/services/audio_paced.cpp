@@ -7,6 +7,7 @@
 #include <chrono>
 #include <mutex>
 
+#include "audio_native/audio_log.h"  // the underrun line is written under mu_, on the audio thread
 #include "nxrt/audio_sink.h"
 #include "nxrt/log.h"
 
@@ -103,7 +104,7 @@ private:
             if (!starved_) {
                 starved_ = true;
                 underruns_++;
-                NXLOG_W("audio", "paced sink: underrun #%llu, %.2f s after the first frame (%.0f frames written)", static_cast<unsigned long long>(underruns_),
+                ::nxrt::audio_native::audio_logf(::nxrt::LogLevel::Warn, "audio", "paced sink: underrun #%llu, %.2f s after the first frame (%.0f frames written)", static_cast<unsigned long long>(underruns_),
                         std::chrono::duration<double>(now - t_first_).count(), written_);
             }
             low_ = 0;

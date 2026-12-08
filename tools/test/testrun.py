@@ -125,6 +125,9 @@ def one_launch(cfg, case, case_dir, exe, run_tag):
         # next night is cold again) and a pipeline cache file of the run's own, so the run folder's cache gets nothing from it
         env['NXRT_NVN_SPIRV_SALT'] = '{run}_' + stamp()
         env['NXRT_NVN_PIPELINE_CACHE'] = os.path.join(case_dir, 'pipeline_cache.bin')
+    if 'PROF.SAMPLE_OUT' not in [str(k).strip().upper() for k in case.get('ini', {})]:   # the runtime ignores case and spaces in keys
+        # the sampling profiler's stacks ([prof] sample_hz / hitch_ms) into the case folder (launch.py); it writes nothing when off
+        env['NXRT_PROF_SAMPLE_OUT'] = 'prof_samples.folded'
     env.update(case.get('env', {}))
     no_mods(case, env, case_dir)
     ref_dirs = ref_runs(case) if case.get('suite') else []
@@ -406,8 +409,13 @@ def cmd_ab(cfg, a):
             # a run counts only when its route ran to the end: exit 0 alone also comes from a window closed by hand
             done, done_why = checks.c_route_complete(ctx, True) if a.route else (True, '')
             used = (not warm) and res['exit'] == 0 and ctx.rec.present and not ctx.crash_text and done
+            # a timed run whose window lost the foreground is left out (Kai, Dec 8 2026: tests keep the focus)
+            lost = res.get('focus_lost_s', 0) > 0
             if warm:
                 why = 'warm-up'
+            elif used and lost:
+                used = False
+                why = 'window lost the focus %d times (%.0f s)' % (res.get('focus_losses', 0), res['focus_lost_s'])
             elif used:
                 why = ''
             elif res['exit'] == 0 and ctx.rec.present and not ctx.crash_text:

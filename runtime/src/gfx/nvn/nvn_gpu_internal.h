@@ -106,6 +106,10 @@ struct Frame {
 // False (nothing done) when the submission cannot be split (batched submits, a pending pool copy, a frame that is not a slot's).
 bool split_submission(Frame& f);
 uint64_t split_count();   // command buffers handed over early so far
+// [nvn] split_submit_ms = auto: split_auto_on() says the mode is chosen (and splits are possible: not under batched submits); split_auto_now()
+// (render thread, at a pass boundary at least 1 ms into a part) is true while recent presents waited on the GPU.
+bool split_auto_on();
+bool split_auto_now();
 
 // [gfx] async_compute: the submission f belongs to reads what the async queue wrote up to timeline value `value` of `sem` (one semaphore);
 // its vkQueueSubmit2 waits for it. The highest value asked for wins.
@@ -308,8 +312,11 @@ void pool_note_cpu_write(Texture* t);
 void pool_scan_counts(uint64_t* full_scans, uint64_t* looks);
 // nvn_pipeline.cpp: t's image and views were remade (tex_rescale) or released: the pool arrays write the ids it sits at again.
 void pool_texture_remade(Texture* t);
-// Every texture registered at some id of a texture pool the replay uses (render thread).
-void pool_registered_textures(std::unordered_set<const Texture*>& out);
+// Every texture registered at some id of a texture pool the replay uses (render thread). The set holds plain pointers: a game thread re-registering a pool slot can drop the last
+// reference to one of them at any moment (#149: a use-after-free on the render thread at a loading screen). A caller that touches the
+// textures, not only compares pointers, passes keep, which takes a reference to each while the pool lock is held; keep it alive until
+// the textures are no longer used.
+void pool_registered_textures(std::unordered_set<const Texture*>& out, std::vector<Ref<Texture>>* keep = nullptr);
 VkImageLayout tex_layout(Texture* t);
 // The texture has been (or is about to be) written by the GPU: no more uploads from memory until the CPU writes it.
 void tex_mark_gpu_written(Texture* t);
@@ -347,6 +354,11 @@ bool tex_standin_swap_pending(Texture* t);
 bool tex_first_upload_uncompressed_deferrable(Texture* t);
 // Sampled image view for a binding (cached). Null when impossible (the caller binds the dummy view).
 VkImageView tex_sampled_view(Texture* t, const ViewRequest& req);
+// [nvn] tex_set_memo: the texture's image record's view generation (new when the record is made and whenever its views are dropped,
+// never repeated; 0: no usable image): a kept view is still valid while it holds. And the residency marks tex_sampled_view leaves for a
+// use. Render thread.
+uint64_t tex_view_gen(Texture* t);
+void tex_note_sampled(Texture* t);
 // A float-declared sampler over this texture (the view format `requested`, UNDEFINED: the image's own): 0 when a float view gives the
 // shader the texel bits (float formats; 32-bit integer ones through their float alias), else 2 / 3: signed / unsigned integers that only
 // an integer view can read, so the shader needs its sampler retyped (spirv_int_samplers) and the binding an integer view.

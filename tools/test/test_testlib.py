@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from testlib import abstats, checks, routelint  # noqa: E402
+from testlib import abstats, checks, launch, routelint  # noqa: E402
 
 
 class FakeRec:
@@ -302,6 +302,86 @@ class Warmup(unittest.TestCase):
             self.assertEqual(seen, [])
         finally:
             testrun.one_launch = real
+
+
+class CaseFiles(unittest.TestCase):
+    def test_relative_output_files_go_into_the_case_folder(self):
+        from testlib import launch
+        seen = {}
+
+        class Stop(Exception):
+            pass
+
+        def popen(cmd, cwd=None, env=None):
+            seen.update(env)
+            raise Stop()
+        real = launch.subprocess.Popen
+        launch.subprocess.Popen = popen
+        d = tempfile.mkdtemp()
+        try:
+            with self.assertRaises(Stop):
+                launch.run({'run_dir': d}, 'exe', 'ini', d, {'NXRT_DIAG_FRAME_CSV': 'frames.csv', 'NXRT_PROF_SAMPLE_OUT': 'prof_samples.folded'},
+                           60, 'tag')
+            self.assertEqual(seen['NXRT_PROF_SAMPLE_OUT'], os.path.join(d, 'prof_samples.folded'))
+            self.assertEqual(seen['NXRT_DIAG_FRAME_CSV'], os.path.join(d, 'frames.csv'))
+            seen.clear()
+            with self.assertRaises(Stop):
+                launch.run({'run_dir': d}, 'exe', 'ini', d, {'NXRT_PROF_SAMPLE_OUT': os.path.join(d, 'x', 'p.folded')}, 60, 'tag')
+            self.assertEqual(seen['NXRT_PROF_SAMPLE_OUT'], os.path.join(d, 'x', 'p.folded'))
+        finally:
+            launch.subprocess.Popen = real
+            shutil.rmtree(d)
+
+
+class FocusKeeperTest(unittest.TestCase):
+    def test_not_windows_or_off_counts_nothing(self):
+        d = tempfile.mkdtemp()
+        try:
+            for on, want in ((True, 'not checked'), (False, 'off')):
+                with launch.FocusKeeper(1234, d, enabled=on) as k:
+                    pass
+                if on and k.user32 is not None:
+                    continue                       # on Windows the real keeper ran
+                self.assertEqual((k.losses, k.lost_s), (0, 0.0))
+                with open(os.path.join(d, 'focus.txt'), encoding='utf-8') as f:
+                    self.assertIn(want, f.read())
+        finally:
+            shutil.rmtree(d)
+
+    def test_loop_counts_two_samples_away_after_first_focus(self):
+        # foreground by sample: none yet (raised, not a loss), game, NULL (skipped), other once (not a loss), game, other x3 (one loss, 3 s)
+        seq = ['other', 'game', None, 'other', 'game', 'other', 'other', 'other', 'game']
+        d = tempfile.mkdtemp()
+        try:
+            k = launch.FocusKeeper(1234, d, enabled=False)
+            state = {'i': 0}
+
+            class U:
+                def IsWindow(self, h): return True
+                def IsHungAppWindow(self, h): return False
+                def GetForegroundWindow(self):
+                    v = seq[state['i']]
+                    return {'game': 10, 'other': 20, None: None}[v]
+            k.user32 = U()
+            k._game_window = lambda: 10
+            k._pid_of = lambda h: 1234 if h == 10 else 99
+            raised = []
+            k._raise = lambda h: raised.append(state['i'])
+
+            class Stop:
+                def wait(self, t):
+                    if state.get('started'):
+                        state['i'] += 1
+                    state['started'] = True
+                    return state['i'] >= len(seq)
+                def set(self): pass
+            k._stop = Stop()
+            k._loop()
+            self.assertEqual(k.losses, 1)
+            self.assertEqual(k.lost_s, 3.0)
+            self.assertEqual(raised, [0, 3, 5, 6, 7])
+        finally:
+            shutil.rmtree(d)
 
 
 if __name__ == '__main__':

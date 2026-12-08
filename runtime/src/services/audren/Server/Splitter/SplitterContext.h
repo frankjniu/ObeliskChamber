@@ -18,9 +18,15 @@
 #include "SplitterDestination.h"
 #include "SplitterState.h"
 
+namespace nxrt::audio_native {
+struct GraphAccess;  // our mix graph update (audio_native/graph.h)
+}
+
 namespace nxrt::audren {
 
 class SplitterContext {
+    friend struct ::nxrt::audio_native::GraphAccess;  // our addition (not in Ryujinx): reads the storage sizes
+
   public:
     // Amount of biquad filter states per splitter destination.
     static constexpr int32_t BqfStatesPerDestination = 4;

@@ -201,8 +201,11 @@ the cache, not a setting to keep. A driver update clears this cache by itself, s
 | `[nvn] replay_batch` | `16` | Calls handed to that worker at a time | Leave it |
 | `[kernel] wait_spin` | `auto` | Game threads `main` and `Basic_Worker` spin 30 µs before sleeping, cutting wake-up delay. `auto`: on with 8 or more physical cores | A laptop on battery: `false` saves a little power. 6 physical cores: try `true` |
 | `[kernel] spin_us`, `lock_spin_us`, `spin_threads`, `lock_spin_threads` | set by `wait_spin` | The spin times and the threads they apply to | Only for testing |
+| `[sched] pool` | `all` | `fast` keeps the game's threads off the E-cores on an Intel CPU with 8 P-cores and E-cores (i7/i9 12th-14th gen desktop); no effect on other CPUs yet. One test batch gained, a second was within noise | Try `fast` on such a CPU; set `all` back if it is no better |
 | `[sched] starvation_lean` | `true` | A cheaper guard for starved threads | Leave it |
 | `[gfx] texture_eco` | `true` | Texture conversions off the render thread run in efficiency mode | Leave it |
+| Environment `FEFW_HLE_CULL_SCREEN`, `FEFW_HLE_CULL_LOOPS`, `FEFW_HLE_OBJECT_PASSES`, `FEFW_HLE_PHYSX_RAYCAST`, `FEFW_HLE_PHYSX_SWEEP`, `FEFW_HLE_G3D_BONES` | on | Native versions of some of the game's busiest main-thread code (culling, world object updates, collision queries, bone axes); 1-3 % more fps where the CPU is the limit | Something looks or behaves wrong (objects popping, walking through walls, twisted limbs): set the matching one to `0` before starting the game (Steam: `FEFW_HLE_G3D_BONES=0 %command%`) and report it. A mod that patches one of these functions keeps the game's own code automatically |
+| Environment `FEFW_HLE_SMALL_ALLOC` | on | The game's many tiny memory requests are served by our own code; loads about 5-10 % shorter | The game crashes or behaves wrong after a load: set `FEFW_HLE_SMALL_ALLOC=0` before starting the game (Steam: `FEFW_HLE_SMALL_ALLOC=0 %command%`), and if that helps, report it |
 
 ## GPU work (`[nvn]`)
 
@@ -267,6 +270,7 @@ when `ObeliskChamber.ini` doesn't set the same key.
 | `[audio] volume` | `1.0` | Master volume, up to `2.0` (200 %) | Taste |
 | `[audio] channels` | `2` | `6` for 5.1 speakers | You have 5.1 |
 | `[audio] mute_unfocused` | `0` | `1` silences the game when its window isn't focused | Taste |
+| `[audio] renderer` | `native` | Our own audio renderer. `ryujinx` switches back to the old one (the Ryujinx.Audio port), kept for one more release | Sound breaks, crackles or goes missing: try `ryujinx`, and say so in your bug report |
 
 ## Logs for bug reports
 

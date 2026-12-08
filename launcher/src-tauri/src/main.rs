@@ -82,7 +82,27 @@ fn exe_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("APPIMAGE").map(PathBuf::from).and_then(|p| p.parent().map(|d| d.to_path_buf())) {
         return d;
     }
+    // RecompLauncher never runs an AppImage: it unpacks it into the game's folder (the package) and starts its AppRun with APPDIR set
+    // to that folder and no APPIMAGE, so the launcher program itself is in usr/bin below the package
+    #[cfg(target_os = "linux")]
+    if let Some(d) = unpacked_package(std::env::var_os("APPIMAGE").is_some_and(|a| !a.is_empty()), std::env::var_os("APPDIR").map(PathBuf::from)) {
+        return d;
+    }
     std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// The package folder of an AppImage unpacked by RecompLauncher: APPDIR without APPIMAGE, when APPDIR holds the release package
+/// (tools/build/fefw_build.py). An AppImage run as usual (APPIMAGE set) or one unpacked by hand elsewhere gives None.
+#[cfg(target_os = "linux")]
+fn unpacked_package(appimage: bool, appdir: Option<PathBuf>) -> Option<PathBuf> {
+    let d = appdir.filter(|d| !appimage && !d.as_os_str().is_empty())?;
+    d.join("tools").join("build").join("fefw_build.py").is_file().then_some(d)
+}
+
+/// True when RecompLauncher started this launcher (it sets RECOMPLAUNCHER=1 for every program it starts). It installs and updates
+/// the release itself, so the launcher's own update check and update stay off then (its docs/DEVELOPERS.md, "Where your game writes").
+fn under_recomplauncher() -> bool {
+    std::env::var("RECOMPLAUNCHER").is_ok_and(|v| v.trim() == "1")
 }
 
 /// The release package's tools/ folder, when the launcher runs from the release zip (tools/build/fefw_build.py next to it).
@@ -892,8 +912,14 @@ fn open_setup_log(app: AppHandle) -> Result<(), String> {
     play::open_with_shell(&log)
 }
 
+/// What the update check and Update answer under RecompLauncher.
+const RECOMPLAUNCHER_UPDATES: &str = "RecompLauncher keeps ObeliskChamber up to date: update it there.";
+
 #[tauri::command]
 async fn check_update(app: AppHandle) -> Result<update::Check, String> {
+    if under_recomplauncher() {
+        return Err(RECOMPLAUNCHER_UPDATES.into());
+    }
     // FEFW_LAUNCHER_PRETEND_VERSION: test the update path against the published release from an older-looking launcher
     let current = std::env::var("FEFW_LAUNCHER_PRETEND_VERSION").ok().filter(|v| update::parse_version(v).is_some()).unwrap_or_else(|| update::BUILD_ID.map(String::from).unwrap_or_else(|| app.package_info().version.to_string()));
     let package = package_tools().is_some();
@@ -917,6 +943,9 @@ fn start_update(
     play_state: State<play::PlayState>,
     release: update::Release,
 ) -> Result<(), String> {
+    if under_recomplauncher() {
+        return Err(RECOMPLAUNCHER_UPDATES.into());
+    }
     if package_tools().is_none() {
         return Err("Updates are for the release package. In a checkout, use git.".into());
     }
@@ -1075,5 +1104,19 @@ mod tests {
         assert!(!page_url_ok("https://a.com/x,/select,C:\\Windows"));
         assert!(!page_url_ok("https://a.com/x \"y\""));
         assert!(!page_url_ok("https://a.com/x\\y"));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn an_appimage_unpacked_by_recomplauncher_finds_its_package() {
+        let d = std::env::temp_dir().join(format!("oc-unpacked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(super::unpacked_package(false, Some(d.clone())), None); // not the package (yet)
+        std::fs::create_dir_all(d.join("tools").join("build")).unwrap();
+        std::fs::write(d.join("tools").join("build").join("fefw_build.py"), "").unwrap();
+        assert_eq!(super::unpacked_package(false, Some(d.clone())), Some(d.clone()));
+        assert_eq!(super::unpacked_package(true, Some(d.clone())), None); // a mounted AppImage: APPIMAGE decides
+        assert_eq!(super::unpacked_package(false, None), None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

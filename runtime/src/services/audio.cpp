@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // audren:u (S3c): the audio renderer service. The renderer itself (session state, the update protocol, command generation and the
-// DSP) is the port of Ryujinx.Audio in src/services/audren; this file is the IPC face of it:
+// DSP) is ours in src/services/audio_native ([audio] renderer = native, the default), or the port of Ryujinx.Audio in src/services/audren
+// (ryujinx, kept for one release as a fallback), or both compared (shadow, audio_native/port_shadow.h); this file is the IPC face of it:
 //   IAudioRendererManager (audren:u)  0 OpenAudioRenderer, 1 GetWorkBufferSize, 2 GetAudioDeviceService, 3 OpenAudioRendererForManualExecution,
 //                                     4 GetAudioDeviceServiceWithRevisionInfo
 //   IAudioRenderer                    0 GetSampleRate .. 13 GetVoiceDropParameter (RequestUpdate / RequestUpdateAuto run the update protocol)
@@ -20,6 +21,10 @@
 #include "audren/Server/AudioRendererManager.h"
 #include "audren/Server/BehaviourInfo.h"
 #include "audren/audren_types.h"
+#include "audio_native/dsp_switch.h"
+#include "audio_native/manager.h"
+#include "audio_native/port_shadow.h"
+#include "audio_native/session.h"
 #include "nxrt/config.h"
 #include "nxrt/gauge.h"
 #include "nxrt/kernel.h"
@@ -33,6 +38,7 @@ namespace {
 using ipc::Request;
 using ipc::Response;
 using ipc::Service;
+namespace an = nxrt::audio_native;
 
 constexpr uint32_t kAudioModule = 153;
 // Ryujinx AudioResult (module 153): DeviceNotFound 1, UnsupportedRevision 2, NotImplemented 513.
@@ -45,6 +51,13 @@ public:
     void Signal() override { ev.signal(); }
     void Clear() override { ev.clear(); }
     ServiceEvent ev;
+};
+
+// The port's sessions in shadow mode signal nothing: the game waits on our session's event.
+class NoEvent : public audren::IWritableEvent {
+public:
+    void Signal() override {}
+    void Clear() override {}
 };
 
 struct DeviceInfo {
@@ -68,23 +81,44 @@ struct AudrenState {
     std::mutex mu;
     std::unique_ptr<audren::HostAudioDeviceDriver> driver;
     std::array<std::unique_ptr<SessionEvent>, 4> events;
-    std::shared_ptr<audren::AudioRendererManager> manager;
+    std::shared_ptr<audren::AudioRendererManager> manager;       // [audio] renderer = ryujinx
+    std::shared_ptr<an::Manager> native;                         // native and shadow
+    std::shared_ptr<audren::AudioRendererManager> shadow_port;   // shadow: the port's sessions (its threads never start)
+    NoEvent shadow_event;
     std::array<std::shared_ptr<ServiceEvent>, 3> device_events;   // QueryAudioDeviceSystemEvent / Input / Output (never fire)
     float device_volume[4] = {1.0f, 1.0f, 1.0f, 1.0f};
 
+    std::vector<audren::IWritableEvent*> session_events() {
+        if (!driver) {
+            driver = std::make_unique<audren::HostAudioDeviceDriver>();
+            for (auto& e : events) e = std::make_unique<SessionEvent>();
+        }
+        std::vector<audren::IWritableEvent*> evs;
+        for (auto& e : events) evs.push_back(e.get());
+        return evs;
+    }
     std::shared_ptr<audren::AudioRendererManager> get_manager() {
         if (!manager) {
-            driver = std::make_unique<audren::HostAudioDeviceDriver>();
-            std::vector<audren::IWritableEvent*> evs;
-            for (auto& e : events) {
-                e = std::make_unique<SessionEvent>();
-                evs.push_back(e.get());
-            }
+            std::vector<audren::IWritableEvent*> evs = session_events();
             manager = std::make_shared<audren::AudioRendererManager>();
             manager->Initialize(std::move(evs), driver.get());
-            NXLOG_I("audren", "audio renderer manager up (host sink, %u channels)", configured_channels());
+            NXLOG_I("audren", "audio renderer manager up (Ryujinx.Audio port, host sink, %u channels)", configured_channels());
         }
         return manager;
+    }
+    std::shared_ptr<an::Manager> get_native() {
+        if (!native) {
+            std::vector<audren::IWritableEvent*> evs = session_events();
+            native = std::make_shared<an::Manager>();
+            native->Initialize(std::move(evs), driver.get());
+            NXLOG_I("audren", "audio renderer manager up (our renderer%s, host sink, %u channels)",
+                    an::renderer_mode() == an::RendererMode::Shadow ? ", shadowed by the Ryujinx.Audio port" : "", configured_channels());
+        }
+        return native;
+    }
+    std::shared_ptr<audren::AudioRendererManager> get_shadow_port() {
+        if (!shadow_port) shadow_port = std::make_shared<audren::AudioRendererManager>();
+        return shadow_port;
     }
 };
 
@@ -99,7 +133,8 @@ audren::AudioRendererConfiguration read_config(const Request& req) {
     return c;
 }
 
-// ---- gauges (include/nxrt/gauge.h): audren.* (the renderer totals are kept by AudioRenderSystem, see audren/Server/AudioRenderSystem.h)
+// ---- gauges (include/nxrt/gauge.h): audren.* (the renderer totals: ours are kept by audio_native/session.h, the port's by
+// audren/Server/AudioRenderSystem.h; in shadow mode both count)
 GaugeCounter g_audren_renderers("audren.renderers");   // open IAudioRenderer objects
 // Removes its gauge when this file's statics are torn down.
 struct GaugeHook {
@@ -107,19 +142,154 @@ struct GaugeHook {
     GaugeHook(const char* n, std::function<int64_t()> f) : name(n) { nxrt::gauge_register(n, std::move(f)); }
     ~GaugeHook() { nxrt::gauge_unregister(name); }
 };
-GaugeHook gauge_voices("audren.voices_in_use", [] { return audren::g_gauge_voices_in_use.load(std::memory_order_relaxed); });
-GaugeHook gauge_waves("audren.wavebuffers_queued", [] { return audren::g_gauge_wavebuffers_queued.load(std::memory_order_relaxed); });
-GaugeHook gauge_pools("audren.memory_pools", [] { return audren::g_gauge_memory_pools.load(std::memory_order_relaxed); });
-GaugeHook gauge_frames("audren.frames_rendered", [] { return static_cast<int64_t>(audren::g_gauge_frames_rendered.load(std::memory_order_relaxed)); });
+GaugeHook gauge_voices("audren.voices_in_use", [] {
+    return audren::g_gauge_voices_in_use.load(std::memory_order_relaxed) + an::g_gauge_voices.load(std::memory_order_relaxed);
+});
+GaugeHook gauge_waves("audren.wavebuffers_queued", [] {
+    return audren::g_gauge_wavebuffers_queued.load(std::memory_order_relaxed) + an::g_gauge_waves.load(std::memory_order_relaxed);
+});
+GaugeHook gauge_pools("audren.memory_pools", [] {
+    return audren::g_gauge_memory_pools.load(std::memory_order_relaxed) + an::g_gauge_pools.load(std::memory_order_relaxed);
+});
+GaugeHook gauge_frames("audren.frames_rendered", [] {
+    return static_cast<int64_t>(audren::g_gauge_frames_rendered.load(std::memory_order_relaxed) + an::g_gauge_frames.load(std::memory_order_relaxed));
+});
+
+// ---- the game's renderer session, whichever renderer runs it ------------------------------------------------------------------------
+
+class RendererSession {
+public:
+    virtual ~RendererSession() = default;
+    virtual uint32_t GetSampleRate() = 0;
+    virtual uint32_t GetSampleCount() = 0;
+    virtual uint32_t GetMixBufferCount() = 0;
+    virtual bool IsActive() = 0;
+    virtual audren::ResultCode Update(audren::Span<uint8_t> out, audren::Span<uint8_t> perf, audren::Span<const uint8_t> in) = 0;
+    virtual void Start() = 0;
+    virtual void Stop() = 0;
+    virtual audren::ResultCode QuerySystemEvent(audren::IWritableEvent*& ev) = 0;
+    virtual void SetRenderingTimeLimitPercent(uint32_t percent) = 0;
+    virtual uint32_t GetRenderingTimeLimit() = 0;
+    virtual audren::ResultCode ExecuteAudioRendererRendering() = 0;
+    virtual void SetVoiceDropParameter(float v) = 0;
+    virtual float GetVoiceDropParameter() = 0;
+};
+
+// The same calls on a port session or one of ours (they answer to the same names).
+template <class S>
+class Forwarding : public RendererSession {
+public:
+    uint32_t GetSampleRate() override { return s().GetSampleRate(); }
+    uint32_t GetSampleCount() override { return s().GetSampleCount(); }
+    uint32_t GetMixBufferCount() override { return s().GetMixBufferCount(); }
+    bool IsActive() override { return s().IsActive(); }
+    audren::ResultCode Update(audren::Span<uint8_t> out, audren::Span<uint8_t> perf, audren::Span<const uint8_t> in) override {
+        return s().Update(out, perf, in);
+    }
+    void Start() override { s().Start(); }
+    void Stop() override { s().Stop(); }
+    audren::ResultCode QuerySystemEvent(audren::IWritableEvent*& ev) override { return s().QuerySystemEvent(ev); }
+    void SetRenderingTimeLimitPercent(uint32_t percent) override { s().SetRenderingTimeLimitPercent(percent); }
+    uint32_t GetRenderingTimeLimit() override { return s().GetRenderingTimeLimit(); }
+    audren::ResultCode ExecuteAudioRendererRendering() override { return s().ExecuteAudioRendererRendering(); }
+    void SetVoiceDropParameter(float v) override { s().SetVoiceDropParameter(v); }
+    float GetVoiceDropParameter() override { return s().GetVoiceDropParameter(); }
+
+protected:
+    virtual S& s() = 0;
+};
+
+// [audio] renderer = ryujinx: the port's session; destroying it unregisters it from the port's manager.
+class PortRenderer : public Forwarding<audren::AudioRenderSystem> {
+public:
+    PortRenderer(std::unique_ptr<audren::AudioRenderSystem> sys, std::shared_ptr<audren::AudioRendererManager> mgr) : mgr_(std::move(mgr)), sys_(std::move(sys)) {}
+    ~PortRenderer() override { sys_.reset(); }
+
+protected:
+    audren::AudioRenderSystem& s() override { return *sys_; }
+
+private:
+    std::shared_ptr<audren::AudioRendererManager> mgr_;   // keeps the manager alive for as long as the session exists
+    std::unique_ptr<audren::AudioRenderSystem> sys_;
+};
+
+// [audio] renderer = native: our session.
+class NativeRenderer : public Forwarding<an::Session> {
+public:
+    NativeRenderer(std::unique_ptr<an::Session> s, std::shared_ptr<an::Manager> mgr) : mgr_(std::move(mgr)), s_(std::move(s)) {}
+    ~NativeRenderer() override {
+        mgr_->Close(*s_);
+        s_.reset();
+    }
+
+protected:
+    an::Session& s() override { return *s_; }
+
+private:
+    std::shared_ptr<an::Manager> mgr_;
+    std::unique_ptr<an::Session> s_;
+};
+
+// [audio] renderer = shadow: ours and the port's in step; the game gets the port's answers and hears the port.
+class ShadowRenderer : public RendererSession {
+public:
+    ShadowRenderer(std::unique_ptr<an::ShadowSession> s, int32_t id, std::shared_ptr<an::Manager> mgr,
+                   std::shared_ptr<audren::AudioRendererManager> port_mgr)
+        : mgr_(std::move(mgr)), port_mgr_(std::move(port_mgr)), s_(std::move(s)), id_(id) {
+        mgr_->Register(id_, s_.get());
+    }
+    ~ShadowRenderer() override {
+        s_->ours().Disable();
+        mgr_->Unregister(id_);
+        s_.reset();
+        mgr_->ReleaseId(id_);
+    }
+    uint32_t GetSampleRate() override { return s_->port().GetSampleRate(); }
+    uint32_t GetSampleCount() override { return s_->port().GetSampleCount(); }
+    uint32_t GetMixBufferCount() override { return s_->port().GetMixBufferCount(); }
+    bool IsActive() override { return s_->port().IsActive(); }
+    audren::ResultCode Update(audren::Span<uint8_t> out, audren::Span<uint8_t> perf, audren::Span<const uint8_t> in) override {
+        return s_->Update(out, perf, in);
+    }
+    void Start() override {
+        s_->ours().Start();
+        s_->port().Start();
+    }
+    void Stop() override {
+        s_->ours().Stop();
+        s_->port().Stop();
+    }
+    audren::ResultCode QuerySystemEvent(audren::IWritableEvent*& ev) override { return s_->ours().QuerySystemEvent(ev); }  // ours signals
+    void SetRenderingTimeLimitPercent(uint32_t percent) override {
+        s_->paired([&] {
+            s_->ours().SetRenderingTimeLimitPercent(percent);
+            s_->port().SetRenderingTimeLimitPercent(percent);
+        });
+    }
+    uint32_t GetRenderingTimeLimit() override { return s_->port().GetRenderingTimeLimit(); }
+    audren::ResultCode ExecuteAudioRendererRendering() override { return s_->port().ExecuteAudioRendererRendering(); }
+    void SetVoiceDropParameter(float v) override {
+        s_->paired([&] {
+            s_->ours().SetVoiceDropParameter(v);
+            s_->port().SetVoiceDropParameter(v);
+        });
+    }
+    float GetVoiceDropParameter() override { return s_->port().GetVoiceDropParameter(); }
+
+private:
+    std::shared_ptr<an::Manager> mgr_;
+    std::shared_ptr<audren::AudioRendererManager> port_mgr_;   // the port session refers to it
+    std::unique_ptr<an::ShadowSession> s_;
+    int32_t id_;
+};
 
 // ---- IAudioRenderer -----------------------------------------------------------------------------------------------------------------
 
 class AudioRendererObj : public Service {
 public:
-    AudioRendererObj(std::unique_ptr<audren::AudioRenderSystem> sys, std::shared_ptr<audren::AudioRendererManager> mgr)
-        : Service("nn::audio::detail::IAudioRenderer"), mgr_(std::move(mgr)), sys_(std::move(sys)) {
+    explicit AudioRendererObj(std::unique_ptr<RendererSession> sys) : Service("nn::audio::detail::IAudioRenderer"), sys_(std::move(sys)) {
         g_audren_renderers.add(1);
-        audren::AudioRenderSystem* s = sys_.get();
+        RendererSession* s = sys_.get();
         add_cmd(0, "GetSampleRate", [s](Request&, Response& rsp) -> uint32_t {
             rsp.push<int32_t>(static_cast<int32_t>(s->GetSampleRate()));
             return 0;
@@ -187,15 +357,14 @@ public:
     ~AudioRendererObj() override { g_audren_renderers.sub(1); }
 
     void on_close() override {
-        // The renderer leaves the manager (its destructor unregisters the session and joins the DSP thread when it was the last one).
+        // The renderer leaves its manager (which joins its audio thread when it was the last session).
         std::lock_guard<std::mutex> lk(st().mu);
         sys_.reset();
         NXLOG_D("audren", "audio renderer closed");
     }
 
 private:
-    std::shared_ptr<audren::AudioRendererManager> mgr_;   // keeps the manager alive for as long as the renderer exists
-    std::unique_ptr<audren::AudioRenderSystem> sys_;
+    std::unique_ptr<RendererSession> sys_;
 };
 
 // ---- IAudioDevice -------------------------------------------------------------------------------------------------------------------
@@ -328,6 +497,44 @@ std::shared_ptr<Service> make_audio_device(uint32_t revision) {
 
 // ---- audren:u -----------------------------------------------------------------------------------------------------------------------
 
+// A session of the renderer [audio] renderer picks. The caller holds st().mu.
+audren::ResultCode open_session(std::unique_ptr<RendererSession>& out, audren::AudioRendererConfiguration& cfg, uint64_t work_addr, uint64_t size,
+                                uint64_t user) {
+    const an::RendererMode mode = an::renderer_mode();
+    if (mode == an::RendererMode::Ryujinx) {
+        std::shared_ptr<audren::AudioRendererManager> mgr = st().get_manager();
+        std::unique_ptr<audren::AudioRenderSystem> sys;
+        const audren::ResultCode rc = mgr->OpenAudioRenderer(sys, cfg, user, work_addr, size, 0);
+        if (rc == audren::ResultCode::Success) out = std::make_unique<PortRenderer>(std::move(sys), std::move(mgr));
+        return rc;
+    }
+    std::shared_ptr<an::Manager> mgr = st().get_native();
+    if (mode == an::RendererMode::Native) {
+        std::unique_ptr<an::Session> s;
+        const audren::ResultCode rc = mgr->Open(s, cfg, size, user);
+        if (rc == audren::ResultCode::Success) out = std::make_unique<NativeRenderer>(std::move(s), std::move(mgr));
+        return rc;
+    }
+    // Shadow: both sessions, or neither (the port's answer goes to the game).
+    const int32_t id = mgr->AcquireId();
+    if (id < 0) return audren::ResultCode::OperationFailed;
+    auto ours = std::make_unique<an::Session>(id, mgr->event(id));
+    const audren::ResultCode mine = ours->Initialize(cfg, size, user);
+    std::shared_ptr<audren::AudioRendererManager> port_mgr = st().get_shadow_port();
+    std::unique_ptr<audren::AudioRenderSystem> port;
+    const audren::ResultCode theirs = an::PortAccess::open(*port_mgr, port, cfg, work_addr, size, user, &st().shadow_event, mgr->channel_count());
+    if (mine != theirs) NXLOG_W("audren", "shadow: OpenAudioRenderer answered 0x%x, ours 0x%x", static_cast<uint32_t>(theirs), static_cast<uint32_t>(mine));
+    if (mine != audren::ResultCode::Success || theirs != audren::ResultCode::Success) {
+        ours.reset();
+        port.reset();
+        mgr->ReleaseId(id);
+        return theirs != audren::ResultCode::Success ? theirs : mine;
+    }
+    auto shadow = std::make_unique<an::ShadowSession>(std::move(ours), std::move(port), cfg.performance_metric_frames_count > 0);
+    out = std::make_unique<ShadowRenderer>(std::move(shadow), id, std::move(mgr), std::move(port_mgr));
+    return audren::ResultCode::Success;
+}
+
 uint32_t open_renderer(Request& req, Response& rsp, bool manual) {
     if (req.in_size < 0x48) return kResultNotImplemented;
     audren::AudioRendererConfiguration cfg = read_config(req);
@@ -347,13 +554,11 @@ uint32_t open_renderer(Request& req, Response& rsp, bool manual) {
     // The copy handles stay the client's: HIPC copies them, only move handles change owner (debug note 122). The renderer allocates its own
     // work memory (as Ryujinx does), so the transfer memory is not kept.
 
-    std::unique_ptr<audren::AudioRenderSystem> sys;
+    std::unique_ptr<RendererSession> sys;
     audren::ResultCode rc;
-    std::shared_ptr<audren::AudioRendererManager> mgr;
     {
         std::lock_guard<std::mutex> lk(st().mu);
-        mgr = st().get_manager();
-        rc = mgr->OpenAudioRenderer(sys, cfg, user, work_addr, size, 0);
+        rc = open_session(sys, cfg, work_addr, size, user);
     }
     if (rc != audren::ResultCode::Success) {
         NXLOG_W("audren", "OpenAudioRenderer failed: 0x%x (revision 0x%x, voices %u, mixes %u)", static_cast<uint32_t>(rc), cfg.revision, cfg.voice_count,
@@ -362,7 +567,7 @@ uint32_t open_renderer(Request& req, Response& rsp, bool manual) {
     }
     NXLOG_I("audren", "OpenAudioRenderer: rate %u, samples %u, mixbuffers %u, voices %u, sinks %u, effects %u, revision REV%d", cfg.sample_rate,
             cfg.sample_count, cfg.mix_buffer_count, cfg.voice_count, cfg.sink_count, cfg.effect_count, audren::BehaviourInfo::GetRevisionNumber(cfg.revision));
-    rsp.push_object(std::make_shared<AudioRendererObj>(std::move(sys), std::move(mgr)));
+    rsp.push_object(std::make_shared<AudioRendererObj>(std::move(sys)));
     return 0;
 }
 
@@ -375,7 +580,8 @@ std::shared_ptr<Service> make_audren() {
             NXLOG_W("audren", "library revision REV%d is not supported", audren::BehaviourInfo::GetRevisionNumber(cfg.revision));
             return kResultUnsupportedRevision;
         }
-        const int64_t size = static_cast<int64_t>(audren::AudioRendererManager::GetWorkBufferSize(cfg));
+        const int64_t size = static_cast<int64_t>(an::renderer_mode() == an::RendererMode::Ryujinx ? audren::AudioRendererManager::GetWorkBufferSize(cfg)
+                                                                                                 : an::Manager::GetWorkBufferSize(cfg));
         NXLOG_D("audren", "GetWorkBufferSize = 0x%llx", static_cast<unsigned long long>(size));
         rsp.push<int64_t>(size);
         return 0;
@@ -424,6 +630,8 @@ void audio_reset() {
     {
         std::lock_guard<std::mutex> lk(st().mu);
         st().manager.reset();   // disposes the sessions and joins the DSP thread
+        st().native.reset();
+        st().shadow_port.reset();
         st().driver.reset();
         for (auto& e : st().events) e.reset();
         for (auto& e : st().device_events) e.reset();
