@@ -409,8 +409,13 @@ def cmd_ab(cfg, a):
             # a run counts only when its route ran to the end: exit 0 alone also comes from a window closed by hand
             done, done_why = checks.c_route_complete(ctx, True) if a.route else (True, '')
             used = (not warm) and res['exit'] == 0 and ctx.rec.present and not ctx.crash_text and done
+            # a timed run whose window lost the foreground is left out (Kai, Dec 8 2026: tests keep the focus)
+            lost = res.get('focus_lost_s', 0) > 0
             if warm:
                 why = 'warm-up'
+            elif used and lost:
+                used = False
+                why = 'window lost the focus %d times (%.0f s)' % (res.get('focus_losses', 0), res['focus_lost_s'])
             elif used:
                 why = ''
             elif res['exit'] == 0 and ctx.rec.present and not ctx.crash_text:

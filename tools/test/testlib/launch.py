@@ -7,6 +7,7 @@ Same conventions as tools/perf/ab_run.ps1: the game runs in the run folder (its 
 import ctypes
 import os
 import subprocess
+import threading
 import time
 
 # exit codes of a scripted run (runtime/docs/CONFIG_DEV.md, [test] script)
@@ -29,6 +30,102 @@ class KeepAwake:
             ctypes.windll.kernel32.SetThreadExecutionState(self.ES_CONTINUOUS)
         except (AttributeError, OSError):
             pass
+
+
+class FocusKeeper:
+    """Keeps the game window in the foreground for the whole run (Kai, Dec 8 2026: "make sure tests keep focus").
+
+    Route presses go in inside the game and work without the focus, but a window behind another program can be throttled or occluded,
+    and a person watching the PC sees the wrong window. Every second: find the game's own top-level window by process id; when another
+    window has the foreground, raise the game's again and count the seconds it was away. The counts go to focus.txt in the case folder
+    and into the run's result ('focus_lost_s', 'focus_losses'), so a timed run that lost the focus can be left out. Windows only; on
+    other systems, or when Windows refuses the raise, it only counts."""
+
+    def __init__(self, pid, case_dir, period_s=1.0):
+        self.pid, self.period_s = pid, period_s
+        self.path = os.path.join(case_dir, 'focus.txt')
+        self.lost_s, self.losses, self.raises_failed, self.seen_window = 0.0, 0, 0, False
+        self._stop = threading.Event()
+        self._t = threading.Thread(target=self._loop, daemon=True)
+        try:
+            from ctypes import wintypes
+            self.user32 = ctypes.windll.user32
+            self.user32.GetForegroundWindow.restype = wintypes.HWND     # 64-bit handles, not the default int
+            self.user32.GetWindow.restype = wintypes.HWND
+            self.user32.GetWindow.argtypes = (wintypes.HWND, wintypes.UINT)
+        except (AttributeError, ImportError, ValueError):
+            self.user32 = None
+
+    def __enter__(self):
+        if self.user32 is not None:
+            self._t.start()
+        return self
+
+    def __exit__(self, *a):
+        self._stop.set()
+        if self._t.is_alive():
+            self._t.join(timeout=5)
+        try:
+            with open(self.path, 'w', encoding='utf-8') as f:
+                f.write('window seen %s, focus lost %d times, %.0f s away, raises refused %d\n'
+                        % (self.seen_window, self.losses, self.lost_s, self.raises_failed))
+        except OSError:
+            pass
+
+    def _game_window(self):
+        u, found = self.user32, []
+        from ctypes import wintypes
+        proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def cb(hwnd, _):
+            pid = wintypes.DWORD()
+            u.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+            if pid.value == self.pid and u.IsWindowVisible(hwnd) and not u.GetWindow(hwnd, 4):    # GW_OWNER 4: a top-level window
+                found.append(hwnd)
+                return False                           # stop at the first
+            return True
+        u.EnumWindows(proc(cb), 0)
+        return found[0] if found else None
+
+    def _raise(self, hwnd):
+        u = self.user32
+        # Windows lets only the foreground process give the foreground away; attaching to its input queue for the call is the usual way
+        fg = u.GetForegroundWindow()
+        fg_tid = u.GetWindowThreadProcessId(fg, None) if fg else 0
+        me = ctypes.windll.kernel32.GetCurrentThreadId()
+        attached = bool(fg_tid) and fg_tid != me and u.AttachThreadInput(me, fg_tid, True)
+        try:
+            if u.IsIconic(hwnd):
+                u.ShowWindow(hwnd, 9)                  # SW_RESTORE
+            ok = u.SetForegroundWindow(hwnd)
+            u.BringWindowToTop(hwnd)
+        finally:
+            if attached:
+                u.AttachThreadInput(me, fg_tid, False)
+        if not ok:
+            self.raises_failed += 1
+
+    def _loop(self):
+        away, had = False, False
+        while not self._stop.wait(self.period_s):
+            try:
+                hwnd = self._game_window()
+                if not hwnd:
+                    continue                           # still starting, or closing
+                self.seen_window = True
+                if self.user32.GetForegroundWindow() == hwnd:
+                    away, had = False, True
+                    continue
+                if not had:
+                    self._raise(hwnd)                  # a new window that hasn't had the foreground yet: raise it, not a loss
+                    continue
+                if not away:
+                    self.losses += 1
+                    away = True
+                self.lost_s += self.period_s
+                self._raise(hwnd)
+            except (OSError, ValueError, AttributeError):
+                continue
 
 
 def game_running(exe_name='ObeliskChamber.exe'):
@@ -74,15 +171,17 @@ def run(cfg, exe, ini, case_dir, env_extra, timeout_s, run_tag):
                 f.write('%s=%s\n' % (k, env[k]))
     t0 = time.time()
     p = subprocess.Popen([exe, '--ini', ini, '--log', log], cwd=cfg['run_dir'], env=env)
-    try:
-        code = p.wait(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        p.kill()
+    with FocusKeeper(p.pid, case_dir) as focus:
         try:
-            p.wait(timeout=30)
+            code = p.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
-            pass
-        code = None
+            p.kill()
+            try:
+                p.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                pass
+            code = None
     # a code above 255 from Windows (0xC0000005 ...) is an unhandled crash the handler did not catch
     return {'exit': code, 'seconds': time.time() - t0, 'log': log, 'events': events,
-            'tt': os.path.join(case_dir, 'tt'), 'shots': os.path.join(case_dir, 'shots')}
+            'tt': os.path.join(case_dir, 'tt'), 'shots': os.path.join(case_dir, 'shots'),
+            'focus_lost_s': focus.lost_s, 'focus_losses': focus.losses}
