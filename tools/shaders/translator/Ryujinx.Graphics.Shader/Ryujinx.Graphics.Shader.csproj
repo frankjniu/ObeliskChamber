@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- Ryujinx's shader translator (MIT), vendored from Ryubing a82350bb77 with our changes; see ../README.md.
-       Same assembly name as upstream, so EmbeddedResources finds the GLSL helper resources by assembly name. -->
+  <!-- Ryujinx's shader translator (MIT), vendored from Ryubing a82350bb77 with our changes; see ../README.md. -->
 
   <PropertyGroup>
     <Nullable>disable</Nullable>
@@ -31,8 +30,6 @@
     <Compile Include="../../passes/*.cs" />
     <!-- Our translator driver and bookkeeping (definitions, resources, attribute usage, emitter context; the translator's own types). -->
     <Compile Include="../../translate/*.cs" />
-    <EmbeddedResource Include="CodeGen/Glsl/HelperFunctions/*.glsl"
-                      LogicalName="Ryujinx.Graphics.Shader.CodeGen.Glsl.HelperFunctions.%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

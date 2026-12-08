@@ -199,7 +199,7 @@ namespace SpirvHarness
                     // A translator bug could loop forever; run on a task so a stuck block is reported, not waited on.
                     Task<(Result, byte[])> t = Task.Run(() =>
                     {
-                        Result x = Translate(File.ReadAllBytes(job.CodePath), File.ReadAllBytes(job.CtrlPath), out byte[] s, false, job.GlslcPath);
+                        Result x = Translate(File.ReadAllBytes(job.CodePath), File.ReadAllBytes(job.CtrlPath), out byte[] s, job.GlslcPath);
                         return (x, s);
                     });
                     if (t.Wait(Timeout)) (r, spv) = t.Result;

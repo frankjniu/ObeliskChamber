@@ -1,8 +1,8 @@
 // spirv_harness: run Ryujinx's Maxwell shader translator offline on blocks extracted by tools/maxwell/containers.py.
 //
-//   spirv_harness <code.bin> <ctrl.bin> [-o out.spv] [--glsl]
+//   spirv_harness <code.bin> <ctrl.bin> [-o out.spv]
 //       one stage: code block + NVN control section as written by containers.py --extract
-//       (--glsl: Vulkan GLSL text instead of SPIR-V, to read what the translator made or compare backends)
+//       (for GLSL text to read: spirv-cross --vulkan-semantics out.spv)
 //   spirv_harness --batch <extracted dir> --out <dir> [--jobs 2] [--limit N] [--no-val] [--no-retry] [--debug-mode] [--target-env vulkan1.3] [--host desktop|moltenvk] [--no-float64] [--no-divergent-barriers]
 //       every distinct code block named in any manifest.tsv under <extracted dir>; writes <hash>.spv, results.tsv
 //       (one line per block) and summary.txt (counts, exceptions and translator messages grouped by text).
@@ -79,7 +79,7 @@ namespace SpirvHarness
             {
                 Console.Error.WriteLine(e.Message);
             }
-            Console.Error.WriteLine("usage: spirv_harness <code.bin> <ctrl.bin> [-o out.spv] [--glsl] [--glslc <GLSLC output, NVN2>]\n" +
+            Console.Error.WriteLine("usage: spirv_harness <code.bin> <ctrl.bin> [-o out.spv] [--glslc <GLSLC output, NVN2>]\n" +
                                     "       spirv_harness --batch <extracted dir> --out <dir> [--jobs N] [--limit N] [--no-val] [--no-retry] [--debug-mode] [--target-env E] [--host desktop|moltenvk] [--no-float64] [--no-divergent-barriers] [--spirv-val PATH] [--reflect <Ampere corpus>] [--crash-budget N]\n" +
                                     "       spirv_harness --warp-tests <out dir>\n" +
                                     "       spirv_harness --self-tests <out dir> [--update] [--expected <tsv>] [--only <name part>] [--no-float64] [--host moltenvk] [--no-divergent-barriers] [--debug-mode] [--native-iabs]");
@@ -103,10 +103,9 @@ namespace SpirvHarness
 
         static int Single(string[] args)
         {
-            bool glsl = args.Contains("--glsl");
-            string output = Opt(args, "-o", Path.ChangeExtension(args[0], glsl ? ".glsl" : ".spv"));
+            string output = Opt(args, "-o", Path.ChangeExtension(args[0], ".spv"));
             string glslcPath = Opt(args, "--glslc", null);
-            Result r = Translate(File.ReadAllBytes(args[0]), File.ReadAllBytes(args[1]), out byte[] spv, glsl, glslcPath);
+            Result r = Translate(File.ReadAllBytes(args[0]), File.ReadAllBytes(args[1]), out byte[] spv, glslcPath);
             if (spv != null) File.WriteAllBytes(output, spv);
             Console.WriteLine($"{r.Stage} {r.Status} {r.SpvBytes} bytes {r.Ms:F1} ms -> {(spv != null ? output : "-")}");
             Console.WriteLine($"resources: {r.Resources}");
@@ -120,11 +119,11 @@ namespace SpirvHarness
 
         // One code block through the translator. Never throws: failures (also a short or malformed control section or
         // code block, read before the translator's own try, and the Ampere SASS decoder) are recorded in the result.
-        static Result Translate(byte[] code, byte[] ctrl, out byte[] spv, bool glsl = false, string glslcPath = null)
+        static Result Translate(byte[] code, byte[] ctrl, out byte[] spv, string glslcPath = null)
         {
             try
             {
-                return TranslateAny(code, ctrl, out spv, glsl, glslcPath);
+                return TranslateAny(code, ctrl, out spv, glslcPath);
             }
             catch (Exception e)
             {
@@ -141,10 +140,10 @@ namespace SpirvHarness
             return r;
         }
 
-        static Result TranslateAny(byte[] code, byte[] ctrl, out byte[] spv, bool glsl, string glslcPath)
+        static Result TranslateAny(byte[] code, byte[] ctrl, out byte[] spv, string glslcPath)
         {
-            if (IsNvn2(ctrl)) return TranslateNvn2(code, ctrl, out spv, glsl, glslcPath);
-            if (CudaKernel.Is(ctrl)) return TranslateCuda(code, ctrl, out spv, glsl);
+            if (IsNvn2(ctrl)) return TranslateNvn2(code, ctrl, out spv, glslcPath);
+            if (CudaKernel.Is(ctrl)) return TranslateCuda(code, ctrl, out spv);
             Result r = new();
             spv = null;
             int start = BitConverter.ToInt32(ctrl, 0x708);
@@ -170,18 +169,18 @@ namespace SpirvHarness
             // DebugMode, which turns off the translator's expression propagation. That pass folds the temporaries
             // Ryujinx creates for SPIR-V call arguments back into the call, and the SPIR-V backend then throws in
             // GenerateCall (see docs/nvn/TRANSLATOR.md, "Failures"). Status "ok-retry" = translated by attempt 2.
-            for (int attempt = 1; attempt <= (glsl || NoRetry ? 1 : 2); attempt++)
+            for (int attempt = 1; attempt <= (NoRetry ? 1 : 2); attempt++)
             {
                 StaticGpuAccessor gpu = new(code, constOff, constSize, stage, ctrl);
                 TranslationFlags flags = (compute ? TranslationFlags.Compute : TranslationFlags.None) |
                                          (attempt == 2 || Debug ? TranslationFlags.DebugMode : TranslationFlags.None);
-                TranslationOptions options = new(glsl ? TargetLanguage.Glsl : TargetLanguage.Spirv, TargetApi.Vulkan, flags);
+                TranslationOptions options = new(TargetLanguage.Spirv, TargetApi.Vulkan, flags);
                 try
                 {
                     ShaderProgram program = Translator.CreateContext((ulong)start, gpu, options).Translate();
-                    spv = glsl ? Encoding.UTF8.GetBytes(program.Code) : program.BinaryCode;
-                    if (!glsl && spv != null && program.Info.Images.Count > 0) spv = AddImageWithoutFormatCapabilities(spv);
-                    if (!glsl && spv != null) spv = AddMissingBuiltInCapabilities(spv);
+                    spv = program.BinaryCode;
+                    if (spv != null && program.Info.Images.Count > 0) spv = AddImageWithoutFormatCapabilities(spv);
+                    if (spv != null) spv = AddMissingBuiltInCapabilities(spv);
                     r.SpvBytes = spv?.Length ?? 0;
                     r.Status = spv == null ? "no-output" : attempt == 1 ? "ok" : "ok-retry";
                     r.Resources = DescribeResources(program.Info);
@@ -207,7 +206,7 @@ namespace SpirvHarness
         // none. The SASS is decoded by tools/shaders/ampere/decoder and emitted into Ryujinx's IR by the Ampere front end
         // (tools/shaders/ampere/frontend); from there on it is Ryujinx's translator as for Maxwell. A block with any
         // instruction form the front end does not handle gets status "unsupported" and no SPIR-V.
-        static Result TranslateNvn2(byte[] code, byte[] ctrl, out byte[] spv, bool glsl, string glslcPath)
+        static Result TranslateNvn2(byte[] code, byte[] ctrl, out byte[] spv, string glslcPath)
         {
             Result r = new();
             spv = null;
@@ -235,7 +234,7 @@ namespace SpirvHarness
 
             Stopwatch sw = Stopwatch.StartNew();
             IReadOnlyList<SassInst> insts = SassDecoder.DecodeBlock(code, start, end);
-            for (int attempt = 1; attempt <= (glsl || NoRetry ? 1 : 2); attempt++)
+            for (int attempt = 1; attempt <= (NoRetry ? 1 : 2); attempt++)
             {
                 // Address 0 of the accessor's code is the SPH (graphics) or the first instruction (compute); the constant
                 // data offset (+0x40) is from the start of the code area in both cases.
@@ -244,7 +243,7 @@ namespace SpirvHarness
                 else foreach (var h in BufferFetchHandles(insts, compute)) gpu.BufferTextures.Add(h);
                 TranslationFlags flags = (compute ? TranslationFlags.Compute : TranslationFlags.None) |
                                          (attempt == 2 || Debug ? TranslationFlags.DebugMode : TranslationFlags.None);
-                TranslationOptions options = new(glsl ? TargetLanguage.Glsl : TargetLanguage.Spirv, TargetApi.Vulkan, flags);
+                TranslationOptions options = new(TargetLanguage.Spirv, TargetApi.Vulkan, flags);
                 AmpereProgram prog = null;
                 try
                 {
@@ -252,9 +251,9 @@ namespace SpirvHarness
                     ShaderProgram sp = tctx.Translate();
                     if (prog.Unsupported.Count == 0)
                     {
-                        spv = glsl ? Encoding.UTF8.GetBytes(sp.Code) : sp.BinaryCode;
-                        if (!glsl && spv != null && sp.Info.Images.Count > 0) spv = AddImageWithoutFormatCapabilities(spv);
-                        if (!glsl && spv != null) spv = AddMissingBuiltInCapabilities(spv);
+                        spv = sp.BinaryCode;
+                        if (spv != null && sp.Info.Images.Count > 0) spv = AddImageWithoutFormatCapabilities(spv);
+                        if (spv != null) spv = AddMissingBuiltInCapabilities(spv);
                         r.SpvBytes = spv?.Length ?? 0;
                         r.Status = spv == null ? "no-output" : attempt == 1 ? "ok" : "ok-retry";
                         r.Resources = DescribeResources(sp.Info);
@@ -289,7 +288,7 @@ namespace SpirvHarness
         // c[0][0x0..0x14], parameters from the descriptor's offset, normally 0x160), indirect branch targets come from .nv.info.
         // Same Ampere front end as NVN2, compute only; the work group is a default the runtime overrides with specialization
         // constants 0..2 (AddWorkgroupSizeSpecConstants).
-        static Result TranslateCuda(byte[] code, byte[] ctrl, out byte[] spv, bool glsl)
+        static Result TranslateCuda(byte[] code, byte[] ctrl, out byte[] spv)
         {
             Result r = new() { Stage = "compute" };
             spv = null;
@@ -297,13 +296,13 @@ namespace SpirvHarness
             int end = Math.Min(k.TextSize, code.Length) & ~0xf;
             Stopwatch sw = Stopwatch.StartNew();
             IReadOnlyList<SassInst> insts = SassDecoder.DecodeBlock(code, 0, end);
-            for (int attempt = 1; attempt <= (glsl || NoRetry ? 1 : 2); attempt++)
+            for (int attempt = 1; attempt <= (NoRetry ? 1 : 2); attempt++)
             {
                 StaticGpuAccessor gpu = new(code, 0, 0, ShaderStage.Compute, null);
                 (int x, int y, int z) = k.LocalSize;
                 gpu.SetCompute(x, y, z, k.Shared);
                 TranslationFlags flags = TranslationFlags.Compute | (attempt == 2 || Debug ? TranslationFlags.DebugMode : TranslationFlags.None);
-                TranslationOptions options = new(glsl ? TargetLanguage.Glsl : TargetLanguage.Spirv, TargetApi.Vulkan, flags);
+                TranslationOptions options = new(TargetLanguage.Spirv, TargetApi.Vulkan, flags);
                 AmpereProgram prog = null;
                 try
                 {
@@ -311,9 +310,9 @@ namespace SpirvHarness
                     ShaderProgram sp = tctx.Translate();
                     if (prog.Unsupported.Count == 0)
                     {
-                        spv = glsl ? Encoding.UTF8.GetBytes(sp.Code) : sp.BinaryCode;
-                        if (!glsl && spv != null && sp.Info.Images.Count > 0) spv = AddImageWithoutFormatCapabilities(spv);
-                        if (!glsl && spv != null) spv = AddWorkgroupSizeSpecConstants(spv);
+                        spv = sp.BinaryCode;
+                        if (spv != null && sp.Info.Images.Count > 0) spv = AddImageWithoutFormatCapabilities(spv);
+                        if (spv != null) spv = AddWorkgroupSizeSpecConstants(spv);
                         r.SpvBytes = spv?.Length ?? 0;
                         r.Status = spv == null ? "no-output" : attempt == 1 ? "ok" : "ok-retry";
                         r.Resources = DescribeResources(sp.Info);

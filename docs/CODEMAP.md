@@ -820,7 +820,12 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `Batch.cs` (395) --batch: a supervisor process around --worker processes, so that a translator crash the CLR cannot catch (an access violation in native code, a stack overflow, a FailFast) costs...
 - `CudaKernel.cs` (50) CUDA kernel descriptor: what tools/shaders/ampere/extract_corpus.py keeps of a cubin kernel (.nv.info, .nv.shared, .nv.constant4) in place of an NVN control section.
 - `Nvn2Reflection.cs` (128) Reflection section (type 3) of an NVN2 GLSLC output (Switch 2): uniform blocks and opaque uniforms with their per-stage bindings.
-- `Program.cs` (586) spirv_harness: run Ryujinx's Maxwell shader translator offline on blocks extracted by tools/maxwell/containers.py.
+- `Program.cs` (585) spirv_harness: run Ryujinx's Maxwell shader translator offline on blocks extracted by tools/maxwell/containers.py.
+- `SelfTestEmitterHelpers.cs` (106) --self-tests program ei.emitter_insts: calls every EmitterContextInsts helper (translate/EmitterInsts.cs;
+- `SelfTestOps.cs` (646) --self-tests programs, op, sreg, attr and cf groups: AmpereEmit's dispatch case by case (every modifier and operand form its emitter tells apart, and the forms it rejects), ever...
+- `SelfTestPrograms.cs` (193) The --self-tests programs (SelfTests.cs runs them): synthetic Ampere instruction lists written here, nothing from any game.
+- `SelfTestTexMem.cs` (314) --self-tests programs, tex and mem groups: texture shapes, offsets (constant and not), gathers, queries and derivatives in fragment, vertex (also as compute) and compute stages ...
+- `SelfTests.cs` (391) --self-tests <out dir> [--update] [--expected <tsv>] [option set flags]: the committed check of the translator on Ampere input.
 - `StaticGpuAccessor.cs` (277) What Ryujinx's shader translator asks of "the GPU", answered from the shader file alone.
 - `WarpTests.cs` (98) Synthetic, game-independent programs exercise the real Ampere -> SPIR-V path.
 
@@ -860,6 +865,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `build_corpus.py` (357)
 - `check_mufu_trig.py` (87)
+- `check_translator.sh` (30)
 - `corpus_to_mxs.py` (110)
 - `dksh_to_corpus.py` (110)
 - `make_code_corpus.py` (83)

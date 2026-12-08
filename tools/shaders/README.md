@@ -45,8 +45,10 @@ program length and constant data, +0x708 start, +0x714 stage, +0x748 work group,
 
 ```powershell
 dotnet tools\shaders\build\bin\Release\net10.0\spirv_harness.dll --batch <corpus> --out <out> --jobs 8 [--host desktop|moltenvk] [--target-env vulkan1.3] [--no-retry]
-dotnet tools\shaders\build\bin\Release\net10.0\spirv_harness.dll <code.bin> <ctrl.bin> -o x.spv [--glsl]
+dotnet tools\shaders\build\bin\Release\net10.0\spirv_harness.dll <code.bin> <ctrl.bin> -o x.spv
 ```
+
+For GLSL text to read (the harness's own GLSL back end is gone): `spirv-cross --vulkan-semantics x.spv`.
 
 Output: `<hash>.spv`, `results.tsv` (hash, group, stage, status, spirv-val result, bound resources in Maxwell and Vulkan
 terms, translator messages, draw-time queries) and `summary.txt`. The binding scheme is Ryujinx's Vulkan one (set 0
@@ -59,11 +61,11 @@ uniform buffers with binding 0 reserved for the support buffer, set 1 storage bu
 tools/shaders/scripts/check_translator.sh [out dir] [--no-build]   # build, --warp-tests, --self-tests; exit 0 = pass (about 10 s)
 ```
 
-`--self-tests <out dir> [--update] [--expected <tsv>] [--only <name part>] [flags]` translates about 3,500 synthetic Ampere programs
+`--self-tests <out dir> [--update] [--expected <tsv>] [--only <name part>] [flags]` translates about 2,700 synthetic Ampere programs
 (warp ops, driver scenarios, every stage's attributes and system registers, memory and atomics, textures, LOP3/PLOP3, half ops,
 control flow including BRX, fixed-seed random branchy programs, the emitter helpers through reflection) under 7 option sets (none,
 `--no-float64`, `--host moltenvk`, `--no-divergent-barriers`, `--debug-mode`, `--native-iabs`, all combined) and compares the sha256
-of each program's outputs (SPIR-V or GLSL, plus messages, queries and any error text) with `harness/selftests_expected.tsv`. It
+of each program's outputs (SPIR-V, plus messages, queries and any error text) with `harness/selftests_expected.tsv`. It
 prints pass and fail counts and exits 1 on any difference; flags limit the run to one option set. `--update` rewrites the file: a
 changed line is a changed translation, so review the diff before committing it. The programs are written in the harness; nothing
 comes from a game. They reach every translator line the `corpus/sascha_dksh` stand-in corpus reaches through Ampere code; what

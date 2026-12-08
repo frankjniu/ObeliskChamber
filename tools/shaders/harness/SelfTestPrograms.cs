@@ -131,13 +131,9 @@ namespace SpirvHarness
             // host / state setups: language, API, debug, state, host tfb, tfb on, gs passthrough, viewport mask, bgra, depth clip, layer and viewport index from VTG
             var variants = new (string tag, TargetLanguage lang, TargetApi api, bool debug, Func<GpuGraphicsState?> state, bool hostTfb, bool tfb, bool gsPass, bool vpMask, bool bgra, bool depthClip, bool layerVT, bool vpIdxVT)[] {
                 ("d", TargetLanguage.Spirv, TargetApi.Vulkan, false, () => null, false, false, false, false, true, true, true, true),
-                ("g", TargetLanguage.Glsl, TargetApi.Vulkan, false, () => null, false, false, false, false, true, true, true, true),
-                ("o", TargetLanguage.Glsl, TargetApi.OpenGL, false, () => null, false, false, false, false, true, true, true, true),
                 ("a", TargetLanguage.Spirv, TargetApi.Vulkan, false, () => State(InputTopology.Lines, AlphaTestOp.Less, 0.5f, true, true, true, true, true), true, true, false, true, false, false, false, false),
                 ("b", TargetLanguage.Spirv, TargetApi.Vulkan, false, () => State(InputTopology.LinesAdjacency, AlphaTestOp.Never, 0f, false, false, true, false, false), false, true, true, false, false, true, true, false),
-                ("c", TargetLanguage.Glsl, TargetApi.OpenGL, false, () => State(InputTopology.TrianglesAdjacency, AlphaTestOp.Equal, 1f, true, true, false, true, false), false, true, false, true, true, false, false, true),
                 ("e", TargetLanguage.Spirv, TargetApi.Vulkan, true, () => State(InputTopology.Points, AlphaTestOp.GreaterOrEqual, 0.25f, false, true, true, false, false), true, true, false, false, false, true, false, false),
-                ("f", TargetLanguage.Glsl, TargetApi.Vulkan, false, () => State(InputTopology.Triangles, AlphaTestOp.NotEqual, 0.75f, true, false, false, true, true), false, true, false, true, false, false, true, true),
                 ("h", TargetLanguage.Spirv, TargetApi.OpenGL, false, () => State(InputTopology.Lines, AlphaTestOp.LessOrEqual, 0.1f, false, false, false, false, false), false, false, true, false, true, false, true, false),
                 ("i", TargetLanguage.Spirv, TargetApi.Vulkan, false, () => State(InputTopology.Triangles, AlphaTestOp.Greater, 0.6f, false, true, true, true, false), false, true, false, true, false, false, true, true),
             };

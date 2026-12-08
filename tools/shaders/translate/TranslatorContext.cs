@@ -1,6 +1,6 @@
 // One decoded program on its way to a shader: the translator's second half. Translate emits the IR (Translator.cs),
 // builds each function's CFG, finds the arguments of called functions, puts each function in SSA form and runs the
-// optimizer and transforms on it, then structurizes the functions and generates SPIR-V (or GLSL). It also holds what
+// optimizer and transforms on it, then structurizes the functions and generates SPIR-V. It also holds what
 // the caller sets between stages before translating (the next stage, for unused outputs and passthrough attributes;
 // whether this is the last vertex-pipeline stage; the vertex stage of geometry as compute), merges a VertexA program
 // into its VertexB, and declares the resources the translator itself adds (transform feedback buffers, vertex and
@@ -13,7 +13,6 @@
 
 using Nx.Shaders.Passes;
 using Ryujinx.Graphics.Shader.CodeGen;
-using Ryujinx.Graphics.Shader.CodeGen.Glsl;
 using Ryujinx.Graphics.Shader.Decoders;
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using Ryujinx.Graphics.Shader.StructuredIr;
@@ -402,7 +401,8 @@ namespace Ryujinx.Graphics.Shader.Translation
 
             return Options.TargetLanguage switch
             {
-                TargetLanguage.Glsl => new ShaderProgram(info, TargetLanguage.Glsl, GlslGenerator.Generate(sInfo, parameters)),
+                // The GLSL back end (Ryujinx's CodeGen/Glsl) is gone: for GLSL text, run spirv-cross --vulkan-semantics on the SPIR-V.
+                TargetLanguage.Glsl => throw new NotSupportedException("GLSL output was removed; translate to SPIR-V and use spirv-cross --vulkan-semantics"),
                 TargetLanguage.Spirv => new ShaderProgram(info, TargetLanguage.Spirv, Nx.Shaders.Backend.SpirvBackend.Generate(sInfo, parameters)),
                 _ => throw new NotImplementedException(Options.TargetLanguage.ToString()),
             };

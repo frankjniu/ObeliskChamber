@@ -36,21 +36,25 @@ build no longer clone Ryujinx and patch it at build time. This is the first step
   modes, tessellation, OpenGL and GLSL, vertex and geometry as compute; 510 runs), on every emitter helper called through
   reflection (161 overloads, 210 calls), and again on the earlier scratch sets (also with an extra descriptor set for arrays),
   since the sample corpus reaches few of these paths.
+- Ryujinx's GLSL back end (`CodeGen/Glsl` with its helper functions, and `Ryujinx.Common`'s `EmbeddedResources` that loaded them) is
+  gone, with no replacement: `TargetLanguage.Glsl` now throws `NotSupportedException`, and the harness has no `--glsl` any more. For
+  GLSL text to read, run `spirv-cross --vulkan-semantics` on the SPIR-V. The self-tests' GLSL variants went with it (5,796 of the
+  24,500 expectations); every other expectation is unchanged.
 
 Each replacement writes byte-identical output to the code it replaced, checked on the game corpus on a PC (12,009 of 12,009 modules
 identical in a byte comparison of the two `spirv` folders, also with `--debug-mode` for the structurizer) and in any build on the 45 synthetic programs of `--warp-tests` and the 222 code blocks of `corpus/sascha_dksh`
 (`scripts/dksh_to_corpus.py`, then `--batch`, also with `--no-float64`, `--host moltenvk`, `--no-divergent-barriers`, `--debug-mode`, `--native-iabs` and a combination).
 Since then the check after a translator change is `../scripts/check_translator.sh` (build, `--warp-tests`, `--self-tests`: about
-3,500 synthetic Ampere programs under the same 7 option sets against `../harness/selftests_expected.tsv`; `../README.md`, Translator check),
+2,700 synthetic Ampere programs under the same 7 option sets against `../harness/selftests_expected.tsv`; `../README.md`, Translator check),
 which reaches everything the sascha corpus reaches through Ampere code.
 What is left of Ryujinx here: the decoder and instruction emitters for Maxwell, the IR types, the AST node types and the resource
 definitions, the shared types at the assembly root (the gpu accessor interface, graphics state, program info and descriptors, the
-support and vertex info buffers), and the GLSL back end (`CodeGen/Glsl`, used only by the harness's `--glsl`).
+support and vertex info buffers).
 
 | Folder | Upstream | Changes |
 |---|---|---|
 | `Ryujinx.Graphics.Shader/` | `src/Ryujinx.Graphics.Shader` | the former patches below, applied in place; our own csproj (adds the Ampere front end in `../ampere/frontend` and the Ampere decoder) |
-| `Ryujinx.Common/` | 5 of the 147 files of `src/Ryujinx.Common` | only the files the translator uses (`BitUtils`, `BitfieldExtensions`, `EmbeddedResources`, `IArray`, `StructArrayHelpers`; `ObjectPool` went with Spv.Generator's pools); `EmbeddedResources` keeps only its text and stream readers (the byte readers need `StreamUtils` and `MemoryOwner`); our own small csproj with no NuGet packages |
+| `Ryujinx.Common/` | 4 of the 147 files of `src/Ryujinx.Common` | only the files the translator uses (`BitUtils`, `BitfieldExtensions`, `IArray`, `StructArrayHelpers`; `ObjectPool` went with Spv.Generator's pools, `EmbeddedResources` with the GLSL back end); our own small csproj with no NuGet packages |
 
 **Upstream:** Ryubing (the community continuation of Ryujinx), `git.ryujinx.app/ryubing/ryujinx`, commit
 `a82350bb774f70fcbd41c9987bf67a3775409963`. **Licence:** MIT, Copyright (c) Ryujinx Team and Contributors: `LICENSE.txt` here (also
@@ -72,7 +76,7 @@ again, and a `translator_regress.py` run (`../README.md`, "After a translator up
 | `spirv-fmz` | `Instructions/InstEmitFloatArithmetic.cs` | FMUL/FFMA honour the FMZ mode: 0 * Inf/NaN gives 0 as on the hardware, not NaN (from SuperMarioWonderRecomp `tools/maxwell`, MIT, BelmanteGu) |
 | `spirv-pixld-iovariable` | `IntermediateRepresentation/IoVariable.cs` | PIXLD: new `IoVariable.SampleId` |
 | `spirv-pixld-iomap-spirv` | `CodeGen/Spirv/IoMap.cs` (now `../backend/Interface.cs`) | PIXLD: SPIR-V built-in SampleId |
-| `spirv-pixld-iomap-glsl` | `CodeGen/Glsl/Instructions/IoMap.cs` | PIXLD: GLSL `gl_SampleID` |
+| `spirv-pixld-iomap-glsl` | `CodeGen/Glsl/Instructions/IoMap.cs` (removed with the GLSL back end) | PIXLD: GLSL `gl_SampleID` |
 | `spirv-pixld-declarations-spirv` | `CodeGen/Spirv/Declarations.cs` (now `../backend/Interface.cs`) | PIXLD: SampleRateShading capability and `ClipDistance[7]` |
 | `spirv-pixld-instemit` | `Instructions/InstEmit.cs` | PIXLD.MY_INDEX reads the sample index, other modes write 0 (upstream left the register unwritten: undefined in SPIR-V) |
 | `ampere-uniform-registers` | `Decoders/RegisterConsts.cs` | SSA room for the Ampere uniform registers UR0-62 and UP0-6, kept as Flag registers 4..75 |

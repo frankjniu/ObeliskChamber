@@ -4,7 +4,7 @@
 // Synthetic programs (SassInst lists written in this file and SelfTestPrograms.cs, our own encodings; nothing from any game) go
 // through the Ampere front end and the whole translator under the seven option sets of the former sample-corpus check (none,
 // --no-float64, --host moltenvk, --no-divergent-barriers, --debug-mode, --native-iabs, all combined). Each program's result (every
-// SPIR-V module or GLSL text it produced, the program info, the accessor's messages and draw-time queries, the unsupported forms,
+// SPIR-V module it produced, the program info, the accessor's messages and draw-time queries, the unsupported forms,
 // or the exception's type and message) is hashed with sha256 and compared with selftests_expected.tsv (program, option set, hash).
 // With no option flag all seven sets run; with flags only that set. --update rewrites the expectations of the sets that ran from
 // this build (review the diff: every changed line is a translator output that changed). Outputs go to <out dir>/<set>/.
