@@ -132,8 +132,8 @@ class Manager {
             std::lock_guard<std::mutex> hold(slot_lock_);
             slots_[static_cast<size_t>(id)] = nullptr;
             for (Renderable* r : slots_) any = any || r != nullptr;
-            NXLOG_I("AudioRenderer", "Unregistered renderer (%d)", id);
         }
+        NXLOG_I("AudioRenderer", "Unregistered renderer (%d)", id);  // outside slot_lock_: the audio thread takes it every frame
         if (!any) stop_locked();
     }
 

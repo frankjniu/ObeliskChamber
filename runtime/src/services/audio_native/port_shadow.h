@@ -21,6 +21,7 @@
 #include "../audren/Server/AudioRenderSystem.h"
 #include "../audren/Server/AudioRendererManager.h"
 #include "manager.h"
+#include "audio_log.h"
 #include "session.h"
 #include "nxrt/log.h"
 

@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 
 #include "nxrt/log.h"
 
@@ -72,14 +73,22 @@ class ScopedAudioLockBoost {
 // Our addition (not in Ryujinx): a log line with the CPU time an audio thread has used so far (user + kernel), so the [audio] thread
 // modes can be compared. Written every 12,000 frames (about a minute) and when the thread ends: a game closed by killing the process
 // never ends its audio threads. `start` is the thread's start on the steady clock, in ns.
-inline void LogAudioThreadCpu(const char* name, int64_t startNs, int64_t endNs, uint64_t frames) {
+// `emit`: who writes the line (our audio thread hands it to its log helper, audio_native/audio_log.h); null: the game log, here.
+using AudioLogEmit = void (*)(::nxrt::LogLevel level, const char* tag, const char* site, const char* text);
+inline void LogAudioThreadCpu(const char* name, int64_t startNs, int64_t endNs, uint64_t frames, AudioLogEmit emit = nullptr) {
     FILETIME created{}, exited{}, kernelTime{}, userTime{};
     if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernelTime, &userTime)) return;
     auto ms = [](const FILETIME& f) { return static_cast<double>((static_cast<uint64_t>(f.dwHighDateTime) << 32) | f.dwLowDateTime) / 1e4; };
     const double cpuMs = ms(kernelTime) + ms(userTime), wallMs = static_cast<double>(endNs - startNs) / 1e6;
-    NXLOG_I("AudioRenderer", "audio thread cpu: %s used %.0f ms (user %.0f, kernel %.0f) in %.1f s, %.2f%% of a core, %llu frames, %.1f us a frame",
-            name, cpuMs, ms(userTime), ms(kernelTime), wallMs / 1e3, wallMs > 0 ? 100.0 * cpuMs / wallMs : 0.0,
-            static_cast<unsigned long long>(frames), frames ? 1e3 * cpuMs / static_cast<double>(frames) : 0.0);
+    static constexpr const char* kFmt = "audio thread cpu: %s used %.0f ms (user %.0f, kernel %.0f) in %.1f s, %.2f%% of a core, %llu frames, %.1f us a frame";
+    char text[512];
+    std::snprintf(text, sizeof text, kFmt, name, cpuMs, ms(userTime), ms(kernelTime), wallMs / 1e3, wallMs > 0 ? 100.0 * cpuMs / wallMs : 0.0,
+                  static_cast<unsigned long long>(frames), frames ? 1e3 * cpuMs / static_cast<double>(frames) : 0.0);
+    if (emit != nullptr) {
+        emit(::nxrt::LogLevel::Info, "AudioRenderer", kFmt, text);
+    } else {
+        ::nxrt::log_text(::nxrt::LogLevel::Info, "AudioRenderer", kFmt, text);
+    }
 }
 
 class TimerResolutionScope {

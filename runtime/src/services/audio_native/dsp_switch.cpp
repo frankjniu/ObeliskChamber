@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // [audio] renderer, fast_dsp and profile (see dsp_switch.h). The profile sums every session's frames and logs one window of lines every
 // N seconds of audio.
+#include "audio_log.h"
 #include "dsp_switch.h"
 
 #include <algorithm>
@@ -108,7 +109,7 @@ void log_profile() {
                       static_cast<double>(g_prof.ns[t]) / 1000.0 / frames, static_cast<double>(g_prof.count[t]) / frames);
         line += part;
     }
-    NXLOG_I("AudioRenderer", "audio profile: %llu frames, native DSP %.1f us/frame:%s", static_cast<unsigned long long>(g_prof.frames),
+    AN_LOG_I("AudioRenderer", "audio profile: %llu frames, native DSP %.1f us/frame:%s", static_cast<unsigned long long>(g_prof.frames),
             static_cast<double>(total) / 1000.0 / frames, line.c_str());
     // Silence: per type, the share of commands whose inputs were all zero before and whose outputs were all zero after.
     line.clear();
@@ -120,7 +121,7 @@ void log_profile() {
                       pct(g_prof.silent_in[t], g_prof.has_in[t]), pct(g_prof.silent_out[t], g_prof.has_out[t]));
         line += part;
     }
-    NXLOG_I("AudioRenderer", "audio profile: silent (-1: none):%s", line.c_str());
+    AN_LOG_I("AudioRenderer", "audio profile: silent (-1: none):%s", line.c_str());
     // Reverb3d: samples in fast blocks vs through the plain path, and each effect's settings that decide the blocks.
     const uint64_t fast = g_reverb3d_fast_samples.exchange(0), plain = g_reverb3d_plain_samples.exchange(0);
     if (fast + plain || g_prof.r3_count) {
@@ -136,11 +137,11 @@ void log_profile() {
         if (fast + plain)
             std::snprintf(share, sizeof(share), "%.1f%% of %llu samples", 100.0 * static_cast<double>(fast) / static_cast<double>(fast + plain),
                           static_cast<unsigned long long>(fast + plain));
-        NXLOG_I("AudioRenderer", "audio profile: reverb3d fast blocks %s;%s", share, line.c_str());
+        AN_LOG_I("AudioRenderer", "audio profile: reverb3d fast blocks %s;%s", share, line.c_str());
     }
     const uint64_t skipped = g_delay_skipped_calls.exchange(0), ran = g_delay_run_calls.exchange(0);
     if (skipped + ran)
-        NXLOG_I("AudioRenderer", "audio profile: delay silent skip %.1f%% of %llu calls", 100.0 * static_cast<double>(skipped) / static_cast<double>(skipped + ran),
+        AN_LOG_I("AudioRenderer", "audio profile: delay silent skip %.1f%% of %llu calls", 100.0 * static_cast<double>(skipped) / static_cast<double>(skipped + ran),
                 static_cast<unsigned long long>(skipped + ran));
     g_prof = NativeDsp::Profile{};
 }

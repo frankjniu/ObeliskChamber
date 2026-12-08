@@ -22,6 +22,7 @@
 #include "nxrt/config.h"
 #include "nxrt/diag.h"
 #include "nxrt/log.h"
+#include "audio_log.h"
 
 namespace nxrt::audio_native {
 
@@ -77,7 +78,7 @@ class Pacer {
 template <class Send, class Render, class Queued>
 void run_audio_thread(const char* name, const std::atomic<bool>& running, Send&& send, Render&& render, Queued&& queued) {
     if (nxrt::config_get_int("prof", "sample_hz", 0) > 0) nxrt::diag_register_thread("audio-dsp", nullptr);  // as the port's DSP thread
-    NXLOG_I("AudioRenderer", "Starting audio renderer (one audio thread: %s)", name);
+    AN_LOG_I("AudioRenderer", "Starting audio renderer (one audio thread: %s)", name);
     auto sleep = [] { std::this_thread::sleep_for(std::chrono::milliseconds(1)); };
     Pacer pacer(now_ns());
     pacer.wait(queued, now_ns, sleep);  // the port's thread also waits once before the first frame
@@ -85,16 +86,16 @@ void run_audio_thread(const char* name, const std::atomic<bool>& running, Send&&
     const int64_t thread_start = now_ns();
     uint64_t frames = 0;
     while (running.load()) {
-        if (++frames % 12000 == 0) audren::LogAudioThreadCpu(name, thread_start, now_ns(), frames);
+        if (++frames % 12000 == 0) audren::LogAudioThreadCpu(name, thread_start, now_ns(), frames, &audio_log_emit);
         const int64_t start = now_ns(), cpu_start = audren::ThreadCpuNs();
         send();
         const int64_t generated = now_ns();
         const int64_t dsp = render();
         if (dsp > audren::Constants::AudioProcessorMaxUpdateTime)
-            NXLOG_D("AudioRenderer", "DSP too slow (exceeded by %lldns)", static_cast<long long>(dsp - audren::Constants::AudioProcessorMaxUpdateTime));
+            AN_LOG_D("AudioRenderer", "DSP too slow (exceeded by %lldns)", static_cast<long long>(dsp - audren::Constants::AudioProcessorMaxUpdateTime));
         if (dsp > 15000000 && slow_dsp_logs < 40) {
             slow_dsp_logs++;
-            NXLOG_W("AudioRenderer", "slow DSP frame: %.1f ms (thread on CPU %.1f ms of the frame so far)", static_cast<double>(dsp) / 1e6,
+            AN_LOG_W("AudioRenderer", "slow DSP frame: %.1f ms (thread on CPU %.1f ms of the frame so far)", static_cast<double>(dsp) / 1e6,
                     static_cast<double>(audren::ThreadCpuNs() - cpu_start) / 1e6);
         }
         pacer.wait(queued, now_ns, sleep);
@@ -102,11 +103,11 @@ void run_audio_thread(const char* name, const std::atomic<bool>& running, Send&&
         const double rest_ms = static_cast<double>(now_ns() - generated) / 1e6;  // rendering and pacing
         if ((generate_ms > 15.0 || rest_ms > 60.0) && slow_frame_logs < 40) {
             slow_frame_logs++;
-            NXLOG_W("AudioRenderer", "slow frame: generating the commands took %.1f ms, rendering and waiting %.1f ms, thread on CPU %.1f ms", generate_ms,
+            AN_LOG_W("AudioRenderer", "slow frame: generating the commands took %.1f ms, rendering and waiting %.1f ms, thread on CPU %.1f ms", generate_ms,
                     rest_ms, static_cast<double>(audren::ThreadCpuNs() - cpu_start) / 1e6);
         }
     }
-    audren::LogAudioThreadCpu(name, thread_start, now_ns(), frames);
+    audren::LogAudioThreadCpu(name, thread_start, now_ns(), frames, &audio_log_emit);
 }
 
 }  // namespace nxrt::audio_native

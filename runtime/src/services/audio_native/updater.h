@@ -15,6 +15,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "audio_log.h"
 #include "../audren/Server/Splitter/SequenceReader.h"
 #include "../audren/Utils/SpanIOHelper.h"
 #include "nxrt/log.h"
@@ -690,7 +691,7 @@ class Updater {
                     standard();
                     d.Parameter = prm;
                     if (p.is_used)
-                        NXLOG_I("AudioRenderer", "device sink: %u inputs, downmix parameter %s", static_cast<unsigned>(d.Parameter.input_count),
+                        AN_LOG_I("AudioRenderer", "device sink: %u inputs, downmix parameter %s", static_cast<unsigned>(d.Parameter.input_count),
                                 d.Parameter.down_mix_parameter_enabled ? "on" : "off");
                 } else {  // while in use, only the downmix can change
                     d.Parameter.down_mix_parameter_enabled = prm.down_mix_parameter_enabled;

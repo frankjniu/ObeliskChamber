@@ -28,6 +28,7 @@
 #include "generator.h"
 #include "state.h"
 #include "updater.h"
+#include "audio_log.h"
 #include "nxrt/log.h"
 
 namespace nxrt::audio_native {
@@ -312,7 +313,7 @@ class Session {
             {
                 static std::atomic<uint32_t> logged{0};
                 const uint32_t n = logged.fetch_add(1, std::memory_order_relaxed);
-                if (n < 32 || n % 1000 == 0) NXLOG_W("AudioRenderer", "Dropping voice %d (drop %u)", voice.NodeId, n + 1);
+                if (n < 32 || n % 1000 == 0) AN_LOG_W("AudioRenderer", "Dropping voice %d (drop %u)", voice.NodeId, n + 1);
             }
             for (; i < count; i++) {
                 Record& r = records[i];
@@ -429,7 +430,8 @@ class Session {
         for (size_t k = 0; k < 9 && n < 140; k++)
             if (usage_.rates[k]) n += std::snprintf(rates + n, sizeof rates - static_cast<size_t>(n), " %s=%llu", kNames[k], static_cast<unsigned long long>(usage_.rates[k]));
         auto u = [](uint64_t v) { return static_cast<unsigned long long>(v); };
-        NXLOG_I("audren-use",
+        AN_LOG_I("audren-use",  // under the session lock, which the audio thread takes: never wait on the game log here
+
                 "updates %llu: max playing voices %u (of %u), voice-updates by format pcm8=%llu pcm16=%llu pcm24/32=%llu float=%llu adpcm=%llu, by rate:%s, channel counts mask 0x%x, "
                 "max enabled effects %u, effect type mask 0x%x (1 BufferMix 2 Aux 3 Delay 4 Reverb 5 Reverb3d 6 Biquad 7 Limiter 8 Capture 9 Compressor), dropped voices %llu",
                 u(usage_.updates), usage_.max_voices, voices_.GetCount(), u(usage_.formats[1]), u(usage_.formats[2]), u(usage_.formats[3] + usage_.formats[4]),
