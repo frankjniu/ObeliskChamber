@@ -1,3 +1,9 @@
+// Shorthands that make IR operands: arguments, constants (integer and float bits), constant-buffer words, labels, locals,
+// registers (RZ and PT become constants) and undefined values.
+//
+// Derived from Ryujinx's IntermediateRepresentation/OperandHelper (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// same results.
+
 using Ryujinx.Graphics.Shader.Decoders;
 using System;
 

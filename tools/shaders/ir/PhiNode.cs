@@ -1,3 +1,9 @@
+// An SSA phi: one destination and one source per predecessor block, in the order the blocks were added (a block's second
+// source is ignored).
+//
+// Derived from Ryujinx's IntermediateRepresentation/PhiNode (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
+// results.
+
 using System;
 using System.Collections.Generic;
 

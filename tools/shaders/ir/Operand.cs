@@ -1,3 +1,10 @@
+// An IR operand: its type and a 32-bit value (a constant, a register as type << 24 | index, a constant-buffer slot in the top
+// five bits over a byte offset), the operation that assigns it and the set of nodes that use it (for local variables in SSA
+// form).
+//
+// Derived from Ryujinx's IntermediateRepresentation/Operand (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
+// results.
+
 using Ryujinx.Graphics.Shader.Decoders;
 using System;
 using System.Collections.Generic;

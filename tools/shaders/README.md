@@ -16,6 +16,7 @@ emitters, the stand-in Maxwell corpus (`corpus/sascha_dksh`), its oracle (`oracl
 | `backend/` | our SPIR-V back end (structured IR to SPIR-V; replaced Ryujinx's `CodeGen/Spirv`), compiled into the translator |
 | `structure/` | our structurizer (IR basic blocks to the if/loop AST; replaced Ryujinx's StructuredProgram and goto elimination), compiled into the translator |
 | `translate/` | our translator driver and bookkeeping (emit, passes, back end; definitions, resources, emitter context, the decoded program and register types; replaced Ryujinx's `Translation` folder and the types the front end needs from its `Decoders`), compiled into the translator |
+| `ir/` | the translator's IR types (basic blocks, operations, operands, phis, instruction and storage enums; derived from Ryujinx's `IntermediateRepresentation`), compiled into the translator |
 | `spirv/` | our SPIR-V module writer (`Nx.Shaders.Spirv`; replaced Ryujinx's `Spv.Generator`) |
 | `scripts/` | `check_translator.sh` (translator check, below), `make_code_corpus.py`, `check_mufu_trig.py` |
 | `licenses/` | licence texts of the borrowed code |

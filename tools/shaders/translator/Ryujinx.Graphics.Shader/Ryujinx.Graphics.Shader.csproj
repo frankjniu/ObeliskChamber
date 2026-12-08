@@ -20,6 +20,8 @@
 
   <ItemGroup>
     <Compile Include="**/*.cs" Exclude="bin/**;obj/**" />
+    <!-- Our IR types (basic blocks, operations, operands, phis, instruction and storage enums). -->
+    <Compile Include="../../ir/*.cs" />
     <!-- Ampere front end: SassInst -> Ryujinx IR (uses translator internals, hence in this assembly). -->
     <Compile Include="../../ampere/frontend/*.cs" />
     <!-- Our SPIR-V back end: structured IR -> SPIR-V (uses the translator's IR types, hence in this assembly). -->

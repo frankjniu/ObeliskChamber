@@ -1,3 +1,10 @@
+// An IR texture or image operation: an operation that also carries its sampler type, format, flags, the texture's set and
+// binding and a separate sampler's (-1 when none), a component index (Operation.Index), and the binding changes the passes make
+// (bindless to a fixed binding or a pool array, the LOD level flag).
+//
+// Derived from Ryujinx's IntermediateRepresentation/TextureOperation (MIT, Copyright (c) Ryujinx Team and Contributors) with
+// the same results.
+
 namespace Ryujinx.Graphics.Shader.IntermediateRepresentation
 {
     class TextureOperation : Operation

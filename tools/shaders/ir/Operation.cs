@@ -1,3 +1,11 @@
+// An IR operation: instruction, storage kind, destinations and sources (copied on construction), keeping each local variable's
+// assignment and use set in step as sources and destinations change.
+// TurnInto and TurnIntoCopy rewrite an operation in place for the passes; TurnDoubleIntoFloat is the float64 lowering's per-
+// operation step.
+//
+// Derived from Ryujinx's IntermediateRepresentation/Operation (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
+// results.
+
 using System;
 using System.Diagnostics;
 

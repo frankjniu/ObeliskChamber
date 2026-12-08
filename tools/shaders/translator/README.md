@@ -71,7 +71,11 @@ stand-in corpus `corpus/sascha_dksh` under 7 option sets (now in git history). T
   the sascha corpus reached through Ampere code;
 - the game corpus on the desktop (`--batch`, default and `--debug-mode`): every module byte-identical to the build before.
 
-What is left of Ryujinx here (lines of C#): the IR types (`IntermediateRepresentation`, 1,095), the AST node types and the
+- Ryujinx's IR types (`IntermediateRepresentation`: basic blocks, operations, operands, phis, the instruction, storage, I/O
+  and texture flag enums) are now `../ir`, moved with a header naming each file's origin and otherwise unchanged (namespace,
+  enum values, operand encoding and collection types kept), also compiled in.
+
+What is left of Ryujinx here (lines of C#): the AST node types and the
 resource definitions (`StructuredIr`, 1,108), `CodeGen/CodeGenParameters` (31), the shared types at the assembly root (the gpu
 accessor interface, graphics state, program info and descriptors, the support and vertex info buffers; 1,732) and the 4 files
 of `Ryujinx.Common` (1,008).
@@ -98,7 +102,7 @@ again, and a `translator_regress.py` run (`../README.md`, "After a translator up
 | `portable-warp-move` | `Instructions/InstEmitMove.cs` (removed with the Maxwell path; the Ampere front end's copy: `../ampere/frontend/EmitAttributes.cs`) | portable warp lowering (lane id and lane masks on the invocation's own 32-lane half; native on 32-wide subgroups) |
 | `portable-warp-vote` | `Instructions/InstEmitWarp.cs` (removed with the Maxwell path; the Ampere front end's copy: `../ampere/frontend/EmitHelpers.cs`) | portable warp lowering (votes on the invocation's own 32-lane half; native on 32-wide subgroups) |
 | `spirv-else-if` | `CodeGen/Spirv/SpirvGenerator.cs` (now `../backend/SpirvBackend.cs`) | "else if" chains emitted as nested selections; before, every ElseIf/Else after the first If was unreachable (from SuperMarioWonderRecomp `tools/maxwell`, MIT, BelmanteGu) |
-| `spirv-pixld-iovariable` | `IntermediateRepresentation/IoVariable.cs` | PIXLD: new `IoVariable.SampleId` |
+| `spirv-pixld-iovariable` | `IntermediateRepresentation/IoVariable.cs` (now `../ir/IoVariable.cs`) | PIXLD: new `IoVariable.SampleId` |
 | `spirv-pixld-iomap-spirv` | `CodeGen/Spirv/IoMap.cs` (now `../backend/Interface.cs`) | PIXLD: SPIR-V built-in SampleId |
 | `spirv-pixld-iomap-glsl` | `CodeGen/Glsl/Instructions/IoMap.cs` (removed with the GLSL back end) | PIXLD: GLSL `gl_SampleID` |
 | `spirv-pixld-declarations-spirv` | `CodeGen/Spirv/Declarations.cs` (now `../backend/Interface.cs`) | PIXLD: SampleRateShading capability and `ClipDistance[7]` |

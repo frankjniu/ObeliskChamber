@@ -1,3 +1,11 @@
+// A basic block of the translator's IR: its operations (a linked list, control flow last), the fall-through and branch
+// successors, predecessors in the order they were linked, and the dominance data the SSA pass fills in.
+// Append keeps a block's closing branch, discard or return last. The successor setters keep the predecessor lists in step; the
+// list and set types (and so every iteration order the passes depend on) are upstream's.
+//
+// Derived from Ryujinx's IntermediateRepresentation/BasicBlock (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// same results.
+
 using System.Collections.Generic;
 
 namespace Ryujinx.Graphics.Shader.IntermediateRepresentation

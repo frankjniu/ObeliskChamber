@@ -1,3 +1,11 @@
+// The IR's instructions: one value per operation, the floating-point width flags FP32 and FP64 above Mask (0xffff), and the
+// tests the passes use (atomic, comparison, texture query, image).
+// The values are upstream's, unchanged: the passes, the structurizer's instruction table and the back end key on them, and
+// the --debug-mode comments name them.
+//
+// Derived from Ryujinx's IntermediateRepresentation/Instruction (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// same results.
+
 using System;
 
 namespace Ryujinx.Graphics.Shader.IntermediateRepresentation

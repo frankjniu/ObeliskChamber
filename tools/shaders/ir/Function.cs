@@ -1,3 +1,9 @@
+// One function of a program in IR: its basic blocks (the entry first), name, whether it returns a value, and its in and out
+// argument counts.
+//
+// Derived from Ryujinx's IntermediateRepresentation/Function (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
+// results.
+
 namespace Ryujinx.Graphics.Shader.IntermediateRepresentation
 {
     class Function

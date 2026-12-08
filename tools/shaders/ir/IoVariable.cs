@@ -1,3 +1,10 @@
+// The shader inputs and outputs that are not plain user attributes: built-ins (position, clip distances, vertex and instance
+// ids, the thread and work-group ids, the subgroup masks, frag coord) and the fixed-function colours.
+// The values are upstream's with SampleId added (PIXLD.MY_INDEX, formerly the spirv-pixld-iovariable patch).
+//
+// Derived from Ryujinx's IntermediateRepresentation/IoVariable (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// same results.
+
 namespace Ryujinx.Graphics.Shader.IntermediateRepresentation
 {
     enum IoVariable

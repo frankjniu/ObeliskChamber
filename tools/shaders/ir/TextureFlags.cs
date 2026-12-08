@@ -1,3 +1,9 @@
+// Flags of a texture or image operation: bindless, gather, derivatives, integer coordinates, LOD bias or level, offsets,
+// coherent, and the image atomic operation in bits 16-19.
+//
+// Derived from Ryujinx's IntermediateRepresentation/TextureFlags (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// same results.
+
 using System;
 
 namespace Ryujinx.Graphics.Shader.IntermediateRepresentation
