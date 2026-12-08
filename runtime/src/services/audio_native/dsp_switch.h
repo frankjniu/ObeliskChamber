@@ -23,7 +23,7 @@ enum class UpdMode;  // update_hook.h
 void set_updater_mode_for_tests(UpdMode upd);
 
 // Read once from [audio] fast_dsp (default false): use the faster DSP paths that give the same bits as the plain ones (voice data
-// sources, Reverb3d). For A/B; off by default.
+// sources, Reverb3d, the delay effect's silent skip). For A/B; off by default.
 bool fast_dsp();
 // Tests only: use this instead of the setting from now on.
 void set_fast_dsp_for_tests(bool);

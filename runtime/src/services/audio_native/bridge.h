@@ -1008,7 +1008,12 @@ inline void NativeDsp::effect_cmd(const EffectCmd& c, ar::CommandList& list, flo
             DelayEffect& fx = effect(delays_, c.key, c.enabled, p.status, p.channel_count, [&](DelayEffect& e) { e.reset(mp); },
                                      [&](DelayEffect& e) { e.update(mp); });
             run_effect(list, base, c.enabled && DelayEffect::valid_channels(p.channel_count), p.channel_count, c.in, c.out,
-                       [&](float* const* o, const float* const* i) { fx.process(mp, o, i, n); });
+                       [&](float* const* o, const float* const* i) {
+                           if (fast_dsp())
+                               fx.process_fast(mp, o, i, n);  // same bits ([audio] fast_dsp)
+                           else
+                               fx.process(mp, o, i, n);
+                       });
             return;
         }
         case FxKind::Reverb: {

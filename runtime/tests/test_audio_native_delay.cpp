@@ -141,3 +141,74 @@ NXTEST(native_delay_matches_the_port) {
         }
     }
 }
+
+// [audio] fast_dsp: process_fast() against process(), bit for bit, over runs that go silent (inputs exactly +0.0) after sound, stay
+// silent from a reset, or carry -0.0 inputs; gains past 1.0 (negative matrix terms), in-place and shared outputs, odd frame sizes.
+// The skip must really happen.
+NXTEST(fast_delay_matches_plain_and_skips_silence) {
+    std::mt19937 r(5);
+    const uint16_t counts[4] = {1, 2, 4, 6};
+    uint64_t skipped = 0;
+    int frames_checked = 0;
+    for (int effect = 0; effect < 120; effect++) {
+        ar::DelayParameter p{};
+        p.channel_count = counts[effect % 4];
+        p.sample_rate = (r() % 2 ? 48000u : 32000u) << 14;
+        p.delay_time_max = 1 + r() % 60;
+        p.delay_time = r() % 3 ? 1 + r() % p.delay_time_max : p.delay_time_max;
+        rnd_gains(r, p);
+        if (effect % 3 == 0) {
+            p.channel_spread = 16384 + r() % 16384;  // past 1.0: negative own-line terms
+            p.feedback_gain = r() % 20000;
+        }
+        const int layout = static_cast<int>(r() % 3);  // 0 separate, 1 in place, 2 two outputs per buffer
+        uint8_t in_idx[6], out_idx[6];
+        for (int c = 0; c < p.channel_count; c++) {
+            in_idx[c] = static_cast<uint8_t>(c);
+            out_idx[c] = static_cast<uint8_t>(layout == 0 ? 6 + c : layout == 1 ? c : 6 + c / 2);
+        }
+        an::DelayEffect a, b;
+        a.reset(mine(p));
+        b.reset(mine(p));
+        const int loud_until = effect % 4 == 0 ? 0 : static_cast<int>(1 + r() % 10);  // 0: silent from the start
+        for (int frame = 0; frame < 60; frame++) {
+            const uint32_t n = frame % 9 == 4 ? 1 + r() % 239 : N;
+            std::vector<float> ma(kBufs * N, 0.0f);
+            if (frame < loud_until) {
+                for (auto& v : ma) v = rnd_sample(r);
+            } else if (frame % 13 == 7) {
+                ma[static_cast<size_t>(r() % (6 * N))] = -0.0f;  // not +0.0: no skip
+            } else if (frame % 17 == 11) {
+                ma[static_cast<size_t>(r() % (6 * N))] = 1e-30f;  // a tiny blip restarts the tail
+            }
+            std::vector<float> mb = ma;
+            if (frame > 0 && r() % 10 == 0) {
+                rnd_gains(r, p);
+                a.update(mine(p));
+                b.update(mine(p));
+            }
+            float *oa[6], *ob[6];
+            const float *ia[6], *ib[6];
+            for (int c = 0; c < p.channel_count; c++) {
+                oa[c] = ma.data() + out_idx[c] * N;
+                ia[c] = ma.data() + in_idx[c] * N;
+                ob[c] = mb.data() + out_idx[c] * N;
+                ib[c] = mb.data() + in_idx[c] * N;
+            }
+            a.process(mine(p), oa, ia, n);
+            b.process_fast(mine(p), ob, ib, n);
+            int differ = 0;
+            for (size_t i = 0; i < ma.size(); i++) differ += bits(ma[i]) != bits(mb[i]);
+            CHECK_EQ(differ, 0);
+            if (differ) {
+                std::printf("  delay effect %d (%d channels) differs at frame %d\n", effect, p.channel_count, frame);
+                return;
+            }
+            frames_checked++;
+        }
+        skipped += b.skipped();
+    }
+    CHECK_EQ(frames_checked, 120 * 60);
+    CHECK_MSG(skipped > 1000, "the silent skip never ran");
+    std::printf("  delay: %llu of %d frames skipped\n", static_cast<unsigned long long>(skipped), frames_checked);
+}

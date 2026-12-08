@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace nxrt::audio_native {
@@ -53,6 +54,21 @@ class DelayLine {
     }
     uint32_t count() const { return count_; }
     uint32_t max() const { return max_; }
+    // [audio] fast_dsp (DelayEffect::process_fast()): the position after m more update() calls, and whether every slot update() and
+    // read() can reach holds +0.0.
+    void advance(uint32_t m) {
+        if (m == 0) return;
+        index_ = last_ == 0 ? 0 : static_cast<uint32_t>((static_cast<uint64_t>(index_) + m) % last_);
+    }
+    bool reachable_all_zero() const {
+        const size_t used = std::max<size_t>(last_, 1);
+        for (size_t i = 0; i < used && i < buf_.size(); i++) {
+            uint32_t u;
+            std::memcpy(&u, &buf_[i], 4);
+            if (u) return false;
+        }
+        return true;
+    }
 
   private:
     std::vector<float> buf_;
@@ -77,6 +93,8 @@ class DelayEffect {
             lines_.emplace_back(khz, static_cast<float>(p.delay_time_max));
             lines_[i].set_delay(static_cast<float>(p.delay_time));
         }
+        quiet_ = true;  // fresh lines and filters: all +0.0
+        scan_wait_ = 0;
         update(p);
     }
     // New parameters on a running effect (the "new" status): gains only, the lines keep their length and contents.
@@ -95,6 +113,7 @@ class DelayEffect {
     // the in, dry, out and raw feedback gains come from it every frame, while the derived feedback, spread and low-pass gains only
     // change on reset() or update(), as on the console (a "new" status that arrives while the effect is off is not applied).
     void process(const DelayParams& cur, float* const* out, const float* const* in, uint32_t n) {
+        quiet_ = false;  // the state may change (process_fast() sets it again when it knows better)
         const uint16_t c = cur.channels;
         const float in_g = q14(cur.in_gain), dry = q14(cur.dry_gain), out_g = q14(cur.out_gain), raw_fb = q14(cur.feedback_gain);
         float m[6][6] = {};
@@ -123,7 +142,68 @@ class DelayEffect {
         }
     }
 
+    // [audio] fast_dsp: the same output and state as process(), skipping the work while the effect is silent. When every input sample
+    // is +0.0 and every line slot and filter state is +0.0, one sample runs through process(); if that leaves the filter states (the
+    // values it wrote into the lines) at +0.0, each later sample sees the same inputs and state, so it gives the same outputs: they are
+    // copied and the lines' positions moved on. Anything else runs through process().
+    void process_fast(const DelayParams& cur, float* const* out, const float* const* in, uint32_t n) {
+        const uint16_t c = cur.channels;
+        if (n < 2 || c > lines_.size() || c > lp_z_.size() || !inputs_zero(c, in, n) || !state_zero(c)) {
+            process(cur, out, in, n);
+            return;
+        }
+        process(cur, out, in, 1);
+        for (uint16_t k = 0; k < c; k++) {
+            uint32_t u;
+            std::memcpy(&u, &lp_z_[k], 4);
+            if (u) {
+                float* o[6];
+                const float* i[6];
+                for (uint16_t j = 0; j < c; j++) o[j] = out[j] + 1, i[j] = in[j] + 1;
+                process(cur, o, i, n - 1);
+                return;
+            }
+        }
+        float v[6];
+        for (uint16_t k = 0; k < c; k++) v[k] = out[k][0];
+        for (uint16_t k = 0; k < c; k++)
+            for (uint32_t s = 1; s < n; s++) out[k][s] = v[k];
+        for (uint16_t k = 0; k < c; k++) lines_[k].advance(n - 1);
+        quiet_ = true;
+        skipped_++;
+    }
+    // Calls of process_fast() that copied the first sample's output instead of running the rest (tests and [audio] profile).
+    uint64_t skipped() const { return skipped_; }
+
   private:
+    static bool inputs_zero(uint16_t c, const float* const* in, uint32_t n) {
+        for (uint16_t k = 0; k < c; k++)
+            for (uint32_t s = 0; s < n; s++) {
+                uint32_t u;
+                std::memcpy(&u, &in[k][s], 4);
+                if (u) return false;
+            }
+        return true;
+    }
+    // Known all +0.0 since the last check, or checked now (at most every 16th silent call while a tail rings out).
+    bool state_zero(uint16_t c) {
+        if (quiet_) return true;
+        if (scan_wait_ > 0) {
+            scan_wait_--;
+            return false;
+        }
+        for (uint16_t k = 0; k < c; k++) {
+            uint32_t u;
+            std::memcpy(&u, &lp_z_[k], 4);
+            if (u || !lines_[k].reachable_all_zero()) {
+                scan_wait_ = 16;
+                return false;
+            }
+        }
+        quiet_ = true;
+        return true;
+    }
+
     void build_matrix(float (&m)[6][6], uint16_t channels, float f) const {
         const float b = base_, x = cross_;
         if (channels == 2) {
@@ -146,6 +226,9 @@ class DelayEffect {
     std::vector<DelayLine> lines_;
     std::vector<float> lp_z_;
     float feedback_ = 0, base_ = 0, cross_ = 0, lp_fb_ = 0, lp_base_ = 0;
+    bool quiet_ = false;  // lines (reachable slots) and filter states all +0.0 (process_fast())
+    uint32_t scan_wait_ = 0;
+    uint64_t skipped_ = 0;
 };
 
 }  // namespace nxrt::audio_native
