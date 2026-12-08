@@ -35,8 +35,9 @@ lifts as a build step and builds the result as a static library (flags: C++20, `
 `-mcx16`, optnone for functions over `optnone_insns` instructions; `NX_USE_LAUNCHER` adds a time-limit fallback). Presets:
 `cmake --preset default`.
 
-`NXRECOMP_OPT=...,nvlocal` (experimental, off by default; `NXRECOMP_OPT` replaces the game's whole opt list, so name the defaults
-too, e.g. `flags,vstore,tregs,loopbar,nvlocal`, and lift into a clean folder because CMake does not re-lift when it changes; `opt.py` `callee_saved_local`) keeps x19..x28 in each function's locals:
+`nvlocal` (off in the lifter's default `GameConfig.opt`, on in fefw's `games/fefw/config.py` since 0.4.0; `NXRECOMP_OPT` replaces
+the game's whole opt list, so `NXRECOMP_OPT=flags,vstore,tregs,loopbar` builds fefw without it, and lift into a clean folder because
+CMake does not re-lift when it changes; `opt.py` `callee_saved_local`) keeps x19..x28 in each function's locals:
 loaded once at entry, never stored to the context at a call or a return, never read back after a call (the AAPCS64 callee-saved
 promise). Functions with landing pads or a catch, pieces reached by a plain branch, mod-patched functions, functions with sites,
 hooks, an SVC or a `br` fallback, functions whose CFI takes the CFA from x19..x28, callers of setjmp / ucontext / fiber
