@@ -39,7 +39,6 @@
 #include "vk_gauges.h"
 #include "nvn_enums.h"
 #include "nvn_format.h"
-#include "nvn_copy_census.h"
 #include "nvn_gpu_internal.h"
 #include "nxrt/frame_limiter.h"
 #include "nvn_residency.h"
@@ -4354,7 +4353,6 @@ bool download_texture(Texture* t) {
     if (!L.valid || !L.block_linear) return false;
     const uint64_t size = L.layout.linear_size;
 
-    copy_census_readback(t);   // [nvn] copy_census
     finish();   // earlier submissions must be done before the copy reads the image
     gfx::Buffer rb;
     run_frame_sync([&](Frame& f) {
