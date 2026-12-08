@@ -128,6 +128,8 @@ void present_on_render_thread(Window* w, int index, bool again) {
     Texture* t = w->textures[index].get();
     if (!t) return;
     if (!again) {
+        copy_census_use(t, 3);          // [nvn] copy_census
+        copy_census_present();
         const uint64_t n = counters().presents.fetch_add(1, std::memory_order_relaxed) + 1;
         boot_first_frame();
         gfx::timeline::on_present(n);   // [prof] submit_timeline: the window's start and end

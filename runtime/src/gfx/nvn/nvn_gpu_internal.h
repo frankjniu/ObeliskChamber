@@ -321,6 +321,12 @@ void pool_registered_textures(std::unordered_set<const Texture*>& out, std::vect
 VkImageLayout tex_layout(Texture* t);
 // The texture has been (or is about to be) written by the GPU: no more uploads from memory until the CPU writes it.
 void tex_mark_gpu_written(Texture* t);
+// [nvn] copy_census (nvn_copy_census.cpp, measurement only): copies into textures (kind 0 texture, 1 downsample, 2 buffer; before the
+// destination is marked written), first uses of a texture (0 sampled/storage, 1 copy source, 2 render target, 3 DLSS input/present), presents.
+bool copy_census_on();
+void copy_census_copy(int kind, Texture* src, Texture* dst);
+void copy_census_use(Texture* t, int use);
+void copy_census_present();
 void tex_note_write(Texture* t);                  // [nvn] compute_memo: the image may have changed (storage image bound)
 uint64_t tex_write_gen(Texture* t);               // its write generation (~0: no image)
 extern bool g_tex_write_quiet;                    // set while a memoised dispatch is recorded

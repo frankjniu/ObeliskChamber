@@ -347,6 +347,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_cmd_handles.cpp` (225) NVNcommandHandle table and the command-memory lifetime rule.
 - `nvn_cmdq.cpp` (787) Deferred Vulkan command recording on a worker thread: [nvn] replay_threads (nvn_cmdq.h).
 - `nvn_cmdq.h` (47)
+- `nvn_copy_census.cpp` (156) [nvn] copy_census = 1: which of the game's texture copies are read, and when.
 - `nvn_core.h` (365) Host objects of the NVN back end (S4d). Design (see docs/S4d.md): * The game allocates every NVN object.
 - `nvn_decoded.h` (204) The "plain data" NVN objects: builders, state objects, samplers and texture views.
 - `nvn_enums.cpp` (399) NVN enum values -> Vulkan enum values (S4d).

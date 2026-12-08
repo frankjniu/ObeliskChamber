@@ -999,6 +999,7 @@ bool ensure_pass(bool depth_ro = false, bool writes = false) {
         Texture* t = S.color_tex[i].get();
         P.color[i] = make_target(t, S.color_view[i], S.color_has_view[i]);
         if (!t || !tex_gpu(t)) continue;
+        copy_census_use(t, 2);            // [nvn] copy_census
         const bool fresh = tex_layout(t) == VK_IMAGE_LAYOUT_UNDEFINED;
         tex_transition(t, *F, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         tex_mark_gpu_written(t);
@@ -1018,6 +1019,7 @@ bool ensure_pass(bool depth_ro = false, bool writes = false) {
     P.depth = make_target(dt, S.depth_view, S.depth_has_view);
     bool have_depth = false;
     if (dt && tex_gpu(dt)) {
+        copy_census_use(dt, 2);           // [nvn] copy_census
         const bool fresh = tex_layout(dt) == VK_IMAGE_LAYOUT_UNDEFINED;
         const VkImageLayout dlayout = depth_ro ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         tex_transition(dt, *F, dlayout);
@@ -1637,6 +1639,7 @@ void prepare_textures(const ProgLayout& pl) {
         if (d.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
             const TexResolved& r = resolve_image_ref(d, tmp);
             if (!r.tex || !tex_gpu(r.tex) || !tex_has_storage(r.tex)) continue;
+            copy_census_use(r.tex, 0);    // [nvn] copy_census
             storage_bound.push_back(r.tex);
             tex_note_write(r.tex);     // [nvn] compute_memo: a bound storage image may be written
             if (r.tex->cpu_dirty.load() || tex_layout(r.tex) != VK_IMAGE_LAYOUT_GENERAL || tex_scale(r.tex) != 1.0f) need_storage.push_back(r.tex);
@@ -1647,6 +1650,7 @@ void prepare_textures(const ProgLayout& pl) {
         if (b.nvn.source != NvnSource::SamplerBinding && b.nvn.source != NvnSource::HandleInUniform && b.nvn.source != NvnSource::ImageBinding) continue;
         const TexResolved& r = resolve_texture_ref(d, tmp);
         if (!r.tex) continue;
+        copy_census_use(r.tex, 0);        // [nvn] copy_census
         if (!r.tex->gpu && tex_first_upload_deferrable(r.tex)) {   // an asset with no image yet: made when its upload runs (it may wait)
             need.push_back(r.tex);
             continue;
@@ -5575,11 +5579,13 @@ void do_copy_buffer_texture(const P_CopyBufTex& p, bool to_texture) {
         tex_transition(t, *F, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         tev(t, "copy_buffer_to_texture", p.address, p.has_view ? 1 : 0);
         for (uint32_t i = 0; i < c.imageSubresource.layerCount; ++i) tex_sparse_before_copy(t, c.imageSubresource.baseArrayLayer + i, s.level);
+        copy_census_copy(2, nullptr, t);  // [nvn] copy_census
         tex_mark_gpu_written(t);
         vkCmdCopyBufferToImage(F->cb, br.buffer, tex_image(t), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
     } else {
         tex_ensure_exact(t, *F);
         tex_transition(t, *F, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        copy_census_use(t, 1);            // [nvn] copy_census
         vkCmdCopyImageToBuffer(F->cb, tex_image(t), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, br.buffer, 1, &c);
         gpu_wrote(p.address, stride * ((rh + bh - 1) / bh) * rd, kWriteImageCopy);
     }
@@ -5624,6 +5630,8 @@ void do_copy_texture_texture(const P_CopyTexTex& p) {
     tex_transition(s, *F, same ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     if (!same) tex_transition(d, *F, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     tev(d, "copy_texture_to_texture", reinterpret_cast<uint64_t>(s), 0);
+    copy_census_use(s, 1);                // [nvn] copy_census
+    copy_census_copy(0, s, d);
     for (int32_t i = 0; i < std::max(1, d->b.target != NVN_TEXTURE_TARGET_3D ? dr.d : 1); ++i) tex_sparse_before_copy(d, ds.layer + static_cast<uint32_t>(i), ds.level);
     tex_mark_gpu_written(d);
     const VkImageLayout sl = same ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -5674,6 +5682,8 @@ void do_downsample(const P_Downsample& p) {
     if (tex_is_depth(s)) { note_unsupported("Downsample of a depth texture"); return; }
     tex_transition(s, *F, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     tex_transition(d, *F, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    copy_census_use(s, 1);                // [nvn] copy_census
+    copy_census_copy(1, s, d);
     tex_mark_gpu_written(d);
     VkImageResolve rs = {};
     rs.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};

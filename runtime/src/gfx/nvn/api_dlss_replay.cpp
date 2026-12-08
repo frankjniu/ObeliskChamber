@@ -607,6 +607,7 @@ void dlss_replay(gpu::Frame& f, Obj* o) {
     if (!e || !e->net || !e->color || !e->output) return;
     Texture* color = e->color.get();
     Texture* out = e->output.get();
+    for (Texture* t : {color, e->depth.get(), e->motion.get(), e->mask.get()}) gpu::copy_census_use(t, 3);   // [nvn] copy_census
     if (!gpu::tex_gpu(color) || !gpu::tex_gpu(out) || gpu::tex_is_depth(out)) {
         static bool told = false;
         if (!told) {
