@@ -7,7 +7,7 @@
 // Measured in smo-recomp (runtime/os/os_threads.c): free scheduling failed 4 of 6 boots in sead heap code, the console model 0 of 6.
 // Config: [sched] console_cores (default 1; env NXRT_SCHED_CONSOLE_CORES), [sched] host_cpus = hexadecimal mask of host processors to use,
 // [sched] pick = auto (the three fastest free physical cores, one hardware thread each) | top (the old rule: every second processor from the top of the mask),
-// [sched] pool = fast (default) | all (soft affinity: only a hybrid CPU's performance cores, or every usable processor).
+// [sched] pool = all (default) | fast (soft affinity: every usable processor, or only a hybrid CPU's performance cores).
 // [sched] affinity = soft (default) | strict. strict pins each thread to its core's processor (the model above). soft makes that processor the
 // thread's ideal processor and lets it run on any processor of a wide pool (every usable processor except the physical core of processor 0, where
 // most DPC and interrupt work lands): the p2 soak's 100+ ms stalls were ready threads pinned to one busy processor while the machine sat idle
@@ -195,19 +195,21 @@ void init_locked() {
         if (want & usable) usable &= want;
         NXLOG_I("sched", "host_cpus %s: using processors %llx of %llx", cpus.c_str(), (unsigned long long)usable, (unsigned long long)proc);
     } else if (g_info.soft) {
-        // [sched] pool (default fast): `fast` keeps only the performance cores of a hybrid CPU in the pool (its E-cores out), `all` every usable
-        // processor as before. Desktop i7-13700K, 1440p from 720p uncapped, 5 runs a side (Dec 7 2026): area 5 1% low 131.6 -> 135.1 (+2.7%,
+        // [sched] pool (default all; fast is an option players can turn on): `fast` keeps only the performance cores of a hybrid CPU in the
+        // pool (its E-cores out), `all` every usable processor as before.
+        // Desktop i7-13700K, 1440p from 720p uncapped, 5 runs a side (Dec 7 2026): area 5 1% low 131.6 -> 135.1 (+2.7%,
         // ranges apart), mean fps area 1 +1.2%, area 5 +1.0% (ranges overlap); host_cpus = FFFF (P-cores only) gained in that batch and
         // the one before (area 1 +1.6%, area 5 +1.3% mean fps, ranges apart, Dec 6). Moving the ideal processors as well (pick = top) adds
         // nothing (noise against fast). Unchanged when every core shares one efficiency class (non-hybrid Intel, AMD, the Steam Deck), or
         // when fewer than 2 * cores + 2 processors or kPoolFastMinCores physical cores would remain besides processor 0's core: measured only
         // with 8 P-cores with SMT (7 left), so CPUs with fewer P-cores (i5 parts, most laptops) or P-cores without SMT (Core Ultra 200,
-        // Lunar Lake) keep the old pool until they are measured.
-        std::string pm = config_get_str("sched", "pool", "fast");
+        // Lunar Lake) keep the old pool until they are measured. A second batch (Dec 8, 5 a side) was noise, leaning to `all` (area 4
+        // 1% low -1.7%, area 5 -1.1%, ranges overlap), so `all` stays the default (Kai, Dec 8).
+        std::string pm = config_get_str("sched", "pool", "all");
         for (char& ch : pm) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         if (pm != "all" && pm != "fast") {
-            NXLOG_W("sched", "[sched] pool = %s is not all or fast: fast", pm.c_str());
-            pm = "fast";
+            NXLOG_W("sched", "[sched] pool = %s is not all or fast: all", pm.c_str());
+            pm = "all";
         }
         if (pm == "fast") {
             const uint64_t fast = fastest_class_mask(usable);
