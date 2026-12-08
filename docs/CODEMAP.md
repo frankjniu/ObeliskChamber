@@ -101,7 +101,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `__init__.py` (0)
 - `__main__.py` (65) python -m nxrecomp <command> ...   (see README.md) lift   <input> <outdir> [--game NAME] [--kind nso/nx_elf/static_elf] [--base 0x..] [--name N] [--jobs J] [--shards S] [--patch...
-- `config.py` (84) The per-game configuration seam. Everything game-specific that the generic lifter must not know lives in a `GameConfig` subclass under recomp/games/<name>/config.py (and is sele...
+- `config.py` (89) The per-game configuration seam. Everything game-specific that the generic lifter must not know lives in a `GameConfig` subclass under recomp/games/<name>/config.py (and is sele...
 - `eh.py` (455) Unwind data of a module: .eh_frame CIEs and FDEs, the CFA programs run to rows, and the C++ LSDA (call sites, landing pads, action and type tables).
 - `ehtables.py` (73) Emit the NxEh unwind tables (nxrecomp/ctx.h) of a module: CFI rows and saved-register lists of every FDE, plus the C++ LSDA call sites, action records and type tables.
 - `funcs.py` (185) The list of every function of a loaded module (a Switch NSO, or a static AArch64 ELF), with start and end offsets, the evidence for each boundary, and the names the module's own...
@@ -109,7 +109,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `jumptables.py` (287) Jump-table resolution for `br xN`. recomp/THIRD_PARTY.md): the backward search for the `add anchor, entry << shift` that computes the target, the table read, and the bound from ...
 - `nso.py` (104) Switch NSO reading (LZ4 segments) and NSO->ELF conversion;
 - `opt.py` (577) Function-level optimisation of the lifter's C++ (program.lift_function output): guest registers and NZCV in locals.
-- `program.py` (916) The program level of the lifter: function discovery -> one C++ function per guest function -> sharded sources.
+- `program.py` (917) The program level of the lifter: function discovery -> one C++ function per guest function -> sharded sources.
 
 ## recomp/nxrecomp/lift
 
@@ -138,14 +138,14 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## runtime/include/nxrt
 
 - `abi.h` (30) The generated-code ABI as the runtime sees it.
-- `audio_sink.h` (159) Host audio output for the audio services (S3c).
+- `audio_sink.h` (162) Host audio output for the audio services (S3c).
 - `boot_gpu.h` (15) [boot] gpu_thread (C1, a shorter start): the graphics device, the renderer and the NVN back end are made on their own thread while the main thread loads and links the game's mod...
 - `boot_timeline.h` (13) Start-up timeline (M4): the moments of a start, in seconds since the log began, gathered into one log line at the first presented frame, with the longest step named.
 - `config.h` (70) Configuration: an ini file plus environment-variable switches.
 - `cpu_info.h` (58) The host processor for the F1 menu's Debug page and the log: what it is (read once) and how busy the game keeps it (sampled).
 - `cpu_limit.h` (19) "Potato mode" for performance tests (M5, Road to 0.4.0): [sched] cpu_limit = N holds the whole process to N physical cores, so a fast PC runs the game the way a small one would.
 - `diag.h` (144) Diagnostics: crash report ("HOST EXCEPTION"), thread registry, recent-file ring, freeze watchdog.
-- `dispatch.h` (58) Indirect-call dispatch: guest address -> lifted function (hash table), and HLE thunks (placeholder guest addresses for host functions: imports, run-time handed-out function poin...
+- `dispatch.h` (61) Indirect-call dispatch: guest address -> lifted function (hash table), and HLE thunks (placeholder guest addresses for host functions: imports, run-time handed-out function poin...
 - `eh.h` (160) C++ exception support for lifted code: the unwinder (the runtime IS _Unwind_RaiseException / _Unwind_Resume), Itanium-ABI typeinfo matching (__do_catch semantics) and the catch ...
 - `experimental.h` (54) Experimental features: off-by-default switches offered to players in the launcher's Settings > Experimental tab and the F1 menu's Experimental tab.
 - `extras.h` (205) Display extras (S14): HDR output, upscaling, frame generation and low-latency modes.
@@ -501,9 +501,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `audio_devices.cpp` (112) Lists the active render endpoints (IMMDeviceEnumerator) for [audio] device and for the start-up log of the XAudio2 sink.
 - `audio_out.cpp` (745) audout:u and audin:u (S3c): the output and capture devices an application opens for PCM streams.
 - `audio_paced.cpp` (129) The paced sink: a simulated output device.
-- `audio_sink.cpp` (257) The active host audio sink (include/nxrt/audio_sink.h): a NullSink until replaced.
+- `audio_sink.cpp` (259) The active host audio sink (include/nxrt/audio_sink.h): a NullSink until replaced.
+- `audio_spatial.cpp` (441) Spatial audio sink ([audio] spatial = true, off by default): plays the game's mix through the Windows spatial audio API (ISpatialAudioClient), so the spatial sound format the pl...
 - `audio_wav.cpp` (290) 16-bit PCM WAV writer (WavWriter) and the tee sink behind [audio] wav_dump (include/nxrt/audio_sink.h).
-- `audio_xaudio2.cpp` (496) XAudio2 host sink (S3c): an AudioSink that plays the guest's interleaved int16 PCM on the output device chosen by [audio] device (the default device unless it names another one).
+- `audio_xaudio2.cpp` (532) XAudio2 host sink (S3c): an AudioSink that plays the guest's interleaved int16 PCM on the output device chosen by [audio] device (the default device unless it names another one).
 - `common.cpp` (552) Shared pieces of the service library: registration, events, shared memory, the title profile and the host folders.
 - `fs.cpp` (1044) fsp-srv (S3c): the file system service of the application.
 - `fs_romfs.cpp` (1072) Adapted from yuzu src/core/file_sys/fsmitm_romfsbuild.cpp (GPL-2.0-or-later;
