@@ -230,11 +230,8 @@ struct Gpu {
     std::atomic<uint64_t> completed{0};
     uint64_t submitted = 0;               // render thread: last serial recorded (handed to vkQueueSubmit2, or waiting in `batch`)
     uint64_t flushed = 0;                 // render thread: last serial handed to vkQueueSubmit2
-    // [nvn] split_submit_ms = auto (render thread): a timeline semaphore each early part of a split submission signals (split_sent: the last
-    // value asked for), so the render thread can tell whether the GPU has finished everything handed to it; the GPU-limited share of recent
-    // presents; the time of the previous present; counters for the log line
-    VkSemaphore split_sem = VK_NULL_HANDLE;
-    uint64_t split_sent = 0;
+    // [nvn] split_submit_ms = auto (render thread): the GPU-limited share of recent presents; the time of the previous present; counters for
+    // the log line
     double split_bound = 0.0;
     std::chrono::steady_clock::time_point split_prev_present{};
     uint64_t split_checks = 0, split_auto_splits = 0, split_presents = 0, split_bound_presents = 0;
@@ -549,14 +546,6 @@ bool split_submission(Frame& f) {
     VkSubmitInfo2 si = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
     si.commandBufferInfoCount = 1;
     si.pCommandBufferInfos = &cbi;
-    VkSemaphoreSubmitInfo sig = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-    if (g->split_sem) {               // [nvn] split_submit_ms = auto: this part's completion can be read (split_auto_now)
-        sig.semaphore = g->split_sem;
-        sig.value = ++g->split_sent;
-        sig.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        si.signalSemaphoreInfoCount = 1;
-        si.pSignalSemaphoreInfos = &sig;
-    }
     VkSemaphoreSubmitInfo wait = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     if (s.wait_value) {               // (kept on the slot: the last part's submission waits again, which costs nothing)
         wait.semaphore = s.wait_sem;
@@ -577,12 +566,6 @@ bool split_submission(Frame& f) {
     if (r != VK_SUCCESS) {
         nxrt::diag_vk_note(static_cast<int>(r), "vkQueueSubmit2 (nvn split)", __FILE__, __LINE__);
         NXLOG_E(kTag, "vkQueueSubmit2 of a split submission failed (%d)", static_cast<int>(r));
-        if (si.signalSemaphoreInfoCount) {     // auto: nothing will signal this part's value, so the host does (else auto stops for good)
-            VkSemaphoreSignalInfo ssi = {VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
-            ssi.semaphore = g->split_sem;
-            ssi.value = sig.value;
-            vkSignalSemaphore(g->dev->device(), &ssi);
-        }
     }
     s.split_used.push_back(s.cb);
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -596,7 +579,7 @@ bool split_submission(Frame& f) {
     f.cb = next;
     g->ctr.submits.fetch_add(1);
     g_splits.fetch_add(1, std::memory_order_relaxed);
-    if (g->split_sem) g->split_auto_splits++;
+    if (split_auto_on()) g->split_auto_splits++;
     return true;
 }
 
@@ -604,10 +587,10 @@ uint64_t split_count() { return g_splits.load(std::memory_order_relaxed); }
 
 namespace {
 // [nvn] split_auto_share, split_auto_wait_us (auto tuning): the share of recent presents that must have waited on the GPU, and the wait that
-// counts. Laptop Dec 8 (1440p, CPU-heavy areas): 35-49% of presents waited >= 0.2 ms and auto still split 1-1.8 times a frame for no fps,
-// so the defaults ask for nearly every frame to wait.
+// counts. Dec 8 at 0.5 and 0.2 ms: laptop 1440p CPU-heavy areas waited at 35-49% of presents and splits there gave no fps; desktop 4K
+// (DLAA 100%, DLSS performance 76-86%) gained 4-13%. The defaults sit between.
 double split_auto_share() {
-    static const double v = std::clamp(nxrt::config_get_double("nvn", "split_auto_share", 0.8), 0.05, 1.0);
+    static const double v = std::clamp(nxrt::config_get_double("nvn", "split_auto_share", 0.6), 0.05, 1.0);
     return v;
 }
 uint64_t split_auto_wait_us() {
@@ -624,7 +607,7 @@ bool split_auto_on() {
         v.erase(v.find_last_not_of(" \t") + 1);
         for (char& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         const bool a = v == "auto";
-        if (a) NXLOG_I(kTag, "split_submit_ms auto on: a submission is split at a pass boundary only while the GPU has run out of work and "
+        if (a) NXLOG_I(kTag, "split_submit_ms auto on: submissions are split as with split_submit_ms = 1, only while "
                              "recent frames waited on the GPU (share %.2f of presents, waits of %llu us or more)", split_auto_share(),
                        static_cast<unsigned long long>(split_auto_wait_us()));
         return a;
@@ -634,24 +617,11 @@ bool split_auto_on() {
 
 bool split_auto_now() {
     if (!g || !split_auto_on()) return false;
-    if (!g->split_sem) {     // made on first use (render thread)
-        VkSemaphoreTypeCreateInfo tci = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
-        tci.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
-        VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &tci};
-        if (vkCreateSemaphore(g->dev->device(), &sci, nullptr, &g->split_sem) != VK_SUCCESS) {
-            g->split_sem = VK_NULL_HANDLE;
-            return false;
-        }
-        vk_gauge_semaphores().add(1);
-    }
-    if (g->split_bound < split_auto_share()) return false;         // recent frames did not wait on the GPU: the CPU side sets the pace, splits would only cost
     g->split_checks++;
-    if (read_completed() < g->flushed) return false;   // earlier submissions still run: the GPU has work
-    if (g->split_sent) {                             // and the parts of this submission already handed over
-        uint64_t v = 0;
-        if (vkGetSemaphoreCounterValue(g->dev->device(), g->split_sem, &v) != VK_SUCCESS || v < g->split_sent) return false;
-    }
-    return true;
+    // Recent frames did not wait on the GPU: the CPU side sets the pace, splits would only cost. (An earlier version also waited until the
+    // GPU had run out of work: it split about once a frame and kept half the gain at 4K, desktop Dec 8 (+4-6% vs +7-9% for 1 ms). Handing
+    // work over before the GPU runs dry is the point, so auto now splits on the fixed cadence while the GPU sets the pace.)
+    return g->split_bound >= split_auto_share();
 }
 
 namespace {
@@ -2065,7 +2035,6 @@ void tear_down() {
     if (gp->qpool) { vkDestroyQueryPool(d.device(), gp->qpool, nullptr); vk_gauge_query_pools().sub(1); }
     if (gp->gpool) { vkDestroyQueryPool(d.device(), gp->gpool, nullptr); vk_gauge_query_pools().sub(1); }
     if (gp->timeline) { vkDestroySemaphore(d.device(), gp->timeline, nullptr); vk_gauge_semaphores().sub(1); }
-    if (gp->split_sem) { vkDestroySemaphore(d.device(), gp->split_sem, nullptr); vk_gauge_semaphores().sub(1); }
     g = nullptr;
     delete gp;
 }
