@@ -183,6 +183,8 @@ $harness = Join-Path $Out 'harness'
 # the launcher invalidates the player's shader cache for a new translator version.
 # MSBuild reads environment variables as properties: a VERSION variable from the calling window (a release bat's "set VERSION=0.3.1t")
 # becomes the projects' $(Version), and a version NuGet cannot parse makes the restore fail with no message (MSB4181, 2026-11-19).
+# Start from an empty folder so files of an older translator (e.g. the former Ryujinx.*.dll) are not mirrored into the package.
+if (Test-Path $harness) { Remove-Item -Recurse -Force $harness }
 foreach ($v in 'VERSION', 'VersionPrefix', 'VersionSuffix', 'PackageVersion') { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
 dotnet publish "$root\tools\shaders\harness\SpirvHarness.csproj" -c Release -r win-x64 --self-contained true -o $harness `
     -p:DebugType=none -p:DebugSymbols=false -p:Deterministic=true "-p:PathMap=$root=."
