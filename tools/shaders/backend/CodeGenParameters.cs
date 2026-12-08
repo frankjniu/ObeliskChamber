@@ -1,3 +1,8 @@
+// What the back end is given besides the structured program: attribute usage, the shader definitions, the declared resources,
+// the host capabilities, the logger and the target API.
+//
+// Derived from Ryujinx's CodeGen/CodeGenParameters (MIT, Copyright (c) Ryujinx Team and Contributors) with the same results.
+
 using Ryujinx.Graphics.Shader.StructuredIr;
 using Ryujinx.Graphics.Shader.Translation;
 

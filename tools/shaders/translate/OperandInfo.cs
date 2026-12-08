@@ -1,3 +1,7 @@
+// The variable type of an AST operand: a local's own type, otherwise S32 for arguments, constants and undefined values.
+//
+// Derived from Ryujinx's StructuredIr/OperandInfo (MIT, Copyright (c) Ryujinx Team and Contributors) with the same results.
+
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using Ryujinx.Graphics.Shader.Translation;
 using System;

@@ -1,3 +1,8 @@
+// A uniform or storage buffer the program declares: layout, set, binding, name and structure type.
+//
+// Derived from Ryujinx's StructuredIr/BufferDefinition (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
+// results.
+
 namespace Ryujinx.Graphics.Shader.StructuredIr
 {
     readonly struct BufferDefinition

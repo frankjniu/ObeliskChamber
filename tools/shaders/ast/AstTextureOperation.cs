@@ -1,3 +1,9 @@
+// An AST texture or image operation: an operation that also carries its sampler type, format, flags, and the texture's and a
+// separate sampler's set and binding.
+//
+// Derived from Ryujinx's StructuredIr/AstTextureOperation (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
+// results.
+
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 
 namespace Ryujinx.Graphics.Shader.StructuredIr

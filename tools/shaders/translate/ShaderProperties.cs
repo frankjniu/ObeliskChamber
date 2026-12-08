@@ -1,3 +1,10 @@
+// The resources a program declares, as the resource manager adds them: constant and storage buffers by binding, textures and
+// images by set and binding, local and shared memories by id, and the texture format queries.
+// The dictionaries are upstream's, so the back end and the resource listings see them in the same order.
+//
+// Derived from Ryujinx's StructuredIr/ShaderProperties (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
+// results.
+
 using System.Collections.Generic;
 
 namespace Ryujinx.Graphics.Shader.StructuredIr

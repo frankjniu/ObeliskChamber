@@ -1,3 +1,8 @@
+// An AST block (main, if, else, else-if, while, do-while): its condition and its nodes in a linked list, with the inserts and
+// removals the structurizer and its cleanup make, and the condition and type changes of goto elimination.
+//
+// Derived from Ryujinx's StructuredIr/AstBlock (MIT, Copyright (c) Ryujinx Team and Contributors) with the same results.
+
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using System;
 using System.Collections;

@@ -808,8 +808,26 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `gen_tables.py` (46)
 - `sass_probe.py` (87)
 
+## tools/shaders/ast
+
+- `AstAssignment.cs` (40) An AST assignment: a destination and a source, recorded as a definition of the destination and a use of the source when they are local variables.
+- `AstBlock.cs` (122) An AST block (main, if, else, else-if, while, do-while): its condition and its nodes in a linked list, with the inserts and removals the structurizer and its cleanup make, and t...
+- `AstBlockType.cs` (16) The kinds of AST block: do-while, if, else, else-if, the function's main block, and while.
+- `AstBlockVisitor.cs` (74) Walks an AST function depth first, node by node, raising BlockEntered and BlockLeft as it goes into and out of nested blocks;
+- `AstComment.cs` (16) An AST comment: the text of an IR comment (the --debug-mode instruction comments).
+- `AstHelper.cs` (80) Small AST helpers: keeping local variables' definition and use sets in step, making assignments, constants, locals and inverted conditions, and the next and previous node in a b...
+- `AstNode.cs` (15) The base of the AST's nodes: the parent block and the node's place in that block's list.
+- `AstOperand.cs` (42) An AST operand: the IR operand's type and value, the variable type of a local, and a local's definition and use sets.
+- `AstOperation.cs` (99) An AST operation: instruction, storage kind, precise flag, index (a component index or mask) and sources, the first sourcesCount of which are uses and the rest definitions (out ...
+- `AstTextureOperation.cs` (55) An AST texture or image operation: an operation that also carries its sampler type, format, flags, and the texture's and a separate sampler's set and binding.
+- `HelperFunctionsMask.cs` (19) The helper functions a structured program asks the back end for (multiply-high, swizzle-add, fragment shader interlock), as flags;
+- `IAstNode.cs` (15) What every AST node offers: its parent block and its place in that block's linked list.
+- `StructuredFunction.cs` (47) One function of the structured program: its main block, name, return and argument types, and its local variables.
+- `StructuredProgramInfo.cs` (26) The structured program the back end reads: its functions (main first), the inputs and outputs it uses, and the helper functions it needs.
+
 ## tools/shaders/backend
 
+- `CodeGenParameters.cs` (36) What the back end is given besides the structured program: attribute usage, the shader definitions, the declared resources, the host capabilities, the logger and the target API.
 - `Emitter.cs` (335) Our SPIR-V back end: the emitter, one per shader.
 - `Interface.cs` (382) Our SPIR-V back end: the shader's interface (inputs, outputs, built-ins, the gl_PerVertex blocks) and the IR-to-SPIR-V built-in map.
 - `Memory.cs` (219) Our SPIR-V back end: loads, stores and atomics on buffers, local and shared memory and interface variables.
@@ -848,7 +866,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `PhiNode.cs` (110) An SSA phi: one destination and one source per predecessor block, in the order the blocks were added (a block's second source is ignored).
 - `StorageKind.cs` (51) Where a load, store or atomic goes: inputs and outputs (per vertex or per patch), constant and storage buffers, local, shared and global memory (with the 8- and 16-bit shared an...
 - `TextureFlags.cs` (38) Flags of a texture or image operation: bindless, gather, derivatives, integer coordinates, LOD bias or level, offsets, coherent, and the image atomic operation in bits 16-19.
-- `TextureOperation.cs` (76) An IR texture or image operation: an operation that also carries its sampler type, format, flags, the texture's set and binding and a separate sampler's (-1 when none), a compon...
+- `TextureOperation.cs` (77) An IR texture or image operation: an operation that also carries its sampler type, format, flags, the texture's set and binding and a separate sampler's (-1 when none), and the ...
 
 ## tools/shaders/passes
 
@@ -905,18 +923,27 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `AttributeMap.cs` (358) Maxwell attribute offsets (the byte offsets ALD/AST/IPA name) to IR I/O variables: which built-in or user attribute an offset is, in which stages it is valid as an input or an o...
 - `AttributeUsage.cs` (188) Which user attributes (generic vertex inputs and outputs, and per-patch ones for tessellation) a program reads and writes, and what the next stage reads when the caller links tw...
+- `BufferDefinition.cs` (25) A uniform or storage buffer the program declares: layout, set, binding, name and structure type.
+- `BufferLayout.cs` (12) The memory layout of a declared buffer: std140 or std430.
 - `DecodedProgram.cs` (148) A decoded program as the front end hands it to the translator: its functions (by address), each a list of blocks of instructions, with what the front end collected while decodin...
 - `EmitterContext.cs` (113) The emitter context: what the Ampere front end's instruction emitters write one function's IR into.
 - `EmitterInsts.cs` (330) One helper per IR operation for the instruction emitters: each adds the operation to the emitter context and returns its result, a new local (or, for the operations without a re...
 - `EmitterStageCode.cs` (537) The code the translator adds around a stage's own code, emitted into the emitter context.
 - `GeneratedShaders.cs` (185) Shaders the translator writes itself, from what a program's context knows: the vertex shader that feeds the host rasterizer from the output buffer of a vertex or geometry stage ...
+- `InstructionInfo.cs` (215) The instruction table the structurizer types operands by: each IR instruction's destination type and source types, and whether it is unary.
+- `IoDefinition.cs` (49) An input or output the program uses: storage kind, I/O variable, location and component, compared by value (the program's set of them is a hash set keyed on this).
+- `MemoryDefinition.cs` (23) A local or shared memory array the program declares: name, element type and length.
+- `OperandInfo.cs` (36) The variable type of an AST operand: a local's own type, otherwise S32 for arguments, constants and undefined values.
 - `Options.cs` (88) What a translation is asked to make and what the host can do: the target language and API, the translation flags (compute, vertex A of a VertexA/VertexB pair, debug mode), the o...
 - `Register.cs` (65) Registers as the IR names them: general purpose registers (R0-R254, RZ = 255), predicates (P0-P6, PT = 7) and flags (the four condition code bits, then the Ampere uniform regist...
 - `ResourceManager.cs` (586) The resources a program uses and their bindings: constant buffers by slot, storage buffers by the constant buffer word their address was loaded from, textures and images by hand...
 - `ResourceReservations.cs` (201) Bindings the translator reserves ahead of the game's resources, and the per-vertex output layout of vertex and geometry shaders run as compute.
 - `ShaderDefinitions.cs` (315) What the translator knows about a program besides its code: the stage, compute work-group size, the graphics state at translation time (tessellation layout, alpha test, viewport...
 - `ShaderHeader.cs` (144) The Maxwell shader program header (SPH, 0x50 bytes before a graphics program's first instruction): stage, local memory sizes, geometry output topology and vertex count, the frag...
+- `ShaderProperties.cs` (117) The resources a program declares, as the resource manager adds them: constant and storage buffers by binding, textures and images by set and binding, local and shared memories b...
 - `ShaderTypes.cs` (182) Small shared types of the translator: the aggregate (element and vector) types resource and I/O definitions use, the feature flags a program collects while it is decoded and emi...
+- `StructureType.cs` (32) A structure type for a declared buffer: its fields (type, name, array length) in order.
+- `TextureDefinition.cs` (49) A texture or image the program declares: set, binding, array length, whether it has a separate sampler, name, sampler type, format and usage flags.
 - `Translator.cs` (263) The translator's first half: EmitShader turns a decoded program's functions into IR, one emitter context per function, with the output initialization at the start of main;
 - `TranslatorContext.cs` (504) One decoded program on its way to a shader: the translator's second half.
 

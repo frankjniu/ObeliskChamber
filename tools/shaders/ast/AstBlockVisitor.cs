@@ -1,3 +1,9 @@
+// Walks an AST function depth first, node by node, raising BlockEntered and BlockLeft as it goes into and out of nested
+// blocks; a visited node may be removed during the walk.
+//
+// Derived from Ryujinx's StructuredIr/AstBlockVisitor (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
+// results.
+
 using System;
 using System.Collections.Generic;
 

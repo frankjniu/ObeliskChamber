@@ -1,3 +1,9 @@
+// A texture or image the program declares: set, binding, array length, whether it has a separate sampler, name, sampler type,
+// format and usage flags.
+//
+// Derived from Ryujinx's StructuredIr/TextureDefinition (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
+// results.
+
 namespace Ryujinx.Graphics.Shader
 {
     readonly struct TextureDefinition

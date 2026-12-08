@@ -1,3 +1,8 @@
+// An AST assignment: a destination and a source, recorded as a definition of the destination and a use of the source when they
+// are local variables.
+//
+// Derived from Ryujinx's StructuredIr/AstAssignment (MIT, Copyright (c) Ryujinx Team and Contributors) with the same results.
+
 using static Ryujinx.Graphics.Shader.StructuredIr.AstHelper;
 
 namespace Ryujinx.Graphics.Shader.StructuredIr

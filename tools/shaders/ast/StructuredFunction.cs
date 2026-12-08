@@ -1,3 +1,8 @@
+// One function of the structured program: its main block, name, return and argument types, and its local variables.
+//
+// Derived from Ryujinx's StructuredIr/StructuredFunction (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
+// results.
+
 using Ryujinx.Graphics.Shader.Translation;
 using System.Collections.Generic;
 

@@ -1,3 +1,10 @@
+// The instruction table the structurizer types operands by: each IR instruction's destination type and source types, and
+// whether it is unary.
+// The table is upstream's, entry for entry.
+//
+// Derived from Ryujinx's StructuredIr/InstructionInfo (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
+// results.
+
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using Ryujinx.Graphics.Shader.Translation;
 using System;

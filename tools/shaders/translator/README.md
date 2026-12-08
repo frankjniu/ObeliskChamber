@@ -10,7 +10,7 @@ build no longer clone Ryujinx and patch it at build time. This is the first step
   compiled into this assembly because it reads the translator's IR types. `../translate/TranslatorContext.cs` calls it.
 - Ryujinx's structurizer (`StructuredIr`: StructuredProgram, StructuredProgramContext, PhiFunctions, GotoElimination, GotoStatement, AstOptimizer;
   IR basic blocks to the if/loop AST) is gone; ours is `../structure` (`Nx.Shaders.Structure`), also compiled in. The AST node types
-  and the resource definitions in `StructuredIr` are still Ryujinx's.
+  and the resource definitions in `StructuredIr` were Ryujinx's until moved to `../ast` and `../translate` (below).
 - Ryujinx's IR optimizations (`Translation/Optimizations`: Optimizer, Utils, ConstantFolding, Simplification, BranchElimination,
   DoubleToFloat, XmadOptimizer, GlobalToStorage, BindlessElimination, BindlessToArray) are gone; ours are `../passes` (`Nx.Shaders.Passes`),
   also compiled in. GlobalToStorage and the bindless passes were also compared on a scratch set
@@ -75,8 +75,13 @@ stand-in corpus `corpus/sascha_dksh` under 7 option sets (now in git history). T
   and texture flag enums) are now `../ir`, moved with a header naming each file's origin and otherwise unchanged (namespace,
   enum values, operand encoding and collection types kept), also compiled in.
 
-What is left of Ryujinx here (lines of C#): the AST node types and the
-resource definitions (`StructuredIr`, 1,108), `CodeGen/CodeGenParameters` (31), the shared types at the assembly root (the gpu
+- Ryujinx's AST node types and resource definitions (`StructuredIr`) and `CodeGen/CodeGenParameters` are now ours, moved the
+  same way: the AST nodes, the structured program and function and the helper function mask in `../ast`; the buffer, texture,
+  memory and I/O definitions, `ShaderProperties` and the instruction and operand type tables (`InstructionInfo`, `OperandInfo`,
+  entry for entry) in `../translate`; `CodeGenParameters` in `../backend`. Namespaces, collection types (so resource listing
+  order) and exception texts kept.
+
+What is left of Ryujinx here (lines of C#): the shared types at the assembly root (the gpu
 accessor interface, graphics state, program info and descriptors, the support and vertex info buffers; 1,732) and the 4 files
 of `Ryujinx.Common` (1,008).
 

@@ -1,3 +1,8 @@
+// An input or output the program uses: storage kind, I/O variable, location and component, compared by value (the program's
+// set of them is a hash set keyed on this).
+//
+// Derived from Ryujinx's StructuredIr/IoDefinition (MIT, Copyright (c) Ryujinx Team and Contributors) with the same results.
+
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using System;
 

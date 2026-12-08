@@ -13,9 +13,10 @@ emitters, the stand-in Maxwell corpus (`corpus/sascha_dksh`), its oracle (`oracl
 |---|---|
 | `harness/` | C# console `spirv_harness` (single stage or `--batch`), `StaticGpuAccessor.cs` (answers the translator's GPU queries), the synthetic Ampere checks `--warp-tests` and `--self-tests` (`SelfTest*.cs`, expectations in `selftests_expected.tsv`) |
 | `translator/` | Ryujinx's shader translator, vendored from Ryubing with our changes in place (`translator/README.md`) |
+| `ast/` | the structured program's AST types (blocks, operations, operands, functions; derived from Ryujinx's `StructuredIr`), compiled into the translator |
 | `backend/` | our SPIR-V back end (structured IR to SPIR-V; replaced Ryujinx's `CodeGen/Spirv`), compiled into the translator |
 | `structure/` | our structurizer (IR basic blocks to the if/loop AST; replaced Ryujinx's StructuredProgram and goto elimination), compiled into the translator |
-| `translate/` | our translator driver and bookkeeping (emit, passes, back end; definitions, resources, emitter context, the decoded program and register types; replaced Ryujinx's `Translation` folder and the types the front end needs from its `Decoders`), compiled into the translator |
+| `translate/` | our translator driver and bookkeeping (emit, passes, back end; definitions, resources, emitter context, the decoded program and register types, the resource definitions and instruction type table; replaced Ryujinx's `Translation` folder, the types the front end needs from its `Decoders` and the definitions in `StructuredIr`), compiled into the translator |
 | `ir/` | the translator's IR types (basic blocks, operations, operands, phis, instruction and storage enums; derived from Ryujinx's `IntermediateRepresentation`), compiled into the translator |
 | `spirv/` | our SPIR-V module writer (`Nx.Shaders.Spirv`; replaced Ryujinx's `Spv.Generator`) |
 | `scripts/` | `check_translator.sh` (translator check, below), `make_code_corpus.py`, `check_mufu_trig.py` |

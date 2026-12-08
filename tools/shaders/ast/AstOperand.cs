@@ -1,3 +1,7 @@
+// An AST operand: the IR operand's type and value, the variable type of a local, and a local's definition and use sets.
+//
+// Derived from Ryujinx's StructuredIr/AstOperand (MIT, Copyright (c) Ryujinx Team and Contributors) with the same results.
+
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using Ryujinx.Graphics.Shader.Translation;
 using System.Collections.Generic;

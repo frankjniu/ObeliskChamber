@@ -1,3 +1,8 @@
+// A local or shared memory array the program declares: name, element type and length.
+//
+// Derived from Ryujinx's StructuredIr/MemoryDefinition (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
+// results.
+
 using Ryujinx.Graphics.Shader.Translation;
 
 namespace Ryujinx.Graphics.Shader.StructuredIr

@@ -1,3 +1,8 @@
+// An AST operation: instruction, storage kind, precise flag, index (a component index or mask) and sources, the first
+// sourcesCount of which are uses and the rest definitions (out arguments).
+//
+// Derived from Ryujinx's StructuredIr/AstOperation (MIT, Copyright (c) Ryujinx Team and Contributors) with the same results.
+
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using Ryujinx.Graphics.Shader.Translation;
 using System.Numerics;

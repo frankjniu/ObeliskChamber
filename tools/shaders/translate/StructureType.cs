@@ -1,3 +1,7 @@
+// A structure type for a declared buffer: its fields (type, name, array length) in order.
+//
+// Derived from Ryujinx's StructuredIr/StructureType (MIT, Copyright (c) Ryujinx Team and Contributors) with the same results.
+
 using Ryujinx.Graphics.Shader.Translation;
 
 namespace Ryujinx.Graphics.Shader.StructuredIr

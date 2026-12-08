@@ -1,3 +1,8 @@
+// Small AST helpers: keeping local variables' definition and use sets in step, making assignments, constants, locals and
+// inverted conditions, and the next and previous node in a block.
+//
+// Derived from Ryujinx's StructuredIr/AstHelper (MIT, Copyright (c) Ryujinx Team and Contributors) with the same results.
+
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using Ryujinx.Graphics.Shader.Translation;
 
