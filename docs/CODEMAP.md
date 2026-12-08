@@ -808,6 +808,33 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `gen_tables.py` (46)
 - `sass_probe.py` (87)
 
+## tools/shaders/api
+
+- `AlphaTestOp.cs` (19) The alpha test comparisons of the graphics state (never, less, equal, ..., always), with upstream's values (Never = 1).
+- `AttributeType.cs` (51) The type of a vertex attribute or fragment output in the graphics state (float, signed, unsigned, scaled;
+- `BufferDescriptor.cs` (41) A uniform or storage buffer of a translated program, as ShaderProgramInfo lists it: set, binding, constant-buffer slot, the constant-buffer word a storage buffer's address came ...
+- `BufferUsageFlags.cs` (23) How a translated program uses a storage buffer: written or not.
+- `Constants.cs` (20) Fixed numbers of the guest GPU: the constant-buffer size, the attribute count and mask, and where NVN's driver writes the base vertex, base instance and draw index in c[0].
+- `GpuGraphicsState.cs` (184) The graphics state a program is translated for: early Z, input topology, tessellation layout, alpha to coverage, viewport transform and depth mode, point size, alpha test, verte...
+- `IGpuAccessor.cs` (509) What the translator asks of "the GPU" (the harness's StaticGpuAccessor answers): constant buffer 1, compute sizes, the graphics state, host capabilities, texture types and forma...
+- `ILogger.cs` (22) Where the translator's messages go: Log(message), which by default writes nothing.
+- `InputTopology.cs` (52) The primitive topology a geometry shader reads, and its vertex counts (with and without adjacency).
+- `OutputTopology.cs` (29) The primitive topology a geometry shader writes (points, line strip, triangle strip), with upstream's values.
+- `ResourceReservationCounts.cs` (28) How many bindings of each kind the translator reserves ahead of the game's (support buffer, transform feedback and vertex- as-compute buffers), for a given emulation setup.
+- `SamplerType.cs` (175) A texture's dimensionality (1D, buffer, 2D, 3D, cube) with array, multisample and shadow flags, and the names made from it.
+- `SetBindingPair.cs` (9) A descriptor set and binding, as one value.
+- `ShaderProgram.cs` (40) A translated program: its info and its code (SPIR-V bytes).
+- `ShaderProgramInfo.cs` (64) What a translated program uses, beside its code: its constant and storage buffers, textures and images, stage, geometry and thread counts, and the built-ins and outputs it uses.
+- `ShaderStage.cs` (42) The shader stages (compute, vertex, tessellation control and evaluation, geometry, fragment), with upstream's values, and the stage tests.
+- `SupportBuffer.cs` (107) The support buffer (uniform binding 0, std140): alpha test, BGRA flags, viewport inverse and size, render scales, transform feedback offsets and vertex count.
+- `TessPatchType.cs` (27) The tessellation patch types (isolines, triangles, quads), with upstream's values.
+- `TessSpacing.cs` (27) The tessellation spacings (equal, fractional even, fractional odd), with upstream's values.
+- `TextureDescriptor.cs` (50) A texture or image of a translated program, as ShaderProgramInfo lists it: set, binding, sampler type, format, constant- buffer slot and handle, array length, separate sampler, ...
+- `TextureFormat.cs` (136) Image formats a translated program may declare, the GLSL format names (part of image resource names, which results.tsv lists and the runtime parses) and each format's component ...
+- `TextureHandle.cs` (130) How a texture handle packs its constant-buffer slots and offsets, and the texture and sampler ids in a packed handle.
+- `TextureUsageFlags.cs` (24) How a translated program uses a texture or image: resolution scaling, image store, coherent.
+- `VertexInfoBuffer.cs` (65) The vertex info buffer that vertex and geometry shaders run as compute read: vertex and geometry counts, vertex strides and offsets.
+
 ## tools/shaders/ast
 
 - `AstAssignment.cs` (40) An AST assignment: a destination and a source, recorded as a definition of the destination and a use of the source when they are local variables.
@@ -844,9 +871,9 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `Program.cs` (532) spirv_harness: run our shader translator (Ampere front end, tools/shaders/translator) offline on extracted code blocks.
 - `SelfTestEmitterHelpers.cs` (106) --self-tests program ei.emitter_insts: calls every EmitterContextInsts helper (translate/EmitterInsts.cs;
 - `SelfTestOps.cs` (664) --self-tests programs, op, sreg, attr and cf groups: AmpereEmit's dispatch case by case (every modifier and operand form its emitter tells apart, and the forms it rejects), ever...
-- `SelfTestPrograms.cs` (196) The --self-tests programs (SelfTests.cs runs them): synthetic Ampere instruction lists written here, nothing from any game.
-- `SelfTestTexMem.cs` (318) --self-tests programs, tex and mem groups: texture shapes, offsets (constant and not), gathers, queries and derivatives in fragment, vertex (also as compute) and compute stages ...
-- `SelfTests.cs` (391) --self-tests <out dir> [--update] [--expected <tsv>] [option set flags]: the committed check of the translator on Ampere input.
+- `SelfTestPrograms.cs` (195) The --self-tests programs (SelfTests.cs runs them): synthetic Ampere instruction lists written here, nothing from any game.
+- `SelfTestTexMem.cs` (317) --self-tests programs, tex and mem groups: texture shapes, offsets (constant and not), gathers, queries and derivatives in fragment, vertex (also as compute) and compute stages ...
+- `SelfTests.cs` (390) --self-tests <out dir> [--update] [--expected <tsv>] [option set flags]: the committed check of the translator on Ampere input.
 - `StaticGpuAccessor.cs` (277) What Ryujinx's shader translator asks of "the GPU", answered from the shader file alone.
 - `WarpTests.cs` (98) Synthetic, game-independent programs exercise the real Ampere -> SPIR-V path.
 
@@ -936,7 +963,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `OperandInfo.cs` (36) The variable type of an AST operand: a local's own type, otherwise S32 for arguments, constants and undefined values.
 - `Options.cs` (88) What a translation is asked to make and what the host can do: the target language and API, the translation flags (compute, vertex A of a VertexA/VertexB pair, debug mode), the o...
 - `Register.cs` (65) Registers as the IR names them: general purpose registers (R0-R254, RZ = 255), predicates (P0-P6, PT = 7) and flags (the four condition code bits, then the Ampere uniform regist...
-- `ResourceManager.cs` (586) The resources a program uses and their bindings: constant buffers by slot, storage buffers by the constant buffer word their address was loaded from, textures and images by hand...
+- `ResourceManager.cs` (585) The resources a program uses and their bindings: constant buffers by slot, storage buffers by the constant buffer word their address was loaded from, textures and images by hand...
 - `ResourceReservations.cs` (201) Bindings the translator reserves ahead of the game's resources, and the per-vertex output layout of vertex and geometry shaders run as compute.
 - `ShaderDefinitions.cs` (315) What the translator knows about a program besides its code: the stage, compute work-group size, the graphics state at translation time (tessellation layout, alpha test, viewport...
 - `ShaderHeader.cs` (144) The Maxwell shader program header (SPH, 0x50 bytes before a graphics program's first instruction): stage, local memory sizes, geometry output topology and vertex count, the frag...

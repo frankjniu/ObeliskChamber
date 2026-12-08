@@ -12,14 +12,14 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../Ryujinx.Common/Ryujinx.Common.csproj" />
     <ProjectReference Include="../../spirv/NxSpirv.csproj" />
     <!-- Ampere (SM86) SASS decoder: the SassInst model the Ampere front end consumes. -->
     <ProjectReference Include="../../ampere/decoder/AmpereDecoder.csproj" />
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Include="**/*.cs" Exclude="bin/**;obj/**" />
+    <!-- The translator's shared types (gpu accessor interface, graphics state, program info and descriptors, buffers, enums). -->
+    <Compile Include="../../api/*.cs" />
     <!-- Our IR types (basic blocks, operations, operands, phis, instruction and storage enums). -->
     <Compile Include="../../ir/*.cs" />
     <!-- Our AST types (the structured program the structurizer builds and the back end reads). -->

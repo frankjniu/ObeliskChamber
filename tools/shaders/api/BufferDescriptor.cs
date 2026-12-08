@@ -1,3 +1,10 @@
+// A uniform or storage buffer of a translated program, as ShaderProgramInfo lists it: set, binding, constant-buffer slot, the
+// constant-buffer word a storage buffer's address came from, and usage flags.
+// Field for field as upstream's: the harness writes these to results.tsv.
+//
+// Derived from Ryujinx's Ryujinx.Graphics.Shader/BufferDescriptor (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// same results.
+
 namespace Ryujinx.Graphics.Shader
 {
     public readonly struct BufferDescriptor

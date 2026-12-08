@@ -1,3 +1,9 @@
+// Image formats a translated program may declare, the GLSL format names (part of image resource names, which results.tsv lists
+// and the runtime parses) and each format's component type.
+//
+// Derived from Ryujinx's Ryujinx.Graphics.Shader/TextureFormat (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// same results.
+
 using Ryujinx.Graphics.Shader.Translation;
 
 namespace Ryujinx.Graphics.Shader

@@ -1,3 +1,8 @@
+// How a translated program uses a storage buffer: written or not.
+//
+// Derived from Ryujinx's Ryujinx.Graphics.Shader/BufferUsageFlags (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// same results.
+
 using System;
 
 namespace Ryujinx.Graphics.Shader

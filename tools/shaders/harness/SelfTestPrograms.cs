@@ -5,7 +5,6 @@
 // op (AmpereEmit's dispatch, one or more programs per case), sreg (every special register in every stage), attr (attribute
 // loads, stores, interpolation and geometry output in every stage), cf (control flow), ei (every emitter helper by reflection).
 using Nx.Shaders.Ampere;
-using Ryujinx.Common.Memory;
 using Ryujinx.Graphics.Shader;
 using Ryujinx.Graphics.Shader.Translation;
 using System;

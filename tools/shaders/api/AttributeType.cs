@@ -1,3 +1,9 @@
+// The type of a vertex attribute or fragment output in the graphics state (float, signed, unsigned, scaled; packed and packed
+// RGB10A2 signed flags), and the IR types they read as.
+//
+// Derived from Ryujinx's Ryujinx.Graphics.Shader/AttributeType (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// same results.
+
 using Ryujinx.Graphics.Shader.Translation;
 using System;
 

@@ -81,14 +81,19 @@ stand-in corpus `corpus/sascha_dksh` under 7 option sets (now in git history). T
   entry for entry) in `../translate`; `CodeGenParameters` in `../backend`. Namespaces, collection types (so resource listing
   order) and exception texts kept.
 
-What is left of Ryujinx here (lines of C#): the shared types at the assembly root (the gpu
-accessor interface, graphics state, program info and descriptors, the support and vertex info buffers; 1,732) and the 4 files
-of `Ryujinx.Common` (1,008).
+- Ryujinx's shared types at the assembly root (the gpu accessor interface with its default answers, graphics state, program
+  info and descriptors field for field, the support and vertex info buffers, the stage, topology, sampler type and texture
+  format enums with their name strings) are now `../api`, moved the same way. `Ryujinx.Common` is gone: `BitUtils.DivRoundUp`
+  is written out in `../translate/ResourceManager.cs`, and the graphics state's and buffers' `Array8`, `Array32` and `Array73`
+  are our `[InlineArray]` structs (`../api/InlineArrays.cs`; same sizes and field offsets, and the buffers' SPIR-V layout
+  comes from their `GetStructureType`, unchanged).
+
+What is left of Ryujinx here: no C# sources, only this README, the licence and the build files (the csproj and
+`Directory.Build.props`).
 
 | Folder | Upstream | Changes |
 |---|---|---|
-| `Ryujinx.Graphics.Shader/` | `src/Ryujinx.Graphics.Shader` | the former patches below, applied in place; our own csproj (adds the Ampere front end in `../ampere/frontend` and the Ampere decoder) |
-| `Ryujinx.Common/` | 4 of the 147 files of `src/Ryujinx.Common` | only the files the translator uses (`BitUtils`, `BitfieldExtensions`, `IArray`, `StructArrayHelpers`; `ObjectPool` went with Spv.Generator's pools, `EmbeddedResources` with the GLSL back end); our own small csproj with no NuGet packages |
+| `Ryujinx.Graphics.Shader/` | `src/Ryujinx.Graphics.Shader` | now only our csproj (the sources moved to `../api`, `../ir`, `../ast`, `../translate` and `../backend`; the former patches below are in them); it compiles our folders and the Ampere front end in `../ampere/frontend`, and references the Ampere decoder and `../spirv`) |
 
 **Upstream:** Ryubing (the community continuation of Ryujinx), `git.ryujinx.app/ryubing/ryujinx`, commit
 `a82350bb774f70fcbd41c9987bf67a3775409963`. **Licence:** MIT, Copyright (c) Ryujinx Team and Contributors: `LICENSE.txt` here (also

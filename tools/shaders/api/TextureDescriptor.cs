@@ -1,3 +1,10 @@
+// A texture or image of a translated program, as ShaderProgramInfo lists it: set, binding, sampler type, format, constant-
+// buffer slot and handle, array length, separate sampler, usage flags.
+// Field for field as upstream's: the harness writes these to results.tsv.
+//
+// Derived from Ryujinx's Ryujinx.Graphics.Shader/TextureDescriptor (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// same results.
+
 namespace Ryujinx.Graphics.Shader
 {
     public readonly struct TextureDescriptor

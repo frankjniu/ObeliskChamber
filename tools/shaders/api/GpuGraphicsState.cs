@@ -1,4 +1,11 @@
-using Ryujinx.Common.Memory;
+// The graphics state a program is translated for: early Z, input topology, tessellation layout, alpha to coverage, viewport
+// transform and depth mode, point size, alpha test, vertex attribute and fragment output types, draw parameters, dual-source
+// blend, Y negation, origin and primitive id halving.
+// The two type arrays are our inline arrays (InlineArrays.cs) in place of Ryujinx.Common's Array32 and Array8.
+//
+// Derived from Ryujinx's Ryujinx.Graphics.Shader/GpuGraphicsState (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// same results.
+
 
 namespace Ryujinx.Graphics.Shader
 {

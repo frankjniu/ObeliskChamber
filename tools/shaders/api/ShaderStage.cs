@@ -1,3 +1,9 @@
+// The shader stages (compute, vertex, tessellation control and evaluation, geometry, fragment), with upstream's values, and
+// the stage tests.
+//
+// Derived from Ryujinx's Ryujinx.Graphics.Shader/ShaderStage (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
+// results.
+
 namespace Ryujinx.Graphics.Shader
 {
     public enum ShaderStage : byte

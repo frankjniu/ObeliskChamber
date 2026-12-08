@@ -13,6 +13,7 @@ emitters, the stand-in Maxwell corpus (`corpus/sascha_dksh`), its oracle (`oracl
 |---|---|
 | `harness/` | C# console `spirv_harness` (single stage or `--batch`), `StaticGpuAccessor.cs` (answers the translator's GPU queries), the synthetic Ampere checks `--warp-tests` and `--self-tests` (`SelfTest*.cs`, expectations in `selftests_expected.tsv`) |
 | `translator/` | Ryujinx's shader translator, vendored from Ryubing with our changes in place (`translator/README.md`) |
+| `api/` | the translator's shared types (gpu accessor interface, graphics state, program info and descriptors, support and vertex info buffers, stage and texture enums; derived from the root of Ryujinx's `Ryujinx.Graphics.Shader`), compiled into the translator |
 | `ast/` | the structured program's AST types (blocks, operations, operands, functions; derived from Ryujinx's `StructuredIr`), compiled into the translator |
 | `backend/` | our SPIR-V back end (structured IR to SPIR-V; replaced Ryujinx's `CodeGen/Spirv`), compiled into the translator |
 | `structure/` | our structurizer (IR basic blocks to the if/loop AST; replaced Ryujinx's StructuredProgram and goto elimination), compiled into the translator |

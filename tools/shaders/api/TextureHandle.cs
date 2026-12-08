@@ -1,3 +1,8 @@
+// How a texture handle packs its constant-buffer slots and offsets, and the texture and sampler ids in a packed handle.
+//
+// Derived from Ryujinx's Ryujinx.Graphics.Shader/TextureHandle (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// same results.
+
 using System;
 using System.Runtime.CompilerServices;
 

@@ -1,3 +1,8 @@
+// The primitive topology a geometry shader reads, and its vertex counts (with and without adjacency).
+//
+// Derived from Ryujinx's Ryujinx.Graphics.Shader/InputTopology (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// same results.
+
 namespace Ryujinx.Graphics.Shader
 {
     public enum InputTopology : byte

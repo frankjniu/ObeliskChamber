@@ -12,7 +12,6 @@
 // Kept as it was: a texture or image used again keeps its first binding and its merged usage flags and type are stored,
 // but the definition written for that use carries only this use's type and flags.
 
-using Ryujinx.Common;
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using Ryujinx.Graphics.Shader.StructuredIr;
 using System;
@@ -116,7 +115,7 @@ namespace Ryujinx.Graphics.Shader.Translation
         {
             int bytes = size <= 0 ? defaultSize : size;
 
-            return new MemoryDefinition(name, AggregateType.Array | AggregateType.U32, BitUtils.DivRoundUp(bytes, sizeof(uint)));
+            return new MemoryDefinition(name, AggregateType.Array | AggregateType.U32, (bytes + (sizeof(uint) - 1)) / sizeof(uint));
         }
 
         /// <summary>The private variables of vertex and geometry as compute: the vertex being written, and index or remap state.</summary>

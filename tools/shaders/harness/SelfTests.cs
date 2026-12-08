@@ -13,7 +13,6 @@
 // stage), the driver paths of translate/ (stage linking, VertexA/B, the generated passthrough shaders, transform feedback, alpha
 // test, host answers), the texture, memory and bindless passes, and the warp programs of --warp-tests.
 using Nx.Shaders.Ampere;
-using Ryujinx.Common.Memory;
 using Ryujinx.Graphics.Shader;
 using Ryujinx.Graphics.Shader.Translation;
 using System;

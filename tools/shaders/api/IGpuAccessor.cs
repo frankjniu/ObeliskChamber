@@ -1,3 +1,10 @@
+// What the translator asks of "the GPU" (the harness's StaticGpuAccessor answers): constant buffer 1, compute sizes, the
+// graphics state, host capabilities, texture types and formats, transform feedback, and resource registration.
+// The default answers are upstream's, unchanged: a query an accessor does not override answers as before.
+//
+// Derived from Ryujinx's Ryujinx.Graphics.Shader/IGpuAccessor (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
+// results.
+
 using Ryujinx.Graphics.Shader.CodeGen;
 using System;
 

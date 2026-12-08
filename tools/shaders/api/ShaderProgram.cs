@@ -1,3 +1,8 @@
+// A translated program: its info and its code (SPIR-V bytes).
+//
+// Derived from Ryujinx's Ryujinx.Graphics.Shader/ShaderProgram (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// same results.
+
 using Ryujinx.Graphics.Shader.Translation;
 using System;
 

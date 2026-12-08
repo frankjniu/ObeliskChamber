@@ -1,4 +1,12 @@
-using Ryujinx.Common.Memory;
+// The support buffer (uniform binding 0, std140): alpha test, BGRA flags, viewport inverse and size, render scales, transform
+// feedback offsets and vertex count.
+// GetStructureType gives the SPIR-V layout, which the runtime mirrors (runtime/src/gfx/nvn/nvn_shaders.h); SupportBufferField
+// numbers its fields for loads. The C# fields use our inline arrays (InlineArrays.cs) in place of Ryujinx.Common's Array8 and
+// Array73, with the same size and offsets.
+//
+// Derived from Ryujinx's Ryujinx.Graphics.Shader/SupportBuffer (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// same results.
+
 using Ryujinx.Graphics.Shader.StructuredIr;
 using Ryujinx.Graphics.Shader.Translation;
 using System.Runtime.CompilerServices;

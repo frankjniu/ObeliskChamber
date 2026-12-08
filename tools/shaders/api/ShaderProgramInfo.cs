@@ -1,3 +1,10 @@
+// What a translated program uses, beside its code: its constant and storage buffers, textures and images, stage, geometry and
+// thread counts, and the built-ins and outputs it uses.
+// Field for field as upstream's: the harness writes these to results.tsv.
+//
+// Derived from Ryujinx's Ryujinx.Graphics.Shader/ShaderProgramInfo (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// same results.
+
 using System;
 using System.Collections.ObjectModel;
 

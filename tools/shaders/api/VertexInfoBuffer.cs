@@ -1,4 +1,11 @@
-using Ryujinx.Common.Memory;
+// The vertex info buffer that vertex and geometry shaders run as compute read: vertex and geometry counts, vertex strides and
+// offsets.
+// GetStructureType gives the SPIR-V layout; VertexInfoBufferField numbers its fields for loads. The C# fields use our inline
+// arrays (InlineArrays.cs) in place of Ryujinx.Common's Array32, with the same size and offsets.
+//
+// Derived from Ryujinx's Ryujinx.Graphics.Shader/VertexInfoBuffer (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// same results.
+
 using Ryujinx.Graphics.Shader.StructuredIr;
 using Ryujinx.Graphics.Shader.Translation;
 using System.Runtime.CompilerServices;

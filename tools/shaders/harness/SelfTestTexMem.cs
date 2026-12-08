@@ -5,7 +5,6 @@
 // buffer textures, formats, draw parameters); global memory forms the storage-buffer pass must find (c[0] bases, offsets,
 // phis, spills to shared and local memory) and bindless handles the bindless passes must resolve.
 using Nx.Shaders.Ampere;
-using Ryujinx.Common.Memory;
 using Ryujinx.Graphics.Shader;
 using Ryujinx.Graphics.Shader.Translation;
 using System;

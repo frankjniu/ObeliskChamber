@@ -1,3 +1,10 @@
+// A texture's dimensionality (1D, buffer, 2D, 3D, cube) with array, multisample and shadow flags, and the names made from it.
+// The name strings are upstream's: ShortTypeName and the GLSL type names end up in resource names, which results.tsv lists and
+// the runtime parses.
+//
+// Derived from Ryujinx's Ryujinx.Graphics.Shader/SamplerType (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
+// results.
+
 using Ryujinx.Graphics.Shader.Translation;
 using System;
 
