@@ -40,6 +40,9 @@ build no longer clone Ryujinx and patch it at build time. This is the first step
 Each replacement writes byte-identical output to the code it replaced, checked on the game corpus on a PC (12,009 of 12,009 modules
 identical in a byte comparison of the two `spirv` folders, also with `--debug-mode` for the structurizer) and in any build on the 45 synthetic programs of `--warp-tests` and the 222 code blocks of `corpus/sascha_dksh`
 (`scripts/dksh_to_corpus.py`, then `--batch`, also with `--no-float64`, `--host moltenvk`, `--no-divergent-barriers`, `--debug-mode`, `--native-iabs` and a combination).
+Since then the check after a translator change is `../scripts/check_translator.sh` (build, `--warp-tests`, `--self-tests`: about
+3,500 synthetic Ampere programs under the same 7 option sets against `../harness/selftests_expected.tsv`; `../README.md`, Translator check),
+which reaches everything the sascha corpus reaches through Ampere code.
 What is left of Ryujinx here: the decoder and instruction emitters for Maxwell, the IR types, the AST node types and the resource
 definitions, the shared types at the assembly root (the gpu accessor interface, graphics state, program info and descriptors, the
 support and vertex info buffers), and the GLSL back end (`CodeGen/Glsl`, used only by the harness's `--glsl`).

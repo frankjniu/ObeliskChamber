@@ -820,9 +820,9 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `Batch.cs` (395) --batch: a supervisor process around --worker processes, so that a translator crash the CLR cannot catch (an access violation in native code, a stack overflow, a FailFast) costs...
 - `CudaKernel.cs` (50) CUDA kernel descriptor: what tools/shaders/ampere/extract_corpus.py keeps of a cubin kernel (.nv.info, .nv.shared, .nv.constant4) in place of an NVN control section.
 - `Nvn2Reflection.cs` (128) Reflection section (type 3) of an NVN2 GLSLC output (Switch 2): uniform blocks and opaque uniforms with their per-stage bindings.
-- `Program.cs` (581) spirv_harness: run Ryujinx's Maxwell shader translator offline on blocks extracted by tools/maxwell/containers.py.
-- `StaticGpuAccessor.cs` (276) What Ryujinx's shader translator asks of "the GPU", answered from the shader file alone.
-- `WarpTests.cs` (80) Synthetic, game-independent programs exercise the real Ampere -> SPIR-V path.
+- `Program.cs` (586) spirv_harness: run Ryujinx's Maxwell shader translator offline on blocks extracted by tools/maxwell/containers.py.
+- `StaticGpuAccessor.cs` (277) What Ryujinx's shader translator asks of "the GPU", answered from the shader file alone.
+- `WarpTests.cs` (98) Synthetic, game-independent programs exercise the real Ampere -> SPIR-V path.
 
 ## tools/shaders/oracle
 
@@ -892,7 +892,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## tools/shaders/translate
 
-- `AttributeUsage.cs` (187) Which user attributes (generic vertex inputs and outputs, and per-patch ones for tessellation) a program reads and writes, and what the next stage reads when the caller links tw...
+- `AttributeUsage.cs` (188) Which user attributes (generic vertex inputs and outputs, and per-patch ones for tessellation) a program reads and writes, and what the next stage reads when the caller links tw...
 - `EmitterContext.cs` (164) The emitter context: what the instruction emitters (Maxwell InstEmit*, the Ampere front end) write one function's IR into.
 - `EmitterInsts.cs` (330) One helper per IR operation for the instruction emitters: each adds the operation to the emitter context and returns its result, a new local (or, for the operations without a re...
 - `EmitterStageCode.cs` (537) The code the translator adds around a stage's own code, emitted into the emitter context.

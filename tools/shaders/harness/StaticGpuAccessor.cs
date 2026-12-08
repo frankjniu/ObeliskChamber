@@ -13,7 +13,8 @@ using System.Runtime.InteropServices;
 
 namespace SpirvHarness
 {
-    sealed class StaticGpuAccessor : IGpuAccessor
+    // Not sealed: SelfTests.cs derives from it to vary the query answers per test program.
+    class StaticGpuAccessor : IGpuAccessor
     {
         // Vulkan descriptor layout, identical to Ryujinx's Vulkan backend (PipelineBase / Constants.cs there):
         // one set per resource kind, and a fixed binding range per stage inside each set.

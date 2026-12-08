@@ -8,6 +8,8 @@
 //       (one line per block) and summary.txt (counts, exceptions and translator messages grouped by text).
 //       The translation runs in a child process (--worker, Batch.cs) that journals each block to <out>/journal.tsv, so a
 //       native crash in the translator costs one block (status "crash"), not the run, and a stopped run resumes.
+//   spirv_harness --self-tests <out dir> [--update] [--expected <tsv>] [--only <name part>] [option flags]
+//       synthetic Ampere programs under 7 option sets, output hashes against selftests_expected.tsv (SelfTests.cs)
 //
 // Everything this program learns about the block comes from the control section (see docs/nvn/SHADERS.md):
 // +0x708 program start (0x30 graphics, 0x100 compute), +0x6fc/+0x700 constant data size/offset. The stage comes
@@ -68,6 +70,7 @@ namespace SpirvHarness
             try
             {
                 if (args.Length >= 2 && args[0] == "--warp-tests") return WarpTests.Run(args[1]);
+                if (args.Length >= 2 && args[0] == "--self-tests") return SelfTests.Run(args);
                 if (args.Length >= 2 && args[0] == "--batch") return Batch(args);
                 if (args.Length >= 2 && args[0] == "--worker") return Worker(args);
                 if (args.Length >= 2 && !args[0].StartsWith("-")) return Single(args);
@@ -77,7 +80,9 @@ namespace SpirvHarness
                 Console.Error.WriteLine(e.Message);
             }
             Console.Error.WriteLine("usage: spirv_harness <code.bin> <ctrl.bin> [-o out.spv] [--glsl] [--glslc <GLSLC output, NVN2>]\n" +
-                                    "       spirv_harness --batch <extracted dir> --out <dir> [--jobs N] [--limit N] [--no-val] [--no-retry] [--debug-mode] [--target-env E] [--host desktop|moltenvk] [--no-float64] [--no-divergent-barriers] [--spirv-val PATH] [--reflect <Ampere corpus>] [--crash-budget N]");
+                                    "       spirv_harness --batch <extracted dir> --out <dir> [--jobs N] [--limit N] [--no-val] [--no-retry] [--debug-mode] [--target-env E] [--host desktop|moltenvk] [--no-float64] [--no-divergent-barriers] [--spirv-val PATH] [--reflect <Ampere corpus>] [--crash-budget N]\n" +
+                                    "       spirv_harness --warp-tests <out dir>\n" +
+                                    "       spirv_harness --self-tests <out dir> [--update] [--expected <tsv>] [--only <name part>] [--no-float64] [--host moltenvk] [--no-divergent-barriers] [--debug-mode] [--native-iabs]");
             return 2;
         }
 

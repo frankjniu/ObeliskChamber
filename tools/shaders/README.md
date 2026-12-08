@@ -13,14 +13,14 @@ then it is tested on a stand-in corpus of real Maxwell binaries.
 
 | Path | What |
 |---|---|
-| `harness/` | C# console `spirv_harness` (single stage or `--batch`), `StaticGpuAccessor.cs` (answers the translator's GPU queries) |
+| `harness/` | C# console `spirv_harness` (single stage or `--batch`), `StaticGpuAccessor.cs` (answers the translator's GPU queries), the synthetic Ampere checks `--warp-tests` and `--self-tests` (`SelfTest*.cs`, expectations in `selftests_expected.tsv`) |
 | `translator/` | Ryujinx's shader translator, vendored from Ryubing with our changes in place (`translator/README.md`) |
 | `backend/` | our SPIR-V back end (structured IR to SPIR-V; replaced Ryujinx's `CodeGen/Spirv`), compiled into the translator |
 | `structure/` | our structurizer (IR basic blocks to the if/loop AST; replaced Ryujinx's StructuredProgram and goto elimination), compiled into the translator |
 | `translate/` | our translator driver and bookkeeping (decode, emit, passes, back end; definitions, resources, emitter context; replaced Ryujinx's `Translation` folder), compiled into the translator |
 | `spirv/` | our SPIR-V module writer (`Nx.Shaders.Spirv`; replaced Ryujinx's `Spv.Generator`) |
 | `smo/` | `mx_translate.c/.h`, `mx_ops.h` (unmodified), `mx_batch.c` (parallel batch driver), `build.ps1` |
-| `scripts/` | `dksh_to_corpus.py`, `corpus_to_mxs.py`, `build_corpus.py` |
+| `scripts/` | `dksh_to_corpus.py`, `corpus_to_mxs.py`, `build_corpus.py`, `check_translator.sh` (translator check, below) |
 | `oracle/` | `run_oracle.py` and `expected_sascha.json` |
 | `corpus/sascha_dksh/` | 289 stand-in Maxwell binaries (`.dksh`) plus the build report |
 | `licenses/` | licence texts of the borrowed code |
@@ -52,6 +52,23 @@ Output: `<hash>.spv`, `results.tsv` (hash, group, stage, status, spirv-val resul
 terms, translator messages, draw-time queries) and `summary.txt`. The binding scheme is Ryujinx's Vulkan one (set 0
 uniform buffers with binding 0 reserved for the support buffer, set 1 storage buffers, set 2 textures, set 3 images; see
 `refs\SuperMarioWonderRecomp\docs\nvn\TRANSLATOR.md`, which also explains the `ok-retry` status).
+
+### Translator check
+
+```bash
+tools/shaders/scripts/check_translator.sh [out dir] [--no-build]   # build, --warp-tests, --self-tests; exit 0 = pass (about 10 s)
+```
+
+`--self-tests <out dir> [--update] [--expected <tsv>] [--only <name part>] [flags]` translates about 3,500 synthetic Ampere programs
+(warp ops, driver scenarios, every stage's attributes and system registers, memory and atomics, textures, LOP3/PLOP3, half ops,
+control flow including BRX, fixed-seed random branchy programs, the emitter helpers through reflection) under 7 option sets (none,
+`--no-float64`, `--host moltenvk`, `--no-divergent-barriers`, `--debug-mode`, `--native-iabs`, all combined) and compares the sha256
+of each program's outputs (SPIR-V or GLSL, plus messages, queries and any error text) with `harness/selftests_expected.tsv`. It
+prints pass and fail counts and exits 1 on any difference; flags limit the run to one option set. `--update` rewrites the file: a
+changed line is a changed translation, so review the diff before committing it. The programs are written in the harness; nothing
+comes from a game. They reach every translator line the `corpus/sascha_dksh` stand-in corpus reaches through Ampere code; what
+only the Maxwell path reaches is the Maxwell decoder and emitter driver in `translate/Translator.cs` and `XmadOptimizer` (its
+patterns never form from Ampere code, where every result goes through a copy).
 
 Stand-in corpus to translator input: `scripts\dksh_to_corpus.py <dksh dir> --out <dir>` (DKSH to the layout above);
 `scripts\corpus_to_mxs.py <corpus> --out <mxs dir>` (layout above to smo's stage files). The oracle does both itself.
