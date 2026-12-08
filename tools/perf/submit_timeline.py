@@ -18,7 +18,7 @@ A submission made on the render thread itself has no main stamp, so it is never 
 the calibration's largest max deviation.
 and to where it sits: at a frame boundary (the first item of a present's work) or inside a frame.
 
-Usage: submit_timeline.py FILE [--min-gap-us 5] [--json]
+Usage: submit_timeline.py FILE [--first P] [--last P] [--min-gap-us 5] [--json]
        submit_timeline.py --self-test
 """
 import argparse
@@ -86,8 +86,15 @@ class Clock:
 CAUSES = ["late_main", "late_render", "recording", "submit", "queued_wait", "present_late", "present_wait", "split_parts"]
 
 
-def analyse(meta, cal, subs, pcpu, pgpu, min_gap_us=5.0):
+def analyse(meta, cal, subs, pcpu, pgpu, min_gap_us=5.0, first=None, last=None):
     clk = Clock(meta, cal)
+    if first is not None or last is not None:   # a range of presents (a scene of the route); a submission recorded at p belongs to p + 1
+        lo = first if first is not None else 0
+        hi = last if last is not None else 1 << 62
+        subs = [x for x in subs if lo <= x["present"] + 1 <= hi]
+        pcpu = [x for x in pcpu if lo <= x["present"] <= hi]
+        frames = {x["frame"] for x in pcpu}
+        pgpu = [x for x in pgpu if x["frame"] in frames]
     frame_to_present = {}
     pcpu = [c for c in pcpu if c["present"]]
     first_by_present = {}
@@ -248,6 +255,8 @@ def main():
     ap.add_argument("file", nargs="?")
     ap.add_argument("--min-gap-us", type=float, default=5.0)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--first", type=int, help="first present (presents counter) to include")
+    ap.add_argument("--last", type=int, help="last present to include")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args()
     if a.self_test:
@@ -255,7 +264,7 @@ def main():
         return
     if not a.file:
         ap.error("a file, or --self-test")
-    out = analyse(*load(a.file), min_gap_us=a.min_gap_us)
+    out = analyse(*load(a.file), min_gap_us=a.min_gap_us, first=a.first, last=a.last)
     if a.json:
         print(json.dumps(out, indent=1))
     else:
