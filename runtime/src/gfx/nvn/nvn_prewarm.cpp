@@ -950,6 +950,7 @@ uint64_t runtime_fingerprint() {
         {"nvn", "robust_ubo"}, {"nvn", "shading_rate"}, {"nvn", "init_outputs"}, {"nvn", "float_atomic_add"}, {"nvn", "relax_exact"},
         {"nvn", "no_unroll"}, {"nvn", "shader_replace_dir"}, {"nvn", "alpha_test"}, {"nvn", "push_uniforms"}, {"nvn", "gfx_ssbo_readonly"},
         {"nvn", "int_fetch_retype"}, {"nvn", "edited_shaders"}, {"nvn", "edited_shaders_dir"}, {"nvn", "shader_cache"}, {"gfx", "lower_float64"},
+        {"nvn", "pipeline_stats"},
     };
     for (const auto& k : kKeys) mix(std::string(k[0]) + "." + k[1] + "=" + (config_has(k[0], k[1]) ? config_get_str(k[0], k[1], "") : std::string("-")));
     return h;

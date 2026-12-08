@@ -8,7 +8,7 @@
 #   fefw_rt.dll + fefw_rt.lib   pwsh game-build\scripts\build_fefw.ps1 -Target fefw_rt -BuildDir build\rtdll -CMakeArgs "-DFEFW_RT_DLL=ON -DNXRT_DAV1D_ASM=ON"
 #                               (NASM 2.14+ on PATH: the movie decoder's assembly; docs/BUILDING.md)
 #   ObeliskChamber-launcher.exe           built here (npm, Rust) with the build machine's paths remapped, unless -Launcher names one
-#   the shader translator       staged Ryujinx sources (tools\shaders\scripts\setup_ryujinx.ps1); this script runs dotnet publish
+#   the shader translator       tools\shaders\translate (the harness project references it); this script runs dotnet publish
 # Third-party payload, downloaded into the cache folder from the official sites: Zig (checked against ziglang.org's sha256), the Python
 # embeddable package, and the wheels of capstone, lz4, zbic and zstandard (pip, for CPython 3.13 win_amd64).
 param(
@@ -149,6 +149,19 @@ if ($sdkBin -and (Test-Path (Join-Path $sdkBin 'spirv-cross.exe')) -and $glslang
 } else {
     throw "VULKAN_SDK has no Bin\spirv-cross.exe and Bin\glslang.exe: Set up's lighting shader step needs them in the package. Install the Vulkan SDK (or set VULKAN_SDK) and make the package again."
 }
+# The shader checker (target nxrt_shader_verify, built in the runtime DLL's build folder): when a translator update changes the lighting
+# shader, lighting_edit.py redoes only the exact edits and keeps them only if the checker finds every output word the same; without the
+# checker that shader stays plain. Optional: a package without it still works, it just can't keep the edit across translator updates.
+$verifyExe = Get-ChildItem $RtDir -Recurse -Filter 'nxrt_shader_verify.exe' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if ($verifyExe -and $verifyExe.LastWriteTime -lt (Get-Item (Join-Path $RtDir 'fefw_rt.dll')).LastWriteTime) {
+    Write-Warning "$($verifyExe.FullName) is older than fefw_rt.dll: build target nxrt_shader_verify again so the package's checker matches this runtime."
+}
+if ($verifyExe) {
+    Put $verifyExe.FullName 'tools\shaders\bin\nxrt_shader_verify.exe'
+    Get-ChildItem $verifyExe.DirectoryName -Filter 'astcdec-*-shared.dll' -ErrorAction SilentlyContinue | ForEach-Object { Put $_.FullName "tools\shaders\bin\$($_.Name)" }
+} else {
+    Write-Warning "no nxrt_shader_verify.exe under $RtDir (build target nxrt_shader_verify there): the package's lighting step can't redo the edit after a translator update and will leave that shader plain."
+}
 (Get-Content -Raw "$root\game-build\release\README.txt").Replace('@VERSION@', $Version) | Set-Content -NoNewline (Join-Path $pkg 'README.txt')
 # RecompLauncher reads it from the top of the zip, next to the programs (recomplauncher.json in the checkout; its docs/DEVELOPERS.md)
 Put "$root\recomplauncher.json" 'recomplauncher.json'
@@ -168,9 +181,10 @@ Put "$root\locales\README.md" 'locales\README.md'
 $harness = Join-Path $Out 'harness'
 # Always rebuild: reusing Out/harness can silently ship an older translator after
 # the launcher invalidates the player's shader cache for a new translator version.
-Need "$root\tools\shaders\third_party\ryubing" 'staged Ryujinx sources (tools\shaders\scripts\setup_ryujinx.ps1)'
 # MSBuild reads environment variables as properties: a VERSION variable from the calling window (a release bat's "set VERSION=0.3.1t")
 # becomes the projects' $(Version), and a version NuGet cannot parse makes the restore fail with no message (MSB4181, 2026-11-19).
+# Start from an empty folder so files of an older translator (e.g. the former Ryujinx.*.dll) are not mirrored into the package.
+if (Test-Path $harness) { Remove-Item -Recurse -Force $harness }
 foreach ($v in 'VERSION', 'VersionPrefix', 'VersionSuffix', 'PackageVersion') { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
 dotnet publish "$root\tools\shaders\harness\SpirvHarness.csproj" -c Release -r win-x64 --self-contained true -o $harness `
     -p:DebugType=none -p:DebugSymbols=false -p:Deterministic=true "-p:PathMap=$root=."

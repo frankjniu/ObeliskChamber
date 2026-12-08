@@ -1,8 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- Offline Maxwell -> SPIR-V through Ryujinx's shader translator (MIT). See docs/nvn/TRANSLATOR.md.
-       The translator is not vendored: translator/Ryujinx.Graphics.Shader.csproj builds it from the local checkout in
-       third_party/ryubing (staged by scripts/setup_ryujinx.ps1), with the patches in translator/ applied to copies of the files they touch. -->
+  <!-- Offline Ampere (NVN2) -> SPIR-V through our shader translator (../translate/NxShaderTranslator.csproj), derived from
+       Ryujinx's (MIT). See tools/shaders/README.md. -->
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -17,11 +16,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Remove="translator/**" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <ProjectReference Include="translator/Ryujinx.Graphics.Shader.csproj" />
+    <ProjectReference Include="../translate/NxShaderTranslator.csproj" />
   </ItemGroup>
 
 </Project>

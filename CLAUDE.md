@@ -34,7 +34,7 @@ Measured state (where the time goes) is in `docs/PERF_STATE.md` section 2.
 The table of tried ideas and their results is in `docs/PERF_STATE.md` section 3. Don't propose one again without a new reason.
 
 ## 4. In flight (leave these to their owners)
-PR #259 lighting fake loops (laptop at full render size: GPU −2.7% uncapped, −1.6% at a 60 fps cap; screenshots match at the cap), #261 DLSS writes into the output (direct path at true DLAA 1440p, GPU −0.7%, fps within noise; the first fade-in screenshot after a load is brighter, to check at 4K on the desktop). Also planned: hazard tracker on unified layouts, async compute chains, light-loop scalarisation, lighting variants per tile, native PhysX ray cast, csregs, game-code PGO, packed RomFS, an upload command buffer. Pick something else unless asked.
+PR #259 lighting fake loops (laptop at full render size: GPU −2.7% uncapped, −1.6% at a 60 fps cap; screenshots match at the cap), #261 DLSS writes into the output (direct path at true DLAA 1440p, GPU −0.7%, fps within noise; the first fade-in screenshot after a load is brighter, to check at 4K on the desktop). Also planned: hazard tracker on unified layouts, light-loop scalarisation, lighting variants per tile, native PhysX ray cast, csregs, game-code PGO, packed RomFS, an upload command buffer. Pick something else unless asked.
 
 ## 5. Explore first
 
@@ -58,7 +58,7 @@ The ranked list of barely touched directions, each with what to measure first, i
 | Threads and scheduling | `runtime/src/kernel/sched.cpp`, `kernel/` |
 | Memory | `runtime/src/mem/memory.cpp` (heap section, lazy commit), `mem/write_watch.cpp` (write tracking for pool copies) |
 | NVN → Vulkan | `runtime/src/gfx/nvn/`: `nvn_replay.cpp` (draw path, 6.8k lines), `nvn_cmdq.cpp` (record worker), `nvn_gpu.cpp` (barriers, passes), `nvn_gpu_pool.cpp` (imports, mirrors), `nvn_gpu_texture.cpp` (textures, census), `nvn_pipeline.cpp`, `nvn_shaders.cpp`, `api_dlss_replay.cpp` |
-| Shaders | Offline translation at Set up: `tools/shaders/` (Ryujinx's C# translator built from staged sources plus patches, `ampere/` front end and decoder, `harness/`, `oracle/`); per-shader edits `tools/shaders/lighting_edit.py`. Loading and SPIR-V patching at run time: `runtime/src/gfx/nvn/nvn_shaders.cpp`, `nvn_spirv_patch.cpp` |
+| Shaders | Offline translation at Set up: `tools/shaders/` (our C# translator, derived from Ryujinx's: `translate/` with `NxShaderTranslator.csproj`, `api/`, `ir/`, `ast/`, `passes/`, `structure/`, `backend/`, `spirv/`; `ampere/` front end and decoder; `harness/`; check with `scripts/check_translator.sh` plus the desktop game-corpus byte comparison); per-shader edits `tools/shaders/lighting_edit.py`. Loading and SPIR-V patching at run time: `runtime/src/gfx/nvn/nvn_shaders.cpp`, `nvn_spirv_patch.cpp` |
 | Files | `runtime/src/services/fs_romfs.cpp` |
 | Perf tools | `tools/perf/` (`ab_run.ps1`, `perf_report.py`, `hitch_detail.py`, `shot_diff.py`, `prof_hitch.py`) |
 | Code map | `docs/CODEMAP.md`: every source file of ours with its size and the first sentence of its header comment. Start there before searching; regenerate with `python tools/dev/codemap.py` after adding or moving files |

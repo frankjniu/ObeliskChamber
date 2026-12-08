@@ -14,6 +14,7 @@
 #include <cstring>
 #include <mutex>
 #include <cctype>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <map>
@@ -43,6 +44,7 @@
 #include "nvn_mask_clear.h"
 #include "nvn_gpu_internal.h"
 #include "nvn_texprep.h"
+#include "nvn_verify_key.h"
 #include "nvn_tess_gen.h"
 #include "vk_gauges.h"
 #include "video_alloc_stats.h"
@@ -5465,6 +5467,97 @@ void note_dispatch(const ShaderInfo* cs, const ProgLayout* pl, uint32_t x, uint3
     nxrt::diag_note_dispatch(n);
 }
 
+// [nvn] verify_capture = "209cda97,3665fe6f": the inputs of the first verify_capture_count dispatches of each compute shader whose hash
+// starts with one of these, for the shader verifier (nxrt_shader_verify --capture): random inputs rarely pass the guards real shaders
+// have (a particle count and each particle's age, a rectangle), so most compute shaders came out "untested" (Dec 6 desktop run).
+// Written to <verify_capture_dir>/<hash>/<n>/: dispatch.txt ("x y z indirect"), bindings.tsv (meaning key, file, bytes) and one .bin per
+// uniform or storage buffer: this dispatch's c[0] as the runtime fills it, uniform blocks, and storage buffers, as the guest memory holds
+// them when the dispatch is recorded (a result an earlier dispatch left only on the GPU is not in it). Textures and images are not
+// captured: the verifier seeds them. Measurement only: the files are written on the render thread (a stutter at each capture), and
+// they hold the game's data, so they stay on the tester's disk and are never committed or shipped.
+void verify_capture_dispatch(const ShaderInfo& cs, const ProgLayout& pl, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
+    struct Cfg { std::vector<std::string> list; std::string dir; int count = 4, skip = 0; };
+    static const Cfg cfg = [] {
+        Cfg c;
+        const std::string s = nxrt::config_get_str("nvn", "verify_capture", "");
+        for (size_t k = 0; k < s.size();) {
+            size_t j = s.find(',', k);
+            if (j == std::string::npos) j = s.size();
+            std::string h = s.substr(k, j - k);
+            h.erase(std::remove_if(h.begin(), h.end(), [](unsigned char ch) { return std::isspace(ch); }), h.end());
+            for (char& ch : h) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));   // the hashes are lower case
+            if (!h.empty()) c.list.push_back(h);
+            k = j + 1;
+        }
+        c.dir = nxrt::config_get_str("nvn", "verify_capture_dir", "verify_capture");
+        c.count = static_cast<int>(std::clamp<int64_t>(nxrt::config_get_int("nvn", "verify_capture_count", 4), 1, 64));
+        c.skip = static_cast<int>(std::clamp<int64_t>(nxrt::config_get_int("nvn", "verify_capture_skip", 0), 0, 1000000));
+        if (!c.list.empty())
+            NXLOG_I("nvn", "verify_capture on: %zu hash prefixes, %d dispatches each after the first %d, into %s", c.list.size(), c.count, c.skip, c.dir.c_str());
+        return c;
+    }();
+    if (cfg.list.empty()) return;
+    bool hit = false;
+    for (const std::string& pre : cfg.list) hit |= cs.hash.compare(0, pre.size(), pre) == 0;
+    if (!hit) return;
+    static std::unordered_map<std::string, int> seen;      // render thread only (S, g_cs_c0 are its globals)
+    const int nth = seen[cs.hash]++;
+    if (nth == 0) NXLOG_I("nvn", "verify_capture: %s first dispatch", cs.hash.c_str());   // which listed shaders ran at all
+    if (nth + 1 == 1000 || nth + 1 == 10000) NXLOG_I("nvn", "verify_capture: %s %d dispatches", cs.hash.c_str(), nth + 1);
+    if (nth < cfg.skip || nth >= cfg.skip + cfg.count) return;
+    const int idx = nth - cfg.skip;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (idx == 0) fs::remove_all(fs::path(cfg.dir) / cs.hash, ec);   // an earlier session's captures (other translation, count) never mix in
+    const fs::path dir = fs::path(cfg.dir) / cs.hash / std::to_string(idx);
+    fs::create_directories(dir, ec);
+    if (ec) { NXLOG_W("nvn", "verify_capture: cannot create %s: %s", dir.string().c_str(), ec.message().c_str()); return; }
+    {
+        std::ofstream f(dir / "dispatch.txt");
+        f << x << ' ' << y << ' ' << z << ' ' << (indirect ? 1 : 0) << '\n';
+    }
+    std::ofstream list(dir / "bindings.tsv.tmp");   // renamed when complete: the verifier skips a capture without bindings.tsv
+    list << "key\tfile\tbytes\n";
+    constexpr uint64_t kMaxBytes = 1u << 20;   // the verifier's storage buffer size
+    int files = 0;
+    for (const BindingDesc& d : pl.bindings) {
+        if (d.type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && d.type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) continue;
+        const DescriptorBinding& b = d.shader->refl.bindings[d.index];
+        const uint8_t* src = nullptr;
+        uint64_t bytes = 0;
+        switch (b.nvn.source) {
+        case NvnSource::DriverConstants:
+            if (g_cs_c0) src = g_cs_c0.ptr, bytes = g_cs_c0.size;
+            break;
+        case NvnSource::UniformBlock:
+        case NvnSource::UniformAsStorage:
+        case NvnSource::StorageBuffer: {
+            const bool ssbo = b.nvn.source == NvnSource::StorageBuffer;
+            const int slot = ssbo ? (b.nvn.index >= 0 ? b.nvn.index : storage_slot_for(d.nvn_stage, b.nvn.c0_offset)) : b.nvn.index;
+            if (slot < 0 || slot >= 16) break;
+            const GState::Bind& bd = ssbo ? S.ssbo[d.nvn_stage][slot] : S.ubo[d.nvn_stage][slot];
+            if (!bd.addr) break;
+            const BufRef br = resolve_buffer(bd.addr, 4);
+            if (!br.ok) break;
+            src = host_ptr(bd.addr);
+            bytes = std::min<uint64_t>(bd.size ? bd.size : br.avail, br.avail);
+            break;
+        }
+        default:   // the support buffer (the verifier writes the runtime's defaults), constant data, unknown
+            break;
+        }
+        if (!src || !bytes) continue;
+        bytes = std::min(bytes, kMaxBytes);
+        const std::string file = "b" + std::to_string(files++) + ".bin";
+        std::ofstream f(dir / file, std::ios::binary);
+        f.write(reinterpret_cast<const char*>(src), static_cast<std::streamsize>(bytes));
+        list << verify_meaning_key(b, false) << '\t' << file << '\t' << bytes << '\n';
+    }
+    list.close();
+    fs::rename(dir / "bindings.tsv.tmp", dir / "bindings.tsv", ec);
+    NXLOG_I("nvn", "verify_capture: %s dispatch %d (%u x %u x %u%s): %d buffers", cs.hash.c_str(), idx, x, y, z, indirect ? ", indirect" : "", files);
+}
+
 void do_dispatch(uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
     const ShaderInfo* cs = S.stage[kCompute];
     TRACE("dispatch %u %u %u indirect %llx cs %s%s%s", x, y, z, static_cast<unsigned long long>(indirect), cs ? cs->hash.c_str() : "-",
@@ -5576,6 +5669,7 @@ void do_dispatch(uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
         }
     }
     bind_sets(*pl, VK_PIPELINE_BIND_POINT_COMPUTE);
+    verify_capture_dispatch(*cs, *pl, x, y, z, indirect);   // [nvn] verify_capture (off: an empty list, one check)
     g_int_pl = nullptr;
     if (g_sh_copied && narrow_shadow_barriers_on()) {
         scoped_barrier(F->cb, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,

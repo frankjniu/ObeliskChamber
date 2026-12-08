@@ -893,6 +893,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT apage = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PAGEABLE_DEVICE_LOCAL_MEMORY_FEATURES_EXT};
     VkPhysicalDeviceShaderAtomicFloatFeaturesEXT aaf = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
     VkPhysicalDeviceFaultFeaturesEXT afault = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
+    VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR apexe = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
     std::vector<const char*> dev_exts;
     void* chain = nullptr;
     auto add_ext = [&](const char* name, void* feat_struct) {
@@ -938,6 +939,10 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
         dev_exts.push_back(VK_AMD_BUFFER_MARKER_EXTENSION_NAME);
         x_amdmark = true;
     }
+    // [nvn] pipeline_stats (measurement, default empty; nvn_pipeline_stats.cpp): the driver's statistics of each compiled pipeline (registers,
+    // instructions, ...). Enabled only when that key is set, so the device is exactly as before otherwise.
+    const bool x_pexe = !config_get_str("nvn", "pipeline_stats", "").empty() &&
+                        add_ext(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME, &apexe);
     const bool x_dcc = add_ext(VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME, &adcc);
     const bool x_dce = add_ext(VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME, &adce);
     const bool x_cbc = add_ext(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME, &acbc);
@@ -1064,6 +1069,13 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     features_.index_type_uint8 = x_u8 && au8.indexTypeUint8;
     features_.buffer_float32_atomic_add = x_af && aaf.shaderBufferFloat32AtomicAdd;
     features_.device_fault = x_fault && afault.deviceFault;
+    features_.pipeline_executable_info = x_pexe && apexe.pipelineExecutableInfo;
+    if (!config_get_str("nvn", "pipeline_stats", "").empty())
+        NXLOG_I(kTag, "pipeline statistics ([nvn] pipeline_stats): %s", features_.pipeline_executable_info ? "on" :
+                x_pexe ? "the driver lists VK_KHR_pipeline_executable_properties but not its feature: off" :
+                "this driver does not offer VK_KHR_pipeline_executable_properties: off");
+    if (features_.pipeline_executable_info && config_get_str("log", "repeat_limit", "30") != "0")
+        NXLOG_W(kTag, "pipeline statistics: set [log] repeat_limit = 0, or most 'pipeline stats:' lines are left out of the log");
     features_.gpu_checkpoints = x_ckpt;
     features_.buffer_marker_amd = x_amdmark;
     if (features_.transform_feedback) {   // transformFeedbackQueries is a property: the primitive counters of indirect draws under feedback need it
