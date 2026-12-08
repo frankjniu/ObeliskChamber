@@ -1383,6 +1383,7 @@ struct JobStats {
 JobStats g_js;
 uint64_t g_js_since = 0;
 thread_local uint64_t t_invoke_ns = 0;   // time this thread spent in Invoke (for the Wait split)
+thread_local int t_in_wait = 0;          // > 0 while this thread is inside JobContext::Wait (statistics only)
 
 inline void js_add(uint64_t& field, uint64_t v) { __atomic_fetch_add(&field, v, __ATOMIC_RELAXED); }
 inline void js_max(uint64_t& field, uint64_t v) {
@@ -1424,8 +1425,9 @@ void js_maybe_log(uint64_t t) {
     fclose(f);
 }
 
-// x0 = the callable (+8: the group's view: begin, end), x1 = &worker (0 = the joining thread, which submitted the job: in practice the
-// main thread; "main" in the log), x2 = &cursor.
+// x0 = the callable (+8: the group's view: begin, end), x2 = &cursor. x1 is not read: it can be 0 on a worker and guest_call clobbers
+// it (laptop, Dec 8: reading it after the loop crashed on a Basic worker). The statistics call a run "main" when it happens inside
+// JobContext::Wait on this thread (t_in_wait, set by nx_hle_job_wait): the joining thread, in practice the main thread.
 void job_group_invoke(Ctx* c, int mode, int stats) {
     const uint64_t callable = c->x[0], cursor = c->x[2];
     const uint64_t view = gld<uint64_t>(callable + 8);
@@ -1458,10 +1460,9 @@ void job_group_invoke(Ctx* c, int mode, int stats) {
         if (first >= count) break;
     }
     if (!stats) return;
-    const uint32_t worker = gld<uint32_t>(c->x[1]);   // read only for the statistics (the original never reads x1)
     const uint64_t t1 = now_ns(), d = t1 - t0;
     t_invoke_ns += d;
-    if (worker == 0) {
+    if (t_in_wait > 0) {
         js_add(g_js.main_invokes, 1);
         js_add(g_js.main_comps, ran);
         js_add(g_js.main_ns, d);
@@ -1508,7 +1509,9 @@ extern "C" void nx_hle_job_wait(Ctx* c, void (*orig)(Ctx*)) {
         return;
     }
     const uint64_t t0 = now_ns(), inv0 = t_invoke_ns;
+    ++t_in_wait;
     orig(c);
+    --t_in_wait;
     const uint64_t t1 = now_ns();
     js_add(g_js.waits, 1);
     js_add(g_js.wait_ns, t1 - t0);
