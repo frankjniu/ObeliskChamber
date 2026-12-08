@@ -308,7 +308,12 @@ class Session {
             if (voice.Priority == static_cast<uint32_t>(ar::Constants::VoiceHighestPriority)) break;
             dropped++;
             voice.VoiceDropFlag = true;
-            NXLOG_W("AudioRenderer", "Dropping voice %d", voice.NodeId);
+            // The port logs every dropped voice; at 200 frames a second that can flood the log, so only the first 32 and then every 1000th.
+            {
+                static std::atomic<uint32_t> logged{0};
+                const uint32_t n = logged.fetch_add(1, std::memory_order_relaxed);
+                if (n < 32 || n % 1000 == 0) NXLOG_W("AudioRenderer", "Dropping voice %d (drop %u)", voice.NodeId, n + 1);
+            }
             for (; i < count; i++) {
                 Record& r = records[i];
                 if (r.node != target) break;

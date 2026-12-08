@@ -261,14 +261,18 @@ public:
     }
     audren::ResultCode QuerySystemEvent(audren::IWritableEvent*& ev) override { return s_->ours().QuerySystemEvent(ev); }  // ours signals
     void SetRenderingTimeLimitPercent(uint32_t percent) override {
-        s_->ours().SetRenderingTimeLimitPercent(percent);
-        s_->port().SetRenderingTimeLimitPercent(percent);
+        s_->paired([&] {
+            s_->ours().SetRenderingTimeLimitPercent(percent);
+            s_->port().SetRenderingTimeLimitPercent(percent);
+        });
     }
     uint32_t GetRenderingTimeLimit() override { return s_->port().GetRenderingTimeLimit(); }
     audren::ResultCode ExecuteAudioRendererRendering() override { return s_->port().ExecuteAudioRendererRendering(); }
     void SetVoiceDropParameter(float v) override {
-        s_->ours().SetVoiceDropParameter(v);
-        s_->port().SetVoiceDropParameter(v);
+        s_->paired([&] {
+            s_->ours().SetVoiceDropParameter(v);
+            s_->port().SetVoiceDropParameter(v);
+        });
     }
     float GetVoiceDropParameter() override { return s_->port().GetVoiceDropParameter(); }
 

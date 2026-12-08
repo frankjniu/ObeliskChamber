@@ -119,6 +119,11 @@ inline ShadowStats shadow_stats_snapshot() {
 // One game session in shadow mode.
 class ShadowSession : public Renderable {
   public:
+    // Runs f with no frame or update of either side in between (the game's small setters, which change both sides).
+    template <class F> void paired(F&& f) {
+        std::lock_guard<std::mutex> pair(pair_lock_);
+        f();
+    }
     ShadowSession(std::unique_ptr<Session> ours, std::unique_ptr<ar::AudioRenderSystem> port, bool perf)
         : ours_(std::move(ours)), port_(std::move(port)), perf_(perf) {}
 
