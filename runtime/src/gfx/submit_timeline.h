@@ -37,6 +37,7 @@ void nvn_submission(uint64_t present, uint64_t serial, uint64_t t_enq, uint64_t 
 // writes one row keyed by the presents counter and the renderer's frame number.
 void present_begin(uint64_t present, uint64_t t_enter, uint64_t t_limited, uint64_t t_acquired);
 void present_end(uint64_t frame, uint64_t t_qsubmit, uint64_t t_presented);
+uint64_t last_present_submit();   // the stamp present_end got last (submit_batch = frame: the batch went in that vkQueueSubmit2)
 // The present command buffer's GPU stamps, read back when the renderer's frame slot is reused.
 void present_gpu(uint64_t frame, uint64_t gpu0, uint64_t gpu1);
 

@@ -156,7 +156,8 @@ void on_present(uint64_t present) {
     if (n % kFlushEvery == 0) write_file(false);
     // a few presents past the window so the last submissions and present stamps are read back (slots are reused a few frames later)
     if (n >= static_cast<uint64_t>(s.frames)) g_rec.store(false, std::memory_order_relaxed);
-    if (n >= static_cast<uint64_t>(s.frames) + 8) {
+    // submissions are read back when their slot is reused (36 slots: up to ~36 presents later in a quiet scene)
+    if (n >= static_cast<uint64_t>(s.frames) + 64) {
         calibrate();
         s.done = true;
         write_file(true);
@@ -172,7 +173,10 @@ void nvn_submission(uint64_t present, uint64_t serial, uint64_t t_enq, uint64_t 
 namespace {
 struct PendingPresent { uint64_t present = 0, t_enter = 0, t_limited = 0, t_acquired = 0; };
 PendingPresent g_pending;   // render thread only
+uint64_t g_last_qsubmit = 0;   // the last present's vkQueueSubmit2 stamp (render thread)
 }  // namespace
+
+uint64_t last_present_submit() { return g_last_qsubmit; }
 
 void present_begin(uint64_t present, uint64_t t_enter, uint64_t t_limited, uint64_t t_acquired) {
     g_pending = PendingPresent{present, t_enter, t_limited, t_acquired};
@@ -181,6 +185,8 @@ void present_begin(uint64_t present, uint64_t t_enter, uint64_t t_limited, uint6
 void present_end(uint64_t frame, uint64_t t_qsubmit, uint64_t t_presented) {
     const PendingPresent p = g_pending;
     g_pending = PendingPresent{};
+    g_last_qsubmit = t_qsubmit;
+    if (!p.present) return;   // a present begun before the window opened (or not through nvn_present): no CPU half to pair
     push('c', {p.present, frame, p.t_enter, p.t_limited, p.t_acquired, t_qsubmit, t_presented});
 }
 

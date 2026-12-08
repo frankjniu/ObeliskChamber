@@ -1292,7 +1292,7 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
         s.frame = g->ctr.presents.load(std::memory_order_relaxed);
     }
     s.tl_rec0 = s.timed && gfx::timeline::recording() ? gfx::timeline::cpu_now() : 0;
-    s.tl_enq = s.tl_rec0 ? (t_tl_enq ? t_tl_enq : s.tl_rec0) : 0;
+    s.tl_enq = s.tl_rec0 ? t_tl_enq : 0;   // 0: made on the render thread itself, or queued before the window opened
     s.tl_rec1 = s.tl_sub = 0;
     t_tl_enq = 0;
     if (!unsignalled) residency_begin_submit(f);   // [gfx] residency: the pool marks' readback, demotions and promotions (nvn_residency.h)
@@ -1358,6 +1358,7 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
         const uint64_t tl = nxrt::hitch_ticks();
         std::lock_guard<std::mutex> lk(g->dev->queue_mutex());
         nxrt::hitch_phase_add(nxrt::kHpRenderLockWait, nxrt::hitch_ticks() - tl);
+        if (s.tl_rec0) s.tl_sub = gfx::timeline::cpu_now();   // [prof] submit_timeline
         r = vkQueueSubmit2(g->dev->queue(), 1, &si, VK_NULL_HANDLE);
         if (r != VK_SUCCESS) nxrt::diag_vk_note(static_cast<int>(r), "vkQueueSubmit2 (nvn unsignalled)", __FILE__, __LINE__);
         else if (const VkResult wr = vkQueueWaitIdle(g->dev->queue()); wr != VK_SUCCESS)   // nothing else tells when it is done
@@ -1404,8 +1405,8 @@ bool take_batch_for_present(std::vector<VkCommandBuffer>* cmds, gfx::Renderer::S
 }
 
 void present_batch_done(const gfx::Renderer::SubmitPrefix& p) {
-    {   // [prof] submit_timeline: the batch went with the present's vkQueueSubmit2 (just made)
-        const uint64_t tsub = gfx::timeline::recording() ? gfx::timeline::cpu_now() : 0;
+    {   // [prof] submit_timeline: the batch went with the present's vkQueueSubmit2 (its stamp, taken before vkQueuePresentKHR)
+        const uint64_t tsub = gfx::timeline::last_present_submit();
         for (Slot* s : g->batch)
             if (s->tl_rec0) s->tl_sub = tsub;
     }

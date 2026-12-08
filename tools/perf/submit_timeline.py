@@ -13,6 +13,9 @@ charged to what started the GPU again:
                   acquire, the async queue; or the queue held behind a waiting submission)
   present_late    the next GPU item is the present command buffer, submitted after the GPU ran dry
   present_wait    the present command buffer was submitted before, and still started late
+  split_parts     ([nvn] split_submit_ms only) GPU time between one submission's split parts
+A submission made on the render thread itself has no main stamp, so it is never charged to late_main. CPU-vs-GPU comparisons allow
+the calibration's largest max deviation.
 and to where it sits: at a frame boundary (the first item of a present's work) or inside a frame.
 
 Usage: submit_timeline.py FILE [--min-gap-us 5] [--json]
@@ -63,32 +66,40 @@ class Clock:
         self.keys = [c[0] for c in self.cal]
         if not self.cal:
             raise SystemExit("no calibration rows: GPU and CPU times cannot be lined up (the device had no calibrated QPC domain)")
+        self.tol = max(c[2] for c in self.cal)   # the driver's largest max deviation (ns): the tolerance of CPU-vs-GPU comparisons
 
     def cpu(self, q):
         return q * 1e9 / self.qpf
 
     def gpu(self, t):
+        """Interpolates between the calibration pairs around t (GPU and QPC clocks drift slightly apart); outside them, the nearest pair."""
         i = bisect.bisect_right(self.keys, t) - 1
-        if i < 0:
-            i = 0
-        g, q, _ = self.cal[i]
+        if 0 <= i < len(self.cal) - 1:
+            g0, q0, _ = self.cal[i]
+            g1, q1, _ = self.cal[i + 1]
+            if g1 > g0:
+                return self.cpu(q0) + (t - g0) * (self.cpu(q1) - self.cpu(q0)) / (g1 - g0)
+        g, q, _ = self.cal[max(0, min(i, len(self.cal) - 1))]
         return self.cpu(q) + (t - g) * self.period
 
 
-CAUSES = ["late_main", "late_render", "recording", "submit", "queued_wait", "present_late", "present_wait"]
+CAUSES = ["late_main", "late_render", "recording", "submit", "queued_wait", "present_late", "present_wait", "split_parts"]
 
 
 def analyse(meta, cal, subs, pcpu, pgpu, min_gap_us=5.0):
     clk = Clock(meta, cal)
     frame_to_present = {}
-    for c in pcpu:
+    pcpu = [c for c in pcpu if c["present"]]
+    first_by_present = {}
+    for c in sorted(pcpu, key=lambda c: c["t_enter"]):
         frame_to_present.setdefault(c["frame"], c)
+        first_by_present.setdefault(c["present"], c)   # a present shown again (the game waiting on the player) keeps its first entry
     items = []
     for s in subs:
         if s["gpu1"] <= s["gpu0"]:
             continue
         items.append(dict(kind="sub", present=s["present"], g0=clk.gpu(s["gpu0"]), g1=clk.gpu(s["gpu1"]),
-                          t_enq=clk.cpu(s["t_enq"]), t_rec0=clk.cpu(s["t_rec0"]), t_rec1=clk.cpu(s["t_rec1"]),
+                          t_enq=clk.cpu(s["t_enq"]) if s["t_enq"] else None, t_rec0=clk.cpu(s["t_rec0"]), t_rec1=clk.cpu(s["t_rec1"]),
                           t_sub=clk.cpu(s["t_sub"]) if s["t_sub"] else None, inside=s["inside"] * clk.period))
     for g in pgpu:
         c = frame_to_present.get(g["frame"])
@@ -101,6 +112,7 @@ def analyse(meta, cal, subs, pcpu, pgpu, min_gap_us=5.0):
     if not items:
         raise SystemExit("no GPU intervals in the file")
     min_gap = min_gap_us * 1e3
+    tol = clk.tol
     gaps = []
     busy = 0.0
     end = items[0]["g0"]
@@ -109,9 +121,9 @@ def analyse(meta, cal, subs, pcpu, pgpu, min_gap_us=5.0):
         if it["g0"] > end + min_gap:
             gap0, gap1 = end, it["g0"]
             if it["kind"] == "sub":
-                if it["t_sub"] is not None and it["t_sub"] <= gap0:
+                if it["t_sub"] is not None and it["t_sub"] <= gap0 + tol:
                     cause = "queued_wait"
-                elif it["t_enq"] > gap0:
+                elif it["t_enq"] is not None and it["t_enq"] > gap0:
                     cause = "late_main"
                 elif it["t_rec0"] > gap0:
                     cause = "late_render"
@@ -120,7 +132,7 @@ def analyse(meta, cal, subs, pcpu, pgpu, min_gap_us=5.0):
                 else:
                     cause = "submit"
             else:
-                cause = "present_wait" if it["t_sub"] <= gap0 else "present_late"
+                cause = "present_wait" if it["t_sub"] <= gap0 + tol else "present_late"
             boundary = prev is not None and (it["kind"] == "sub" and prev["kind"] == "present" or
                                              it["kind"] == "sub" and prev["kind"] == "sub" and it["present"] != prev["present"])
             # the frame a gap belongs to, numbered by the present that ends it: a game submission recorded while the presents counter
@@ -133,15 +145,21 @@ def analyse(meta, cal, subs, pcpu, pgpu, min_gap_us=5.0):
             busy += it["g1"] - a
         end = max(end, it["g1"])
         prev = it
+    # split_submit_ms: a submission's own idle between its parts (counted as busy above); moved to idle here
+    split_idle = sum(it.get("inside", 0.0) for it in items if it["kind"] == "sub")
+    busy -= split_idle
     span = end - items[0]["g0"]
     # frame times from the presents' entry times
-    pres = sorted(pcpu, key=lambda c: c["t_enter"])
+    pres = sorted(first_by_present.values(), key=lambda c: c["t_enter"])
     ft = {}
     for a, b in zip(pres, pres[1:]):
         if a["present"] and b["present"] == a["present"] + 1:
             ft[b["present"]] = (clk.cpu(b["t_enter"]) - clk.cpu(a["t_enter"])) * 1e-6
     nframes = max(1, len({it["present"] for it in items if it["kind"] == "present"}))
-    out = dict(frames=nframes, gpu_span_ms=span * 1e-6, gpu_busy_ms=busy * 1e-6, idle_ms=sum(g["ms"] for g in gaps))
+    out = dict(frames=nframes, gpu_span_ms=span * 1e-6, gpu_busy_ms=busy * 1e-6, idle_ms=sum(g["ms"] for g in gaps) + split_idle * 1e-6,
+               calibration_tolerance_us=tol * 1e-3)
+    if split_idle:
+        gaps.append(dict(ms=split_idle * 1e-6, cause="split_parts", at="inside_frame", present=0, before="sub", next="sub"))
     out["per_frame"] = dict(span=out["gpu_span_ms"] / nframes, busy=out["gpu_busy_ms"] / nframes, idle=out["idle_ms"] / nframes)
     by = {}
     for g in gaps:
@@ -161,7 +179,7 @@ def analyse(meta, cal, subs, pcpu, pgpu, min_gap_us=5.0):
             return sum(idle_by_present.get(p, 0.0) for p in ps) / max(1, len(ps))
         out["frame_ms"] = dict(median=med, mean=statistics.mean(ft.values()), long_frames=len(longf), short_frames=len(shortf),
                                idle_ms_long_frames=mean_idle(longf), idle_ms_short_frames=mean_idle(shortf))
-    acq = [it["t_sub"] - it["t_acq"] for it in items if it["kind"] == "present"]
+    acq = [it["t_sub"] - it["t_acq"] for it in items if it["kind"] == "present" and it["t_acq"]]
     if acq:
         out["present_acquire_to_submit_ms_median"] = statistics.median(acq) * 1e-6
     return out
@@ -169,6 +187,7 @@ def analyse(meta, cal, subs, pcpu, pgpu, min_gap_us=5.0):
 
 def report(out):
     pf = out["per_frame"]
+    print(f"calibration tolerance {out['calibration_tolerance_us']:.2f} us (CPU-vs-GPU comparisons allow this much)")
     print(f"{out['frames']} frames: GPU span {pf['span']:.3f} ms/frame, busy {pf['busy']:.3f}, idle {pf['idle']:.3f} (gaps >= threshold)")
     if out.get("frame_ms"):
         f = out["frame_ms"]
