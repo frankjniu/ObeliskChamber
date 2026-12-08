@@ -3,7 +3,7 @@
 
 The runtime's [nvn] cbuf_census (runtime/src/gfx/nvn/nvn_cbuf_census.cpp) writes cbuf_census_<hash>.tsv: for each constant bank
 a shader reads and each 32-bit word of it, whether the word kept one value over a window of play. This tool takes the shader's
-SPIR-V from the Set up cache and replaces every load of such a word with an OpConstant of the value the census saw, so the
+SPIR-V from the Set up cache and replaces every load of such a word with the value the census saw, as a constant, so the
 driver's compiler can fold it (the question this answers: does the NVIDIA driver then give the shader fewer registers; compare
 with `nxrt_shader_verify --stats`, tools/shaders/README.md, "Constant-buffer census and bake").
 
@@ -11,13 +11,17 @@ How our back end lays out constant buffers (tools/shaders/backend/Resources.cs, 
 variable of a Block struct { vec4 data[4096]; } (std140, ArrayStride 16), named "<stage>_c<k>" with its DescriptorSet and
 Binding, and a read is OpAccessChain(variable, 0, vec4 index, component) -> pointer to a 32-bit scalar, then OpLoad. A chain
 whose indexes are all OpConstants names word 4 * index + component (a chain without the component, a whole vec4, names four
-words). Such an OpLoad whose words are all baked is removed and its result id becomes an OpConstant (a vec4: an
-OpConstantComposite) of the load's own type with the census's bits, declared before the first function. Everything else stays:
+words). Such an OpLoad whose words are all baked is replaced, in place and with the same result id, by an OpBitcast to the load's
+own type of a 32-bit unsigned integer OpConstant holding the census's bits (a vec4: of an OpConstantComposite of four, as a uvec4),
+declared before the first function; a load of an integer type becomes an OpConstant of that type directly. The bits go in as integers
+because a float OpConstant holding a denormal or a NaN with a payload may not survive a driver's constant folding (flushed to zero,
+quieted or canonicalised), while an integer bit pattern and a bitcast keep them. Everything else stays:
 loads through a computed index, words that changed, other banks, and the access chains themselves (dead after the bake, so the
 module still declares and "uses" the same bindings and the shader verifier matches A and B binding for binding).
 
 Which words: rows of the selected banks (--banks, default all in the TSV) that the SPIR-V reads with constant indices
-(static = yes), were seen (draws >= --min-draws) and never changed (constant = yes). With several census TSVs (several sessions:
+(static = yes), were seen (draws >= --min-draws), never changed (constant = yes) and that no GPU write, unbound draw or short
+binding put in doubt (updated = no and reason empty or "-", when the census has those columns). With several census TSVs (several sessions:
 other resolution, other map, other settings) a word must be constant in each and, by default, have the same value in each;
 --session-words also bakes a word that is constant within every session but differs between them, with the first TSV's value
 (a "per-session" word: right for that session only; a runtime specialisation would have to key on it).
@@ -62,6 +66,7 @@ OP_CONSTANT = 43
 OP_CONSTANT_COMPOSITE = 44
 OP_FUNCTION = 54
 OP_FUNCTION_END = 56
+OP_BITCAST = 124
 OP_VARIABLE = 59
 OP_LOAD = 61
 OP_STORE = 62
@@ -124,11 +129,14 @@ def read_census(path):
         for row in r:
             key = (int(row["bank"]), int(row["set"]), int(row["binding"]), int(row["word"]))
             draws = row.get("draws", "1")
+            reason = (row.get("reason") or "-").strip()
             rows[key] = {
                 "first": int(row["first"], 16) & 0xFFFFFFFF,
                 "constant": row.get("constant", "yes") == "yes",
                 "static": row.get("static", "yes") == "yes",
                 "draws": int(draws) if draws.isdigit() else 0,
+                # a GPU write may have changed it unseen, or a draw had the bank unbound or too short (census columns; older TSVs: none)
+                "doubt": row.get("updated", "no") == "yes" or reason not in ("", "-"),
             }
     return rows
 
@@ -146,7 +154,7 @@ def choose_words(censuses, banks, min_draws, session_words):
         values = set()
         for c in censuses:
             r = c.get(key)
-            if not r or not r["static"] or not r["constant"] or r["draws"] < min_draws:
+            if not r or not r["static"] or not r["constant"] or r.get("doubt") or r["draws"] < min_draws:
                 ok = False
                 break
             values.add(r["first"])
@@ -169,7 +177,11 @@ def bake(words, chosen):
     constants = {}      # id -> 32-bit value of a scalar integer OpConstant
     pointers = {}       # pointer type id -> (storage class, pointee)
     variables = {}      # id -> (pointer type, storage class)
+    int_types = {}      # signedness -> id of OpTypeInt 32
+    uvec4 = None        # id of OpTypeVector (uint 32) 4
     for op, a in insts:
+        if op == OP_TYPE_INT and len(a) == 3 and a[1] == 32:
+            int_types.setdefault(a[2], a[0])
         if op == OP_DECORATE and len(a) >= 3:
             if a[1] == DEC_DESCRIPTOR_SET:
                 set_of[a[0]] = a[2]
@@ -196,9 +208,16 @@ def bake(words, chosen):
         if (set_of[v], binding_of[v]) in wanted_sb:
             targets[v] = (set_of[v], binding_of[v])
 
+    for tid, (op, a) in types.items():
+        if op == OP_TYPE_VECTOR and a[0] == int_types.get(0) and a[1] == 4 and uvec4 is None:
+            uvec4 = tid
+
     def scalar32(tid):
         t = types.get(tid)
         return t is not None and t[0] in (OP_TYPE_INT, OP_TYPE_FLOAT) and t[1][0] == 32
+
+    def is_int(tid):
+        return types.get(tid, (None,))[0] == OP_TYPE_INT
 
     # access chains into a target with constant indexes: chain id -> (set, binding, [words])
     chains = {}
@@ -221,11 +240,40 @@ def bake(words, chosen):
             continue
         chains[a[1]] = (s, b, ws)
 
+    new_types = []      # types the bake needs that the module lacks (uint, uvec4), before new_consts
     new_consts = []     # instructions to add before the first function
     removed = set()     # instruction positions to drop
+    in_place = {}       # instruction position -> the instruction that replaces it (an OpBitcast)
     replaced = 0
     kept = 0
     baked_words = {}
+    uint_consts = {}    # value -> id of a uint OpConstant this bake added
+
+    def new_id():
+        nonlocal bound
+        bound += 1
+        return bound - 1
+
+    def uint_type():
+        if 0 not in int_types:
+            int_types[0] = new_id()
+            new_types.append(encode(OP_TYPE_INT, [int_types[0], 32, 0]))
+        return int_types[0]
+
+    def uint_const(v):
+        if v not in uint_consts:
+            uint_consts[v] = new_id()
+            new_consts.append(encode(OP_CONSTANT, [uint_type(), uint_consts[v], v]))
+        return uint_consts[v]
+
+    def uvec4_type():
+        nonlocal uvec4
+        if uvec4 is None:
+            u = uint_type()
+            uvec4 = new_id()
+            new_types.append(encode(OP_TYPE_VECTOR, [uvec4, u, 4]))
+        return uvec4
+
     for pos, (op, a) in enumerate(insts):
         if op != OP_LOAD or len(a) < 3 or a[2] not in chains:
             continue
@@ -236,19 +284,28 @@ def bake(words, chosen):
             continue
         vals = [chosen[(s, b, w)][1] for w in ws]
         if len(ws) == 1 and scalar32(rtype):
-            new_consts.append(encode(OP_CONSTANT, [rtype, rid, vals[0]]))
+            if is_int(rtype):
+                new_consts.append(encode(OP_CONSTANT, [rtype, rid, vals[0]]))        # an integer constant keeps its bits
+                removed.add(pos)
+            else:
+                in_place[pos] = encode(OP_BITCAST, [rtype, rid, uint_const(vals[0])])
         elif len(ws) == 4 and types.get(rtype, (None,))[0] == OP_TYPE_VECTOR and types[rtype][1][1] == 4 and scalar32(types[rtype][1][0]):
             comp_type = types[rtype][1][0]
-            ids = []
-            for v in vals:
-                ids.append(bound)
-                new_consts.append(encode(OP_CONSTANT, [comp_type, bound, v]))
-                bound += 1
-            new_consts.append(encode(OP_CONSTANT_COMPOSITE, [rtype, rid] + ids))
+            if is_int(comp_type):
+                ids = []
+                for v in vals:
+                    ids.append(new_id())
+                    new_consts.append(encode(OP_CONSTANT, [comp_type, ids[-1], v]))
+                new_consts.append(encode(OP_CONSTANT_COMPOSITE, [rtype, rid] + ids))
+                removed.add(pos)
+            else:
+                ids = [uint_const(v) for v in vals]
+                cid = new_id()
+                new_consts.append(encode(OP_CONSTANT_COMPOSITE, [uvec4_type(), cid] + ids))
+                in_place[pos] = encode(OP_BITCAST, [rtype, rid, cid])
         else:
             kept += 1
             continue
-        removed.add(pos)
         replaced += 1
         for w in ws:
             baked_words[(s, b, w)] = chosen[(s, b, w)]
@@ -258,13 +315,16 @@ def bake(words, chosen):
     inserted = False
     for pos, (op, a) in enumerate(insts):
         if op == OP_FUNCTION and not inserted:
-            for c in new_consts:
+            for c in new_types + new_consts:
                 out.extend(c)
             inserted = True
         if pos in removed:
             continue
+        if pos in in_place:
+            out.extend(in_place[pos])
+            continue
         out.extend(encode(op, a))
-    if not inserted and new_consts:
+    if not inserted and (new_consts or new_types):
         raise ValueError("no function in the module")
     report = {
         "targets": sorted("%s (set %d binding %d)" % (names.get(v, "%" + str(v)), s, b) for v, (s, b) in targets.items()),
@@ -346,8 +406,8 @@ def _str_words(s):
 
 
 def build_test_module():
-    """A fragment shader reading two banks the way the translator does: fp_c3 (set 0 binding 22) words 0, 1, 5 and a whole vec4 at
-    index 2, a computed-index read of fp_c3, and fp_c1 (set 0 binding 20) word 0. Writes their sum to output 0."""
+    """A fragment shader reading two banks the way the translator does: fp_c3 (set 0 binding 22) words 0, 1, 4, 5, 12, 13 and a whole
+    vec4 at index 2, a computed-index read of fp_c3, and fp_c1 (set 0 binding 20) word 0. Writes their sum to output 0."""
     ids = {}
     nxt = [1]
 
@@ -359,7 +419,8 @@ def build_test_module():
     for n in ("void", "fnvoid", "float", "v4", "int", "uint", "uint4096", "arr", "blk", "pblk", "pf", "pv4", "pout", "out",
               "c3", "c1", "pin", "fin", "i0", "i1", "i2", "i5", "u4096", "main", "label",
               "ac0", "ac1", "ac5", "acv", "ld0", "ld1", "ld5", "ldv", "fidx", "iidx", "acd", "ldd", "acc1", "ldc1",
-              "s1", "s2", "s3", "s4", "e0", "res", "vres", "i3"):
+              "s1", "s2", "s3", "s4", "e0", "res", "vres", "i3",
+              "ac4", "ld4", "ac12", "ld12", "ac13", "ld13", "s5", "s6", "s7"):
         new(n)
     I = ids
     m = []
@@ -407,6 +468,12 @@ def build_test_module():
     m += encode(OP_LOAD, [I["float"], I["ld1"], I["ac1"]])
     m += encode(OP_ACCESS_CHAIN, [I["pf"], I["ac5"], I["c3"], I["i0"], I["i1"], I["i1"]])
     m += encode(OP_LOAD, [I["float"], I["ld5"], I["ac5"]])
+    m += encode(OP_ACCESS_CHAIN, [I["pf"], I["ac4"], I["c3"], I["i0"], I["i1"], I["i0"]])   # word 4 (the census says a GPU write hit it)
+    m += encode(OP_LOAD, [I["float"], I["ld4"], I["ac4"]])
+    m += encode(OP_ACCESS_CHAIN, [I["pf"], I["ac12"], I["c3"], I["i0"], I["i3"], I["i0"]])  # word 12 (a denormal)
+    m += encode(OP_LOAD, [I["float"], I["ld12"], I["ac12"]])
+    m += encode(OP_ACCESS_CHAIN, [I["pf"], I["ac13"], I["c3"], I["i0"], I["i3"], I["i1"]])  # word 13 (a NaN with a payload)
+    m += encode(OP_LOAD, [I["float"], I["ld13"], I["ac13"]])
     m += encode(OP_ACCESS_CHAIN, [I["pv4"], I["acv"], I["c3"], I["i0"], I["i2"]])          # words 8..11
     m += encode(OP_LOAD, [I["v4"], I["ldv"], I["acv"]])
     # computed index: int(input) -> c3[idx].x, never baked
@@ -421,7 +488,10 @@ def build_test_module():
     m += encode(129, [I["float"], I["s3"], I["s2"], I["ldd"]])
     m += encode(129, [I["float"], I["s4"], I["s3"], I["ldc1"]])
     m += encode(81, [I["float"], I["e0"], I["ldv"], 0])                                      # OpCompositeExtract
-    m += encode(129, [I["float"], I["res"], I["s4"], I["e0"]])
+    m += encode(129, [I["float"], I["s5"], I["s4"], I["e0"]])
+    m += encode(129, [I["float"], I["s6"], I["s5"], I["ld4"]])
+    m += encode(129, [I["float"], I["s7"], I["s6"], I["ld12"]])
+    m += encode(129, [I["float"], I["res"], I["s7"], I["ld13"]])
     m += encode(80, [I["v4"], I["vres"], I["res"], I["res"], I["res"], I["res"]])   # OpCompositeConstruct
     m += encode(OP_STORE, [I["out"], I["vres"]])
     m += encode(OP_RETURN, [])
@@ -438,8 +508,9 @@ def self_test(spirv_val_arg):
         write_spv(src, words)
         census = os.path.join(tmp, "census.tsv")
         f1 = struct.unpack("<I", struct.pack("<f", 1.5))[0]
+        header = ("bank\tset\tbinding\tword\toffset\tstatic\tdraws\tdistinct\tconstant\tper_frame_only\tfirst\tvalues\tupdated\tunbound_draws\t"
+                  "short_draws\treason\n")
         with open(census, "w") as f:
-            f.write("bank\tset\tbinding\tword\toffset\tstatic\tdraws\tdistinct\tconstant\tper_frame_only\tfirst\tvalues\n")
             rows = [
                 (3, 0, 22, 0, "yes", 10, 1, "yes", "-", f1),          # baked
                 (3, 0, 22, 1, "yes", 10, 3, "no", "yes", 0),          # changes per frame: kept
@@ -448,10 +519,15 @@ def self_test(spirv_val_arg):
                 (3, 0, 22, 9, "yes", 10, 1, "yes", "-", 0),
                 (3, 0, 22, 10, "yes", 10, 1, "yes", "-", 0),
                 (3, 0, 22, 11, "yes", 10, 1, "yes", "-", 0x3f800000),
+                (3, 0, 22, 12, "yes", 10, 1, "yes", "-", 0x00000001),  # the smallest denormal: baked as integer bits
+                (3, 0, 22, 13, "yes", 10, 1, "yes", "-", 0x7fc00123),  # a quiet NaN with a payload: baked as integer bits
                 (1, 0, 20, 0, "yes", 10, 1, "yes", "-", 0x3f000000),  # c1: bank 1, left out by --banks 3
             ]
+            f.write(header)
             for bank, s, b, w, st, d, n, c, pf, v in rows:
-                f.write("%d\t%d\t%d\t%d\t0x%x\t%s\t%d\t%d\t%s\t%s\t0x%08x\t-\n" % (bank, s, b, w, w * 4, st, d, n, c, pf, v))
+                f.write("%d\t%d\t%d\t%d\t0x%x\t%s\t%d\t%d\t%s\t%s\t0x%08x\t-\tno\t0\t0\t-\n" % (bank, s, b, w, w * 4, st, d, n, c, pf, v))
+            # word 4: one value, but a vkCmdUpdateBuffer hit it (updated = yes): never baked, even with constant = yes in the row
+            f.write("3\t0\t22\t4\t0x10\tyes\t10\t1\tyes\t-\t0x3f800000\t-\tyes\t0\t0\tupdate-buffer\n")
         out = os.path.join(tmp, "out.spv")
         ns = argparse.Namespace(spv=src, census=[census], out=out, banks="3", min_draws=1, session_words=False,
                                 spirv_val=spirv_val_arg, no_val=True)
@@ -462,21 +538,44 @@ def self_test(spirv_val_arg):
         loads = {a[1] for op, a in insts if op == OP_LOAD}
         consts = {a[1]: a[2] for op, a in insts if op == OP_CONSTANT}
         comps = {a[1]: a[2:] for op, a in insts if op == OP_CONSTANT_COMPOSITE}
+        casts = {a[1]: (a[0], a[2]) for op, a in insts if op == OP_BITCAST}
+        uint_ids = {a[0] for op, a in insts if op == OP_TYPE_INT and a[1:] == [32, 0]}
+        const_type = {a[1]: a[0] for op, a in insts if op == OP_CONSTANT}
+
+        def baked_bits(rid):
+            """The bits a float load was baked to: OpBitcast of a uint OpConstant (or of a uvec4 composite of them), else None."""
+            if rid in loads or rid not in casts:
+                return None
+            src = casts[rid][1]
+            if src in consts:
+                return consts[src] if const_type[src] in uint_ids else None
+            if src in comps and all(const_type.get(x) in uint_ids for x in comps[src]):
+                return [consts[x] for x in comps[src]]
+            return None
+
         problems = []
-        if I["ld0"] in loads or consts.get(I["ld0"]) != f1:
-            problems.append("word 0 not baked to 1.5")
-        if I["ld5"] in loads or consts.get(I["ld5"]) != 0x40000000:
+        if any(op == OP_CONSTANT and a[0] == I["float"] for op, a in insts):
+            problems.append("a float OpConstant was emitted (bits must go in as integers)")
+        if baked_bits(I["ld0"]) != f1:
+            problems.append("word 0 not baked to 1.5 (uint bits + OpBitcast)")
+        if baked_bits(I["ld5"]) != 0x40000000:
             problems.append("word 5 not baked to 2.0")
+        if baked_bits(I["ld12"]) != 0x00000001:
+            problems.append("word 12 (denormal 0x00000001) not baked as its integer bits")
+        if baked_bits(I["ld13"]) != 0x7fc00123:
+            problems.append("word 13 (NaN 0x7fc00123) not baked as its integer bits")
+        if I["ld4"] not in loads:
+            problems.append("word 4 (updated = yes) was baked")
         if I["ld1"] not in loads:
             problems.append("word 1 (changes) was baked")
         if I["ldd"] not in loads:
             problems.append("the computed-index load was baked")
         if I["ldc1"] not in loads:
             problems.append("bank 1 was baked although --banks 3")
-        if I["ldv"] in loads or I["ldv"] not in comps or [consts.get(x) for x in comps[I["ldv"]]] != [0, 0, 0, 0x3f800000]:
-            problems.append("the vec4 at words 8..11 was not baked to (0, 0, 0, 1)")
+        if baked_bits(I["ldv"]) != [0, 0, 0, 0x3f800000]:
+            problems.append("the vec4 at words 8..11 was not baked to (0, 0, 0, 1) as a bitcast uvec4")
         rows = list(csv.DictReader(open(os.path.splitext(out)[0] + ".baked.tsv"), delimiter="\t"))
-        if sorted(int(r["word"]) for r in rows) != [0, 5, 8, 9, 10, 11]:
+        if sorted(int(r["word"]) for r in rows) != [0, 5, 8, 9, 10, 11, 12, 13]:
             problems.append("baked.tsv lists words %s" % [r["word"] for r in rows])
         # several sessions: word 5 differs in the second -> left out unless --session-words
         census2 = os.path.join(tmp, "census2.tsv")
@@ -490,6 +589,19 @@ def self_test(spirv_val_arg):
         ch, _ = choose_words([read_census(census), read_census(census2)], {3}, 1, True)
         if ch.get((0, 22, 5)) != (3, 0x40000000):
             problems.append("--session-words did not take the first file's value")
+        # a reason other than "-" (here: a draw bound the bank too short) also keeps a word out
+        census3 = os.path.join(tmp, "census3.tsv")
+        with open(census) as f:
+            lines = f.read().splitlines(True)
+        with open(census3, "w") as f:
+            for ln in lines:
+                c = ln.split("\t")
+                if c[0] == "3" and c[3] == "0":
+                    c[-1] = "beyond-size\n"
+                f.write("\t".join(c))
+        ch, _ = choose_words([read_census(census3)], {3}, 1, False)
+        if (0, 22, 0) in ch or (0, 22, 5) not in ch:
+            problems.append("a word with reason beyond-size was chosen (or the others were lost)")
         exe = find_spirv_val(spirv_val_arg)
         if exe:
             for p in (src, out):

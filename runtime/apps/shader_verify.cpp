@@ -25,12 +25,15 @@
 // Every loop runs under one budget of header passes per invocation (verify_loopcap.h, --loop-cap), so seeded counts cannot hang the GPU.
 // --capture (buffers a game session wrote, [nvn] verify_capture) replaces the seeds for compute shaders.
 // --cbuf-values (a constant-buffer bake's <hash>.baked.tsv, or an [nvn] cbuf_census TSV: tools/shaders/cbuf_bake.py) writes the listed words
-// of each constant bank over the seeded contents in A and B, so a module with those words baked in as constants gets the same inputs.
+// of each constant bank over the seeded contents in A and B, so a module with those words baked in as constants gets the same inputs. A
+// folder gives each shader its own file; a single file applies only to the shader its name holds (refused with several shaders when its
+// name holds no hash).
 // Not yet: geometry and tessellation shaders, depth-only fragment shaders, input/output arrays, depth and multisampled textures, texel
 // buffers, descriptor arrays other than the pools (reported "unsupported"). Nothing from the game is written by this tool except the report (hashes and counts).
 #include <volk.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1310,8 +1313,25 @@ size_t changed_words(const Outputs& o) {
     return n;
 }
 
+// --cbuf-values: the shader hash a values file is named for (<hash>.baked.tsv, cbuf_census_<hash>.tsv, <hash>.tsv), or empty when the name
+// is not a hex hash. The files hold no hash column: the name is how a single file given with several shaders is matched to one.
+std::string cbuf_file_hash(const fs::path& p) {
+    std::string n = p.filename().string();
+    if (n.compare(0, 12, "cbuf_census_") == 0) n = n.substr(12);
+    for (const char* suf : {".tsv", ".baked"})
+        if (n.size() > std::strlen(suf) && n.compare(n.size() - std::strlen(suf), std::string::npos, suf) == 0) n.resize(n.size() - std::strlen(suf));
+    if (n.size() < 6) return std::string();
+    for (char& c : n) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (!std::isxdigit(static_cast<unsigned char>(c))) return std::string();
+    }
+    return n;
+}
+
 // --cbuf-values: the file for `hash` (a file as given; in a folder <hash>.baked.tsv, else cbuf_census_<hash>.tsv), read by its header:
-// bank, word, first (hex) and, when there, constant (only "yes" rows: a census lists changing words too). Empty when there is none.
+// bank, word, first (hex) and, when there, constant (only "yes" rows: a census lists changing words too). Empty when there is none, and
+// when a single file is named for another shader (its rows belong to that shader only; main refuses a file whose name holds no hash when
+// several shaders are verified).
 std::map<std::string, std::vector<std::pair<uint32_t, uint32_t>>> load_cbuf_values(const std::string& where, const std::string& hash, std::string& file) {
     std::map<std::string, std::vector<std::pair<uint32_t, uint32_t>>> out;
     std::error_code ec;
@@ -1319,6 +1339,8 @@ std::map<std::string, std::vector<std::pair<uint32_t, uint32_t>>> load_cbuf_valu
     if (fs::is_directory(p, ec)) {
         p = fs::path(where) / (hash + ".baked.tsv");
         if (!fs::exists(p, ec)) p = fs::path(where) / ("cbuf_census_" + hash + ".tsv");
+    } else if (const std::string fh = cbuf_file_hash(p); !fh.empty() && hash.compare(0, fh.size(), fh) != 0) {
+        return out;   // named for another shader
     }
     if (!fs::exists(p, ec)) return out;
     file = p.filename().string();
@@ -1523,6 +1545,23 @@ int main(int argc, char** argv) {
         if (want) hashes.push_back(h);
     }
     std::sort(hashes.begin(), hashes.end());
+    if (!args.cbuf_values.empty()) {   // a single values file applies to the shader it is named for; one with no hash in its name to one shader only
+        std::error_code cec;
+        const fs::path cp = args.cbuf_values;
+        if (!fs::is_directory(cp, cec)) {
+            if (!fs::exists(cp, cec)) { std::fprintf(stderr, "--cbuf-values: %s does not exist\n", args.cbuf_values.c_str()); return 2; }
+            if (hashes.size() > 1 && cbuf_file_hash(cp).empty()) {
+                std::fprintf(stderr, "--cbuf-values: %s is one file and %zu shaders are verified, but its name holds no shader hash "
+                             "(<hash>.baked.tsv or cbuf_census_<hash>.tsv): give one shader, or a folder of per-shader files\n",
+                             args.cbuf_values.c_str(), hashes.size());
+                return 2;
+            }
+            const std::string fh = cbuf_file_hash(cp);
+            if (!fh.empty() && std::none_of(hashes.begin(), hashes.end(), [&](const std::string& h) { return h.compare(0, fh.size(), fh) == 0; }))
+                std::fprintf(stderr, "--cbuf-values: %s is named for shader %s, which is not among those verified: its values are not used\n",
+                             args.cbuf_values.c_str(), fh.c_str());
+        }
+    }
     Verifier v;
     if (!v.init(args.gpu)) return 1;
     std::fprintf(stderr, "GPU: %s; %zu shaders; %s\n", v.g.name.c_str(), hashes.size(), args.b.empty() ? "A against itself (determinism)" : "A against B");

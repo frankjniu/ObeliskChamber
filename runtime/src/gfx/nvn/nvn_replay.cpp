@@ -374,6 +374,7 @@ bool gw_settled(uint64_t addr, uint64_t size) {
 
 void gpu_wrote(uint64_t addr, uint64_t size, int use) {
     note_gw(addr, size);
+    cbuf_census_gpu_write(addr, size, use == kWriteUpdate);   // [nvn] cbuf_census: uniform-block words this may change unseen (off: one check)
     if (note_gpu_write(addr, size, use)) {
         g_dirty |= kVb | kDesc;
         g_mirror_stale = true;
@@ -5209,15 +5210,16 @@ void note_dispatch(const ShaderInfo* cs, const ProgLayout* pl, uint32_t x, uint3
 }
 
 // [nvn] cbuf_census (nvn_cbuf_census.h): the constant banks of each listed shader of this draw or dispatch, as the replay reads them
-// (uniform blocks from guest memory, as verify_capture_dispatch; push constants from the replay's copy; c[1] from the block; compute c[0]
-// from this dispatch's buffer). Graphics c[0] (the runtime's fixed buffer) and the support buffer are not tracked. Off: one check.
+// (uniform blocks from guest memory, as verify_capture_dispatch, with their bound address for the GPU-write check; push constants from the
+// replay's copy; c[1] from the block; compute c[0] from this dispatch's buffer). A bank not bound or not resolvable is recorded with no
+// data (counted unbound). Graphics c[0] (the runtime's fixed buffer), the support buffer and unknown banks are not tracked. Off: one check.
 void cbuf_census_note(const ProgLayout& pl) {
     if (!cbuf_census_on()) return;
     for (const BindingDesc& d : pl.bindings) {
         if (d.type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || !cbuf_census_listed(d.shader)) continue;
         const DescriptorBinding& b = d.shader->refl.bindings[d.index];
         const uint8_t* src = nullptr;
-        uint64_t bytes = 0;
+        uint64_t bytes = 0, addr = 0;
         switch (b.nvn.source) {
         case NvnSource::DriverConstants:
             if (d.nvn_stage == kCompute && g_cs_c0) src = g_cs_c0.ptr, bytes = g_cs_c0.size;
@@ -5237,12 +5239,13 @@ void cbuf_census_note(const ProgLayout& pl) {
             if (!br.ok) break;
             src = static_cast<const uint8_t*>(host_ptr(bd.addr));
             bytes = std::min<uint64_t>(bd.size ? bd.size : br.avail, br.avail);
+            addr = bd.addr;
             break;
         }
         default:
             continue;   // support buffer, unknown banks: not tracked (no bank for them is made either)
         }
-        cbuf_census_record(*d.shader, b, src, bytes);
+        cbuf_census_record(*d.shader, b, src, bytes, addr);
     }
 }
 
@@ -5303,7 +5306,7 @@ void verify_capture_dispatch(const ShaderInfo& cs, const ProgLayout& pl, uint32_
         if (d.type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && d.type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) continue;
         const DescriptorBinding& b = d.shader->refl.bindings[d.index];
         const uint8_t* src = nullptr;
-        uint64_t bytes = 0;
+        uint64_t bytes = 0, addr = 0;
         switch (b.nvn.source) {
         case NvnSource::DriverConstants:
             if (g_cs_c0) src = g_cs_c0.ptr, bytes = g_cs_c0.size;

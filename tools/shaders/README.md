@@ -165,22 +165,35 @@ the baked modules hold the game's values, so they stay on the tester's PC, never
        cbuf_census_frames = 3600
 
    The log says `cbuf_census on: ...` at start and `cbuf_census: <hash> first draw, N constant banks tracked` when a listed shader is
-   first drawn or dispatched. After 3600 presented frames from that draw (or at shutdown) it writes `cbuf_census_<hash>.tsv` beside the
-   log and one line per bank: `cbuf_census: <hash> c3 words 412: 380 constant, 20 per-frame, 12 per-draw, 0 not seen (...)`. TSV
-   columns: `bank set binding word offset static draws distinct constant per_frame_only first values`. `static` = the SPIR-V reads the
-   word with constant indices (only those can be baked); a bank that is also indexed with a computed index gets every word up to
-   `cbuf_census_max_words` as `static = no` rows. `constant` = one value in every draw that saw it; `per_frame_only` = it changed, but
-   never between two draws of one frame. Play the scenes the shader must be right in (several maps, day and night, menus over the scene,
+   first drawn or dispatched. It rewrites `cbuf_census_<hash>.tsv` beside the log every 600 presented frames from that draw (one line
+   `cbuf_census: <hash> TSV rewritten after N of 3600 frames ...`), so a session that quits early (a normal quit never reaches the
+   renderer's shutdown) still leaves the last one; after 3600 frames it writes the final TSV and one line per bank:
+   `cbuf_census: <hash> c3 words 412: 380 constant, 20 per-frame, 12 per-draw, 0 not seen; 8 GPU-written, 0 beyond the bound size; 0 of
+   N draws unbound (...)`. A listed prefix no shader matched logs `cbuf_census: <prefix> not drawn yet` at frame 600 and `... never
+   drawn` at frame 3600 (counted from start). TSV columns: `bank set binding word offset static draws distinct constant per_frame_only
+   first values updated unbound_draws short_draws reason`. `static` = the SPIR-V reads the word with constant indices (only those can
+   be baked); a bank that is also indexed with a computed index gets every word up to `cbuf_census_max_words` as `static = no` rows.
+   `per_frame_only` = it changed, but never between two draws of one frame. `updated = yes`: a GPU write the replay recorded
+   (`vkCmdUpdateBuffer` from nvnCommandBufferUpdateUniformBuffer, or a fill, copy, storage or transform-feedback write) overlapped the
+   address range the block was bound at; the census reads uniform blocks from guest memory when the draw is recorded, so such a word
+   may change on the GPU between draws while it looks constant, and it is never counted constant (conservative: the write may have held
+   the same value). `unbound_draws` = draws with the bank not bound or not resolvable; `short_draws` = draws whose bound size ended
+   before the word; either makes the word not constant. `constant = yes` = one value in every draw, and none of these; `reason` says why
+   not (`not-seen`, `per-draw`, `per-frame`, `update-buffer`, `gpu-write`, `unbound`, `beyond-size`; `-` when constant). Graphics c[0],
+   the support buffer and banks of unknown source get no rows. Play the scenes the shader must be right in (several maps, day and night, menus over the scene,
    another resolution): a word one session never changed may change in another. Leave the census off in timing runs.
 2. **Bake** (`cbuf_bake.py`, offline):
 
        python tools/shaders/cbuf_bake.py --spv <cache>/spirv/<hash>.spv --census cbuf_census_<hash>.tsv [--census second_session.tsv] --out <work>/baked/<hash>.spv [--banks 3,24] [--session-words]
 
-   Replaces each OpLoad of a word that is `static`, seen and `constant` (in every `--census` file, with the same value unless
-   `--session-words`) by an OpConstant of the census value (a whole-vec4 load of four such words: an OpConstantComposite); the access
-   chains stay, so the module keeps the same bindings. Writes `<hash>.spv`, `<hash>.baked.tsv` (the words baked and their values) and
+   Replaces each OpLoad of a word that is `static`, seen and `constant`, with `updated` not `yes` and `reason` empty or `-` (in every
+   `--census` file, with the same value unless `--session-words`) by the census value: in place, an OpBitcast to the load's type of a
+   `uint` OpConstant holding the bits (a whole-vec4 load of four such words: of a `uvec4` OpConstantComposite); an integer load becomes
+   an OpConstant of its type. The bits go in as integers so that a denormal or a NaN payload is not flushed or canonicalised when the
+   driver folds a float constant. The access chains stay, so the module keeps the same bindings. Writes `<hash>.spv`, `<hash>.baked.tsv` (the words baked and their values) and
    copies `results.tsv` from the input folder; then `spirv-val --target-env vulkan1.3 <work>/baked/<hash>.spv` (done by the tool when
-   spirv-val is on PATH or in `VULKAN_SDK`; `--no-val` skips it). `--self-test` bakes a small module of its own and checks it. For the
+   spirv-val is on PATH or in `VULKAN_SDK`; `--no-val` skips it). `--self-test` bakes a small module of its own and checks it (a
+   denormal and a NaN-payload word among the baked ones, an `updated = yes` word and a `reason` word left out). For the
    lighting shader the game draws the edited module (`lighting_edit.py`): bake `<cache>/edited/<hash>.spv` as well to compare edited
    against edited+baked.
 3. **Registers and exactness** (`nxrt_shader_verify`, below):
@@ -189,7 +202,8 @@ the baked modules hold the game's values, so they stay on the tester's PC, never
 
    `--stats` adds `A regs N, binary B; B regs M, binary C` (plain against baked) from the pipelines the check makes. `--cbuf-values`
    writes the baked words (`<hash>.baked.tsv` in a folder, or a file given directly; a census TSV works too, its `constant = yes` rows)
-   over the seeded uniform buffers in both runs, so A reads in its buffers the values B has as constants and the normal A-against-B
+   over the seeded uniform buffers in both runs (a single file applies only to the shader its name holds, `<hash>.baked.tsv` or
+   `cbuf_census_<hash>.tsv`; one whose name holds no hash is refused when several shaders are verified: use a folder), so A reads in its buffers the values B has as constants and the normal A-against-B
    comparison applies: `pass` means the bake is exact for those inputs. Without `--cbuf-values` the seeds differ from the baked words and
    a `fail` says nothing.
 
