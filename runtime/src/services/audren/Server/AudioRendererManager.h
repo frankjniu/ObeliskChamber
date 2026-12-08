@@ -43,6 +43,8 @@ struct TickSource {
 };
 
 class AudioRendererManager {
+    friend struct ::nxrt::audio_native::PortAccess;  // our addition (not in Ryujinx): [audio] renderer = shadow opens sessions without the threads
+
   private:
     // Lock used for session allocation (C# _sessionLock). Not reentrant: the *Locked helpers below expect it to be held.
     std::mutex _sessionLock;

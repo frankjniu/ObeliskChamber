@@ -64,7 +64,6 @@ class BehaviourInfo {
 
     // Update flags of the BehaviourInfo.
     void UpdateFlags(uint64_t flags) { _flags = flags; }
-    uint64_t GetFlags() const { return _flags; }  // our addition (not in Ryujinx), for [audio] updater = shadow
 
     // Check if a given revision is valid/supported.
     static bool CheckValidRevision(int32_t revision) {

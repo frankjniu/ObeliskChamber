@@ -409,3 +409,165 @@ NXTEST(native_session_small_calls_answer_as_the_port) {
     o.session.Start();
     CHECK_EQ(o.session.elapsed_frames(), 0u);
 }
+
+// ---- the manager's audio thread and [audio] renderer = shadow ----
+
+#include "../src/services/audio_native/manager.h"
+#include "../src/services/audio_native/port_shadow.h"
+
+namespace {
+
+// Devices whose samples outlive them (the manager closes its devices when its thread stops).
+std::mutex g_keptLock;
+std::vector<int16_t> g_kept;
+class KeptDevice : public Device {
+  public:
+    void AppendBuffer(Span<const int16_t> data, uint32_t) override {
+        std::lock_guard<std::mutex> hold(g_keptLock);
+        g_kept.insert(g_kept.end(), data.begin(), data.end());
+    }
+};
+class KeptDriver : public IHardwareDeviceDriver {
+  public:
+    std::unique_ptr<IHardwareDevice> OpenHardwareDevice(uint32_t, uint32_t) override { return std::make_unique<KeptDevice>(); }
+};
+std::vector<int16_t> take_kept() {
+    std::lock_guard<std::mutex> hold(g_keptLock);
+    std::vector<int16_t> v;
+    v.swap(g_kept);
+    return v;
+}
+
+class CountingEvent : public IWritableEvent {
+  public:
+    std::atomic<int> signals{0};
+    void Signal() override { signals++; }
+    void Clear() override {}
+};
+
+}  // namespace
+
+// Our manager: one update, Start, then its audio thread renders on its own. The device gets what the port's renderer, frame by frame
+// in the same thread arrangement, gives it; the session's event is signalled per frame; Close stops the thread.
+NXTEST(native_manager_thread_renders_the_session_like_the_port) {
+    // The port's frames, one at a time on this thread.
+    fill_guest();
+    std::vector<int16_t> port;
+    {
+        PortSession p(0, 48000, 15);
+        std::vector<uint8_t> in = build_update(0);
+        REQUIRE(p.renderer->Update(Span<uint8_t>(p.output.data(), p.output.size()), Span<uint8_t>(p.perf.data(), p.perf.size()),
+                                   Span<const uint8_t>(in.data(), in.size())) == ResultCode::Success);
+        for (int f = 0; f < 60; f++) AudioRenderSystemTestAccess::generate(*p.renderer)->Process(p.device);
+        port = p.device->out;
+    }
+    // Ours on its thread.
+    fill_guest();
+    take_kept();
+    CountingEvent events[2];
+    KeptDriver driver;
+    int signals = 0;
+    {
+        an::Manager m;
+        m.Initialize({&events[0], &events[1]}, &driver);
+        std::unique_ptr<an::Session> s;
+        REQUIRE(m.Open(s, config(0, 48000, 15), an::Manager::GetWorkBufferSize(config(0, 48000, 15)), 0) == ResultCode::Success);
+        CHECK_EQ(s->GetSessionId(), 0);
+        std::vector<uint8_t> out(0x20000), perf(0x10000), in = build_update(0);
+        REQUIRE(s->Update(Span<uint8_t>(out.data(), out.size()), Span<uint8_t>(perf.data(), perf.size()), Span<const uint8_t>(in.data(), in.size())) ==
+                ResultCode::Success);
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        CHECK(take_kept().empty());  // not started: nothing rendered
+        s->Start();
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        m.Close(*s);
+        signals = events[0].signals.load();
+    }
+    const std::vector<int16_t> ours = take_kept();
+    constexpr size_t kFrame = 240 * 2;
+    const size_t frames = std::min(port.size(), ours.size()) / kFrame;
+    CHECK_MSG(frames >= 10, "our thread rendered " + std::to_string(ours.size() / kFrame) + " frames");
+    CHECK(std::equal(port.begin(), port.begin() + static_cast<std::ptrdiff_t>(frames * kFrame), ours.begin()));
+    CHECK_EQ(static_cast<size_t>(signals), ours.size() / kFrame);
+    CHECK(ours.size() / kFrame <= 250 / 5 + 8);  // paced (no device clock: one frame per 5 ms, a few ahead)
+}
+
+namespace {
+
+// A shadow session as audio.cpp builds it, run one frame at a time on this thread.
+struct Shadow {
+    NoEvent ev, port_ev;
+    an::Manager mgr;
+    AudioRendererManager port_mgr;
+    std::unique_ptr<an::ShadowSession> s;
+    Device device;
+    std::vector<uint8_t> output = std::vector<uint8_t>(0x20000), perf = std::vector<uint8_t>(0x10000);
+    Shadow(uint32_t perf_frames, uint32_t rate) {
+        mgr.Initialize({&ev, &ev}, nullptr);
+        const AudioRendererConfiguration c = config(perf_frames, rate, 15);
+        const uint64_t size = an::Manager::GetWorkBufferSize(c);
+        auto ours = std::make_unique<an::Session>(0, &ev);
+        REQUIRE(ours->Initialize(c, size, 0) == ResultCode::Success);
+        std::unique_ptr<AudioRenderSystem> port;
+        REQUIRE(an::PortAccess::open(port_mgr, port, c, at(kArena - 0x1000), size, 0, &port_ev, 2) == ResultCode::Success);
+        s = std::make_unique<an::ShadowSession>(std::move(ours), std::move(port), perf_frames > 0);
+        s->ours().Start();
+        s->port().Start();
+    }
+    ResultCode frame(uint32_t f, const Mutate& mutate = {}) {
+        std::vector<uint8_t> in = build_update(f);
+        if (mutate) mutate(f, in);
+        const ResultCode r = s->Update(Span<uint8_t>(output.data(), output.size()), Span<uint8_t>(perf.data(), perf.size()),
+                                       Span<const uint8_t>(in.data(), in.size()));
+        if (s->generate(&device)) s->render(&device);
+        return r;
+    }
+};
+
+}  // namespace
+
+// [audio] renderer = shadow: on the stream, nothing differs; the device gets the port's samples (the same as a port session alone).
+NXTEST(native_shadow_finds_no_difference_on_the_stream) {
+    for (uint32_t rate : {48000u, 32000u})
+        for (uint32_t perf_frames : {0u, 4u}) {
+            const Trace port = run_port(120, perf_frames, rate, 15);
+            fill_guest();
+            const an::ShadowStats before = an::shadow_stats_snapshot();
+            std::vector<uint8_t> circular;
+            {
+                Shadow sh(perf_frames, rate);
+                for (uint32_t f = 0; f < 120; f++) REQUIRE(sh.frame(f) == ResultCode::Success);
+                std::vector<int16_t> all;
+                for (const auto& fr : port.frames) all.insert(all.end(), fr.begin(), fr.end());
+                CHECK(sh.device.out == all);
+                circular.assign(gArena + kCircular, gArena + kCircular + kCircularSize);
+            }
+            CHECK(circular == port.circular.back());
+            const an::ShadowStats after = an::shadow_stats_snapshot();
+            const std::string what = std::to_string(rate) + " Hz" + (perf_frames ? " with performance metrics" : "");
+            CHECK_EQ(after.updates - before.updates, 120u);
+            CHECK_EQ(after.frames - before.frames, 120u);
+            CHECK_MSG(after.results == before.results && after.replies == before.replies, what + ": an update differed");
+            CHECK_MSG(after.outputs == before.outputs && after.guest == before.guest, what + ": a frame differed");
+            CHECK_EQ(after.skipped - before.skipped, 0u);
+        }
+}
+
+// The shadow reports differences: frames where only one side rendered (ours stopped), and replies that differ (ours restarted: its
+// elapsed frame count, which the reply carries, starts again from 0).
+NXTEST(native_shadow_reports_differences) {
+    fill_guest();
+    const an::ShadowStats before = an::shadow_stats_snapshot();
+    {
+        Shadow sh(0, 48000);
+        for (uint32_t f = 0; f < 20; f++) sh.frame(f);
+        sh.s->ours().Stop();
+        for (uint32_t f = 20; f < 30; f++) sh.frame(f);
+        sh.s->ours().Start();
+        for (uint32_t f = 30; f < 40; f++) sh.frame(f);
+    }
+    const an::ShadowStats after = an::shadow_stats_snapshot();
+    CHECK_EQ(after.skipped - before.skipped, 10u);
+    CHECK(after.replies - before.replies >= 9u);
+    CHECK_EQ(after.results - before.results, 0u);
+}

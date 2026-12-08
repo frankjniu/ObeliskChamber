@@ -44,10 +44,6 @@ class FakePerformanceManager : public PerformanceManager {
     bool IsTargetNodeId(int32_t) override { return true; }
     bool GetNextEntry(PerformanceEntryAddresses&, PerformanceEntryType, int32_t) override { return true; }
     bool GetNextEntry(PerformanceEntryAddresses&, PerformanceDetailType, PerformanceEntryType, int32_t) override { return true; }
-    uint64_t GetEntryCursor() const override { return 0; }
-    void SetEntryCursor(uint64_t) override {}
-    uint64_t GetUpdateCursor() const override { return 0; }
-    void SetUpdateCursor(uint64_t) override {}
     void TapFrame(bool, uint32_t, uint64_t) override {}
 };
 
