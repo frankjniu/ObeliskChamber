@@ -933,7 +933,10 @@ void maybe_split() {
     // different command buffer for "a full barrier lies between", which holds for a new submission but not for the second part of a split one.
     cs_close();
     wm_close();
-    if (!split_submission(*F)) return;
+    if (!split_submission(*F)) {
+        if (autom) g_split_t0 = now;     // refused (a pool copy, a foreign buffer): auto asks again a part later, not at every boundary
+        return;
+    }
     // the new command buffer has no state: everything is bound again
     g_bound_pipeline = VK_NULL_HANDLE;
     g_dirty = kAllDirty;
