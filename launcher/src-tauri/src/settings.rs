@@ -244,7 +244,12 @@ pub struct GpuStatus {
     pub name: String,
 }
 
-pub fn gpu_status(game_dir: &Path) -> Option<GpuStatus> {
+/// `dirs`: where to look, first match wins (the run folder, then the folder of the exe the launcher starts: they differ in a source install).
+pub fn gpu_status(dirs: &[&Path]) -> Option<GpuStatus> {
+    dirs.iter().find_map(|d| gpu_status_in(d))
+}
+
+fn gpu_status_in(game_dir: &Path) -> Option<GpuStatus> {
     let bytes = fs::read(game_dir.join(GPU_FILE)).ok()?;
     if bytes.len() > 64 * 1024 {
         return None;
@@ -327,13 +332,13 @@ mod tests {
     #[test]
     fn gpu_status_reads_the_runtime_file() {
         let d = tmp("gpu");
-        assert_eq!(gpu_status(&d), None);
+        assert_eq!(gpu_status(&[&d]), None);
         fs::write(d.join(GPU_FILE), "{\n  \"version\": 1,\n  \"vendor\": \"amd\",\n  \"vendor_id\": \"0x1002\",\n  \"name\": \"AMD Radeon RX 6600\"\n}\n").unwrap();
-        assert_eq!(gpu_status(&d), Some(GpuStatus { vendor: "amd".into(), name: "AMD Radeon RX 6600".into() }));
+        assert_eq!(gpu_status(&[&d]), Some(GpuStatus { vendor: "amd".into(), name: "AMD Radeon RX 6600".into() }));
         fs::write(d.join(GPU_FILE), "{\"vendor\": \"voodoo\"}").unwrap();
-        assert_eq!(gpu_status(&d), None);
+        assert_eq!(gpu_status(&[&d]), None);
         fs::write(d.join(GPU_FILE), "not json").unwrap();
-        assert_eq!(gpu_status(&d), None);
+        assert_eq!(gpu_status(&[&d]), None);
         let _ = fs::remove_dir_all(&d);
     }
 

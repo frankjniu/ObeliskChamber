@@ -47,7 +47,8 @@ void experimental_start();
 void experimental_gpu(uint32_t pci_vendor, const std::string& name);
 // The vendor bit of the GPU experimental_gpu() was given (0 before that, or for another vendor): the F1 tab's vendor notes.
 unsigned experimental_gpu_vendor();
-// The crash report's line (diag/crash.cpp): "experimental features on: ...\n", or empty when none.
+// The crash report's line (diag/crash.cpp): "experimental features on: ...\n" as experimental_start() found them (what this run uses;
+// F1 changes apply at the next start), or empty when none. Reads a fixed string: no config lookups or locks in the crash path.
 std::string experimental_report_text();
 
 }  // namespace nxrt

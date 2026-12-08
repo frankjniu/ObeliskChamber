@@ -24,10 +24,16 @@ namespace {
 
 constexpr const char* kTag = "experimental";
 std::atomic<unsigned> g_gpu_vendor{0};
+// What was on when the game started (experimental_start). Every feature takes effect at start, so the freeze dump and the crash report
+// name these, not what F1 has changed since; and the crash path reads a fixed string (no config lookups, no locks).
+std::string g_start_on;
+std::atomic<const char*> g_start_report{nullptr};
 
 const ExperimentalFeature kFeatures[] = {
 #include "experimental.inc"
+    {},   // an end mark, so an empty manifest still compiles; never counted (kCount)
 };
+constexpr size_t kCount = std::size(kFeatures) - 1;
 
 std::string lower_trim(const std::string& s) {
     size_t b = 0, e = s.size();
@@ -62,14 +68,14 @@ std::string json_str(const std::string& t) {
 }
 
 std::string freeze_text() {
-    const std::string on = experimental_on_text();
-    return on.empty() ? std::string() : "\nexperimental features on: " + on + "\n";
+    const char* on = g_start_report.load(std::memory_order_acquire);
+    return on && *on ? std::string("\n") + on : std::string();
 }
 
 }  // namespace
 
 const ExperimentalFeature* experimental_features(size_t* count) {
-    if (count) *count = std::size(kFeatures);
+    if (count) *count = kCount;
     return kFeatures;
 }
 
@@ -80,7 +86,7 @@ bool experimental_value_on(const ExperimentalFeature& f, const std::string& valu
         char* end = nullptr;
         const std::string v = lower_trim(value);
         const double x = std::strtod(v.c_str(), &end);
-        if (v.empty() || (end && *end)) return lower_trim(value) != lower_trim(f.def);   // not a number: compared as text
+        if (v.empty() || (end && *end)) return false;   // not a number: config_get_double reads the default, so it is off
         return x != std::strtod(f.def, nullptr);
     }
     return lower_trim(value) != lower_trim(f.def);
@@ -93,7 +99,8 @@ bool experimental_on(const ExperimentalFeature& f) {
 
 std::string experimental_on_text() {
     std::string out;
-    for (const ExperimentalFeature& f : kFeatures) {
+    for (size_t i = 0; i < kCount; ++i) {
+        const ExperimentalFeature& f = kFeatures[i];
         if (!experimental_on(f)) continue;
         if (!out.empty()) out += ", ";
         out += std::string("[") + f.section + "] " + f.key + " = " + config_get_str(f.section, f.key, f.def);
@@ -118,12 +125,14 @@ void experimental_start() {
     } else {
         NXLOG_W(kTag, "experimental features on: %s (launcher Settings > Experimental, or F1 > Experimental, turns them off)", on.c_str());
     }
+    g_start_on = on.empty() ? std::string() : "experimental features on: " + on + "\n";
+    g_start_report.store(g_start_on.c_str(), std::memory_order_release);
     diag_add_report(freeze_text);   // the freeze dump names them too
 }
 
 std::string experimental_report_text() {
-    const std::string on = experimental_on_text();
-    return on.empty() ? std::string() : "experimental features on: " + on + "\n";
+    const char* on = g_start_report.load(std::memory_order_acquire);
+    return on ? std::string(on) : std::string();
 }
 
 unsigned experimental_gpu_vendor() { return g_gpu_vendor.load(std::memory_order_relaxed); }
@@ -158,12 +167,11 @@ void experimental_gpu(uint32_t pci_vendor, const std::string& name) {
             return;
         }
     }
-    std::error_code ec;
-    std::filesystem::rename(tmp, file, ec);
-    if (ec) {
+    if (!MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING)) {   // as mods_dll.cpp writes <exe>_mods.json
+        const DWORD e = GetLastError();
         std::error_code rm;
         std::filesystem::remove(tmp, rm);
-        NXLOG_W(kTag, "cannot write %s: %s", file.string().c_str(), ec.message().c_str());
+        NXLOG_W(kTag, "cannot write the GPU status file (Windows error %lu)", static_cast<unsigned long>(e));
     }
 }
 

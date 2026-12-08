@@ -351,7 +351,11 @@ fn read_settings(app: AppHandle) -> Result<settings::SettingsDump, String> {
 #[tauri::command]
 fn gpu_status(app: AppHandle) -> Result<Option<settings::GpuStatus>, String> {
     let cfg = load_config(&app);
-    Ok(settings::gpu_status(&game_dir_of(&cfg, &need_repo(&cfg)?)))
+    let repo = need_repo(&cfg)?;
+    let game = game_dir_of(&cfg, &repo);
+    let exe = if package_tools().is_some() { game.join("ObeliskChamber.exe") } else { setup::exe_path(&repo) };   // as get_overview
+    let exe_dir = exe.parent().map(Path::to_path_buf).unwrap_or_else(|| game.clone());
+    Ok(settings::gpu_status(&[&game, &exe_dir]))
 }
 
 #[tauri::command]

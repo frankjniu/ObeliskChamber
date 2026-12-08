@@ -383,7 +383,7 @@ export const zh = {
     'settings.exp.otherVendor': '适用于 {vendors} 显卡；游戏上次运行在 {gpu} 上。',
     'settings.exp.gpuUnknown': '适用于 {vendors} 显卡。游戏运行一次后这里会显示你的显卡。',
     'settings.exp.byHand': '已在 ObeliskChamber.ini 中手动设为 {value}。',
-    'settings.exp.needsSetup': '保存后请按“设置”：所有着色器会重新翻译。',
+    'settings.exp.needsSetup': '保存后请按“开始构建”：所有着色器会重新翻译。',
     'settings.exp.confirm': '实验性功能可能导致游戏崩溃、画面异常或变慢。报告问题前请再关闭它们。要开启这一项吗？',
     'settings.exp.confirmYes': '开启',
 

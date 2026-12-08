@@ -15,7 +15,7 @@ export function valueOn(f, v) {
   if (f.compare === 'number') {
     const s = low(v);
     const x = s === '' ? NaN : Number(s);
-    if (Number.isNaN(x)) return s !== low(f.default);
+    if (Number.isNaN(x)) return false;   // not a number: the runtime reads the default, so it is off
     return x !== Number(f.default);
   }
   return low(v) !== low(f.default);

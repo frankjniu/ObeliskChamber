@@ -1566,9 +1566,10 @@ void experimental_page(Menu& m) {
             row(m, f.title, When::Restart, help.c_str());
             ImGui::PushID(static_cast<int>(i));
             const bool on = experimental_on(f);
-            any_on = any_on || on;
+            const bool by_env = std::strcmp(config_source(f.section, f.key), "env") == 0;
+            any_on = any_on || (on && !f.launcher_only && !by_env);   // only rows Turn all off can change
             const std::string now = config_get_str(f.section, f.key, f.def);
-            if (std::strcmp(config_source(f.section, f.key), "env") == 0) {
+            if (by_env) {
                 ImGui::TextDisabled(tr("%s (set by %s)"), now.c_str(), config_env_name(f.section, f.key).c_str());
             } else if (f.launcher_only) {
                 ImGui::TextDisabled(tr("%s: change it in the launcher (Settings > Experimental), then press Set up"), on ? tr("On") : tr("Off"));

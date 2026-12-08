@@ -189,6 +189,7 @@ impl Ini {
 
     /// Drops every line that sets `section.key` (both case-blind), keeping all other lines as they are. The runtime then uses the
     /// key's default again. The settings Experimental tab turns a feature off this way (runtime twin: ini_remove in ini_merge.cpp).
+    /// A comment on the same line (`key = 2 ; note`) goes with it; comment lines of their own stay.
     pub fn remove(&mut self, section: &str, key: &str) {
         let section = section.to_ascii_lowercase();
         let key = key.to_ascii_lowercase();

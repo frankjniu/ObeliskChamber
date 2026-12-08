@@ -52,6 +52,7 @@ NXTEST(ini_remove_keeps_comments_and_a_missing_final_newline) {
 
 NXTEST(config_remove_takes_the_key_out_of_the_file_and_the_values) {
     const std::string path = (std::filesystem::temp_directory_path() / "nxrt_experimental_remove.ini").string();
+    const std::string before = config_file_path();   // put back after, so a later test never writes into the temp file
     {
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
         out << "[nvn]\nsplit_submit_ms = 2\nreplay_threads = 2\n";
@@ -66,6 +67,7 @@ NXTEST(config_remove_takes_the_key_out_of_the_file_and_the_values) {
     CHECK_EQ(read_all(path), std::string("[nvn]\nreplay_threads = 2\n"));
     CHECK(config_remove("nvn", "split_submit_ms", &err));   // nothing left to take out: still true, the file unchanged
     CHECK_EQ(read_all(path), std::string("[nvn]\nreplay_threads = 2\n"));
+    config_load_file(before.c_str());   // "" or the old file; then cleared as the other tests expect
     config_clear();
     std::error_code ec;
     std::filesystem::remove(path, ec);
@@ -94,15 +96,15 @@ NXTEST(value_on_compares_by_meaning) {
     CHECK(experimental_value_on(*num, "3"));      // set by hand to another value: still on
     CHECK(!experimental_value_on(*num, "0.0"));
     CHECK(!experimental_value_on(*num, " 0 "));
+    CHECK(!experimental_value_on(*num, ""));       // config_get_double reads the default for these, so they are off
+    CHECK(!experimental_value_on(*num, "fast"));
 }
 
 NXTEST(on_text_lists_what_the_ini_sets) {
     config_load_string("[nvn]\nsplit_submit_ms = 2\nnarrow_update_barriers = false\n");
     CHECK_EQ(experimental_on_text(), std::string("[nvn] split_submit_ms = 2"));
-    CHECK_EQ(experimental_report_text(), std::string("experimental features on: [nvn] split_submit_ms = 2\n"));
     config_load_string("[nvn]\nreplay_threads = 2\n");
     CHECK(experimental_on_text().empty());
-    CHECK(experimental_report_text().empty());
     config_clear();
 }
 

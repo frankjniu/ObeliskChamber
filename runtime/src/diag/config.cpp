@@ -33,6 +33,9 @@ struct Seen {
 };
 
 std::mutex g_mu;
+// One ini edit at a time (config_write, config_remove): each reads, changes and renames the whole file through <ini>.tmp, so two at
+// once (F1 and the save-slot writer) could lose one edit. Never taken while g_mu is held.
+std::mutex g_file_mu;
 // canonical id ("section" 0x1F "key", lower-case) -> value. config_set values live here too (source "ini").
 std::unordered_map<std::string, std::string> g_ini;
 // every key read so far, keyed by canonical id, ordered for a stable dump.
@@ -292,6 +295,7 @@ bool config_write(const char* section, const char* key, const std::string& value
         if (err) *err = "no ini file in use";
         return false;
     }
+    std::lock_guard<std::mutex> file_lock(g_file_mu);
     // A value parse_line would cut (a comment character after a space, edge spaces, a leading quote) is written quoted.
     std::string v = value;
     bool quote = !v.empty() && (is_space(v.front()) || is_space(v.back()) || v.front() == '"');
@@ -340,6 +344,7 @@ bool config_remove(const char* section, const char* key, std::string* err) {
         if (err) *err = "no ini file in use";
         return false;
     }
+    std::lock_guard<std::mutex> file_lock(g_file_mu);
     std::string base;
     {
         std::ifstream in(path, std::ios::binary);
