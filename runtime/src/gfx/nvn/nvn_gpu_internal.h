@@ -242,6 +242,9 @@ bool out_add(uint64_t addr, VkDeviceSize size, VkBuffer mbuf, VkDeviceSize moff,
 bool out_exact(uint64_t addr, VkDeviceSize size, VkBuffer* buf, VkDeviceSize* off);
 // Some page of [addr, +size) holds a result that is newer in the copy than in the pool.
 bool out_overlaps(uint64_t addr, uint64_t size);
+// The pages out_flush(cb, addr, size) would copy back now: the union [*lo, *hi) of the live results sharing a page with [addr, +size)
+// (false: none). [nvn] async_chains (nvn_replay.cpp) checks a main dispatch's copy-backs against the async work before it records them.
+bool out_extent(uint64_t addr, uint64_t size, uint64_t* lo, uint64_t* hi);
 // Moves whenever the held results change: out_overlaps' answer for a range is the same while it stays (rt agent, notes/rt.md).
 uint64_t out_gen();
 // No result held now in [addr, +size) was added since out_gen() was `gen`, given none was there then (false when the log of additions does

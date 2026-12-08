@@ -5383,8 +5383,9 @@ void verify_capture_dispatch(const ShaderInfo& cs, const ProgLayout& pl, uint32_
 //  * Start: the segment waits for a "mark", a value signalled by a split of the main submission (split_submission). Everything the main
 //    queue was given before the mark is complete and visible when the segment starts.
 //  * Join: before the first main command after the segment that touches what the segment touches (its buffers by page, its images
-//    whatever the access, any image when one side samples the texture pool), before any main dispatch, before compute results that
-//    share pages with it are copied back, and at the end of the submission at the latest, the main submission is split again and its
+//    whatever the access, any image when one side samples the texture pool), before a main dispatch that touches them (main_free: its
+//    bindings, indirect arguments and the copy-backs it would record) or whose bindings are not all followed or sample the texture pool,
+//    before compute results that share pages with it are copied back, and at the end of the submission at the latest, the main submission is split again and its
 //    later parts wait for the segment's value (when the split is refused, the part being recorded waits as a whole: later, still right).
 //    The segment never outlives its submission, so its slot's descriptor sets, upload memory, deferred destruction and the serial the
 //    game waits for keep their meaning.
@@ -5417,8 +5418,11 @@ constexpr uint32_t kAnchorBack = 8;   // frames in a row before the learned anch
 enum Fallback { kFbIndirect, kFbTrace, kFbBinding, kFbPool, kFbOverlapList, kFbSplit, kFbCb, kFbN };
 const char* const kFbName[kFbN] = {"indirect", "traced submission", "binding not followed", "texture pool", "also in compute_overlap", "no split here",
                                    "no command buffer"};
-enum Join { kJoinDraw, kJoinDispatch, kJoinOp, kJoinOut, kJoinEnd, kJoinN };
-const char* const kJoinName[kJoinN] = {"draw", "main dispatch", "other command", "compute result copy or fill", "end of submission"};
+// kJoinDispatch: a main dispatch that touches what the segments touch; kJoinDispatchAny: one whose bindings are not all followed or that
+// samples the texture pool (before the conflict check, every main dispatch joined, as kJoinDispatchAny would now).
+enum Join { kJoinDraw, kJoinDispatch, kJoinDispatchAny, kJoinOp, kJoinOut, kJoinEnd, kJoinN };
+const char* const kJoinName[kJoinN] = {"draw", "main dispatch (conflict)", "main dispatch (not followed or texture pool)", "other command",
+                                       "compute result copy or fill", "end of submission"};
 
 struct State {
     bool loaded = false, on = false, decl = false;   // decl: [nvn] declared_slots (or turned on by the chains)
@@ -5441,6 +5445,7 @@ struct State {
     uint32_t seg_b = 0;
     CsSet seg;                          // what the open segment touches (buffer pages, whole images)
     bool running = false, r_all = false;
+    bool in_main = false;               // a main dispatch is being recorded beside the running segments (main_dispatch .. end_dispatch)
     CsSet R;                            // what the submitted, not yet joined segments touch
     uint32_t run_b = 0;
     uint64_t async_max = 0;             // the last async value of this submission
@@ -5457,6 +5462,8 @@ struct State {
     // statistics (periodic line)
     uint64_t n_seg = 0, n_disp = 0, n_early = 0, n_late = 0, late_passes = 0, n_join = 0, join_passes = 0, n_arms = 0, n_rearms = 0;
     uint64_t n_join_busy = 0, n_anchor_back = 0;   // joins that found the async work unfinished (a GPU wait); anchor moves back
+    uint64_t n_main_beside = 0;         // main dispatches recorded while segments ran, without a join (they touch nothing the segments touch)
+    uint64_t n_join_inside = 0;         // joins from inside such a dispatch (a copy-back or fill main_free did not foresee): no split there
     uint64_t fb[kFbN] = {}, jn[kJoinN] = {};
     uint64_t log_at = 0;
 };
@@ -5617,9 +5624,12 @@ uint64_t split_main(bool mark) {
 
 // split: the parts after this point wait (a split here). At the end of the submission (kJoinEnd) no split is needed: its last part waits
 // for chain_wait anyway (flush_batch).
+// Inside a main dispatch that went on without a join (in_main: its pipeline may be bound, its shadows copied in) no split either: the part
+// being recorded waits as a whole (later than needed, still right: everything the segments wait for was handed to the GPU before them).
 void join(int why) {
     if (!st.running) return;
-    if (why != kJoinEnd) {
+    if (st.in_main) ++st.n_join_inside;
+    else if (why != kJoinEnd) {
         end_pass();
         split_main(false);
     }
@@ -5790,13 +5800,47 @@ void before_op(const RecordReader& r) {
     check(n, kJoinOp);
 }
 
-// A dispatch that stays on the main queue, before it records anything.
+// While segments run: what the main dispatch about to be recorded (n, from cs_collect with all_images) may touch is clear of R. n is
+// widened first to what the dispatch records besides its bindings: its buffer ranges to whole pages (mirror fills and shadow copies of
+// the pool copy work by pages) and, where a range shares a page with a held compute result, every held result out_flush would copy back
+// for it (compute_out_guard and held_or_pool, indirect arguments included: writes of the pool). Then touches(): its writes against
+// anything R touches, its reads against R's writes, any image R uses (a layout change by prepare_textures, or its pass end, on an image
+// the async queue is using). With [nvn] cs_ssbo_readonly its read-only storage buffers are copied into the shadow kept for that range,
+// which a segment binding the same range may be reading: any shared buffer page counts then. Barriers it records are the main queue's
+// own (memory barriers: they order nothing on the async queue; layout changes only on its own images, checked above).
+bool main_free(CsSet& n) {
+    if (st.r_all || n.pool) return false;
+    normalise(n);
+    std::vector<CsRange> back;
+    auto held = [&](const std::vector<CsRange>& v) {
+        for (const CsRange& r : v) {
+            uint64_t lo = 0, hi = 0;
+            if (out_overlaps(r.a, r.b - r.a) && out_extent(r.a, r.b - r.a, &lo, &hi)) back.push_back({lo, hi});
+        }
+    };
+    held(n.rd);
+    held(n.wr);
+    n.wr.insert(n.wr.end(), back.begin(), back.end());
+    if (touches(st.R, n)) return false;
+    return !(cs_ssbo_readonly_on() && cs_overlap(n.rd, st.R.rd));
+}
+
+// A dispatch that stays on the main queue, before it records anything. While segments run it joins them only when it touches what they
+// touch (main_free) or when that cannot be told (bindings cs_collect does not follow, the texture pool); otherwise it is recorded beside
+// them (in_main until end_dispatch: a copy-back or fill inside it that main_free did not foresee still joins, without a split, through
+// note_write / note_out_all). The join comes before its pipeline bind, shadow copies and held results of its own.
 void main_dispatch(const ProgLayout& pl, uint64_t indirect) {
     close_segment();
-    if (st.running) { join(kJoinDispatch); return; }   // shadow copies and held results of its own: never between its bind and its work
     if (!tracking()) return;
     CsSet& n = st.tmp;
-    if (!cs_collect(pl, indirect, n, true)) { conflict(kJoinDispatch); return; }
+    if (!cs_collect(pl, indirect, n, true)) { conflict(kJoinDispatchAny); return; }
+    if (st.running) {
+        if (n.pool) { join(kJoinDispatchAny); return; }   // any texture: not followed
+        if (!main_free(n)) { join(kJoinDispatch); return; }
+        st.in_main = true;
+        ++st.n_main_beside;
+        return;
+    }
     check(n, kJoinDispatch);
 }
 
@@ -5863,6 +5907,7 @@ bool start(const ShaderInfo& cs, const ProgLayout& pl, uint64_t indirect) {
 }
 
 void end_dispatch() {
+    st.in_main = false;
     if (!st.swapped) return;
     F->cb = st.main_cb;
     st.swapped = false;
@@ -5890,7 +5935,7 @@ void begin_submit(const Frame& f) {
     st.conflict_b = 0;
     st.armed = st.arm_dirty = false;
     st.rearms = 0;
-    st.seg_open = st.swapped = st.running = st.r_all = st.first_done = st.first_all = false;
+    st.seg_open = st.swapped = st.running = st.r_all = st.first_done = st.first_all = st.in_main = false;
     st.R.clear();
     st.async_max = 0;
     st.live = f.split_ok && !g_trace && chain_alive();
@@ -5945,7 +5990,7 @@ void abort_submit() {
     if (st.seg_open) chain_discard();     // its command buffer is never submitted
     st.acb = VK_NULL_HANDLE;
     if (st.async_max) chain_wait_host(st.async_max);   // bounded (1 s)
-    st.swapped = st.seg_open = st.running = false;
+    st.swapped = st.seg_open = st.running = st.in_main = false;
     st.R.clear();
     st.live = false;
 }
@@ -5971,15 +6016,17 @@ void frame_presented() {
     }
     NXLOG_I(kTag, "async chains: %llu segments (%llu dispatches) on the async queue; early %llu (mark right before), late %llu (armed mark, %.1f pass "
             "begins recorded between mark and segment on average); arms %llu, re-arms %llu; joins %llu after %.1f pass begins on average, "
-            "by what: %s; %llu of them found the async work unfinished (the main queue waited on the GPU); learned anchor moved back %llu "
+            "by what: %s; %llu of them found the async work unfinished (the main queue waited on the GPU), %llu came from inside a main "
+            "dispatch (no split); %llu main dispatches recorded beside running segments without a join; learned anchor moved back %llu "
             "times; fallbacks to the main queue: %s",
             static_cast<unsigned long long>(st.n_seg), static_cast<unsigned long long>(st.n_disp), static_cast<unsigned long long>(st.n_early),
             static_cast<unsigned long long>(st.n_late), st.n_late ? static_cast<double>(st.late_passes) / static_cast<double>(st.n_late) : 0.0,
             static_cast<unsigned long long>(st.n_arms), static_cast<unsigned long long>(st.n_rearms), static_cast<unsigned long long>(st.n_join),
             st.n_join ? static_cast<double>(st.join_passes) / static_cast<double>(st.n_join) : 0.0, jns.c_str(),
-            static_cast<unsigned long long>(st.n_join_busy), static_cast<unsigned long long>(st.n_anchor_back), fbs.empty() ? "none" : fbs.c_str());
+            static_cast<unsigned long long>(st.n_join_busy), static_cast<unsigned long long>(st.n_join_inside),
+            static_cast<unsigned long long>(st.n_main_beside), static_cast<unsigned long long>(st.n_anchor_back), fbs.empty() ? "none" : fbs.c_str());
     st.n_seg = st.n_disp = st.n_early = st.n_late = st.late_passes = st.n_join = st.join_passes = st.n_arms = st.n_rearms = 0;
-    st.n_join_busy = st.n_anchor_back = 0;
+    st.n_join_busy = st.n_anchor_back = st.n_main_beside = st.n_join_inside = 0;
     std::fill(std::begin(st.fb), std::end(st.fb), 0);
     std::fill(std::begin(st.jn), std::end(st.jn), 0);
 }
