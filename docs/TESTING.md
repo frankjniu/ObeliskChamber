@@ -53,7 +53,11 @@ builds come from the developer build, which applies none).
 
 The game is started with the case's environment (`NXRT_<SECTION>_<KEY>`), its own log, run record, screenshot and script output folders
 inside the case folder, the mouse kept off the menus, screenshot thumbnails on and the display kept awake. A run still going at the
-case's `timeout_s` is stopped. A crash or freeze report the game wrote next to its exe during the run is copied into the case folder.
+case's `timeout_s` is stopped. The game window is kept in the foreground for the whole run: once a second the runner checks it and
+raises it again when another program's window is in front, and writes the count and the seconds away to `focus.txt` in the case
+folder. It counts a loss only after the game's window first had the foreground and only after two samples in a row away (no
+foreground at all, as on the lock screen, is skipped), so a loss shorter than about 2 s is not seen. Machine file
+`"keep_focus": false` turns it off (on a PC someone works at during a suite: raising sends their keys to the game). A crash or freeze report the game wrote next to its exe during the run is copied into the case folder.
 Then the case's checks read what the run left behind, the result is compared with the last good run of the same case on this PC
 (`work\tests\history.jsonl`: new error lines, first frame, load time, frame rates, the driver), and a case with `reruns` is tried again
 when it fails: passing on a rerun is "flaky", not "pass".
@@ -129,7 +133,8 @@ A and B alternating in pairs (A B, B A, ...) so drift falls on both sides, up to
 `walk`, `camera`) or `--route`. A run that did not pass is left out and named. The table compares the sides per scene (mean fps, 1% low,
 worst frame, render thread replay, frames over 50 ms) and per run (all loads, first frame, hitches, peak working set): a metric whose
 ranges are apart is a difference, overlapping ranges are noise. A run counts only when its route reached its end (`route_complete`):
-exit 0 alone also comes from a window closed by hand, and such a run is left out with the reason.
+exit 0 alone also comes from a window closed by hand, and such a run is left out with the reason. A run whose window lost the
+foreground after it first had it is left out too, with the count and seconds.
 
 Each row also has statistics, for reading: a two-sided Mann-Whitney `p` (exact over every split of the runs up to 8 + 8 runs, sampled with a fixed seed
 above; with 3 + 3 it can't go below 0.10, with 5 + 5 not below 0.008), a seeded 95% bootstrap interval of the median difference, the spread (pooled standard deviation in
