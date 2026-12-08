@@ -188,8 +188,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
             AmpereTranslator.NativeIAbs ? ctx.IAbsolute(v) : ctx.IMultiply(v, ctx.BitwiseOr(ctx.ShiftRightS32(v, Const(31)), Const(1)));
 
         // FMZ (FMUL, FFMA, HMUL2, HFMA2): the hardware's product is 0 when either factor is 0, even times Inf or NaN, so FMUL
-        // gives 0 and FFMA gives c. Without TranslationFlags.Fmz (the default) the mode is ignored, as before: the product is
-        // IEEE (0 * Inf = NaN). With it, a select on "a == 0 || b == 0" after the product, as our former spirv-fmz change to
+        // gives +0 and FFMA gives c + (+0) (so c = -0 gives +0, as the +0 product would). Without TranslationFlags.Fmz (the default) the mode is ignored, as before: the product is
+        // IEEE (0 * Inf = NaN). Denormal factors are not treated as zero (drivers differ on fp32 denormals). With it, a select on "a == 0 || b == 0" after the product, as our former spirv-fmz change to
         // Ryujinx's Maxwell emitter did (from SuperMarioWonderRecomp tools/maxwell, MIT, BelmanteGu; EmitFmul/EmitFfma there).
         static bool Fmz(EmitterContext ctx, SassInst i) => ctx.TranslatorContext.Options.Flags.HasFlag(TranslationFlags.Fmz) && AmpereTranslator.CarriesFmz(i);
         static IrOperand FmzZero(EmitterContext ctx, IrOperand a, IrOperand b) =>
@@ -358,7 +358,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     {
                         IrOperand a = FSrc(ctx, o[1]), b = FSrc(ctx, o[2]), c = FSrc(ctx, o[3]);
                         IrOperand r = ctx.FPFusedMultiplyAdd(a, b, c);
-                        if (Fmz(ctx, i)) r = ctx.ConditionalSelect(FmzZero(ctx, a, b), c, r);
+                        if (Fmz(ctx, i)) r = ctx.ConditionalSelect(FmzZero(ctx, a, b), ctx.FPAdd(c, ConstF(0f)), r); // +0 product + c: -0 + +0 = +0
                         Dst(ctx, o[0], FinishF(ctx, i, r));
                         return;
                     }
@@ -1048,7 +1048,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                         for (int n = 0; n < 2; n++)
                         {
                             r[n] = ctx.FPFusedMultiplyAdd(a[n], b[n], c[n]);
-                            if (Fmz(ctx, i)) r[n] = ctx.ConditionalSelect(FmzZero(ctx, a[n], b[n]), c[n], r[n]);
+                            if (Fmz(ctx, i)) r[n] = ctx.ConditionalSelect(FmzZero(ctx, a[n], b[n]), ctx.FPAdd(c[n], ConstF(0f)), r[n]);
                         }
                         break;
                     }
