@@ -152,6 +152,50 @@ Instruction forms only never-drawn shaders use: `sassdecode --forms <corpus> --o
 shaders covers their forms; a form only never-drawn shaders hold is the short list to check on purpose. Compute is left out unless
 `--include-compute` (the key file does not record it).
 
+## Constant-buffer census and bake (measurement)
+
+Question: if the constant-buffer words a hot shader reads that never change during play were constants in the shader, would the NVIDIA
+driver give it fewer registers (the 4K lighting fragment shader 6385c299 is limited by registers per thread)? Three steps; the census and
+the baked modules hold the game's values, so they stay on the tester's PC, never in the repo.
+
+1. **Census** (a game session; runtime/docs/CONFIG_DEV.md, `[nvn] cbuf_census`). In `nxrt.ini`:
+
+       [nvn]
+       cbuf_census = 6385c299,ee541a5d
+       cbuf_census_frames = 3600
+
+   The log says `cbuf_census on: ...` at start and `cbuf_census: <hash> first draw, N constant banks tracked` when a listed shader is
+   first drawn or dispatched. After 3600 presented frames from that draw (or at shutdown) it writes `cbuf_census_<hash>.tsv` beside the
+   log and one line per bank: `cbuf_census: <hash> c3 words 412: 380 constant, 20 per-frame, 12 per-draw, 0 not seen (...)`. TSV
+   columns: `bank set binding word offset static draws distinct constant per_frame_only first values`. `static` = the SPIR-V reads the
+   word with constant indices (only those can be baked); a bank that is also indexed with a computed index gets every word up to
+   `cbuf_census_max_words` as `static = no` rows. `constant` = one value in every draw that saw it; `per_frame_only` = it changed, but
+   never between two draws of one frame. Play the scenes the shader must be right in (several maps, day and night, menus over the scene,
+   another resolution): a word one session never changed may change in another. Leave the census off in timing runs.
+2. **Bake** (`cbuf_bake.py`, offline):
+
+       python tools/shaders/cbuf_bake.py --spv <cache>/spirv/<hash>.spv --census cbuf_census_<hash>.tsv [--census second_session.tsv] --out <work>/baked/<hash>.spv [--banks 3,24] [--session-words]
+
+   Replaces each OpLoad of a word that is `static`, seen and `constant` (in every `--census` file, with the same value unless
+   `--session-words`) by an OpConstant of the census value (a whole-vec4 load of four such words: an OpConstantComposite); the access
+   chains stay, so the module keeps the same bindings. Writes `<hash>.spv`, `<hash>.baked.tsv` (the words baked and their values) and
+   copies `results.tsv` from the input folder; then `spirv-val --target-env vulkan1.3 <work>/baked/<hash>.spv` (done by the tool when
+   spirv-val is on PATH or in `VULKAN_SDK`; `--no-val` skips it). `--self-test` bakes a small module of its own and checks it. For the
+   lighting shader the game draws the edited module (`lighting_edit.py`): bake `<cache>/edited/<hash>.spv` as well to compare edited
+   against edited+baked.
+3. **Registers and exactness** (`nxrt_shader_verify`, below):
+
+       nxrt_shader_verify --a <cache>\spirv --b <work>\baked --hashes <hash> --stats --finite --cbuf-values <work>\baked --out bake_verify.tsv
+
+   `--stats` adds `A regs N, binary B; B regs M, binary C` (plain against baked) from the pipelines the check makes. `--cbuf-values`
+   writes the baked words (`<hash>.baked.tsv` in a folder, or a file given directly; a census TSV works too, its `constant = yes` rows)
+   over the seeded uniform buffers in both runs, so A reads in its buffers the values B has as constants and the normal A-against-B
+   comparison applies: `pass` means the bake is exact for those inputs. Without `--cbuf-values` the seeds differ from the baked words and
+   a `fail` says nothing.
+
+A lower register count is the reason to go on (a runtime path that picks a baked variant while the words keep their census values, behind
+a switch, with an A/B); the census alone changes nothing in the game.
+
 ## Shader verifier (`nxrt_shader_verify`, runtime/apps/shader_verify.cpp)
 
 Runs two translations of the same shader on the GPU with identical seeded inputs and compares every output word (any NaN equals any NaN).

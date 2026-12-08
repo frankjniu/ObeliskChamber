@@ -758,6 +758,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## tools/shaders
 
+- `cbuf_bake.py` (531)
 - `fp16_census.py` (167)
 - `frag_to_compute.py` (277)
 - `inspect_subgroups.py` (64) Count subgroup-dependent modules in a translated shader cache.
