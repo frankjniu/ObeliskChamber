@@ -602,6 +602,20 @@ bool split_submission(Frame& f) {
 
 uint64_t split_count() { return g_splits.load(std::memory_order_relaxed); }
 
+namespace {
+// [nvn] split_auto_share, split_auto_wait_us (auto tuning): the share of recent presents that must have waited on the GPU, and the wait that
+// counts. Laptop Dec 8 (1440p, CPU-heavy areas): 35-49% of presents waited >= 0.2 ms and auto still split 1-1.8 times a frame for no fps,
+// so the defaults ask for nearly every frame to wait.
+double split_auto_share() {
+    static const double v = std::clamp(nxrt::config_get_double("nvn", "split_auto_share", 0.8), 0.05, 1.0);
+    return v;
+}
+uint64_t split_auto_wait_us() {
+    static const uint64_t v = static_cast<uint64_t>(std::max<int64_t>(0, nxrt::config_get_int("nvn", "split_auto_wait_us", 500)));
+    return v;
+}
+}  // namespace
+
 // [nvn] split_submit_ms = auto. Render thread.
 bool split_auto_on() {
     static const bool on = [] {
@@ -611,7 +625,8 @@ bool split_auto_on() {
         for (char& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         const bool a = v == "auto";
         if (a) NXLOG_I(kTag, "split_submit_ms auto on: a submission is split at a pass boundary only while the GPU has run out of work and "
-                             "recent frames waited on the GPU");
+                             "recent frames waited on the GPU (share %.2f of presents, waits of %llu us or more)", split_auto_share(),
+                       static_cast<unsigned long long>(split_auto_wait_us()));
         return a;
     }();
     return on;
@@ -629,7 +644,7 @@ bool split_auto_now() {
         }
         vk_gauge_semaphores().add(1);
     }
-    if (g->split_bound < 0.5) return false;         // recent frames did not wait on the GPU: the CPU side sets the pace, splits would only cost
+    if (g->split_bound < split_auto_share()) return false;         // recent frames did not wait on the GPU: the CPU side sets the pace, splits would only cost
     g->split_checks++;
     if (read_completed() < g->flushed) return false;   // earlier submissions still run: the GPU has work
     if (g->split_sent) {                             // and the parts of this submission already handed over
@@ -651,7 +666,7 @@ void split_auto_present() {
     const bool gap = now - g->split_prev_present > std::chrono::milliseconds(50);
     g->split_prev_present = now;
     if (gap) return;
-    const bool behind = waited_us >= 200;
+    const bool behind = waited_us >= split_auto_wait_us();
     g->split_bound = g->split_bound * 0.95 + (behind ? 0.05 : 0.0);
     g->split_presents++;
     if (behind) g->split_bound_presents++;
