@@ -26,6 +26,7 @@
 #include "nxrt/runlog.h"
 #include "nxrt/config.h"
 #include "nxrt/diag.h"
+#include "nxrt/experimental.h"
 #include "nxrt/gauge.h"
 #include "nxrt/memguard.h"
 #include "nxrt/gfx.h"
@@ -36,6 +37,7 @@
 #include "vk_gauges.h"
 #include "vk_layer_filter.h"
 #include "video_alloc_stats.h"
+#include "submit_timeline.h"
 #include "extras/framegen.h"
 #include "extras/framegen_ffx.h"
 #include "extras/temporal.h"
@@ -664,6 +666,15 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
         return false;
     };
 
+    if (want_validation && has_layer(kValidationLayer)) {
+        // the layer's own instance extensions (VK_EXT_validation_features: SyncVal below) are listed only when asked by layer name
+        uint32_t ln = 0;
+        vkEnumerateInstanceExtensionProperties(kValidationLayer, &ln, nullptr);
+        std::vector<VkExtensionProperties> lexts(ln);
+        vkEnumerateInstanceExtensionProperties(kValidationLayer, &ln, lexts.data());
+        lexts.resize(ln);
+        iexts.insert(iexts.end(), lexts.begin(), lexts.end());
+    }
     nxrt::gpu_capture::layer_check(has_layer("VK_LAYER_RENDERDOC_Capture"));   // [gfx] renderdoc: no layer, no captures
     std::vector<const char*> inst_layers, inst_exts;
     if (want_validation) {
@@ -698,6 +709,10 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     vfeat.pEnabledValidationFeatures = enables;
     const bool vfeat_ok = validation_ && has_iext(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
     if (vfeat_ok) inst_exts.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+    // the validation suite (tools/test/suites/validation.json) checks for this line: without the extension the layer runs without SyncVal.
+    // SyncVal over the extra queues (async compute, frame generation): idea from Dark-Emblem's v1.2.0 release notes (closed source:
+    // the idea only)
+    if (validation_) NXLOG_I(kTag, "validation: synchronization validation %s", vfeat_ok ? "on" : "off (no VK_EXT_validation_features)");
     extras::xess_instance_setup(iexts, inst_exts);   // XeSS's instance extensions, when it is chosen (temporal_xess.cpp)
 
     VkDebugUtilsMessengerCreateInfoEXT dbg = {VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
@@ -878,6 +893,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT apage = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PAGEABLE_DEVICE_LOCAL_MEMORY_FEATURES_EXT};
     VkPhysicalDeviceShaderAtomicFloatFeaturesEXT aaf = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
     VkPhysicalDeviceFaultFeaturesEXT afault = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
+    VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR apexe = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
     std::vector<const char*> dev_exts;
     void* chain = nullptr;
     auto add_ext = [&](const char* name, void* feat_struct) {
@@ -894,6 +910,24 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     // after a device loss, what the driver knows about the fault (faulting address, the vendor's fault code) for the report (#121).
     // [gfx] device_fault = false: not enabled.
     const bool x_fault = config_get_bool("gfx", "device_fault", true) && add_ext(VK_EXT_DEVICE_FAULT_EXTENSION_NAME, &afault);
+    // [prof] submit_timeline (measurement only): GPU timestamps related to QueryPerformanceCounter (submit_timeline.h). Not asked for otherwise.
+    bool x_cal = false;
+    if (timeline::wanted() && has_dext(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) && vkGetPhysicalDeviceCalibrateableTimeDomainsEXT) {
+        uint32_t nd = 0;
+        vkGetPhysicalDeviceCalibrateableTimeDomainsEXT(physical_, &nd, nullptr);
+        std::vector<VkTimeDomainEXT> doms(nd);
+        if (nd) vkGetPhysicalDeviceCalibrateableTimeDomainsEXT(physical_, &nd, doms.data());
+        bool has_dev = false, has_qpc = false;
+        for (uint32_t i = 0; i < nd; i++) {
+            has_dev = has_dev || doms[i] == VK_TIME_DOMAIN_DEVICE_EXT;
+            has_qpc = has_qpc || doms[i] == VK_TIME_DOMAIN_QUERY_PERFORMANCE_COUNTER_EXT;
+        }
+        if (has_dev && has_qpc) {
+            dev_exts.push_back(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+            x_cal = true;
+        }
+        if (!x_cal) NXLOG_W(kTag, "submit timeline: no QPC/device calibrated time domains: CPU and GPU times will not line up");
+    }
     // [gfx] gpu_checkpoints (default off; #121): NVIDIA's diagnostic checkpoints, a marker before every draw and dispatch; after a device loss
     // the driver says which marker the GPU last reached, and the report names those shaders. It costs some GPU time: for test builds.
     bool x_ckpt = false, x_amdmark = false;
@@ -905,6 +939,10 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
         dev_exts.push_back(VK_AMD_BUFFER_MARKER_EXTENSION_NAME);
         x_amdmark = true;
     }
+    // [nvn] pipeline_stats (measurement, default empty; nvn_pipeline_stats.cpp): the driver's statistics of each compiled pipeline (registers,
+    // instructions, ...). Enabled only when that key is set, so the device is exactly as before otherwise.
+    const bool x_pexe = !config_get_str("nvn", "pipeline_stats", "").empty() &&
+                        add_ext(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME, &apexe);
     const bool x_dcc = add_ext(VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME, &adcc);
     const bool x_dce = add_ext(VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME, &adce);
     const bool x_cbc = add_ext(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME, &acbc);
@@ -1031,6 +1069,13 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     features_.index_type_uint8 = x_u8 && au8.indexTypeUint8;
     features_.buffer_float32_atomic_add = x_af && aaf.shaderBufferFloat32AtomicAdd;
     features_.device_fault = x_fault && afault.deviceFault;
+    features_.pipeline_executable_info = x_pexe && apexe.pipelineExecutableInfo;
+    if (!config_get_str("nvn", "pipeline_stats", "").empty())
+        NXLOG_I(kTag, "pipeline statistics ([nvn] pipeline_stats): %s", features_.pipeline_executable_info ? "on" :
+                x_pexe ? "the driver lists VK_KHR_pipeline_executable_properties but not its feature: off" :
+                "this driver does not offer VK_KHR_pipeline_executable_properties: off");
+    if (features_.pipeline_executable_info && config_get_str("log", "repeat_limit", "30") != "0")
+        NXLOG_W(kTag, "pipeline statistics: set [log] repeat_limit = 0, or most 'pipeline stats:' lines are left out of the log");
     features_.gpu_checkpoints = x_ckpt;
     features_.buffer_marker_amd = x_amdmark;
     if (features_.transform_feedback) {   // transformFeedbackQueries is a property: the primitive counters of indirect draws under feedback need it
@@ -1190,6 +1235,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
         vkGetDeviceProcAddr = sl_gdpa;
     }
     volkLoadDevice(device_);
+    timeline::set_qpc_domain(x_cal);
     driver_allocate_memory = vkAllocateMemory;
     driver_free_memory = vkFreeMemory;
     vkAllocateMemory = counted_allocate_memory;
@@ -1343,6 +1389,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
         uint64_t vram = 0;
         for (uint32_t i = 0; i < mp.memoryHeapCount; i++)
             if (mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) vram = std::max<uint64_t>(vram, mp.memoryHeaps[i].size);
+        experimental_gpu(props_.vendorID, props_.deviceName);   // <exe>_gpu.json: the launcher's Experimental tab notes rows meant for another GPU vendor
         runlog_gpu(props_.deviceName, props_.vendorID, props_.deviceID, drv.driverName, drv.driverInfo, props_.driverVersion, props_.apiVersion, vram);
         // validation messages as gauges: the run record's exit summary and the soak lines carry them ([gfx] validation)
         Impl* im = impl_;

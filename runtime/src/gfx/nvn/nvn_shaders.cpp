@@ -3,8 +3,8 @@
 // Also: the reflection of Wonder's runtime/src/nvn/nvn_spirv_reflect.cpp is in this file too (one source file builds it).
 // NVN shader stages -> offline-translated SPIR-V (nvn_shaders.h, SuperMarioWonderRecomp docs/nvn/TRANSLATOR.md "Runtime side").
 //
-// The meaning of each binding comes from the translator's own naming and numbering (Ryujinx.Graphics.Shader,
-// Translation/ResourceManager.cs): uniform buffers are "<stage>_c<k>" at binding stageSlot * 18 + 1 + k, storage
+// The meaning of each binding comes from the translator's own naming and numbering (tools/shaders/translate/
+// ResourceManager.cs, from Ryujinx.Graphics.Shader's): uniform buffers are "<stage>_c<k>" at binding stageSlot * 18 + 1 + k, storage
 // buffers "<stage>_s<slot>", textures "<stage>_t_tcb_<word hex>" (handle in the texture bank c[2]) or
 // "<stage>_t_cb<k>_<word hex>" (handle in c[k]), images "<stage>_i_..." likewise with a format suffix. The one thing
 // neither the names nor the numbers carry is the c[0] offset a storage buffer's address was loaded from; that comes
@@ -119,13 +119,14 @@ ShaderControl read_control(const uint8_t* control) {
     c.valid = rd32(control) == kShaderControlMagic;
     if (c.valid && rd32(control + 4) == 201) {
         // NVN2 (Switch 2) layout, from the game's GLSLC outputs (tools/shaders/docs/AMPERE.md section 3): program length +0x38,
-        // constants +0x3c/+0x40, code area +0x44, shared memory +0x50, stage u16 +0x56, compute work group +0x58.
+        // constants +0x3c/+0x40, code area +0x44, registers +0x4c (inferred), shared memory +0x50, stage u16 +0x56, compute work group +0x58.
         c.nvn2 = true;
         c.program_size = rd32(control + 0x38);
         c.const_size = rd32(control + 0x3c);
         c.const_offset = rd32(control + 0x40);
         c.code_size = rd32(control + 0x44);
         c.shared_size = rd32(control + 0x50);
+        c.console_regs = rd32(control + 0x4c);
         c.stage = static_cast<int>(*reinterpret_cast<const uint16_t*>(control + 0x56));
         c.program_start = 0;   // graphics: 0x80-byte SPH v4 at +0, instructions from +0x80; compute: instructions from +0
         if (c.stage == 5) {
@@ -1219,6 +1220,8 @@ bool ShaderCache::edited_wanted() {
         NXLOG_I("nvn", "edited shaders: not used on this GPU (vendor %04x; [nvn] edited_shaders = auto uses them on NVIDIA only, true on every GPU)", v);
     return false;
 }
+
+bool ShaderCache::edited_used(const std::string& hash) { return !edited_.empty() && edited_.count(hash) && edited_wanted(); }
 
 bool ShaderCache::read_spv(const std::string& hash, std::string& out, int* source) {
     // [nvn] edited_shaders: a module Set up's lighting shader step made from this shader (decompiled, edited, compiled again) takes

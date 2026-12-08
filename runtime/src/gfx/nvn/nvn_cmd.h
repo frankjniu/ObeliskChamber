@@ -112,7 +112,11 @@ struct P_DebugGroup { uint32_t id, length; };                                   
 struct P_Barrier { uint32_t bits, pad; };
 struct P_Sync { Sync* sync; uint32_t condition, flags; };                                      // FenceSync (condition, flags) / WaitSync
 struct P_Event { Event* event; uint32_t mode, location, index, value, pad; };                 // SignalEvent: mode (NVNeventSignalMode), location, index, value; WaitEvent: mode = NVNeventWaitMode, value
-struct P_CallCommands { uint32_t count, copy; };                                               // blob: u64 handles[count]
+struct P_CallCommands { uint32_t count, copy; };                                               // blob: CallEntry[count]
+// One called list: its handle, and the list it named when the call was recorded (held by the calling list; null when the handle was unknown
+// then). The replay runs that list, so a handle the game finalizes or records over before the replay no longer drops the call's draws.
+class CmdList;
+struct CallEntry { uint64_t handle; CmdList* list; };
 struct P_EvaluateDlss { Obj* eval; };                                                          // the be::DlssEval (held by the list)
 // PushConstants: compute 0 graphics / 1 compute, slot 0..7, offset 0..255 and size 4..256 in bytes; blob: the data. address != 0 (the
 // Deferred forms): no blob, the data is read at that GPU address when the command runs.

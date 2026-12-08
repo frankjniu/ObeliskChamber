@@ -1,0 +1,42 @@
+// The primitive topology a geometry shader reads, and its vertex counts (with and without adjacency).
+//
+// Derived from Ryujinx's Ryujinx.Graphics.Shader/InputTopology (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// same results.
+
+namespace Ryujinx.Graphics.Shader
+{
+    public enum InputTopology : byte
+    {
+        Points,
+        Lines,
+        LinesAdjacency,
+        Triangles,
+        TrianglesAdjacency,
+    }
+
+    static class InputTopologyExtensions
+    {
+        extension(InputTopology topology)
+        {
+            public int InputVertexCount => topology switch
+            {
+                InputTopology.Points => 1,
+                InputTopology.Lines => 2,
+                InputTopology.LinesAdjacency => 4,
+                InputTopology.Triangles => 3,
+                InputTopology.TrianglesAdjacency => 6,
+                _ => 1,
+            };
+            
+            public int InputVertexCountNoAdjacency => topology switch
+            {
+                InputTopology.Points => 1,
+                InputTopology.Lines or
+                    InputTopology.LinesAdjacency => 2,
+                InputTopology.Triangles or
+                    InputTopology.TrianglesAdjacency => 3,
+                _ => 1,
+            };
+        }
+    }
+}

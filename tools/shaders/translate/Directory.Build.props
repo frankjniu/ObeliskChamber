@@ -1,0 +1,11 @@
+<Project>
+  <!-- The translator project (NxShaderTranslator.csproj). Build products go to tools/shaders/build like the harness's, never next
+       to the sources; this must be set before the SDK is imported, which is why it lives here. Framework and language version as
+       Ryujinx's Directory.Build.props, which the translator came from. -->
+  <PropertyGroup>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)../build/obj/$(MSBuildProjectName)/</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)../build/bin/</BaseOutputPath>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>preview</LangVersion>
+  </PropertyGroup>
+</Project>

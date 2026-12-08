@@ -17,6 +17,8 @@ bc7_cache/
 *.xcz
 *.keys
 *.rdc
+# [nvn] verify_capture output: the game's buffer contents, never committed
+verify_capture/
 exefs/
 romfs/
 *.spv

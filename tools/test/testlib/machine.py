@@ -19,6 +19,7 @@ DEFAULTS = {
     'routes': [],                     # more folders searched for a case's route (.tt), after tools/test/routes and tools/perf/routes
     'python': '',                     # empty: this interpreter
     'timeout_s': 900,                 # a run still going after this is stopped (exit "timeout")
+    'keep_focus': True,               # keep the game window in the foreground; a timed A/B run that lost it is left out (launch.FocusKeeper)
     'env': {},                        # NXRT_* variables every run of this PC gets (a case's own win)
     'budgets': {},                    # this PC's limits by suite or suite/case, over the suite's: {"perf": {"scene_min_fps": {"walk": 55}}}
     'gpu_vendor': '',                 # "nvidia" / "amd" / "intel": cases marked for one vendor run only there (empty: from nvidia-smi)

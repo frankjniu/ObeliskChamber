@@ -19,9 +19,15 @@
 #include "ArraySortHelper.h"
 #include "MixInfo.h"
 
+namespace nxrt::audio_native {
+struct GraphAccess;  // our mix graph update (audio_native/graph.h)
+}
+
 namespace nxrt::audren {
 
 class MixContext {
+    friend struct ::nxrt::audio_native::GraphAccess;  // our addition (not in Ryujinx): sets the sorted order
+
   public:
     // Graph state (C# public NodeStates NodeStates { get; }).
     nxrt::audren::NodeStates NodeStates;

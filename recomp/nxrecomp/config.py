@@ -57,8 +57,15 @@ class GameConfig:
     # function-level optimisation of the generated C++ (nxrecomp/opt.py), a tuple of: 'flags' (NZCV in locals and never stored
     # across calls and returns, which the AAPCS64 leaves undefined; 'flagsafe': in locals but kept in the context too), 'vstore'
     # (a scalar result into a V register as one whole-register store), 'xregs' / 'vregs' (X / V registers in locals, loaded at the
-    # first use after each call: experimental). Empty: the output is as before. The environment variable NXRECOMP_OPT overrides it.
+    # first use after each call: experimental), 'nvlocal' (x19..x28 in locals never stored to or reloaded from the context after
+    # entry, except in boundary functions: opt.callee_saved_local; experimental, off by default). Empty: the output is as before.
+    # The environment variable NXRECOMP_OPT overrides it.
     opt = ()
+
+    # 'nvlocal': entries that keep the plain code (x19..x28 in the context) although nothing in the lifted code needs it: callers of a
+    # native function registered in the function table at run time (fn_register, module_override_symbol) that reads its caller's
+    # x19..x28 outside the AAPCS64. Absolute addresses.
+    nvlocal_plain = ()
 
     # host function names to treat as noreturn-like terminators (none by default)
     noreturn_imports = ()

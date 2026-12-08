@@ -13,7 +13,8 @@ using System.Runtime.InteropServices;
 
 namespace SpirvHarness
 {
-    sealed class StaticGpuAccessor : IGpuAccessor
+    // Not sealed: SelfTests.cs derives from it to vary the query answers per test program.
+    class StaticGpuAccessor : IGpuAccessor
     {
         // Vulkan descriptor layout, identical to Ryujinx's Vulkan backend (PipelineBase / Constants.cs there):
         // one set per resource kind, and a fixed binding range per stage inside each set.
@@ -55,7 +56,7 @@ namespace SpirvHarness
                 ShaderStage.TessellationEvaluation => 4,
                 _ => 0,
             };
-            // Compute work-group size: control section +0x748..+0x750 (verified against BNSH reflection, SHADERS.md).
+            // Compute work-group size: 1 unless the NVN2 control section (below) or SetCompute gives it.
             _localX = _localY = _localZ = 1;
             if (Program.IsNvn2(ctrl))
             {
@@ -70,15 +71,6 @@ namespace SpirvHarness
                 if (stage == ShaderStage.TessellationEvaluation)
                     (_tessPatchType, _tessSpacing, _tessCw) = TessFromNvn2Control(ctrl, Messages);
             }
-            else if (ctrl != null && ctrl.Length >= 0x754)
-            {
-                _localX = Math.Max(1, BitConverter.ToInt32(ctrl, 0x748));
-                _localY = Math.Max(1, BitConverter.ToInt32(ctrl, 0x74c));
-                _localZ = Math.Max(1, BitConverter.ToInt32(ctrl, 0x750));
-            }
-            // Shared memory bytes: control +0x754 (0 exactly for the compute shaders without shared memory). Without
-            // it the translator declares its default, 0xc000, past the 32 KB Metal allows (docs/nvn/DEBUG.md #23).
-            if (!Program.IsNvn2(ctrl) && ctrl != null && ctrl.Length >= 0x758) _sharedSize = BitConverter.ToInt32(ctrl, 0x754);
         }
 
         /// CUDA kernels: the work group and static shared memory come from the kernel descriptor, not a control section.
