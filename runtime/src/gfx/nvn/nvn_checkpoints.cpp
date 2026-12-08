@@ -54,7 +54,6 @@ Rec* g_ring = nullptr;
 std::atomic<uint64_t> g_seq{0};        // render thread, and with gpu_checkpoints = all any thread that records
 int g_state = -1;                      // -1 not decided, 0 off, 1 on
 bool g_all = false;                    // [gfx] gpu_checkpoints = all
-std::atomic<VkCommandBuffer> g_skip{VK_NULL_HANDLE};   // ckpt_skip: [nvn] async_chains' command buffer being recorded (no markers)
 
 // gpu_checkpoints = all: the last submissions (vkQueueSubmit2), each with the newest marker recorded when it was handed over
 struct Sub { uint64_t n = 0, marker = 0; };
@@ -257,7 +256,6 @@ bool on() {
 }
 
 void mark(VkCommandBuffer cb, char kind, const char* a, const char* b, const char* c) {
-    if (cb && cb == g_skip.load(std::memory_order_relaxed)) return;
     const uint64_t seq = g_seq.fetch_add(1) + 1;
     Rec& r = g_ring[seq % kRing];
     r.seq.store(0, std::memory_order_relaxed);
@@ -326,8 +324,6 @@ void ckpt_draw(VkCommandBuffer cb, const char* vs, const char* fs, const char* g
 void ckpt_dispatch(VkCommandBuffer cb, const char* cs) {
     if (on()) mark(cb, 'c', cs, nullptr, nullptr);
 }
-
-void ckpt_skip(VkCommandBuffer cb) { g_skip.store(cb, std::memory_order_relaxed); }
 
 void ckpt_args(const char* what, uint32_t v0, uint32_t v1, uint32_t v2, uint32_t v3, uint32_t v4, uint64_t addr, const void* host, uint32_t nhost) {
     const uint64_t cur = g_seq.load();

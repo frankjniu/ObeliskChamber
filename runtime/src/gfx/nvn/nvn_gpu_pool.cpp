@@ -2184,21 +2184,6 @@ bool out_overlaps(uint64_t addr, uint64_t size) {
 
 uint64_t out_gen() { return g_out_gen.load(std::memory_order_acquire); }
 
-bool out_extent(uint64_t addr, uint64_t size, uint64_t* lo, uint64_t* hi) {
-    if (!out_any() || !size) return false;
-    const uint64_t plo = addr & ~(kPageBytes - 1), phi = size >= UINT64_MAX - addr ? UINT64_MAX : (addr + size + kPageBytes - 1) & ~(kPageBytes - 1);
-    bool any = false;
-    std::lock_guard<std::mutex> lk(g_out_mu);
-    for (const OutEntry& e : g_out) {
-        if ((e.flushed && !e.pending) || !overlaps(e, plo, phi)) continue;   // as out_flush picks them
-        const uint64_t a0 = e.addr & ~(kPageBytes - 1), a1 = (e.addr + e.size + kPageBytes - 1) & ~(kPageBytes - 1);
-        *lo = any ? std::min(*lo, a0) : a0;
-        *hi = any ? std::max(*hi, a1) : a1;
-        any = true;
-    }
-    return any;
-}
-
 bool out_clear_since(uint64_t addr, uint64_t size, uint64_t gen) {
     const uint64_t lo = addr & ~(kPageBytes - 1), hi = (addr + size + kPageBytes - 1) & ~(kPageBytes - 1);
     std::lock_guard<std::mutex> lk(g_out_mu);

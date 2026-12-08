@@ -914,15 +914,6 @@ uint64_t split_ticks() {
 }
 void cs_close();      // below: open dispatch barriers ([nvn] dispatch_barriers = tracked*)
 void wm_close();      // below: open batched-update barriers ([nvn] batch_ubo_updates)
-namespace achain {    // below: [nvn] async_chains
-bool live();
-void boundary();
-void check_draw(const ProgLayout& pl);
-void note_write(uint64_t addr, uint64_t size);
-void note_out_all();
-bool decl_filter();
-uint32_t declared(const ShaderInfo* sh, int stage);
-}  // namespace achain
 uint64_t qpc_now() {     // ns, steady
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
@@ -985,7 +976,6 @@ bool ensure_pass(bool depth_ro = false, bool writes = false) {
         }
     }
     maybe_split();
-    if (achain::live()) achain::boundary();         // [nvn] async_chains: a place where a chain's start can be marked
     if (gpass_on()) gpass_stamp(*F, "gap", 0);      // copies, dispatches, barriers and layout changes since the previous pass
     g_pass_draws = 0;
     g_pass_verts = 0;
@@ -1979,7 +1969,6 @@ uint64_t g_sh_small_host = 0, g_sh_ro = 0, g_sh_fill_no_barrier = 0, g_sh_partia
 void flush_compute_out(int why) {
     if (!out_any()) return;
     end_pass();
-    if (achain::live()) achain::note_out_all();      // [nvn] async_chains: the copies write the pool (a join first when a chain touches it)
     if (out_flush(F->cb, 0, UINT64_MAX, why)) {
         ++g_sh_flushes;
         gstamp("compute out");
@@ -1991,7 +1980,6 @@ void flush_compute_out(int why) {
 void compute_out_guard(uint64_t addr, uint64_t size, int why) {
     if (!size || !out_overlaps(addr, size)) return;
     end_pass();
-    if (achain::live()) achain::note_write(addr, size);   // [nvn] async_chains: the copies write the pool there
     if (out_flush(F->cb, addr, size, why)) {
         ++g_sh_flushes;
         gstamp("compute out");
@@ -2135,18 +2123,12 @@ inline void out_full_slot(int idx, const GState::Bind& b, bool copy_ok, int why,
 }
 
 // The reads of a draw's bound buffers (out_before_op).
-// [nvn] declared_slots (decl; [nvn] async_chains turns it on): only the uniform and storage slots the stage's shader declares count. A
-// slot still bound from earlier draws that the shader never reads (Fortune's Weave's shadow-pass fragment shaders keep the light culling's
-// output bound) is no read: its held result is not copied back for it, and so no chain has to be joined for it. The short path
-// (out_memo_dirty) keeps no per-shader state, so it is taken only with the filter off.
 void out_draw_bindings() {
-    const bool decl = achain::decl_filter();
-    auto decl_mask = [&](int st) -> uint32_t { return decl && S.stage[st] ? achain::declared(S.stage[st], st) : ~0u; };
     if (out_memo_on()) {
         const uint64_t gen = out_gen();
         const VkDeviceSize ua = device().properties().limits.minUniformBufferOffsetAlignment;
         const bool held_path = out_memo_held_on() && g_out_held_ok;
-        const bool fast = !decl && out_memo_dirty_on() && !g_out_all && (!g_out_unmemo || held_path) && gen == g_out_last_gen;
+        const bool fast = out_memo_dirty_on() && !g_out_all && (!g_out_unmemo || held_path) && gen == g_out_last_gen;
         if (rs_on()) {
             if (fast) ++g_rs.out_fast;
             else if (g_out_all) ++g_rs.out_full_all;
@@ -2196,12 +2178,11 @@ void out_draw_bindings() {
             for (int st = 0; st < kCompute; ++st) {
                 if (!S.stage[st]) continue;
                 const int base = 16 + st * 32;
-                const uint32_t dm = decl_mask(st);
-                for (uint32_t bm = g_bm_ubo[st] & (dm & 0xffffu); bm; bm &= bm - 1) {
+                for (uint32_t bm = g_bm_ubo[st]; bm; bm &= bm - 1) {
                     const int k = std::countr_zero(bm);
                     out_full_slot(base + k, S.ubo[st][k], ua && (S.ubo[st][k].addr % ua) == 0, kOutDrawBuffer, gen);
                 }
-                for (uint32_t bm = g_bm_ssbo[st] & (dm >> 16); bm; bm &= bm - 1) {
+                for (uint32_t bm = g_bm_ssbo[st]; bm; bm &= bm - 1) {
                     const int k = std::countr_zero(bm);
                     out_full_slot(base + 16 + k, S.ssbo[st][k], true, kOutStorageXfb, gen);
                 }
@@ -2211,11 +2192,8 @@ void out_draw_bindings() {
             for (int st = 0; st < kCompute; ++st) {
                 if (!S.stage[st]) continue;
                 const int base = 16 + st * 32;
-                const uint32_t dm = decl_mask(st);
-                for (int k = 0; k < 16; ++k)
-                    if (dm >> k & 1) out_full_slot(base + k, S.ubo[st][k], ua && (S.ubo[st][k].addr % ua) == 0, kOutDrawBuffer, gen);
-                for (int k = 0; k < 16; ++k)
-                    if (dm >> (16 + k) & 1) out_full_slot(base + 16 + k, S.ssbo[st][k], true, kOutStorageXfb, gen);
+                for (int k = 0; k < 16; ++k) out_full_slot(base + k, S.ubo[st][k], ua && (S.ubo[st][k].addr % ua) == 0, kOutDrawBuffer, gen);
+                for (int k = 0; k < 16; ++k) out_full_slot(base + 16 + k, S.ssbo[st][k], true, kOutStorageXfb, gen);
             }
         }
         for (int k = 0; k < 4; ++k) out_full_slot(16 + kCompute * 32 + k, S.xfb[k], false, kOutStorageXfb, gen);
@@ -2229,15 +2207,8 @@ void out_draw_bindings() {
     const VkDeviceSize ualign = device().properties().limits.minUniformBufferOffsetAlignment;
     for (int st = 0; st < kCompute; ++st) {
         if (!S.stage[st]) continue;
-        const uint32_t dm = decl_mask(st);
-        for (int k = 0; k < 16; ++k) {
-            const GState::Bind& b = S.ubo[st][k];
-            if (dm >> k & 1) out_draw_read(b.addr, b.size, ualign && (b.addr % ualign) == 0, kOutDrawBuffer);
-        }
-        for (int k = 0; k < 16; ++k) {
-            const GState::Bind& b = S.ssbo[st][k];
-            if (dm >> (16 + k) & 1) out_draw_read(b.addr, b.size, true, kOutStorageXfb);   // bound from the copy (build_set)
-        }
+        for (const GState::Bind& b : S.ubo[st]) out_draw_read(b.addr, b.size, ualign && (b.addr % ualign) == 0, kOutDrawBuffer);
+        for (const GState::Bind& b : S.ssbo[st]) out_draw_read(b.addr, b.size, true, kOutStorageXfb);   // bound from the copy (build_set)
     }
     for (const GState::Bind& b : S.xfb) out_draw_read(b.addr, b.size, false, kOutStorageXfb);
 }
@@ -2401,7 +2372,6 @@ BufRef shadow_of(uint64_t addr, VkDeviceSize size, const BufRef& host, bool writ
             ok = mirror_fill(F->cb, addr, size, &filled, &why, lean ? &g_sh_barrier : nullptr);   // lean: the barrier only before a copy
             if (lean && !had_barrier && !g_sh_barrier) ++g_sh_fill_no_barrier;
             if (filled) { g_sh_copied = true; g_sh_bytes_fill += filled; }
-            if (filled && achain::live()) achain::note_write(addr, size);   // [nvn] async_chains: pages of the pool copy written
             if (ok) ++g_sh_direct_filled;
         }
         if (ok) {
@@ -3743,7 +3713,6 @@ bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* top
     }
     MemoScope memo(*pl);
     cs_check_draw(*pl);     // before this draw records anything (uploads, layout changes, feedback copies)
-    if (achain::live()) achain::check_draw(*pl);    // [nvn] async_chains: the same moment, for the chains on the async queue
     if (pl->has_set[kPoolSet] && pool_state_moved(S.tpool.get(), S.spool.get())) g_dirty |= kDesc;   // registrations or layout moves since
     // Only uniform buffers changed: set 0 is pushed again below and the sets this program bound in this command buffer stay (the textures
     // and storage buffers they hold are what the draw would resolve again). Anything else since then (a bind, a new pass or command
@@ -5031,8 +5000,7 @@ bool spv_query_only(const ShaderInfo* sh, uint32_t set, uint32_t binding) {
 }
 
 // Everything the dispatch about to run binds. False: a binding this does not follow.
-// all_images ([nvn] async_chains): also the textures the shader only queries (prepare_textures still changes their layout).
-bool cs_collect(const ProgLayout& pl, uint64_t indirect, CsSet& o, bool all_images = false) {
+bool cs_collect(const ProgLayout& pl, uint64_t indirect, CsSet& o) {
     o.clear();
     o.pool = pl.has_set[kPoolSet];
     if (indirect) o.rd.push_back({indirect, indirect + 12});
@@ -5072,7 +5040,7 @@ bool cs_collect(const ProgLayout& pl, uint64_t indirect, CsSet& o, bool all_imag
             case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE: {
                 if (b.nvn.source == NvnSource::TexturePoolArray) { o.pool = true; break; }
                 if (b.nvn.source == NvnSource::SamplerPoolArray) break;
-                if (!all_images && spv_query_only(d.shader, b.set, b.binding)) break;        // only its size is asked
+                if (spv_query_only(d.shader, b.set, b.binding)) break;        // only its size is asked
                 const TexResolved r = resolve_texture(d);
                 if (r.tex) o.img_rd.push_back(cs_img(r.tex, r.has_view ? &r.view : nullptr));
                 break;
@@ -5372,676 +5340,6 @@ void verify_capture_dispatch(const ShaderInfo& cs, const ProgLayout& pl, uint32_
     NXLOG_I("nvn", "verify_capture: %s dispatch %d (%u x %u x %u%s): %d buffers", cs.hash.c_str(), idx, x, y, z, indirect ? ", indirect" : "", files);
 }
 
-// ---- [nvn] async_chains: listed compute dispatches on the async queue, beside the main queue's graphics work -----------------------
-// [nvn] async_chains = <hash prefixes, comma-separated> (default empty: off). A run of dispatches of the listed compute shaders with only
-// state, barriers and syncs between them (a "segment") is recorded, with everything those dispatches record (layout changes, uploads,
-// compute shadow copies, descriptor sets, their own dispatch barriers), into a command buffer of its own that goes to the async queue of
-// the graphics family instead of the frame's queue (nvn_gpu.cpp, chain_*). Fortune's Weave: the light culling (ee541a5d) and the probe
-// prefilter chain (7419dc86, eaac1801, 8ab94383), which can run beside the shadow passes (those leave most of the GPU's SMs idle).
-//
-// Synchronisation, with two timeline semaphores:
-//  * Start: the segment waits for a "mark", a value signalled by a split of the main submission (split_submission). Everything the main
-//    queue was given before the mark is complete and visible when the segment starts.
-//  * Join: before the first main command after the segment that touches what the segment touches (its buffers by page, its images
-//    whatever the access, any image when one side samples the texture pool), before a main dispatch that touches them (main_free: its
-//    bindings, indirect arguments and the copy-backs it would record) or whose bindings are not all followed or sample the texture pool,
-//    before compute results that share pages with it are copied back, and at the end of the submission at the latest, the main submission is split again and its
-//    later parts wait for the segment's value (when the split is refused, the part being recorded waits as a whole: later, still right).
-//    The segment never outlives its submission, so its slot's descriptor sets, upload memory, deferred destruction and the serial the
-//    game waits for keep their meaning.
-//  * Recording order. Early: the segment is recorded before the work it can overlap (the culling right after the depth pre-pass, then
-//    the shadow passes). Its mark is split right before it; the passes after it overlap it until the join. Late: the segment is recorded
-//    after that work (shadow passes, then culling). Recording is in order, so a mark split there would come after the shadow passes.
-//    Instead the mark is armed ahead: from earlier submissions the replay learns in which submission of the frame (counted from the
-//    present) the first segment comes, what it touches (P, the union of its sets) and from which pass begin on nothing touches P before
-//    it (the anchor). From the anchor on, every main command is checked against P, and the first pass begin with no conflict since is
-//    split with a mark. When the segment then comes with the arm clean and touches nothing outside P, it waits for that earlier mark
-//    and overlaps the passes recorded between the mark and itself. A conflict after the mark spoils the arm: the next pass begin arms
-//    again (at most kMaxArms times a submission) and the anchor moves after the conflict for the next frames (and back again after
-//    kAnchorBack frames without a conflict or without a late segment, end_submit); a segment that finds the arm spoiled splits a mark
-//    of its own (as in the early case). Starting the segment ahead of its place is exact: the commands
-//    recorded between the mark and the segment touch nothing it touches, and the state it was recorded with (layouts, pending barriers,
-//    held compute results, pool copy pages) is state of the things those commands do not touch. Each submission logs nothing; the
-//    periodic line counts early and late segments and the passes between mark, segment and join.
-// No queue waits for a value that is signalled later on itself or not submitted yet: a mark is handed to the GPU before the async
-// command buffer that waits for it, which is handed over before the main part that waits for it.
-// On the main queue as before, counted by reason in the periodic line: indirect dispatches, dispatches that sample the texture pool or bind
-// what cs_collect cannot follow, the shaders also listed in [nvn] compute_overlap, a traced frame, and a submission that cannot be split
-// at that point (submit_batch, a pending pool copy, an open query or transform feedback section).
-// The queue: only the async queue of the graphics family ([gfx] async_compute = on; nvn_gpu.cpp chain_init refuses async_family =
-// compute, which would need queue family ownership transfers). NVIDIA offers it; AMD's Windows driver has one graphics queue and most
-// Intel GPUs none to spare, so the chains stay off there (one log line); RADV also exposes one graphics queue (its others are
-// compute-only). Empty: nothing of this runs; every hook below starts with live(), false then.
-namespace achain {
-constexpr uint32_t kMaxArms = 6;
-constexpr uint32_t kAnchorBack = 8;   // frames in a row before the learned anchor moves back (end_submit)
-enum Fallback { kFbIndirect, kFbTrace, kFbBinding, kFbPool, kFbOverlapList, kFbSplit, kFbCb, kFbN };
-const char* const kFbName[kFbN] = {"indirect", "traced submission", "binding not followed", "texture pool", "also in compute_overlap", "no split here",
-                                   "no command buffer"};
-// kJoinDispatch: a main dispatch that touches what the segments touch; kJoinDispatchAny: one whose bindings are not all followed or that
-// samples the texture pool (before the conflict check, every main dispatch joined, as kJoinDispatchAny would now).
-enum Join { kJoinDraw, kJoinDispatch, kJoinDispatchAny, kJoinOp, kJoinOut, kJoinEnd, kJoinN };
-const char* const kJoinName[kJoinN] = {"draw", "main dispatch (conflict)", "main dispatch (not followed or texture pool)", "other command",
-                                       "compute result copy or fill", "end of submission"};
-
-struct State {
-    bool loaded = false, on = false, decl = false;   // decl: [nvn] declared_slots (or turned on by the chains)
-    std::string spec;
-    std::vector<std::string> prefixes;
-    // this submission (render thread)
-    bool live = false;                  // the chains may run in it
-    uint32_t sub_idx = 0;               // submissions since the last present, this one included
-    uint32_t bidx = 0;                  // pass begins so far
-    uint64_t op_seq = 0, conflict_seq = 0;
-    bool pre_conflict = false;          // a command before the first segment touched P (at op conflict_seq, after pass begin conflict_b)
-    uint32_t conflict_b = 0;
-    bool want_arm = false, armed = false, arm_dirty = false;
-    uint64_t arm_mark = 0;
-    uint32_t arm_b = 0, rearms = 0;
-    bool seg_open = false, seg_late = false, swapped = false, seg_all = false;
-    VkCommandBuffer acb = VK_NULL_HANDLE, main_cb = VK_NULL_HANDLE;
-    uint64_t seg_mark = 0;
-    int seg_stamp = -1;
-    uint32_t seg_b = 0;
-    CsSet seg;                          // what the open segment touches (buffer pages, whole images)
-    bool running = false, r_all = false;
-    bool in_main = false;               // a main dispatch is being recorded beside the running segments (main_dispatch .. end_dispatch)
-    CsSet R;                            // what the submitted, not yet joined segments touch
-    uint32_t run_b = 0;
-    uint64_t async_max = 0;             // the last async value of this submission
-    bool first_done = false, first_all = false, first_late = false;
-    uint32_t seg_arm_b = 0, first_arm_b = 0;   // the pass begin of the armed mark a late segment used
-    CsSet first;                        // the first segment's set (learned into P at the end of the submission)
-    CsSet tmp;
-    // learned from earlier submissions
-    bool learn_valid = false;
-    uint32_t learn_sub = 0, learn_anchor = 1, learn_miss = 0;
-    uint32_t learn_good = 0;            // the earliest pass begin whose mark a late segment used in a frame with no conflict (0: none)
-    uint32_t learn_clean = 0;           // such frames in a row
-    CsSet P;
-    // statistics (periodic line)
-    uint64_t n_seg = 0, n_disp = 0, n_early = 0, n_late = 0, late_passes = 0, n_join = 0, join_passes = 0, n_arms = 0, n_rearms = 0;
-    uint64_t n_join_busy = 0, n_anchor_back = 0;   // joins that found the async work unfinished (a GPU wait); anchor moves back
-    uint64_t n_main_beside = 0;         // main dispatches recorded while segments ran, without a join (they touch nothing the segments touch)
-    uint64_t n_join_inside = 0;         // joins from inside such a dispatch (a copy-back or fill main_free did not foresee): no split there
-    uint64_t fb[kFbN] = {}, jn[kJoinN] = {};
-    uint64_t log_at = 0;
-};
-State st;
-
-// Read at the first submission (begin_submit), so the line saying why the chains are off comes with the first frame.
-void load() {
-    st.loaded = true;
-    st.decl = nxrt::config_get_bool("nvn", "declared_slots", false);
-    if (st.decl)
-        NXLOG_I(kTag, "declared slots on ([nvn] declared_slots): a draw's uniform and storage buffer slots its shaders do not declare are no reads "
-                "(no compute-result copy-back for them)");
-    st.spec = nxrt::config_get_str("nvn", "async_chains", "");
-    std::string cur;
-    for (char c : st.spec + ",") {
-        if (c == ',' || c == ' ' || c == ';') { if (!cur.empty()) st.prefixes.push_back(cur); cur.clear(); }
-        else cur += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    if (st.prefixes.empty()) return;
-    std::string why;
-    if (!chain_init(&why)) {
-        NXLOG_W(kTag, "async chains: [nvn] async_chains = %s is set, but the chains are off: %s", st.spec.c_str(), why.c_str());
-        return;
-    }
-    st.on = true;
-    NXLOG_I(kTag, "async chains on: dispatches of %s run on the async queue (a second queue of graphics family %u, [gfx] async_compute), "
-            "joined before the first main-queue command that touches what they touch",
-            st.spec.c_str(), device().queue_family());
-    if (!st.decl) {
-        st.decl = true;
-        NXLOG_I(kTag, "declared slots on: turned on by [nvn] async_chains, which needs it (a slot left bound but not declared would join every "
-                "chain early)");
-    }
-}
-bool on() {
-    if (!st.loaded) load();
-    return st.on;
-}
-bool live() { return st.live; }
-bool decl_filter() {
-    if (!st.loaded) load();
-    return st.decl;
-}
-
-bool listed(const ShaderInfo& cs) {
-    for (const auto& p : st.prefixes)
-        if (cs.hash.compare(0, p.size(), p) == 0) return true;
-    return false;
-}
-
-// The uniform (bits 0-15) and storage (bits 16-31) buffer slots a shader declares; a binding whose slot is not known counts as all.
-uint32_t declared(const ShaderInfo* sh, int stage) {
-    static std::unordered_map<const ShaderInfo*, uint32_t> cache;
-    const auto it = cache.find(sh);
-    if (it != cache.end()) return it->second;
-    uint32_t m = 0;
-    for (const DescriptorBinding& b : sh->refl.bindings) {
-        switch (b.nvn.source) {
-            case NvnSource::UniformBlock: case NvnSource::UniformAsStorage:
-                m |= b.nvn.index >= 0 && b.nvn.index < 16 ? 1u << b.nvn.index : 0xffffu;
-                break;
-            case NvnSource::StorageBuffer: {
-                const int slot = b.nvn.index >= 0 ? b.nvn.index : storage_slot_for(stage, b.nvn.c0_offset);
-                m |= slot >= 0 && slot < 16 ? 1u << (16 + slot) : 0xffff0000u;
-                break;
-            }
-            default: break;
-        }
-    }
-    cache.emplace(sh, m);
-    return m;
-}
-
-CsRange pages(uint64_t a, uint64_t b) {
-    return {a & ~uint64_t{4095}, b >= UINT64_MAX - 4095 ? UINT64_MAX : (b + 4095) & ~uint64_t{4095}};
-}
-// Buffer ranges to whole pages (the pool copy is filled and tracked by pages), images to the whole image (one layout per image).
-void normalise(CsSet& s) {
-    for (CsRange& r : s.rd) r = pages(r.a, r.b);
-    for (CsRange& r : s.wr) r = pages(r.a, r.b);
-    for (CsImg& i : s.img_rd) i = CsImg{i.img, 0, UINT32_MAX, 0, UINT32_MAX};
-    for (CsImg& i : s.img_wr) i = CsImg{i.img, 0, UINT32_MAX, 0, UINT32_MAX};
-}
-void add(CsSet& to, const CsSet& from) {
-    to.rd.insert(to.rd.end(), from.rd.begin(), from.rd.end());
-    to.wr.insert(to.wr.end(), from.wr.begin(), from.wr.end());
-    to.img_rd.insert(to.img_rd.end(), from.img_rd.begin(), from.img_rd.end());
-    to.img_wr.insert(to.img_wr.end(), from.img_wr.begin(), from.img_wr.end());
-    to.pool = to.pool || from.pool;
-}
-// x lies within p: each range inside one of p's (a read also inside a write), each image one of p's.
-bool covered(const CsSet& x, const CsSet& p) {
-    auto in = [](const CsRange& r, const std::vector<CsRange>& v) {
-        return std::any_of(v.begin(), v.end(), [&](const CsRange& q) { return q.a <= r.a && r.b <= q.b; });
-    };
-    auto img_in = [&](const CsImg& i) {
-        auto same = [&](const CsImg& q) { return q.img == i.img; };
-        return std::any_of(p.img_rd.begin(), p.img_rd.end(), same) || std::any_of(p.img_wr.begin(), p.img_wr.end(), same);
-    };
-    if (x.pool && !p.pool) return false;
-    for (const CsRange& r : x.rd) if (!in(r, p.rd) && !in(r, p.wr)) return false;
-    for (const CsRange& r : x.wr) if (!in(r, p.wr)) return false;
-    return std::all_of(x.img_rd.begin(), x.img_rd.end(), img_in) && std::all_of(x.img_wr.begin(), x.img_wr.end(), img_in);
-}
-// A main command touching n would race with a segment touching r: a write against anything, any shared image (a layout may change), the
-// texture pool against any image.
-bool touches(const CsSet& r, const CsSet& n) {
-    if (cs_overlap(n.wr, r.rd) || cs_overlap(n.wr, r.wr) || cs_overlap(n.rd, r.wr)) return true;
-    const bool r_img = r.pool || !r.img_rd.empty() || !r.img_wr.empty(), n_img = n.pool || !n.img_rd.empty() || !n.img_wr.empty();
-    if ((r.pool && n_img) || (n.pool && r_img)) return true;
-    return cs_has(n.img_rd, r.img_rd) || cs_has(n.img_rd, r.img_wr) || cs_has(n.img_wr, r.img_rd) || cs_has(n.img_wr, r.img_wr);
-}
-// Some page of these ranges holds a compute result the pool copy has not given back yet (a copy-back now may write there).
-bool held_in(const std::vector<CsRange>& v) {
-    for (const CsRange& x : v)
-        if (out_overlaps(x.a, x.b - x.a)) return true;
-    return false;
-}
-// P grows by what it does not hold yet (the game's per-frame buffers take turns, so a few frames cover them all).
-void add_new(CsSet& to, const CsSet& from) {
-    auto has = [](const std::vector<CsRange>& v, const CsRange& r) {
-        return std::any_of(v.begin(), v.end(), [&](const CsRange& q) { return q.a <= r.a && r.b <= q.b; });
-    };
-    auto has_img = [](const std::vector<CsImg>& v, const CsImg& i) { return std::any_of(v.begin(), v.end(), [&](const CsImg& q) { return q.img == i.img; }); };
-    for (const CsRange& r : from.rd) if (!has(to.rd, r)) to.rd.push_back(r);
-    for (const CsRange& r : from.wr) if (!has(to.wr, r)) to.wr.push_back(r);
-    for (const CsImg& i : from.img_rd) if (!has_img(to.img_rd, i)) to.img_rd.push_back(i);
-    for (const CsImg& i : from.img_wr) if (!has_img(to.img_wr, i)) to.img_wr.push_back(i);
-    to.pool = to.pool || from.pool;
-}
-
-// Main commands are checked: while segments run unjoined, or before the first segment once arming is near.
-bool tracking() {
-    return st.running || (st.want_arm && !st.first_done && (st.armed || st.bidx + 1 >= st.learn_anchor));
-}
-
-// The main submission ends here and goes to the GPU; recording goes on in a fresh command buffer of the slot (as maybe_split). mark: the
-// submitted part signals a mark (its value is returned). 0: not split. Outside a render pass, never between a pipeline bind and its work.
-uint64_t split_main(bool mark) {
-    if (!F || st.swapped || P.open) return 0;
-    if (g_occ_active >= 0 || g_cw[0].active >= 0 || g_cw[1].active >= 0 || g_xfb_active || g_xfb_began) return 0;   // one command buffer
-    for (int i = 0; i < g_dbg_depth; ++i) vkCmdEndDebugUtilsLabelEXT(F->cb);     // labels cannot outlive their command buffer
-    g_dbg_depth = 0;
-    cs_close();
-    wm_close();
-    covl::flush();
-    bool split = false;
-    const uint64_t v = mark ? chain_split_mark(*F, &split) : ((split = split_submission(*F)) ? 1 : 0);
-    if (!split) return 0;
-    g_bound_pipeline = VK_NULL_HANDLE;
-    g_dirty = kAllDirty;
-    g_topo = VK_PRIMITIVE_TOPOLOGY_MAX_ENUM;
-    g_restart_valid = false;
-    g_vb_bound_in_cb = false;
-    vrs_reset();
-    return v;      // 0 with the split done: the mark was refused (nvn_gpu.cpp turned the chains off)
-}
-
-// split: the parts after this point wait (a split here). At the end of the submission (kJoinEnd) too: a semaphore wait holds its whole
-// part from the start, so without the split the main work recorded beside the running segments (in the last part) would wait for them and
-// nothing would overlap (desktop A/B of 90295f3: 0% overlap, all joins at the end). The split hands that work over unwaited; only the
-// final, nearly empty part waits.
-// Inside a main dispatch that went on without a join (in_main: its pipeline may be bound, its shadows copied in) no split either: the part
-// being recorded waits as a whole (later than needed, still right: everything the segments wait for was handed to the GPU before them).
-void join(int why) {
-    if (!st.running) return;
-    if (st.in_main) ++st.n_join_inside;
-    else {
-        end_pass();
-        split_main(false);
-    }
-    chain_wait(*F, st.async_max);
-    if (chain_done_value() < st.async_max) ++st.n_join_busy;   // the main queue will wait on the GPU for it (the async work is still running)
-    ++st.n_join;
-    ++st.jn[why];
-    st.join_passes += st.bidx - st.run_b;
-    st.running = false;
-    st.r_all = false;
-    st.R.clear();
-}
-
-// A main command touches what the segments touch: joined now. Before the first segment: the arm (if any) is spoiled, and a mark in this
-// command's own pass begin is not split (boundary).
-void conflict(int why) {
-    if (st.running) { join(why); return; }
-    st.pre_conflict = true;
-    st.conflict_seq = st.op_seq;
-    st.conflict_b = st.bidx;
-    if (st.armed) st.arm_dirty = true;
-}
-void check(const CsSet& n, int why) {
-    if (st.running ? (st.r_all || touches(st.R, n)) : touches(st.P, n)) conflict(why);
-}
-
-void close_segment() {
-    if (!st.seg_open) return;
-    st.seg_open = false;
-    const uint64_t v = chain_submit(*F, st.acb, st.seg_stamp, st.seg_mark);
-    st.acb = VK_NULL_HANDLE;
-    ++st.n_seg;
-    if (!v) return;      // refused (logged; the chains are off now): nothing on the GPU to wait for, nothing learned
-    if (!st.running) {
-        st.running = true;
-        st.run_b = st.seg_b;
-    }
-    add(st.R, st.seg);
-    st.r_all = st.r_all || st.seg_all;
-    st.async_max = std::max(st.async_max, v);
-    if (!st.first_done) {
-        st.first_done = true;
-        st.first = st.seg;
-        st.first_all = st.seg_all;
-        st.first_late = st.seg_late;
-        st.first_arm_b = st.seg_arm_b;
-    }
-}
-
-// A pass begins (ensure_pass, no pass open): arm a mark here when the first segment is expected later in this submission.
-void boundary() {
-    ++st.bidx;
-    if (!st.want_arm || st.first_done || st.running || st.seg_open) return;
-    if (st.armed && !st.arm_dirty) return;
-    if (st.bidx < st.learn_anchor) return;
-    if (st.pre_conflict && st.conflict_seq == st.op_seq) return;   // the command opening this pass touches P: the mark goes after it
-    if (st.rearms >= kMaxArms) {
-        st.want_arm = st.armed = false;
-        return;
-    }
-    const uint64_t m = split_main(true);
-    if (!m) return;                                // tried again at the next pass begin
-    if (st.armed) { ++st.rearms; ++st.n_rearms; } else ++st.n_arms;
-    st.armed = true;
-    st.arm_dirty = false;
-    st.arm_mark = m;
-    st.arm_b = st.bidx;
-}
-
-// A draw, before it records anything (begin_draw): its declared bindings, vertex and index buffers and render targets.
-void check_draw(const ProgLayout& pl) {
-    if (!tracking()) return;
-    CsSet& d = st.tmp;
-    if (g_xfb_active || !cs_collect(pl, 0, d, true)) { conflict(kJoinDraw); return; }   // (transform feedback writes buffers cs_collect does not see)
-    for (const GState::Bind& v : S.vtx)
-        if (v.addr) d.rd.push_back({v.addr, v.size ? v.addr + v.size : UINT64_MAX});
-    d.rd.insert(d.rd.end(), g_draw_extra_rd.begin(), g_draw_extra_rd.end());
-    for (uint32_t i = 0; i < S.ncolor && i < 8; ++i)
-        if (S.color_tex[i]) d.img_wr.push_back(cs_img(S.color_tex[i].get(), nullptr));
-    if (S.depth_tex) d.img_wr.push_back(cs_img(S.depth_tex.get(), nullptr));
-    check(d, kJoinDraw);
-}
-
-// Compute results go back to the pool over [addr, +size), or pages of the pool copy are filled there: a write of those pages. Inside a
-// segment it is the segment's. After a segment: a copy-back writes every held result sharing a page with the range, which for the
-// segment's own results means a page of its writes. Before the segment (P): the copy-back may also write held results of earlier
-// dispatches that the segment, recorded later, then reads from the pool; any held result in P's pages counts.
-void note_write(uint64_t addr, uint64_t size) {
-    const CsRange r = pages(addr, size >= UINT64_MAX - addr ? UINT64_MAX : addr + size);
-    if (st.swapped) {
-        // out_flush copies back whole held results sharing a page with the range, not only the range: record all of them as the segment's
-        // writes (main dispatches beside the segment are checked against this set by main_free). Called before out_flush, so the held
-        // results are still there to measure.
-        st.seg.wr.push_back(r);
-        uint64_t lo = 0, hi = 0;
-        if (size && size < UINT64_MAX - addr && out_overlaps(addr, size) && out_extent(addr, size, &lo, &hi)) st.seg.wr.push_back(pages(lo, hi));
-        return;
-    }
-    if (!tracking()) return;
-    CsSet& n = st.tmp;
-    n.clear();
-    n.wr.push_back(r);
-    if (st.running ? (st.r_all || touches(st.R, n)) : (touches(st.P, n) || held_in(st.P.rd) || held_in(st.P.wr))) conflict(kJoinOut);
-}
-// Every held compute result goes back to the pool.
-void note_out_all() {
-    if (st.swapped) { st.seg_all = true; return; }   // inside a segment: the main queue joins before its next command
-    if (!tracking()) return;
-    if (st.running ? (st.r_all || held_in(st.R.wr)) : (held_in(st.P.rd) || held_in(st.P.wr))) conflict(kJoinOut);
-}
-
-// Before each command of a list (run_list), ahead of the compute-result copies of out_before_op.
-void before_op(const RecordReader& r) {
-    ++st.op_seq;
-    const Op op = r.op();
-    if (st.seg_open) {
-        if (op < Op::DrawArrays || op == Op::Dispatch || op == Op::DispatchIndirect || op == Op::FenceSync || op == Op::WaitSync ||
-            op == Op::CallCommands || op == Op::PushConstants || op == Op::PushDebugGroup || op == Op::PopDebugGroup)
-            return;                                  // the segment stays open (state, syncs, labels, the next dispatch decides for itself)
-        if (op == Op::Barrier) {
-            // the game's barrier between two dispatches of the segment goes into the segment too, where the replay would record one
-            if (!(game_barriers_tracked() && g_tracked && !g_pass_unsafe && !g_xfb_active && (!g_cs_open || cs_tracked_on()))) memory_barrier(st.acb);
-            return;
-        }
-        close_segment();
-    }
-    if (!tracking() || op < Op::DrawArrays) return;
-    CsSet& n = st.tmp;
-    n.clear();
-    auto rng = [](uint64_t a, uint64_t size) { return CsRange{a, size >= UINT64_MAX - a ? UINT64_MAX : a + size}; };
-    switch (op) {
-        case Op::DrawArrays: case Op::DrawElements: case Op::Dispatch: case Op::DispatchIndirect:
-            return;                                  // begin_draw (check_draw) and do_dispatch check these
-        case Op::Barrier: case Op::FenceSync: case Op::WaitSync: case Op::CallCommands: case Op::PushDebugGroup: case Op::PopDebugGroup:
-        case Op::PushConstants: case Op::DiscardColor: case Op::DiscardDepthStencil: case Op::ResetCounter:
-            return;                                  // no memory (CallCommands: its commands come here one by one)
-        case Op::DrawIndirect: {                     // its arguments and indices here, its bindings in check_draw
-            const auto& p = r.payload<P_DrawIndirect>();
-            const bool indexed = p.type != 0xffffffffu;
-            const uint64_t cmd = indexed ? 20 : 16;
-            const uint64_t stride = p.stride ? static_cast<uint64_t>(p.stride) : cmd;
-            const uint64_t cnt = p.multi && p.count_address ? std::max<uint64_t>(1, p.max_count) : 1;
-            n.rd.push_back(rng(p.indirect_address, stride * (cnt - 1) + cmd));
-            if (p.multi && p.count_address) n.rd.push_back(rng(p.count_address, 4));
-            if (indexed) n.rd.push_back(rng(p.index_address, std::max<uint64_t>(1, indirect_index_span(p))));
-            break;
-        }
-        case Op::ClearColor: case Op::ClearDepthStencil:
-            for (uint32_t i = 0; i < S.ncolor && i < 8; ++i)
-                if (S.color_tex[i]) n.img_wr.push_back(cs_img(S.color_tex[i].get(), nullptr));
-            if (S.depth_tex) n.img_wr.push_back(cs_img(S.depth_tex.get(), nullptr));
-            break;
-        case Op::ClearBuffer: { const auto& p = r.payload<P_ClearBuffer>(); n.wr.push_back(rng(p.address, p.size)); break; }
-        case Op::CopyBufferToBuffer: {
-            const auto& p = r.payload<P_CopyBufferToBuffer>();
-            n.rd.push_back(rng(p.src, p.size));
-            n.wr.push_back(rng(p.dst, p.size));
-            break;
-        }
-        case Op::UpdateUniformBuffer: {
-            const auto& p = r.payload<P_UpdateUniformBuffer>();
-            n.wr.push_back(rng(p.address + static_cast<uint64_t>(p.offset), p.size));
-            break;
-        }
-        case Op::ReportCounter: n.wr.push_back(rng(r.payload<P_Counter>().address, 32)); break;
-        case Op::ReportValue: n.wr.push_back(rng(r.payload<P_ReportValue>().address, 32)); break;
-        case Op::SignalEvent: {
-            const auto& p = r.payload<P_Event>();
-            if (p.event && p.event->pool && p.event->pool->base) n.wr.push_back(rng(p.event->pool->gpu_base + static_cast<uint64_t>(p.event->offset), 4));
-            break;
-        }
-        default:                                     // copies with images, DLSS, transform feedback and the rest: not followed
-            conflict(kJoinOp);
-            return;
-    }
-    check(n, kJoinOp);
-}
-
-// While segments run: what the main dispatch about to be recorded (n, from cs_collect with all_images) may touch is clear of R. n is
-// widened first to what the dispatch records besides its bindings: its buffer ranges to whole pages (mirror fills and shadow copies of
-// the pool copy work by pages) and, where a range shares a page with a held compute result, every held result out_flush would copy back
-// for it (compute_out_guard and held_or_pool, indirect arguments included: writes of the pool). Then touches(): its writes against
-// anything R touches, its reads against R's writes, any image R uses (a layout change by prepare_textures, or its pass end, on an image
-// the async queue is using). With [nvn] cs_ssbo_readonly its read-only storage buffers are copied into the shadow kept for that range,
-// which a segment binding the same range may be reading: any shared buffer page counts then. Barriers it records are the main queue's
-// own (memory barriers: they order nothing on the async queue; layout changes only on its own images, checked above).
-bool main_free(CsSet& n) {
-    if (st.r_all || n.pool) return false;
-    normalise(n);
-    std::vector<CsRange> back;
-    auto held = [&](const std::vector<CsRange>& v) {
-        for (const CsRange& r : v) {
-            uint64_t lo = 0, hi = 0;
-            if (out_overlaps(r.a, r.b - r.a) && out_extent(r.a, r.b - r.a, &lo, &hi)) back.push_back({lo, hi});
-        }
-    };
-    held(n.rd);
-    held(n.wr);
-    n.wr.insert(n.wr.end(), back.begin(), back.end());
-    if (touches(st.R, n)) return false;
-    return !(cs_ssbo_readonly_on() && cs_overlap(n.rd, st.R.rd));
-}
-
-// A dispatch that stays on the main queue, before it records anything. While segments run it joins them only when it touches what they
-// touch (main_free) or when that cannot be told (bindings cs_collect does not follow, the texture pool); otherwise it is recorded beside
-// them (in_main until end_dispatch: a copy-back or fill inside it that main_free did not foresee still joins, without a split, through
-// note_write / note_out_all). The join comes before its pipeline bind, shadow copies and held results of its own.
-void main_dispatch(const ProgLayout& pl, uint64_t indirect) {
-    close_segment();
-    if (!tracking()) return;
-    CsSet& n = st.tmp;
-    if (!cs_collect(pl, indirect, n, true)) { conflict(kJoinDispatchAny); return; }
-    if (st.running) {
-        if (n.pool) { join(kJoinDispatchAny); return; }   // any texture: not followed
-        if (!main_free(n)) { join(kJoinDispatch); return; }
-        st.in_main = true;
-        ++st.n_main_beside;
-        return;
-    }
-    check(n, kJoinDispatch);
-}
-
-// A listed dispatch, before it records anything: true when it is recorded into the segment's command buffer (F->cb is that buffer until
-// end_dispatch).
-bool start(const ShaderInfo& cs, const ProgLayout& pl, uint64_t indirect) {
-    int fb = -1;
-    CsSet n;
-    if (indirect) fb = kFbIndirect;
-    else if (covl::listed(cs)) fb = kFbOverlapList;
-    else if (!cs_collect(pl, 0, n, true)) fb = kFbBinding;
-    else if (n.pool) fb = kFbPool;
-    if (fb >= 0) {
-        ++st.fb[fb];
-        main_dispatch(pl, indirect);
-        return false;
-    }
-    normalise(n);
-    if (st.seg_open && st.seg_late && !covered(n, st.P)) close_segment();   // checked against P only: a new segment with a mark of its own
-    if (!st.seg_open) {
-        // What would be recorded first on the main queue anyway: the pass end (and the barrier for passes ended without one, which the
-        // dispatch's own end_pass would otherwise record into the segment), the barriers held back for earlier main dispatches and
-        // updates. Not between two dispatches of a segment: cs_close would forget the segment's own open dispatches there.
-        end_pass();
-        covl::flush();
-        cs_close();
-        wm_close();
-        uint64_t mark = 0;
-        bool late = false;
-        if (!st.running && !st.first_done && st.armed && !st.arm_dirty && covered(n, st.P)) {
-            mark = st.arm_mark;
-            late = true;
-        }
-        if (!mark) mark = split_main(true);
-        if (!mark) {
-            ++st.fb[kFbSplit];
-            main_dispatch(pl, 0);
-            return false;
-        }
-        int stamp = -1;
-        const VkCommandBuffer cb = chain_begin(*F, &stamp);
-        if (!cb) {
-            ++st.fb[kFbCb];
-            main_dispatch(pl, 0);
-            return false;
-        }
-        st.seg_open = true;
-        st.seg_late = late;
-        st.seg_all = false;
-        st.acb = cb;
-        st.seg_mark = mark;
-        st.seg_stamp = stamp;
-        st.seg_b = st.bidx;
-        st.seg.clear();
-        st.seg_arm_b = late ? st.arm_b : 0;
-        if (late) { ++st.n_late; st.late_passes += st.bidx - st.arm_b; } else ++st.n_early;
-        st.armed = false;
-    }
-    add(st.seg, n);
-    st.main_cb = F->cb;
-    F->cb = st.acb;
-    st.swapped = true;
-    return true;
-}
-
-void end_dispatch() {
-    st.in_main = false;
-    if (!st.swapped) return;
-    F->cb = st.main_cb;
-    st.swapped = false;
-    ++st.n_disp;
-}
-
-// do_dispatch: the dispatch goes to the segment or is checked as a main one; the main command buffer is back when it ends (any return).
-struct Scope {
-    Scope(const ShaderInfo& cs, const ProgLayout& pl, uint64_t indirect) {
-        if (!st.live) return;
-        if (listed(cs)) start(cs, pl, indirect);
-        else main_dispatch(pl, indirect);
-    }
-    ~Scope() { end_dispatch(); }
-    Scope(const Scope&) = delete;
-    Scope& operator=(const Scope&) = delete;
-};
-
-void begin_submit(const Frame& f) {
-    if (!on()) return;
-    ++st.sub_idx;
-    st.bidx = 0;
-    st.op_seq = st.conflict_seq = 0;
-    st.pre_conflict = false;
-    st.conflict_b = 0;
-    st.armed = st.arm_dirty = false;
-    st.rearms = 0;
-    st.seg_open = st.swapped = st.running = st.r_all = st.first_done = st.first_all = st.in_main = false;
-    st.R.clear();
-    st.async_max = 0;
-    st.live = f.split_ok && !g_trace && chain_alive();
-    if (f.split_ok && g_trace) ++st.fb[kFbTrace];
-    st.want_arm = st.live && st.learn_valid && st.learn_sub == st.sub_idx;
-}
-
-void end_submit() {
-    if (!st.live) return;
-    close_segment();
-    join(kJoinEnd);
-    if (st.first_done) {     // learn: where the first segment comes, what it touches, and from which pass begin nothing touches that before it
-        if (!st.learn_valid || st.learn_sub != st.sub_idx || st.P.size() + st.first.size() > 512) {
-            st.P.clear();
-            st.learn_anchor = 1;
-            st.learn_good = st.learn_clean = st.learn_miss = 0;
-        }
-        add_new(st.P, st.first);
-        st.learn_valid = !st.first_all;
-        st.learn_sub = st.sub_idx;
-        // The anchor moves later after a conflict, and back again: to the earliest anchor that gave a clean late segment after kAnchorBack
-        // frames in a row without a conflict, or (that anchor unknown or no better) to the first pass begin after kAnchorBack frames in a
-        // row whose first segment could not use an armed mark (the anchor may have been pushed past the segment by a one-off conflict).
-        if (st.pre_conflict) {
-            st.learn_anchor = std::max(st.learn_anchor, st.conflict_b + 1);
-            if (st.learn_good && st.learn_good <= st.conflict_b) st.learn_good = 0;   // that anchor met a conflict since: no longer known good
-            st.learn_clean = 0;
-        } else if (st.first_late) {
-            st.learn_good = st.learn_good ? std::min(st.learn_good, st.first_arm_b) : st.first_arm_b;
-            if (++st.learn_clean >= kAnchorBack) {
-                st.learn_clean = 0;
-                if (st.learn_good < st.learn_anchor) { st.learn_anchor = st.learn_good; ++st.n_anchor_back; }
-            }
-        }
-        if (st.first_late) st.learn_miss = 0;
-        else if (st.want_arm && ++st.learn_miss >= kAnchorBack) {
-            st.learn_miss = 0;
-            const uint32_t back = st.learn_good && st.learn_good < st.learn_anchor ? st.learn_good : 1;
-            if (back < st.learn_anchor) { st.learn_anchor = back; ++st.n_anchor_back; }
-        }
-    } else if (st.want_arm && ++st.learn_miss >= kAnchorBack) {
-        st.learn_valid = false;      // the expected segment did not come in this submission kAnchorBack times in a row
-        st.learn_miss = 0;
-    }
-    st.live = false;
-}
-
-// A recording that threw: the slot's pool is reset next, so the async queue must be done with what it was given.
-void abort_submit() {
-    if (!st.live) return;
-    if (st.swapped && F) F->cb = st.main_cb;
-    if (st.seg_open) chain_discard();     // its command buffer is never submitted
-    st.acb = VK_NULL_HANDLE;
-    if (st.async_max) chain_wait_host(st.async_max);   // bounded (1 s)
-    st.swapped = st.seg_open = st.running = st.in_main = false;
-    st.R.clear();
-    st.live = false;
-}
-
-void frame_presented() {
-    if (!st.on) return;
-    st.sub_idx = 0;
-    const uint64_t p = counters().presents.load(std::memory_order_relaxed);
-    if (p < st.log_at) return;
-    st.log_at = p + 600;
-    std::string fbs;
-    for (int i = 0; i < kFbN; ++i) {
-        if (!st.fb[i]) continue;
-        char b[64];
-        std::snprintf(b, sizeof b, "%s%s %llu", fbs.empty() ? "" : ", ", kFbName[i], static_cast<unsigned long long>(st.fb[i]));
-        fbs += b;
-    }
-    std::string jns;
-    for (int i = 0; i < kJoinN; ++i) {
-        char b[64];
-        std::snprintf(b, sizeof b, "%s%s %llu", jns.empty() ? "" : ", ", kJoinName[i], static_cast<unsigned long long>(st.jn[i]));
-        jns += b;
-    }
-    NXLOG_I(kTag, "async chains: %llu segments (%llu dispatches) on the async queue; early %llu (mark right before), late %llu (armed mark, %.1f pass "
-            "begins recorded between mark and segment on average); arms %llu, re-arms %llu; joins %llu after %.1f pass begins on average, "
-            "by what: %s; %llu of them found the async work unfinished (the main queue waited on the GPU), %llu came from inside a main "
-            "dispatch (no split); %llu main dispatches recorded beside running segments without a join; learned anchor moved back %llu "
-            "times; fallbacks to the main queue: %s",
-            static_cast<unsigned long long>(st.n_seg), static_cast<unsigned long long>(st.n_disp), static_cast<unsigned long long>(st.n_early),
-            static_cast<unsigned long long>(st.n_late), st.n_late ? static_cast<double>(st.late_passes) / static_cast<double>(st.n_late) : 0.0,
-            static_cast<unsigned long long>(st.n_arms), static_cast<unsigned long long>(st.n_rearms), static_cast<unsigned long long>(st.n_join),
-            st.n_join ? static_cast<double>(st.join_passes) / static_cast<double>(st.n_join) : 0.0, jns.c_str(),
-            static_cast<unsigned long long>(st.n_join_busy), static_cast<unsigned long long>(st.n_join_inside),
-            static_cast<unsigned long long>(st.n_main_beside), static_cast<unsigned long long>(st.n_anchor_back), fbs.empty() ? "none" : fbs.c_str());
-    st.n_seg = st.n_disp = st.n_early = st.n_late = st.late_passes = st.n_join = st.join_passes = st.n_arms = st.n_rearms = 0;
-    st.n_join_busy = st.n_anchor_back = st.n_main_beside = st.n_join_inside = 0;
-    std::fill(std::begin(st.fb), std::end(st.fb), 0);
-    std::fill(std::begin(st.jn), std::end(st.jn), 0);
-}
-}  // namespace achain
-
 void do_dispatch(uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
     const ShaderInfo* cs = S.stage[kCompute];
     TRACE("dispatch %u %u %u indirect %llx cs %s%s%s", x, y, z, static_cast<unsigned long long>(indirect), cs ? cs->hash.c_str() : "-",
@@ -6068,7 +5366,6 @@ void do_dispatch(uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
     Texture* alt_tex = (!indirect && calt::listed(*cs)) ? calt::target(*pl) : nullptr;
     if (alt_tex && calt::skip(*cs, alt_tex)) return;
     MemoQuiet memo_q(memo_quiet || alt_tex != nullptr);     // these dispatches' own writes are not "something else wrote the image"
-    achain::Scope async_scope(*cs, *pl, indirect);          // [nvn] async_chains: into a segment for the async queue, or checked against one
     const bool ovl = !indirect && covl::listed(*cs);
     bool ovl_joined = false;
     if (covl::g.pending) {
@@ -6788,7 +6085,6 @@ void run_list(const CmdList& list, int depth) {
         // [nvn] dispatch_barriers = tracked: the same for the dispatches left open
         if (g_cs_open && !cs_keeps_open(r.op())) cs_close();
         if (g_wm_open && !wm_keeps_open(r.op())) wm_close();
-        if (achain::live()) achain::before_op(r);     // [nvn] async_chains: segments end, chains join before what touches them
         {
             RsScope rs(kRsOut);
             if (out_lazy()) out_before_op(r);                                               // compute shadows: results back to the pool first
@@ -7445,7 +6741,6 @@ void replay_begin_submit(Frame& f) {
         SupportBuffer sb = support_buffer_defaults();
         std::memcpy(g_support.ptr, &sb, sizeof sb);
     }
-    achain::begin_submit(f);   // [nvn] async_chains (off: one check)
 }
 
 void replay_lists(Frame& f, const std::vector<Ref<CmdList>>& lists) {
@@ -7466,7 +6761,6 @@ void replay_request_trace() { g_trace_req.store(true); }
 
 void replay_frame_presented(bool again) {
     if (again) return;   // the same frame shown again: its verdict stands
-    achain::frame_presented();   // [nvn] async_chains: submissions are counted from the present
     cbuf_census_frame();   // [nvn] cbuf_census: ends the windows that are complete
     // The UI's white is ui_nits when the scene got the gain, or when the frame drew no scene (a 2D screen: all of it is UI) in a game whose
     // tone map was recognised. Otherwise (the scene missed the gain: alpha test, no patch, a copy or compute as the last pass) paper white.
@@ -7511,7 +6805,6 @@ void fb_sweep(uint64_t serial) {
 
 void replay_end_submit(Frame& f) {
     F = &f;
-    achain::end_submit();     // [nvn] async_chains: the last segment goes, and the chains are joined before the submission's serial
     covl::flush();
     cs_close();
     wm_close();
@@ -7543,7 +6836,6 @@ void replay_end_submit(Frame& f) {
 // A recording that threw: its command buffer is thrown away, so nothing is ended in it. The state that would otherwise make the next
 // submission end a pass, query or label it never began is cleared.
 void replay_abort_submit() {
-    achain::abort_submit();
     P.open = false;
     covl::g.pending = false;
     covl::g.wrote.clear();

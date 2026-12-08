@@ -48,7 +48,6 @@
 #include "nvn_texup.h"
 #include "nvn_present_pass.h"
 #include "extras/output_pass.h"
-#include "extras/framegen_ffx.h"
 
 namespace nxrt::nvn::be::gpu {
 namespace {
@@ -63,7 +62,6 @@ constexpr uint32_t kGpMax = 1024;      // GPU pass profiler: timestamps per subm
 constexpr uint32_t kSplitStamps = 15;
 constexpr uint32_t kQpSlot = 2 + 2 * kSplitStamps;
 constexpr VkDeviceSize kUploadBytes = 8ull << 20;   // per slot; larger uploads get their own staging buffer
-constexpr uint32_t kChainSegs = 4;               // [nvn] async_chains with [prof] gpu_stats: async command buffers timed per submission
 
 // Live-count gauges of this file (leak monitor, nxrt/gauge.h).
 nxrt::GaugeCounter g_gauge_deferred("nvn.deferred_destroy");     // closures waiting for their submission to finish (defer_destroy, Frame::defer)
@@ -98,10 +96,6 @@ struct Slot {
     // waits for it (nvn_astc_gpu.cpp lands a transcode only once the value is reached, so the wait is for memory visibility, not time).
     VkSemaphore wait_sem = VK_NULL_HANDLE;
     uint64_t wait_value = 0;
-    // [nvn] async_chains (nvn_replay.cpp): the value of the chain timeline (Gpu::chain_done) that the parts handed to the GPU from now on
-    // wait for (0: none; chain_wait raises it at a join), and the async command buffers of this submission that got a timestamp pair
-    uint64_t chain_wait = 0;
-    uint32_t chain_n = 0;
 };
 
 // [prof] gpu_stats = N: every N frames one log line (nvn.gpustats) with the GPU time per frame (the sum of each submission's first-to-last
@@ -119,11 +113,6 @@ struct GpuStats {
     uint64_t presents0 = 0;
     uint64_t c0[14] = {};
     std::map<std::string, std::pair<double, uint64_t>> gp;   // label -> GPU ns, intervals
-    // [nvn] async_chains: GPU time of the async command buffers read back in this window, and how much of it the main-queue parts of their
-    // own submission overlapped. Approximate: it compares timestamps written on two queues, which the spec does not promise share a time
-    // base (VK_KHR_calibrated_timestamps would; the runtime does not use it). On one device and family they do in practice.
-    double chain_ns = 0, chain_ovl_ns = 0;
-    uint64_t chain_cbs = 0;
 };
 
 struct Deferred {
@@ -287,18 +276,6 @@ struct Gpu {
     bool output_ok = false;
     std::mutex unsupported_mu;
     std::map<std::string, uint64_t> unsupported;
-
-    // [nvn] async_chains (nvn_replay.cpp, chain_* below). chain_mark: main queue -> async queue, signalled by a split part of a main
-    // submission (chain_split_mark); chain_done: async queue -> main queue, signalled by each async command buffer (chain_submit). Render
-    // thread only; created on the first use (chain_init).
-    // Values are handed out only once a queue submission that signals them was accepted, so each timeline only ever gets its values in
-    // order (no host signal can land ahead of a lower value still pending on a queue). A refused submission turns the chains off for
-    // good (chain_dead: no new marks or async command buffers; what was handed out before still completes).
-    int chain_state = -1;                 // -1 not tried, 0 off, 1 on
-    VkSemaphore chain_mark = VK_NULL_HANDLE, chain_done = VK_NULL_HANDLE;
-    uint64_t chain_mark_next = 0, chain_done_next = 0;
-    VkCommandBuffer chain_cb = VK_NULL_HANDLE;   // the async command buffer being recorded (no pass profiler stamps go into it)
-    VkQueryPool chain_qpool = VK_NULL_HANDLE;   // [prof] gpu_stats: kChainSegs timestamp pairs per slot
 };
 
 Gpu* g = nullptr;
@@ -483,30 +460,16 @@ void flush_batch() {
     si.pCommandBufferInfos = cbi.data();
     si.signalSemaphoreInfoCount = 1;
     si.pSignalSemaphoreInfos = &sig;
-    VkSemaphoreSubmitInfo waits[2] = {{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}};
-    VkSemaphoreSubmitInfo& wait = waits[0];
-    uint64_t chain_wait = 0;
-    for (Slot* b : g->batch) {
+    VkSemaphoreSubmitInfo wait = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+    for (Slot* b : g->batch)
         if (b->wait_value > wait.value) {
             wait.semaphore = b->wait_sem;
             wait.value = b->wait_value;
         }
-        chain_wait = std::max(chain_wait, b->chain_wait);
-    }
-    uint32_t nwait = 0;
     if (wait.value) {
         wait.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        nwait = 1;
-    }
-    if (chain_wait && g->chain_done) {   // [nvn] async_chains: the last part of a submission whose chains were joined (never set otherwise)
-        waits[nwait].semaphore = g->chain_done;
-        waits[nwait].value = chain_wait;
-        waits[nwait].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        ++nwait;
-    }
-    if (nwait) {
-        si.waitSemaphoreInfoCount = nwait;
-        si.pWaitSemaphoreInfos = waits;
+        si.waitSemaphoreInfoCount = 1;
+        si.pWaitSemaphoreInfos = &wait;
     }
     VkResult r;
     {
@@ -533,10 +496,9 @@ void flush_batch() {
 
 std::atomic<uint64_t> g_splits{0};
 
-// split_submission; sig (optional, [nvn] async_chains): a timeline value the submitted part signals. *sig_ok: whether the queue accepted
-// that submission (when it did not, the value is never signalled and must not be handed out; the split itself still happened).
-bool split_impl(Frame& f, VkSemaphore sig, uint64_t sig_value, bool* sig_ok = nullptr) {
-    if (sig_ok) *sig_ok = false;
+}  // namespace
+
+bool split_submission(Frame& f) {
     if (!g || !f.split_ok || !f.slot || g->frame_batch || g->batch_max > 1 || pool_copy_pending() || !on_render_thread()) return false;
     Slot& s = *static_cast<Slot*>(f.slot);
     if (f.cb != s.cb) return false;
@@ -565,31 +527,13 @@ bool split_impl(Frame& f, VkSemaphore sig, uint64_t sig_value, bool* sig_ok = nu
     VkSubmitInfo2 si = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
     si.commandBufferInfoCount = 1;
     si.pCommandBufferInfos = &cbi;
-    VkSemaphoreSubmitInfo waits[2] = {{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}};
-    uint32_t nwait = 0;
+    VkSemaphoreSubmitInfo wait = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     if (s.wait_value) {               // (kept on the slot: the last part's submission waits again, which costs nothing)
-        waits[nwait].semaphore = s.wait_sem;
-        waits[nwait].value = s.wait_value;
-        waits[nwait].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        ++nwait;
-    }
-    if (s.chain_wait && g->chain_done) {   // [nvn] async_chains: parts after a join wait for the joined async work (0 otherwise)
-        waits[nwait].semaphore = g->chain_done;
-        waits[nwait].value = s.chain_wait;
-        waits[nwait].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        ++nwait;
-    }
-    if (nwait) {
-        si.waitSemaphoreInfoCount = nwait;
-        si.pWaitSemaphoreInfos = waits;
-    }
-    VkSemaphoreSubmitInfo sg = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-    if (sig) {
-        sg.semaphore = sig;
-        sg.value = sig_value;
-        sg.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        si.signalSemaphoreInfoCount = 1;
-        si.pSignalSemaphoreInfos = &sg;
+        wait.semaphore = s.wait_sem;
+        wait.value = s.wait_value;
+        wait.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        si.waitSemaphoreInfoCount = 1;
+        si.pWaitSemaphoreInfos = &wait;
     }
     VkResult r;
     {
@@ -603,10 +547,6 @@ bool split_impl(Frame& f, VkSemaphore sig, uint64_t sig_value, bool* sig_ok = nu
     if (r != VK_SUCCESS) {
         nxrt::diag_vk_note(static_cast<int>(r), "vkQueueSubmit2 (nvn split)", __FILE__, __LINE__);
         NXLOG_E(kTag, "vkQueueSubmit2 of a split submission failed (%d)", static_cast<int>(r));
-        // sig: not signalled from the host (a lower value may still be pending on this queue); nothing waits for it yet (the caller
-        // hands it out only with *sig_ok), so it is simply never used
-    } else if (sig_ok) {
-        *sig_ok = true;
     }
     s.split_used.push_back(s.cb);
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -623,10 +563,6 @@ bool split_impl(Frame& f, VkSemaphore sig, uint64_t sig_value, bool* sig_ok = nu
     return true;
 }
 
-}  // namespace
-
-bool split_submission(Frame& f) { return split_impl(f, VK_NULL_HANDLE, 0); }
-
 uint64_t split_count() { return g_splits.load(std::memory_order_relaxed); }
 
 void frame_wait_async(Frame& f, VkSemaphore sem, uint64_t value) {
@@ -635,257 +571,6 @@ void frame_wait_async(Frame& f, VkSemaphore sem, uint64_t value) {
     if (value > s.wait_value) {
         s.wait_sem = sem;
         s.wait_value = value;
-    }
-}
-
-// ---- [nvn] async_chains: the queue side (the replay side, and why, is in nvn_replay.cpp, namespace achain) ----------------------------
-// Only the async queue of the graphics family ([gfx] async_compute = on): its command buffers come from the slot's own pool and use the
-// slot's descriptor sets and upload memory, and images and pool buffers (VK_SHARING_MODE_EXCLUSIVE) need no ownership transfer between two
-// queues of one family. With [gfx] async_family = compute they would (release on one family, acquire on the other, for every image and
-// pool buffer the chain touches, and back): not done, the chains stay off. AMD's Windows driver has one queue in its graphics family and
-// most Intel GPUs have none to spare, so the chains stay off there too (logged once). RADV (Linux) also exposes a single graphics queue
-// (its extra queues are compute-only, which async_family = compute would need); FSR 3 frame generation takes the graphics family's spare
-// queues first (vk_device.cpp), leaving none for async compute.
-namespace {
-// Why there is no async queue, from what vk_device.cpp decided it on ([gfx] async_compute, the vendor, the graphics family's queue count,
-// the queues frame generation took).
-std::string no_async_queue_why(gfx::Device& d) {
-    std::string ac = nxrt::config_get_str("gfx", "async_compute", "off");
-    std::transform(ac.begin(), ac.end(), ac.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (ac.empty()) ac = "off";
-    const uint32_t vendor = d.properties().vendorID;
-    char b[320];
-    if (!(ac == "on" || ac == "true" || ac == "1" || ac == "auto")) {
-        std::snprintf(b, sizeof b, "no async queue: [gfx] async_compute = '%s' (set it to on)", ac.c_str());
-        return b;
-    }
-    if (ac == "auto" && vendor == 0x8086) return "no async queue: [gfx] async_compute = auto stays off on Intel (vendor 0x8086); on forces it";
-    uint32_t nfam = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties(d.physical(), &nfam, nullptr);
-    std::vector<VkQueueFamilyProperties> fams(nfam);
-    vkGetPhysicalDeviceQueueFamilyProperties(d.physical(), &nfam, fams.data());
-    const uint32_t n = d.queue_family() < nfam ? fams[d.queue_family()].queueCount : 0;
-    if (extras::ffx_fg_wanted() && n == 4)   // frame generation took queues 1-3; async compute would need a fifth
-        std::snprintf(b, sizeof b, "no async queue: FSR 3 frame generation ([dlss] frame_gen = fsr3) takes the graphics family's %u spare queue(s) "
-                      "(vendor 0x%04x, %u queue(s) in the family); turn frame generation off to use the chains", n - 1, vendor, n);
-    else
-        std::snprintf(b, sizeof b, "no async queue: the graphics family has %u queue(s), none to spare (vendor 0x%04x%s)", n, vendor,
-                      vendor == 0x1002 ? ", AMD: one graphics queue" : vendor == 0x8086 ? ", Intel" : "");
-    return b;
-}
-}  // namespace
-
-bool chain_init(std::string* why) {
-    if (!g) { *why = "no back end"; return false; }
-    if (g->chain_state >= 0) {
-        if (g->chain_state == 0) *why = "refused before";
-        return g->chain_state == 1;
-    }
-    g->chain_state = 0;
-    gfx::Device& d = *g->dev;
-    if (!d.async_queue()) {
-        *why = no_async_queue_why(d);
-        return false;
-    }
-    if (d.async_queue_family() != d.queue_family()) {
-        *why = "[gfx] async_family = compute is not supported (images and pool buffers belong to the graphics family; no ownership transfers in v1)";
-        return false;
-    }
-    if (g->frame_batch || g->batch_max > 1) {
-        *why = "[nvn] submit_batch batches submissions (the chains need split submissions)";
-        return false;
-    }
-    VkSemaphoreTypeCreateInfo tci = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
-    tci.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
-    VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &tci};
-    for (VkSemaphore* sem : {&g->chain_mark, &g->chain_done}) {
-        if (vkCreateSemaphore(d.device(), &sci, nullptr, sem) != VK_SUCCESS) {
-            *why = "no timeline semaphore";
-            return false;
-        }
-        vk_gauge_semaphores().add(1);
-    }
-    if (g->stats.every > 0) {
-        VkQueryPoolCreateInfo qi = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-        qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
-        qi.queryCount = kSlots * kChainSegs * 2;
-        if (vkCreateQueryPool(d.device(), &qi, nullptr, &g->chain_qpool) != VK_SUCCESS) g->chain_qpool = VK_NULL_HANDLE;
-        else vk_gauge_query_pools().add(1);
-    }
-    g->chain_state = 1;
-    return true;
-}
-
-namespace {
-void chain_kill(const char* what) {   // a submission was refused (or the GPU stopped answering): no new marks or async command buffers
-    if (g->chain_state != 1) return;
-    g->chain_state = 0;
-    NXLOG_E(kTag, "async chains: %s: the chains are off from here on (dispatches stay on the main queue)", what);
-}
-}  // namespace
-
-bool chain_alive() { return g && g->chain_state == 1; }
-
-void chain_discard() {
-    if (!g) return;
-    g->chain_cb = VK_NULL_HANDLE;
-    ckpt_skip(VK_NULL_HANDLE);
-}
-
-uint64_t chain_done_value() {
-    uint64_t v = 0;
-    if (g && g->chain_done && vkGetSemaphoreCounterValue(g->dev->device(), g->chain_done, &v) != VK_SUCCESS) v = UINT64_MAX;
-    return v;
-}
-
-uint64_t chain_split_mark(Frame& f, bool* split) {
-    *split = false;
-    if (!g || g->chain_state != 1) return 0;
-    const uint64_t v = g->chain_mark_next + 1;
-    bool ok = false;
-    if (!split_impl(f, g->chain_mark, v, &ok)) return 0;
-    *split = true;
-    if (!ok) {     // the part that would signal v was refused: v is never handed out (the next one reuses it, if any)
-        chain_kill("a split submission signalling a mark was refused");
-        return 0;
-    }
-    g->chain_mark_next = v;
-    return v;
-}
-
-VkCommandBuffer chain_begin(Frame& f, int* stamp) {
-    *stamp = -1;
-    if (!g || g->chain_state != 1 || !f.slot || !on_render_thread()) return VK_NULL_HANDLE;
-    Slot& s = *static_cast<Slot*>(f.slot);
-    VkCommandBuffer cb = VK_NULL_HANDLE;
-    if (!s.split_free.empty()) {
-        cb = s.split_free.back();
-        s.split_free.pop_back();
-    } else {
-        VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        ai.commandPool = s.pool;
-        ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        ai.commandBufferCount = 1;
-        if (vkAllocateCommandBuffers(g->dev->device(), &ai, &cb) != VK_SUCCESS) return VK_NULL_HANDLE;
-        vk_gauge_command_buffers().add(1);
-    }
-    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    if (vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) {   // the caller keeps the dispatch on the main queue (a mark split for it goes unused)
-        s.split_free.push_back(cb);
-        return VK_NULL_HANDLE;
-    }
-    s.split_used.push_back(cb);   // reset with the pool when the slot is reused, as the split parts (the join keeps the slot's serial after it)
-    g->chain_cb = cb;
-    ckpt_skip(cb);                // [gfx] gpu_checkpoints: no markers in it (they would mix the two queues' records)
-    if (g->chain_qpool && s.chain_n < kChainSegs) {
-        const uint32_t q = (static_cast<uint32_t>(&s - g->slots) * kChainSegs + s.chain_n) * 2;
-        vkCmdResetQueryPool(cb, g->chain_qpool, q, 2);
-        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g->chain_qpool, q);
-        *stamp = static_cast<int>(s.chain_n++);
-    }
-    // the async queue's earlier command buffers (an earlier chain of this or another submission) before this one: their semaphore orders
-    // them for the main queue, not for the next command buffer of their own queue
-    VkMemoryBarrier2 b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
-    b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    b.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
-    b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-    VkDependencyInfo di = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    di.memoryBarrierCount = 1;
-    di.pMemoryBarriers = &b;
-    vkCmdPipelineBarrier2(cb, &di);
-    return cb;
-}
-
-uint64_t chain_submit(Frame& f, VkCommandBuffer cb, int stamp, uint64_t mark) {
-    Slot& s = *static_cast<Slot*>(f.slot);
-    if (stamp >= 0 && g->chain_qpool)
-        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g->chain_qpool,
-                            (static_cast<uint32_t>(&s - g->slots) * kChainSegs + static_cast<uint32_t>(stamp)) * 2 + 1);
-    g->chain_cb = VK_NULL_HANDLE;
-    ckpt_skip(VK_NULL_HANDLE);
-    // The value is taken only once a queue accepted the submission that signals it (0 returned otherwise: nothing to wait for). No host
-    // signal: a lower value may still be pending on the async queue, and a timeline's values must arrive in order.
-    const uint64_t value = g->chain_done_next + 1;
-    if (vkEndCommandBuffer(cb) != VK_SUCCESS) {
-        NXLOG_E(kTag, "async chains: ending an async command buffer failed: its commands are lost");
-        chain_kill("ending an async command buffer failed");
-        return 0;
-    }
-    VkCommandBufferSubmitInfo cbi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
-    cbi.commandBuffer = cb;
-    VkSemaphoreSubmitInfo wait = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-    wait.semaphore = g->chain_mark;
-    wait.value = mark;
-    wait.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    VkSemaphoreSubmitInfo sig = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-    sig.semaphore = g->chain_done;
-    sig.value = value;
-    sig.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    VkSubmitInfo2 si = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-    si.commandBufferInfoCount = 1;
-    si.pCommandBufferInfos = &cbi;
-    si.waitSemaphoreInfoCount = mark ? 1 : 0;
-    si.pWaitSemaphoreInfos = &wait;
-    si.signalSemaphoreInfoCount = 1;
-    si.pSignalSemaphoreInfos = &sig;
-    VkResult r;
-    {
-        nxrt::HitchTimer ht(nxrt::kHpRenderSubmit);
-        std::lock_guard<std::mutex> lk(g->dev->async_queue_mutex());
-        r = vkQueueSubmit2(g->dev->async_queue(), 1, &si, VK_NULL_HANDLE);
-    }
-    if (r != VK_SUCCESS) {
-        // The main queue then runs it in its place: everything recorded after the chain is still unsubmitted there, so the order is the
-        // recording order, as without the chains. It also waits for the async queue's previous value, so the main queue's signal of this
-        // one cannot land before a lower value still pending on the async queue.
-        nxrt::diag_vk_note(static_cast<int>(r), "vkQueueSubmit2 (nvn async chain)", __FILE__, __LINE__);
-        NXLOG_E(kTag, "async chains: vkQueueSubmit2 on the async queue failed (%d): this chain runs on the main queue", static_cast<int>(r));
-        VkSemaphoreSubmitInfo waits[2] = {wait, {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}};
-        uint32_t nwait = mark ? 1 : 0;
-        if (value > 1) {
-            waits[nwait] = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-            waits[nwait].semaphore = g->chain_done;
-            waits[nwait].value = value - 1;
-            waits[nwait].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-            ++nwait;
-        }
-        si.waitSemaphoreInfoCount = nwait;
-        si.pWaitSemaphoreInfos = waits;
-        {
-            std::lock_guard<std::mutex> lk(g->dev->queue_mutex());
-            r = vkQueueSubmit2(g->dev->queue(), 1, &si, VK_NULL_HANDLE);
-        }
-        chain_kill("the async queue refused a submission");
-        if (r != VK_SUCCESS) {
-            NXLOG_E(kTag, "async chains: the main queue refused it too (%d): its commands are lost", static_cast<int>(r));
-            return 0;
-        }
-    }
-    g->chain_done_next = value;
-    g->ctr.submits.fetch_add(1);
-    return value;
-}
-
-void chain_wait(Frame& f, uint64_t value) {
-    if (!f.slot) return;
-    Slot& s = *static_cast<Slot*>(f.slot);
-    s.chain_wait = std::max(s.chain_wait, value);
-}
-
-void chain_wait_host(uint64_t value) {
-    if (!g || !g->chain_done || !value) return;
-    VkSemaphoreWaitInfo wi = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
-    wi.semaphoreCount = 1;
-    wi.pSemaphores = &g->chain_done;
-    wi.pValues = &value;
-    // Bounded: a segment takes well under a frame; past 1 s (or device lost, which returns at once) the GPU is not coming back soon,
-    // and the render thread goes on rather than hang (the chains are turned off).
-    const VkResult r = vkWaitSemaphores(g->dev->device(), &wi, 1000ull * 1000 * 1000);
-    if (r != VK_SUCCESS) {
-        NXLOG_E(kTag, "async chains: waiting for async value %llu failed (%d)", static_cast<unsigned long long>(value), static_cast<int>(r));
-        chain_kill("the async queue did not finish within 1 s");
     }
 }
 
@@ -988,14 +673,6 @@ void stats_add(uint64_t frame, double ns, double busy_ns) {
     NXLOG_I("nvn.gpustats", "GPU busy ms/frame avg %.2f p50 %.2f p90 %.2f p99 %.2f max %.2f | idle inside submissions avg %.2f ms/frame",
             bsum / static_cast<double>(nb), bpct(0.5), bpct(0.9), bpct(0.99), vb.empty() ? 0.0 : static_cast<double>(vb.back()),
             (sum - bsum) / static_cast<double>(n));
-    if (st.chain_cbs) {   // [nvn] async_chains: did the GPU run them beside the main queue's work?
-        NXLOG_I("nvn.gpustats", "async chains ([nvn] async_chains): %.3f ms/frame on the async queue in %.1f command buffers a frame, %.3f ms/frame of it "
-                "while main-queue parts of the same submission ran (%.0f%%, approximate: cross-queue timestamps)", st.chain_ns * 1e-6 / static_cast<double>(n),
-                static_cast<double>(st.chain_cbs) / static_cast<double>(n), st.chain_ovl_ns * 1e-6 / static_cast<double>(n),
-                st.chain_ns > 0 ? 100.0 * st.chain_ovl_ns / st.chain_ns : 0.0);
-        st.chain_ns = st.chain_ovl_ns = 0;
-        st.chain_cbs = 0;
-    }
     // M2 (Road to 0.4.0): where the full barriers and the pass ends come from, by the calling function and line, the most frequent first
     NXLOG_I("nvn.gpustats", "full barriers by caller %s", site_report(kSiteBarrier, frames, 12).c_str());
     NXLOG_I("nvn.gpustats", "pass ends by caller %s", site_report(kSitePassEnd, frames, 12).c_str());
@@ -1053,33 +730,6 @@ Slot& acquire_slot() {
                     start = ts[3 + 2 * k];
                 }
                 add(start, ts[1]);
-                if (s.chain_n && g->chain_qpool) {
-                    // [nvn] async_chains: each async command buffer's interval, and its overlap with this submission's main-queue parts
-                    // [ts0, end0], [start1, end1], ..., [start_n, ts1] (parts past kSplitStamps are merged into the last one)
-                    uint64_t cts[kChainSegs * 2] = {};
-                    const uint32_t cq = static_cast<uint32_t>(&s - g->slots) * kChainSegs * 2;
-                    if (vkGetQueryPoolResults(g->dev->device(), g->chain_qpool, cq, s.chain_n * 2, sizeof(uint64_t) * s.chain_n * 2, cts, sizeof(uint64_t),
-                                              VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
-                        for (uint32_t c = 0; c < s.chain_n; ++c) {
-                            const uint64_t a = cts[2 * c], e = cts[2 * c + 1];
-                            if (e <= a) continue;
-                            uint64_t ovl = 0;
-                            auto over = [&](uint64_t x, uint64_t y) {
-                                const uint64_t lo = std::max(a, x), hi = std::min(e, y);
-                                if (hi > lo) ovl += hi - lo;
-                            };
-                            uint64_t ps = ts[0];
-                            for (uint32_t k = 0; k < s.parts; k++) {
-                                over(ps, ts[2 + 2 * k]);
-                                ps = ts[3 + 2 * k];
-                            }
-                            over(ps, ts[1]);
-                            g->stats.chain_ns += static_cast<double>(e - a) * period;
-                            g->stats.chain_ovl_ns += static_cast<double>(ovl) * period;
-                            ++g->stats.chain_cbs;
-                        }
-                    }
-                }
                 stats_add(s.frame, ns, static_cast<double>(busy) * period);
             }
             // nvn.cnt.gpu_us: GPU time of the game's submissions, overlaps counted once (slots retire in queue order)
@@ -1118,8 +768,6 @@ Slot& acquire_slot() {
     vkResetCommandPool(g->dev->device(), s.pool, 0);
     s.wait_sem = VK_NULL_HANDLE;
     s.wait_value = 0;
-    s.chain_wait = 0;
-    s.chain_n = 0;
     if (!s.split_used.empty()) {     // the reset made them free again; the slot's own cb is whichever was current at the end
         s.split_free.insert(s.split_free.end(), s.split_used.begin(), s.split_used.end());
         s.split_used.clear();
@@ -1358,7 +1006,6 @@ bool gpass_on() { return g && g->gpool != VK_NULL_HANDLE; }
 
 void gpass_stamp(Frame& f, const char* label, uint32_t arg) {
     if (!g || !g->gpool || !f.slot) return;
-    if (f.cb == g->chain_cb && f.cb) return;   // [nvn] async_chains: not in an async command buffer (gpu_passes times the main queue)
     Slot& s = *static_cast<Slot*>(f.slot);
     if (s.gp_n >= kGpMax) return;
     vkCmdWriteTimestamp2(f.cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, g->gpool, static_cast<uint32_t>(&s - g->slots) * kGpMax + s.gp_n);
@@ -2271,9 +1918,6 @@ void tear_down() {
     if (gp->qpool) { vkDestroyQueryPool(d.device(), gp->qpool, nullptr); vk_gauge_query_pools().sub(1); }
     if (gp->gpool) { vkDestroyQueryPool(d.device(), gp->gpool, nullptr); vk_gauge_query_pools().sub(1); }
     if (gp->timeline) { vkDestroySemaphore(d.device(), gp->timeline, nullptr); vk_gauge_semaphores().sub(1); }
-    if (gp->chain_qpool) { vkDestroyQueryPool(d.device(), gp->chain_qpool, nullptr); vk_gauge_query_pools().sub(1); }
-    for (VkSemaphore sem : {gp->chain_mark, gp->chain_done})
-        if (sem) { vkDestroySemaphore(d.device(), sem, nullptr); vk_gauge_semaphores().sub(1); }
     g = nullptr;
     delete gp;
 }
