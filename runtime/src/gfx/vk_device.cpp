@@ -26,6 +26,7 @@
 #include "nxrt/runlog.h"
 #include "nxrt/config.h"
 #include "nxrt/diag.h"
+#include "nxrt/experimental.h"
 #include "nxrt/gauge.h"
 #include "nxrt/memguard.h"
 #include "nxrt/gfx.h"
@@ -1376,6 +1377,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
         uint64_t vram = 0;
         for (uint32_t i = 0; i < mp.memoryHeapCount; i++)
             if (mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) vram = std::max<uint64_t>(vram, mp.memoryHeaps[i].size);
+        experimental_gpu(props_.vendorID, props_.deviceName);   // <exe>_gpu.json: the launcher's Experimental tab notes rows meant for another GPU vendor
         runlog_gpu(props_.deviceName, props_.vendorID, props_.deviceID, drv.driverName, drv.driverInfo, props_.driverVersion, props_.apiVersion, vram);
         // validation messages as gauges: the run record's exit summary and the soak lines carry them ([gfx] validation)
         Impl* im = impl_;
