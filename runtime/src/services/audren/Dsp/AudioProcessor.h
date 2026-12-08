@@ -94,7 +94,7 @@ class AudioProcessor {
     }
 
     void Work() {
-        BoostAudioThread();
+        BoostAudioThread("port DSP");
         // [prof] sample_hz: the sampling profiler sees this thread too (it is a fifth of a core at any frame rate)
         if (nxrt::config_get_int("prof", "sample_hz", 0) > 0) nxrt::diag_register_thread("audio-dsp", nullptr);
 

@@ -161,7 +161,7 @@ class Manager {
     }
 
     void run() {
-        ar::BoostAudioThread();
+        ar::BoostAudioThread("our audio");
         ar::TimerResolutionScope::Acquire();
         std::array<bool, kSlots> built{};
         std::unique_lock<std::mutex> frame;  // the slot lock, from building to rendering

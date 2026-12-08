@@ -86,7 +86,7 @@ void run_audio_thread(const char* name, const std::atomic<bool>& running, Send&&
     uint64_t frames = 0;
     while (running.load()) {
         if (++frames % 12000 == 0) audren::LogAudioThreadCpu(name, thread_start, now_ns(), frames);
-        const int64_t start = now_ns();
+        const int64_t start = now_ns(), cpu_start = audren::ThreadCpuNs();
         send();
         const int64_t generated = now_ns();
         const int64_t dsp = render();
@@ -94,14 +94,16 @@ void run_audio_thread(const char* name, const std::atomic<bool>& running, Send&&
             NXLOG_D("AudioRenderer", "DSP too slow (exceeded by %lldns)", static_cast<long long>(dsp - audren::Constants::AudioProcessorMaxUpdateTime));
         if (dsp > 15000000 && slow_dsp_logs < 40) {
             slow_dsp_logs++;
-            NXLOG_W("AudioRenderer", "slow DSP frame: %.1f ms", static_cast<double>(dsp) / 1e6);
+            NXLOG_W("AudioRenderer", "slow DSP frame: %.1f ms (thread on CPU %.1f ms of the frame so far)", static_cast<double>(dsp) / 1e6,
+                    static_cast<double>(audren::ThreadCpuNs() - cpu_start) / 1e6);
         }
         pacer.wait(queued, now_ns, sleep);
         const double generate_ms = static_cast<double>(generated - start) / 1e6;
         const double rest_ms = static_cast<double>(now_ns() - generated) / 1e6;  // rendering and pacing
         if ((generate_ms > 15.0 || rest_ms > 60.0) && slow_frame_logs < 40) {
             slow_frame_logs++;
-            NXLOG_W("AudioRenderer", "slow frame: generating the commands took %.1f ms, rendering and waiting %.1f ms", generate_ms, rest_ms);
+            NXLOG_W("AudioRenderer", "slow frame: generating the commands took %.1f ms, rendering and waiting %.1f ms, thread on CPU %.1f ms", generate_ms,
+                    rest_ms, static_cast<double>(audren::ThreadCpuNs() - cpu_start) / 1e6);
         }
     }
     audren::LogAudioThreadCpu(name, thread_start, now_ns(), frames);

@@ -249,7 +249,7 @@ class AudioRendererManager {
 
     // C# SendCommands (the worker main function): dispatches every session's commands to the AudioProcessor, one frame at a time.
     void SendCommandsWorker() {
-        BoostAudioThread();
+        BoostAudioThread("port manager");
         TimerResolutionScope::Acquire();
 
         // Our addition: [audio] thread = native builds, renders and paces each frame on this one thread (audio_native/audio_thread.h).

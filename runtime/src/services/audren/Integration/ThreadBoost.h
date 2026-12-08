@@ -19,14 +19,30 @@
 namespace nxrt::audren {
 
 // Call at the top of an audio thread. The handle is released when the thread ends (the OS drops the registration then).
-inline void BoostAudioThread() {
+// `name` goes in the one log line that says which way it went (our addition: the 4-core laptop runs of Dec 7 left open whether the
+// audio threads got the MMCSS boost).
+inline void BoostAudioThread(const char* name = "audio") {
     DWORD task = 0;
     HANDLE mm = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task);
     if (mm != nullptr) {
-        AvSetMmThreadPriority(mm, AVRT_PRIORITY_HIGH);
+        const BOOL high = AvSetMmThreadPriority(mm, AVRT_PRIORITY_HIGH);
+        NXLOG_I("AudioRenderer", "%s thread: MMCSS Pro Audio (task %lu)%s, thread priority now %d", name, static_cast<unsigned long>(task),
+                high ? "" : ", AvSetMmThreadPriority failed", GetThreadPriority(GetCurrentThread()));
     } else {
+        const DWORD err = GetLastError();
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        NXLOG_W("AudioRenderer", "%s thread: MMCSS refused (error %lu), THREAD_PRIORITY_HIGHEST instead, thread priority now %d", name,
+                static_cast<unsigned long>(err), GetThreadPriority(GetCurrentThread()));
     }
+}
+
+// CPU time (user + kernel) the calling thread has used, in ns; 0 if the system won't say. A slow frame with little CPU time in it was
+// spent waiting or descheduled, not computing.
+inline int64_t ThreadCpuNs() {
+    FILETIME created{}, exited{}, kernelTime{}, userTime{};
+    if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernelTime, &userTime)) return 0;
+    auto ns = [](const FILETIME& f) { return static_cast<int64_t>(((static_cast<uint64_t>(f.dwHighDateTime) << 32) | f.dwLowDateTime) * 100); };
+    return ns(kernelTime) + ns(userTime);
 }
 
 // Raises the calling thread's priority for the lifetime of the object and restores it afterwards. Used by the thread that updates the
