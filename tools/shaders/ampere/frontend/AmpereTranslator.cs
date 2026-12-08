@@ -137,7 +137,7 @@ namespace Ryujinx.Graphics.Shader.Translation
                     blocks.Add(current);
                 }
                 SassInst captured = i;
-                InstEmitter emitter = ctx => InstEmit.EmitAmpere(ctx, prog, captured, null);
+                InstEmitter emitter = ctx => AmpereEmit.EmitAmpere(ctx, prog, captured, null);
                 current.OpCodes.Add(new InstOp((ulong)i.Address, 7UL << 16, InstName.Nop, emitter, InstProps.None));
                 current.EndAddress = (ulong)i.Address + 0x10;
                 prevAddr = i.Address;

@@ -160,7 +160,7 @@ namespace Ryujinx.Graphics.Shader.Translation
                         continue;
                     }
 
-                    IoVariable ioVariable = Instructions.AttributeMap.GetIoVariable(this, wordOffset * 4, out int location);
+                    IoVariable ioVariable = AttributeMap.GetIoVariable(this, wordOffset * 4, out int location);
                     int component = HasPerLocationInputOrOutputComponent(ioVariable, location, subIndex, isOutput: true) ? subIndex : 0;
 
                     _capturedOutputs.TryAdd(new CapturedOutput(ioVariable, location, component), outputs[wordOffset]);

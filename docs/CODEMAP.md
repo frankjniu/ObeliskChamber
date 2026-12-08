@@ -793,8 +793,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## tools/shaders/ampere/frontend
 
-- `AmpereEmit.cs` (1939) Ampere (Volta-family SASS) instructions into Ryujinx's IR.
+- `AmpereEmit.cs` (1937) Ampere (Volta-family SASS) instructions into Ryujinx's IR.
+- `AmpereLop3.cs` (149) LOP3/PLOP3 truth tables to IR: the lookup table, under swaps and inversions of the three inputs, is matched against known shapes (and their complements) and becomes that shape's...
 - `AmpereTranslator.cs` (384) Ampere (SM86, NVN2) front end for Ryujinx's shader translator: builds a TranslatorContext from decoded SASS (Nx.Shaders.Ampere.SassInst) instead of Maxwell code.
+- `EmitHelpers.cs` (777) The Maxwell emitter helpers the Ampere front end (AmpereEmit.cs) uses, and the decoder enums it names: constant-buffer loads with a dynamic bank, local and shared loads and stor...
 
 ## tools/shaders/ampere/oracle
 
@@ -898,6 +900,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## tools/shaders/translate
 
+- `AttributeMap.cs` (358) Maxwell attribute offsets (the byte offsets ALD/AST/IPA name) to IR I/O variables: which built-in or user attribute an offset is, in which stages it is valid as an input or an o...
 - `AttributeUsage.cs` (188) Which user attributes (generic vertex inputs and outputs, and per-patch ones for tessellation) a program reads and writes, and what the next stage reads when the caller links tw...
 - `EmitterContext.cs` (164) The emitter context: what the instruction emitters (Maxwell InstEmit*, the Ampere front end) write one function's IR into.
 - `EmitterInsts.cs` (330) One helper per IR operation for the instruction emitters: each adds the operation to the emitter context and returns its result, a new local (or, for the operations without a re...

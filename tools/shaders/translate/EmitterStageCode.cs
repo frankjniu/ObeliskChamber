@@ -196,7 +196,7 @@ namespace Ryujinx.Graphics.Shader.Translation
                     }
 
                     Operand offset = this.IAdd(baseOffset, Const(j));
-                    Operand value = Instructions.AttributeMap.GenerateAttributeLoad(this, null, location * 4, isOutput: true, isPerPatch: false);
+                    Operand value = AttributeMap.GenerateAttributeLoad(this, null, location * 4, isOutput: true, isPerPatch: false);
 
                     int binding = ResourceManager.Reservations.GetTfeBufferStorageBufferBinding(tfbIndex);
 

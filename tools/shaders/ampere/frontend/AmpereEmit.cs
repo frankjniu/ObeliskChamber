@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Ampere (Volta-family SASS) instructions into Ryujinx's IR. A partial of Ryujinx's InstEmit, so it reuses the
-// translator's private helpers (comparisons, LOP3 truth tables, texture binding, constant/local/shared/global memory)
-// and, for attribute I/O and S2R, Ryujinx's own Maxwell emitters on a transcoded 64-bit Maxwell opcode.
+// Ampere (Volta-family SASS) instructions into Ryujinx's IR. Uses the emitter helpers derived from Ryujinx's Maxwell
+// emitters in EmitHelpers.cs (comparisons, votes, constant/local/shared memory, atomics) and AmpereLop3.cs (LOP3 truth
+// tables) and, for attribute I/O and S2R, Ryujinx's own Maxwell emitters on a transcoded 64-bit Maxwell opcode (RunMaxwell).
 // Semantics notes marked "inferred" are read from the compiler's output, not from documentation.
 using Nx.Shaders.Ampere;
 using Ryujinx.Graphics.Shader.Decoders;
@@ -12,8 +12,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using static Ryujinx.Graphics.Shader.IntermediateRepresentation.OperandHelper;
-using static Ryujinx.Graphics.Shader.Instructions.InstEmitHelper;
-using static Ryujinx.Graphics.Shader.Instructions.InstEmitAluHelper;
 using Op = Nx.Shaders.Ampere.Operand;
 using IrOperand = Ryujinx.Graphics.Shader.IntermediateRepresentation.Operand;
 
@@ -26,7 +24,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
         public int Depth;
     }
 
-    static partial class InstEmit
+    static partial class AmpereEmit
     {
         sealed class AmpereSkip : Exception
         {
@@ -518,9 +516,9 @@ namespace Ryujinx.Graphics.Shader.Instructions
             IrOperand b = ctx.ConditionalSelect(Src(ctx, o[3]), Const(-1), Const(0));
             IrOperand c = ctx.ConditionalSelect(Src(ctx, o[4]), Const(-1), Const(0));
             int lut = (int)o[5].ImmBits & 0xff, lut2 = o.Count > 6 ? (int)o[6].ImmBits & 0xff : 0;
-            Dst(ctx, o[0], ctx.ICompareNotEqual(Lop3Expression.GetFromTruthTable(ctx, a, b, c, lut), Const(0)));
+            Dst(ctx, o[0], ctx.ICompareNotEqual(AmpereLop3.GetFromTruthTable(ctx, a, b, c, lut), Const(0)));
             if (!(IsPredKind(o[1]) && o[1].Reg == 7))
-                Dst(ctx, o[1], ctx.ICompareNotEqual(Lop3Expression.GetFromTruthTable(ctx, a, b, c, lut2), Const(0)));
+                Dst(ctx, o[1], ctx.ICompareNotEqual(AmpereLop3.GetFromTruthTable(ctx, a, b, c, lut2), Const(0)));
         }
 
         static void EmitLop3Ampere(EmitterContext ctx, SassInst i)
@@ -531,7 +529,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
             IReadOnlyList<Op> o = i.Operands;
             int d = IsPredKind(o[0]) ? 1 : 0;
             if (d == 1 && !(IsPredKind(o[6]) && o[6].Reg == 7 && o[6].Not)) throw Unsup("LOP3 predicate input other than !PT");
-            IrOperand r = Lop3Expression.GetFromTruthTable(ctx, Src(ctx, o[d + 1]), Src(ctx, o[d + 2]), Src(ctx, o[d + 3]), (int)o[d + 4].ImmBits & 0xff);
+            IrOperand r = AmpereLop3.GetFromTruthTable(ctx, Src(ctx, o[d + 1]), Src(ctx, o[d + 2]), Src(ctx, o[d + 3]), (int)o[d + 4].ImmBits & 0xff);
             Dst(ctx, o[d], r);
             if (d == 1) Dst(ctx, o[0], ctx.ICompareNotEqual(r, Const(0)));
         }

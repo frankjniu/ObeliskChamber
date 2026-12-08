@@ -40,6 +40,12 @@ build no longer clone Ryujinx and patch it at build time. This is the first step
   gone, with no replacement: `TargetLanguage.Glsl` now throws `NotSupportedException`, and the harness has no `--glsl` any more. For
   GLSL text to read, run `spirv-cross --vulkan-semantics` on the SPIR-V. The self-tests' GLSL variants went with it (5,796 of the
   24,500 expectations); every other expectation is unchanged.
+- The Ampere front end no longer is a partial of Ryujinx's `InstEmit`: the Maxwell emitter helpers it used (constant-buffer,
+  local and shared loads and stores, atomics, votes and ballots, float and integer comparisons, predicate logic, half
+  immediates) and the decoder enums it names are our copies in `../ampere/frontend/EmitHelpers.cs`, the LOP3 truth tables in
+  `../ampere/frontend/AmpereLop3.cs`, and `AttributeMap` (used by the driver) in `../translate/AttributeMap.cs`. Ryujinx's
+  Maxwell emitters keep their own originals until the Maxwell path goes; the front end still runs them for ALD, AST, IPA,
+  OUT and S2R (`RunMaxwell`).
 
 Each replacement writes byte-identical output to the code it replaced, checked on the game corpus on a PC (12,009 of 12,009 modules
 identical in a byte comparison of the two `spirv` folders, also with `--debug-mode` for the structurizer) and in any build on the 45 synthetic programs of `--warp-tests` and the 222 code blocks of `corpus/sascha_dksh`
@@ -47,7 +53,7 @@ identical in a byte comparison of the two `spirv` folders, also with `--debug-mo
 Since then the check after a translator change is `../scripts/check_translator.sh` (build, `--warp-tests`, `--self-tests`: about
 2,700 synthetic Ampere programs under the same 7 option sets against `../harness/selftests_expected.tsv`; `../README.md`, Translator check),
 which reaches everything the sascha corpus reaches through Ampere code.
-What is left of Ryujinx here: the decoder and instruction emitters for Maxwell, the IR types, the AST node types and the resource
+What is left of Ryujinx here: the decoder and instruction emitters for Maxwell (the Ampere front end still runs five of them), the IR types, the AST node types and the resource
 definitions, the shared types at the assembly root (the gpu accessor interface, graphics state, program info and descriptors, the
 support and vertex info buffers).
 

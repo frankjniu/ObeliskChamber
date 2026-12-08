@@ -401,7 +401,7 @@ namespace Nx.Shaders.Passes
                 {
                     int coordsCount = 2;
 
-                    if (InstEmit.Sample1DAs2D)
+                    if (AmpereEmit.Sample1DAs2D)
                     {
                         type = SamplerType.Texture2D;
                         texOp.InsertSource(coordsCount++, Const(0));

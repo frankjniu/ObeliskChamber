@@ -20,7 +20,7 @@
 
   <ItemGroup>
     <Compile Include="**/*.cs" Exclude="bin/**;obj/**" />
-    <!-- Ampere front end: SassInst -> Ryujinx IR (partial InstEmit and translator internals, hence in this assembly). -->
+    <!-- Ampere front end: SassInst -> Ryujinx IR (uses translator internals and the Maxwell emitters, hence in this assembly). -->
     <Compile Include="../../ampere/frontend/*.cs" />
     <!-- Our SPIR-V back end: structured IR -> SPIR-V (uses the translator's IR types, hence in this assembly). -->
     <Compile Include="../../backend/*.cs" />
