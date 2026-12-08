@@ -1,6 +1,6 @@
 # tools/shaders/translator: Ryujinx's shader translator, vendored
 
-The Maxwell/Ampere-to-SPIR-V translator the harness (`../harness`) builds on, copied into this repository so Set up and the release
+The Ampere-to-SPIR-V translator the harness (`../harness`) builds on, copied into this repository so Set up and the release
 build no longer clone Ryujinx and patch it at build time. This is the first step to replacing it piece by piece.
 
 **Replaced so far:**
@@ -46,20 +46,35 @@ build no longer clone Ryujinx and patch it at build time. This is the first step
   local and shared loads and stores, atomics, votes and ballots, float and integer comparisons, predicate logic, half
   immediates) and the decoder enums it names are our copies in `../ampere/frontend/EmitHelpers.cs`, the LOP3 truth tables in
   `../ampere/frontend/AmpereLop3.cs`, and `AttributeMap` (used by the driver) in `../translate/AttributeMap.cs`. Ryujinx's
-  Maxwell emitters keep their own originals until the Maxwell path goes. ALD, AST, IPA, OUT and S2R no longer run Ryujinx's
+  Maxwell emitters kept their own originals until the Maxwell path went (below). ALD, AST, IPA, OUT and S2R no longer run Ryujinx's
   Maxwell emitters on a transcoded opcode (`RunMaxwell`, gone): `../ampere/frontend/EmitAttributes.cs` has our copies of
   `InstEmitAttribute` and `InstEmitMove.S2r` (with the portable warp lowering), taking the decoded Ampere fields; the self-tests
   gained `attr.*.reg_edges` (expectations from the build before).
+- Ryujinx's Maxwell path is gone (the game is NVN2/Ampere only): the decoder (`Decoders`) and the instruction emitters
+  (`Instructions`), the Maxwell entry point (`Translator.CreateContext` and its graphics definitions from the Maxwell shader
+  header) and the FSI function matching (`FunctionMatch`, which only ever matched Maxwell called functions; an Ampere
+  program is one function, so it returned at once). The small types the driver and the Ampere front end still need are
+  ours: `../translate/DecodedProgram.cs` (the decoded program, its functions and blocks, the op record, the emitter
+  delegate; only the Nop name the front end gives every op) and `../translate/Register.cs` (registers, with the uniform
+  registers). The emitter context lost what only Maxwell emitters used (the current op and block, the BRX target chain),
+  and the front end's copies of the decoder enums are plain types. The harness answers a Switch 1 block with status
+  `unsupported` (Switch 1 layout). The Maxwell test material went with it (the `corpus/sascha_dksh` stand-in corpus and its
+  scripts, the oracle comparing with smo-recomp's translator, `smo/`). Self-tests and warp tests unchanged; the
+  `--debug-mode` instruction comments are the same text.
 
 Each replacement writes byte-identical output to the code it replaced, checked on the game corpus on a PC (12,009 of 12,009 modules
-identical in a byte comparison of the two `spirv` folders, also with `--debug-mode` for the structurizer) and in any build on the 45 synthetic programs of `--warp-tests` and the 222 code blocks of `corpus/sascha_dksh`
-(`scripts/dksh_to_corpus.py`, then `--batch`, also with `--no-float64`, `--host moltenvk`, `--no-divergent-barriers`, `--debug-mode`, `--native-iabs` and a combination).
-Since then the check after a translator change is `../scripts/check_translator.sh` (build, `--warp-tests`, `--self-tests`: about
-3,300 synthetic Ampere programs under the same 7 option sets against `../harness/selftests_expected.tsv`; `../README.md`, Translator check),
-which reaches everything the sascha corpus reaches through Ampere code.
-What is left of Ryujinx here: the decoder and instruction emitters for Maxwell (the Ampere front end still runs five of them), the IR types, the AST node types and the resource
-definitions, the shared types at the assembly root (the gpu accessor interface, graphics state, program info and descriptors, the
-support and vertex info buffers).
+identical in a byte comparison of the two `spirv` folders, also with `--debug-mode` for the structurizer). Until the Maxwell path
+went, each was also checked in any build on the 45 synthetic programs of `--warp-tests` and the 222 code blocks of the Maxwell
+stand-in corpus `corpus/sascha_dksh` under 7 option sets (now in git history). The checks after a translator change are now:
+- `../scripts/check_translator.sh` in any build (build, `--warp-tests`, `--self-tests`: about 3,300 synthetic Ampere programs
+  under 7 option sets against `../harness/selftests_expected.tsv`; `../README.md`, Translator check), which reaches everything
+  the sascha corpus reached through Ampere code;
+- the game corpus on the desktop (`--batch`, default and `--debug-mode`): every module byte-identical to the build before.
+
+What is left of Ryujinx here (lines of C#): the IR types (`IntermediateRepresentation`, 1,095), the AST node types and the
+resource definitions (`StructuredIr`, 1,108), `CodeGen/CodeGenParameters` (31), the shared types at the assembly root (the gpu
+accessor interface, graphics state, program info and descriptors, the support and vertex info buffers; 1,732) and the 4 files
+of `Ryujinx.Common` (1,008).
 
 | Folder | Upstream | Changes |
 |---|---|---|
@@ -80,16 +95,15 @@ again, and a `translator_regress.py` run (`../README.md`, "After a translator up
 | Former patch | File | Why |
 |---|---|---|
 | `portable-warp-shuffle` | `Translation/HelperFunctionManager.cs` (now `../passes/HelperFunctionManager.cs`) | NVIDIA SHFL clamp and five-bit operands, safe invalid source; 32-lane warps emulated in wider subgroups (AMD wave64) |
-| `portable-warp-move` | `Instructions/InstEmitMove.cs` (the Ampere front end's copy: `../ampere/frontend/EmitAttributes.cs`) | portable warp lowering (lane id and lane masks on the invocation's own 32-lane half; native on 32-wide subgroups) |
-| `portable-warp-vote` | `Instructions/InstEmitWarp.cs` | portable warp lowering (votes on the invocation's own 32-lane half; native on 32-wide subgroups) |
+| `portable-warp-move` | `Instructions/InstEmitMove.cs` (removed with the Maxwell path; the Ampere front end's copy: `../ampere/frontend/EmitAttributes.cs`) | portable warp lowering (lane id and lane masks on the invocation's own 32-lane half; native on 32-wide subgroups) |
+| `portable-warp-vote` | `Instructions/InstEmitWarp.cs` (removed with the Maxwell path; the Ampere front end's copy: `../ampere/frontend/EmitHelpers.cs`) | portable warp lowering (votes on the invocation's own 32-lane half; native on 32-wide subgroups) |
 | `spirv-else-if` | `CodeGen/Spirv/SpirvGenerator.cs` (now `../backend/SpirvBackend.cs`) | "else if" chains emitted as nested selections; before, every ElseIf/Else after the first If was unreachable (from SuperMarioWonderRecomp `tools/maxwell`, MIT, BelmanteGu) |
-| `spirv-fmz` | `Instructions/InstEmitFloatArithmetic.cs` | FMUL/FFMA honour the FMZ mode: 0 * Inf/NaN gives 0 as on the hardware, not NaN (from SuperMarioWonderRecomp `tools/maxwell`, MIT, BelmanteGu) |
 | `spirv-pixld-iovariable` | `IntermediateRepresentation/IoVariable.cs` | PIXLD: new `IoVariable.SampleId` |
 | `spirv-pixld-iomap-spirv` | `CodeGen/Spirv/IoMap.cs` (now `../backend/Interface.cs`) | PIXLD: SPIR-V built-in SampleId |
 | `spirv-pixld-iomap-glsl` | `CodeGen/Glsl/Instructions/IoMap.cs` (removed with the GLSL back end) | PIXLD: GLSL `gl_SampleID` |
 | `spirv-pixld-declarations-spirv` | `CodeGen/Spirv/Declarations.cs` (now `../backend/Interface.cs`) | PIXLD: SampleRateShading capability and `ClipDistance[7]` |
-| `spirv-pixld-instemit` | `Instructions/InstEmit.cs` | PIXLD.MY_INDEX reads the sample index, other modes write 0 (upstream left the register unwritten: undefined in SPIR-V) |
-| `ampere-uniform-registers` | `Decoders/RegisterConsts.cs` | SSA room for the Ampere uniform registers UR0-62 and UP0-6, kept as Flag registers 4..75 |
+| `spirv-pixld-instemit` | `Instructions/InstEmit.cs` (removed with the Maxwell path) | PIXLD.MY_INDEX reads the sample index, other modes write 0 (upstream left the register unwritten: undefined in SPIR-V) |
+| `ampere-uniform-registers` | `Decoders/RegisterConsts.cs` (now `../translate/Register.cs`) | SSA room for the Ampere uniform registers UR0-62 and UP0-6, kept as Flag registers 4..75 |
 | `spirv-call-args` | `StructuredIr/AstOptimizer.cs` (now `../structure/Cleanup.cs`) | call arguments stay locals (GenerateCall crashed on texel-fetch scale calls); atomics with an unused result are kept; atomics and calls are not propagated into their use (they ran twice) |
 | `spirv-g2s-c0-base` | `Translation/Optimizations/GlobalToStorage.cs` (now `../passes/GlobalToStorage.cs`) | a global address made of two constant-buffer values prefers the c[0] (driver) addend as the storage descriptor |
 | `ampere-resource-slots` | `Translation/ResourceManager.cs` (now `../translate/ResourceManager.cs`) | NVN2's 32 constant banks (push constants in c[0x18]) and up to 32 storage buffers |

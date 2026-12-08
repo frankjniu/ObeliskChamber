@@ -797,7 +797,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `AmpereLop3.cs` (149) LOP3/PLOP3 truth tables to IR: the lookup table, under swaps and inversions of the three inputs, is matched against known shapes (and their complements) and becomes that shape's...
 - `AmpereTranslator.cs` (384) Ampere (SM86, NVN2) front end for Ryujinx's shader translator: builds a TranslatorContext from decoded SASS (Nx.Shaders.Ampere.SassInst) instead of Maxwell code.
 - `EmitAttributes.cs` (516) The Ampere front end's emitters for attribute I/O and special registers, called by AmpereEmit.cs with the decoded Ampere fields: ALD and AST (input, output and per-patch attribu...
-- `EmitHelpers.cs` (777) The Maxwell emitter helpers the Ampere front end (AmpereEmit.cs) uses, and the decoder enums it names: constant-buffer loads with a dynamic bank, local and shared loads and stor...
+- `EmitHelpers.cs` (776) The Maxwell emitter helpers the Ampere front end (AmpereEmit.cs) uses, and the decoder enums it names: constant-buffer loads with a dynamic bank, local and shared loads and stor...
 
 ## tools/shaders/ampere/oracle
 
@@ -823,18 +823,14 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `Batch.cs` (395) --batch: a supervisor process around --worker processes, so that a translator crash the CLR cannot catch (an access violation in native code, a stack overflow, a FailFast) costs...
 - `CudaKernel.cs` (50) CUDA kernel descriptor: what tools/shaders/ampere/extract_corpus.py keeps of a cubin kernel (.nv.info, .nv.shared, .nv.constant4) in place of an NVN control section.
 - `Nvn2Reflection.cs` (128) Reflection section (type 3) of an NVN2 GLSLC output (Switch 2): uniform blocks and opaque uniforms with their per-stage bindings.
-- `Program.cs` (585) spirv_harness: run Ryujinx's Maxwell shader translator offline on blocks extracted by tools/maxwell/containers.py.
+- `Program.cs` (532) spirv_harness: run our shader translator (Ampere front end, tools/shaders/translator) offline on extracted code blocks.
 - `SelfTestEmitterHelpers.cs` (106) --self-tests program ei.emitter_insts: calls every EmitterContextInsts helper (translate/EmitterInsts.cs;
 - `SelfTestOps.cs` (664) --self-tests programs, op, sreg, attr and cf groups: AmpereEmit's dispatch case by case (every modifier and operand form its emitter tells apart, and the forms it rejects), ever...
-- `SelfTestPrograms.cs` (193) The --self-tests programs (SelfTests.cs runs them): synthetic Ampere instruction lists written here, nothing from any game.
-- `SelfTestTexMem.cs` (314) --self-tests programs, tex and mem groups: texture shapes, offsets (constant and not), gathers, queries and derivatives in fragment, vertex (also as compute) and compute stages ...
+- `SelfTestPrograms.cs` (196) The --self-tests programs (SelfTests.cs runs them): synthetic Ampere instruction lists written here, nothing from any game.
+- `SelfTestTexMem.cs` (318) --self-tests programs, tex and mem groups: texture shapes, offsets (constant and not), gathers, queries and derivatives in fragment, vertex (also as compute) and compute stages ...
 - `SelfTests.cs` (391) --self-tests <out dir> [--update] [--expected <tsv>] [option set flags]: the committed check of the translator on Ampere input.
 - `StaticGpuAccessor.cs` (277) What Ryujinx's shader translator asks of "the GPU", answered from the shader file alone.
 - `WarpTests.cs` (98) Synthetic, game-independent programs exercise the real Ampere -> SPIR-V path.
-
-## tools/shaders/oracle
-
-- `run_oracle.py` (542)
 
 ## tools/shaders/passes
 
@@ -847,7 +843,6 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `DoubleToFloat.cs` (75) Doubles for hosts without 64-bit floats: FP64 operations become their FP32 forms, and the double pack/unpack operations become calls to helper functions that convert between a d...
 - `DrawParametersReplace.cs` (96) Vertex shaders: the NVN driver keeps the draw parameters (base vertex, base instance, draw index) in c[0] at bytes 0x640..0x648 (words 0x190..0x192).
 - `ForcePreciseEnable.cs` (45) Keeps small division-by-zero guards exact on hosts that run fragment shaders at reduced precision: in 1 / (x + c), the add is marked precise, so a small bias c is not rounded aw...
-- `FunctionMatch.cs` (701) Recognizes the fragment shader interlock (FSI) helper functions NVIDIA's compiler emits as called functions in Maxwell code, so the translator can replace them with built-ins.
 - `GeometryToCompute.cs` (343) Geometry shaders run as compute (for hosts that emulate the geometry stage in compute): one invocation per input primitive and geometry-shader invocation (global id x = primitiv...
 - `GlobalToStorage.cs` (556) Global memory to storage buffers: Maxwell/Ampere shaders read and write buffers through 64-bit global addresses, which a Vulkan shader has no way to dereference.
 - `GlobalToStorageHelpers.cs` (518) The helper functions of the global-to-storage pass (GlobalToStorage.cs), for accesses it can't rewrite in place.
@@ -866,20 +861,9 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## tools/shaders/scripts
 
-- `build_corpus.py` (357)
 - `check_mufu_trig.py` (87)
 - `check_translator.sh` (30)
-- `corpus_to_mxs.py` (110)
-- `dksh_to_corpus.py` (110)
 - `make_code_corpus.py` (83)
-
-## tools/shaders/smo
-
-- `build.ps1` (30) Builds mx_batch.exe (the batch Maxwell -> GLSL -> SPIR-V driver) with clang-cl, into tools\shaders\build\smo\.
-- `mx_batch.c` (466) mx_batch.c - every .mxs stage file of a folder through the Maxwell translator (mx_translate.c) and then the Vulkan GLSL compiler (glslang) and SPIR-V validator (spirv-val), offl...
-- `mx_ops.h` (854) Maxwell opcode bit patterns, generated from suyu's frontend/maxwell/maxwell.inc (ssbu-recomp's gen_mxops.py).
-- `mx_translate.c` (1971) Maxwell shader machine code -> GLSL. See mx_translate.h for the conventions shared with nvn_gl.c.
-- `mx_translate.h` (110) Maxwell (Tegra X1 GPU) shader machine code -> GLSL 4.60 (NVIDIA, compatibility profile, ARB_bindless_texture).
 
 ## tools/shaders/spirv
 
@@ -903,17 +887,19 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `AttributeMap.cs` (358) Maxwell attribute offsets (the byte offsets ALD/AST/IPA name) to IR I/O variables: which built-in or user attribute an offset is, in which stages it is valid as an input or an o...
 - `AttributeUsage.cs` (188) Which user attributes (generic vertex inputs and outputs, and per-patch ones for tessellation) a program reads and writes, and what the next stage reads when the caller links tw...
-- `EmitterContext.cs` (164) The emitter context: what the instruction emitters (Maxwell InstEmit*, the Ampere front end) write one function's IR into.
+- `DecodedProgram.cs` (148) A decoded program as the front end hands it to the translator: its functions (by address), each a list of blocks of instructions, with what the front end collected while decodin...
+- `EmitterContext.cs` (113) The emitter context: what the Ampere front end's instruction emitters write one function's IR into.
 - `EmitterInsts.cs` (330) One helper per IR operation for the instruction emitters: each adds the operation to the emitter context and returns its result, a new local (or, for the operations without a re...
 - `EmitterStageCode.cs` (537) The code the translator adds around a stage's own code, emitted into the emitter context.
 - `GeneratedShaders.cs` (185) Shaders the translator writes itself, from what a program's context knows: the vertex shader that feeds the host rasterizer from the output buffer of a vertex or geometry stage ...
 - `Options.cs` (88) What a translation is asked to make and what the host can do: the target language and API, the translation flags (compute, vertex A of a VertexA/VertexB pair, debug mode), the o...
+- `Register.cs` (65) Registers as the IR names them: general purpose registers (R0-R254, RZ = 255), predicates (P0-P6, PT = 7) and flags (the four condition code bits, then the Ampere uniform regist...
 - `ResourceManager.cs` (586) The resources a program uses and their bindings: constant buffers by slot, storage buffers by the constant buffer word their address was loaded from, textures and images by hand...
 - `ResourceReservations.cs` (201) Bindings the translator reserves ahead of the game's resources, and the per-vertex output layout of vertex and geometry shaders run as compute.
 - `ShaderDefinitions.cs` (315) What the translator knows about a program besides its code: the stage, compute work-group size, the graphics state at translation time (tessellation layout, alpha test, viewport...
 - `ShaderHeader.cs` (144) The Maxwell shader program header (SPH, 0x50 bytes before a graphics program's first instruction): stage, local memory sizes, geometry output topology and vertex count, the frag...
 - `ShaderTypes.cs` (182) Small shared types of the translator: the aggregate (element and vector) types resource and I/O definitions use, the feature flags a program collects while it is decoded and emi...
-- `Translator.cs` (401) The translator's entry point and its first half: CreateContext decodes a Maxwell program (reading the shader header for graphics stages, the work group for compute, and the tran...
+- `Translator.cs` (263) The translator's first half: EmitShader turns a decoded program's functions into IR, one emitter context per function, with the output initialization at the start of main;
 - `TranslatorContext.cs` (504) One decoded program on its way to a shader: the translator's second half.
 
 ## tools/test

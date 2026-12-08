@@ -1,6 +1,5 @@
-// The emitter context: what the instruction emitters (Maxwell InstEmit*, the Ampere front end) write one function's IR
-// into. It holds the list of operations, a label per block address (with the BRX target check a block starts with when
-// an indirect branch leads to it), the program and translator being emitted and the current block and instruction.
+// The emitter context: what the Ampere front end's instruction emitters write one function's IR into. It holds the list of
+// operations, a label per block address, and the program and translator being emitted.
 // The stage prologue and the epilogue run before a return are in EmitterStageCode.cs; one helper per IR operation is
 // in EmitterInsts.cs.
 //
@@ -10,8 +9,6 @@
 using Ryujinx.Graphics.Shader.Decoders;
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using System.Collections.Generic;
-using System.Diagnostics;
-using System.Runtime.CompilerServices;
 using static Ryujinx.Graphics.Shader.IntermediateRepresentation.OperandHelper;
 
 namespace Ryujinx.Graphics.Shader.Translation
@@ -27,36 +24,16 @@ namespace Ryujinx.Graphics.Shader.Translation
         /// <summary>A called function (not main): returns need no stage epilogue.</summary>
         public bool IsNonMain { get; }
 
-        public Block CurrBlock { get; set; }
-        public InstOp CurrOp { get; set; }
-
         public int OperationsCount => _operations.Count;
 
-        /// <summary>
-        /// A block an indirect branch (BRX) may jump to, all reached by falling through a chain: the block checks that
-        /// the selector equals its value, and goes on to the next target's block if not.
-        /// </summary>
-        private readonly record struct BrxTarget(Operand Selector, int ExpectedValue, ulong NextTargetAddress);
-
-        private sealed class BlockLabel
-        {
-            public readonly Operand Label;
-            public BrxTarget BrxTarget;
-
-            public BlockLabel(Operand label)
-            {
-                Label = label;
-            }
-        }
-
         private readonly List<Operation> _operations;
-        private readonly Dictionary<ulong, BlockLabel> _labels;
+        private readonly Dictionary<ulong, Operand> _labels;
 
         /// <summary>A bare context, for the generated passthrough shaders: no program, no prologue.</summary>
         public EmitterContext()
         {
             _operations = [];
-            _labels = new Dictionary<ulong, BlockLabel>();
+            _labels = new Dictionary<ulong, Operand>();
         }
 
         public EmitterContext(
@@ -73,14 +50,6 @@ namespace Ryujinx.Graphics.Shader.Translation
             IsNonMain = isNonMain;
 
             EmitStart();
-        }
-
-        /// <summary>The current instruction's 64-bit encoding as an instruction struct.</summary>
-        public T GetOp<T>() where T : unmanaged
-        {
-            Debug.Assert(Unsafe.SizeOf<T>() == sizeof(ulong));
-            ulong op = CurrOp.RawOpCode;
-            return Unsafe.As<ulong, T>(ref op);
         }
 
         public Operand Add(Instruction inst, Operand dest = null, params Operand[] sources)
@@ -117,43 +86,23 @@ namespace Ryujinx.Graphics.Shader.Translation
             Add(Instruction.MarkLabel, label);
         }
 
+        /// <summary>The label of the block at address, made the first time the address is named.</summary>
         public Operand GetLabel(ulong address)
         {
-            return EnsureBlockLabel(address).Label;
+            if (!_labels.TryGetValue(address, out Operand label))
+            {
+                label = Label();
+
+                _labels.Add(address, label);
+            }
+
+            return label;
         }
 
-        public void SetBrxTarget(ulong address, Operand selector, int targetValue, ulong nextTargetAddress)
-        {
-            BlockLabel blockLabel = EnsureBlockLabel(address);
-            Debug.Assert(blockLabel.BrxTarget.Selector == null);
-            blockLabel.BrxTarget = new BrxTarget(selector, targetValue, nextTargetAddress);
-        }
-
-        /// <summary>Starts the block at address: its label, then the BRX check if an indirect branch targets it.</summary>
+        /// <summary>Starts the block at address: marks its label.</summary>
         public void EnterBlock(ulong address)
         {
-            BlockLabel blockLabel = EnsureBlockLabel(address);
-
-            MarkLabel(blockLabel.Label);
-
-            BrxTarget brxTarget = blockLabel.BrxTarget;
-
-            if (brxTarget.Selector != null)
-            {
-                this.BranchIfFalse(GetLabel(brxTarget.NextTargetAddress), this.ICompareEqual(brxTarget.Selector, Const(brxTarget.ExpectedValue)));
-            }
-        }
-
-        private BlockLabel EnsureBlockLabel(ulong address)
-        {
-            if (!_labels.TryGetValue(address, out BlockLabel blockLabel))
-            {
-                blockLabel = new BlockLabel(Label());
-
-                _labels.Add(address, blockLabel);
-            }
-
-            return blockLabel;
+            MarkLabel(GetLabel(address));
         }
 
         public Operation[] GetOperations()

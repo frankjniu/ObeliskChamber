@@ -1,14 +1,13 @@
-// The translator's entry point and its first half: CreateContext decodes a Maxwell program (reading the shader header
-// for graphics stages, the work group for compute, and the transform feedback layout) into a TranslatorContext;
-// EmitShader turns the decoded functions into IR, one emitter context per function, with the output initialization at
-// the start of main and, per instruction, the predicate check as a branch around it. TranslatorContext.cs does the rest
-// (CFG, SSA, passes, structurizer, back end).
+// The translator's first half: EmitShader turns a decoded program's functions into IR, one emitter context per function,
+// with the output initialization at the start of main; GetTransformFeedbackOutputs reads the transform feedback layout for
+// the front end's shader definitions. The front end (ampere/frontend/AmpereTranslator.cs) makes the TranslatorContext;
+// TranslatorContext.cs does the rest (CFG, SSA, passes, structurizer, back end).
 //
 // Derived from Ryujinx's Translation/Translator (MIT, Copyright (c) Ryujinx Team and Contributors) with the same results:
-// the same gpu accessor queries in the same order, function ids by address, the same initialization stores and branches.
-// Public API (the harness calls CreateContext), so its name and namespace stay.
+// the same gpu accessor queries in the same order, function ids by address, the same initialization stores, the same
+// debug-mode comments. Ryujinx's Maxwell entry point (CreateContext: decode a Maxwell program and its shader header) is
+// gone with the Maxwell decoder; the name and namespace stay.
 
-using Nx.Shaders.Passes;
 using Ryujinx.Graphics.Shader.Decoders;
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using System;
@@ -17,11 +16,8 @@ using static Ryujinx.Graphics.Shader.IntermediateRepresentation.OperandHelper;
 
 namespace Ryujinx.Graphics.Shader.Translation
 {
-    public static class Translator
+    static class Translator
     {
-        private const int ThreadsPerWarp = 32;
-        private const int HeaderSize = 0x50;
-
         /// <summary>The words of transform feedback state: 0xc0 output words (attribute space up to 0x300 bytes).</summary>
         private const int TransformFeedbackWords = 0xc0;
 
@@ -36,74 +32,9 @@ namespace Ryujinx.Graphics.Shader.Translation
             }
         }
 
-        /// <summary>Decodes the program at address (its header first, for graphics stages).</summary>
-        public static TranslatorContext CreateContext(ulong address, IGpuAccessor gpuAccessor, TranslationOptions options)
-        {
-            bool compute = options.Flags.HasFlag(TranslationFlags.Compute);
-            int localMemorySize;
-            ShaderDefinitions definitions;
-            DecodedProgram program;
-
-            if (compute)
-            {
-                definitions = new ShaderDefinitions(
-                    ShaderStage.Compute,
-                    gpuAccessor.QueryComputeLocalSizeX(),
-                    gpuAccessor.QueryComputeLocalSizeY(),
-                    gpuAccessor.QueryComputeLocalSizeZ());
-                localMemorySize = gpuAccessor.QueryComputeLocalMemorySize();
-
-                program = Decoder.Decode(definitions, gpuAccessor, address);
-            }
-            else
-            {
-                ShaderHeader header = new(gpuAccessor, address);
-
-                definitions = CreateGraphicsDefinitions(gpuAccessor, header);
-                // Call-return stack space is per warp in the header.
-                localMemorySize = header.ShaderLocalMemoryLowSize + header.ShaderLocalMemoryHighSize + (header.ShaderLocalMemoryCrsSize / ThreadsPerWarp);
-
-                program = Decoder.Decode(definitions, gpuAccessor, address + HeaderSize);
-            }
-
-            ulong maxEndAddress = 0;
-
-            foreach (DecodedFunction function in program)
-            {
-                foreach (Block block in function.Blocks)
-                {
-                    maxEndAddress = Math.Max(maxEndAddress, block.EndAddress);
-                }
-            }
-
-            int size = (int)maxEndAddress + (compute ? 0 : HeaderSize);
-
-            return new TranslatorContext(address, size, localMemorySize, definitions, gpuAccessor, options, program);
-        }
-
-        private static ShaderDefinitions CreateGraphicsDefinitions(IGpuAccessor gpuAccessor, ShaderHeader header)
-        {
-            TransformFeedbackOutput[] transformFeedbackOutputs = GetTransformFeedbackOutputs(gpuAccessor, out ulong transformFeedbackVecMap);
-
-            return new ShaderDefinitions(
-                header.Stage,
-                gpuAccessor.QueryGraphicsState(),
-                header.Stage == ShaderStage.Geometry && header.GpPassthrough,
-                header.ThreadsPerInputPrimitive,
-                header.OutputTopology,
-                header.MaxOutputVertexCount,
-                header.ImapTypes,
-                header.OmapTargets,
-                header.OmapSampleMask,
-                header.OmapDepth,
-                gpuAccessor.QueryHostSupportsScaledVertexFormats(),
-                transformFeedbackVecMap,
-                transformFeedbackOutputs);
-        }
-
         /// <summary>
         /// Where each output word is captured (buffer, offset, stride) when transform feedback is on and the host has it;
-        /// null otherwise. vecMap has a bit per 4-word attribute with a captured word. Also used by the Ampere front end.
+        /// null otherwise. vecMap has a bit per 4-word attribute with a captured word. Used by the Ampere front end.
         /// </summary>
         internal static TransformFeedbackOutput[] GetTransformFeedbackOutputs(IGpuAccessor gpuAccessor, out ulong transformFeedbackVecMap)
         {
@@ -151,9 +82,7 @@ namespace Ryujinx.Graphics.Shader.Translation
         {
             initializationOperations = 0;
 
-            FunctionMatch.RunPass(program);
-
-            foreach (DecodedFunction function in program.Where(x => !x.IsCompilerGenerated).OrderBy(x => x.Address))
+            foreach (DecodedFunction function in program.OrderBy(x => x.Address))
             {
                 program.AddFunctionAndSetId(function);
             }
@@ -172,7 +101,6 @@ namespace Ryujinx.Graphics.Shader.Translation
 
                 foreach (Block block in program.GetFunctionById(index).Blocks)
                 {
-                    context.CurrBlock = block;
                     context.EnterBlock(block.Address);
 
                     EmitOps(context, block);
@@ -308,94 +236,28 @@ namespace Ryujinx.Graphics.Shader.Translation
         // ---- instructions ------------------------------------------------------------------------------------------------
 
         /// <summary>
-        /// Emits a block's instructions. A predicated instruction is skipped by a branch on its predicate (to the next
-        /// block when it is the block's last, else to a label after it). Never-executed (@!PT) instructions are dropped;
-        /// branches, and SYNC/BRK with a single target, take the predicate themselves.
+        /// Emits a block's instructions, each after its debug-mode comment. The front end's ops carry no guard (PT in the
+        /// encoding): each emitter handles its instruction's predicate itself.
         /// </summary>
         private static void EmitOps(EmitterContext context, Block block)
         {
-            for (int opIndex = 0; opIndex < block.OpCodes.Count; opIndex++)
-            {
-                InstOp op = block.OpCodes[opIndex];
+            bool debug = context.TranslatorContext.Options.Flags.HasFlag(TranslationFlags.DebugMode);
 
-                if (context.TranslatorContext.Options.Flags.HasFlag(TranslationFlags.DebugMode))
+            foreach (InstOp op in block.OpCodes)
+            {
+                if (debug)
                 {
                     EmitDebugComment(context, op);
                 }
 
-                InstConditional opConditional = new(op.RawOpCode);
-
-                bool noPred = op.Props.HasFlag(InstProps.NoPred);
-                if (!noPred && opConditional.Pred == RegisterConsts.PredicateTrueIndex && opConditional.PredInv)
-                {
-                    continue;
-                }
-
-                if (Decoder.IsPopBranch(op.Name))
-                {
-                    noPred = block.SyncTargets.Count <= 1;
-                }
-                else if (op.Name == InstName.Bra)
-                {
-                    noPred = true;
-                }
-
-                Operand predSkipLbl = null;
-
-                if (opConditional.Pred != RegisterConsts.PredicateTrueIndex && !noPred)
-                {
-                    Operand label;
-
-                    if (opIndex == block.OpCodes.Count - 1 && block.HasNext())
-                    {
-                        label = context.GetLabel(block.Successors[0].Address);
-                    }
-                    else
-                    {
-                        label = Label();
-                        predSkipLbl = label;
-                    }
-
-                    Operand pred = Register(opConditional.Pred, RegisterType.Predicate);
-
-                    if (opConditional.PredInv)
-                    {
-                        context.BranchIfTrue(label, pred);
-                    }
-                    else
-                    {
-                        context.BranchIfFalse(label, pred);
-                    }
-                }
-
-                context.CurrOp = op;
-
-                op.Emitter?.Invoke(context);
-
-                if (predSkipLbl != null)
-                {
-                    context.MarkLabel(predSkipLbl);
-                }
+                op.Emitter(context);
             }
         }
 
-        /// <summary>Debug mode: a comment with the instruction's address, encoding and name (logged when it does not decode).</summary>
+        /// <summary>Debug mode: a comment with the instruction's address, encoding and name.</summary>
         private static void EmitDebugComment(EmitterContext context, InstOp op)
         {
-            string instName;
-
-            if (op.Emitter != null)
-            {
-                instName = op.Name.ToString();
-            }
-            else
-            {
-                instName = "???";
-
-                context.TranslatorContext.GpuAccessor.Log($"Invalid instruction at 0x{op.Address:X6} (0x{op.RawOpCode:X16}).");
-            }
-
-            context.Add(new CommentNode($"0x{op.Address:X6}: 0x{op.RawOpCode:X16} {instName}"));
+            context.Add(new CommentNode($"0x{op.Address:X6}: 0x{op.RawOpCode:X16} {op.Name}"));
         }
     }
 }

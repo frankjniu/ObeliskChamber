@@ -1,13 +1,11 @@
-# tools/shaders: Maxwell to SPIR-V translation harness
+# tools/shaders: Ampere to SPIR-V shader translation
 
-Offline harness that turns Maxwell (SM 5.3) shader machine code into SPIR-V with two independent translators, validates
-every output with `spirv-val`, and compares them. Written to run on the game's shader blobs once the dump exists; until
-then it is tested on a stand-in corpus of real Maxwell binaries.
-
-| Translator | Source | Output | Role |
-|---|---|---|---|
-| Ryujinx `Ryujinx.Graphics.Shader` (C#) | harness ported from SuperMarioWonderRecomp, built against the vendored copy in `translator/` | SPIR-V directly | primary candidate; also writes `results.tsv`, the binding contract |
-| smo-recomp `mx_translate.c` | copied from smo-recomp | GLSL, compiled to SPIR-V by the Vulkan SDK's `glslang` | second candidate, same inputs |
+Offline translator that turns the game's Ampere (SM86, NVN2) shader machine code, and the DLSS CUDA kernels, into SPIR-V,
+validates every output with `spirv-val` and writes the binding contract (`results.tsv`). It started as Ryujinx's Maxwell
+translator (vendored in `translator/`, most of it since replaced by our code) driven by a harness ported from
+SuperMarioWonderRecomp. The Switch 1 (Maxwell) path is retired, the game being NVN2/Ampere only: the Maxwell decoder and
+emitters, the stand-in Maxwell corpus (`corpus/sascha_dksh`), its oracle (`oracle/`) and smo-recomp's second translator
+(`smo/`) are in git history. A block with a Switch 1 control section gets status `unsupported` (Switch 1 layout).
 
 ## Layout
 
@@ -17,12 +15,9 @@ then it is tested on a stand-in corpus of real Maxwell binaries.
 | `translator/` | Ryujinx's shader translator, vendored from Ryubing with our changes in place (`translator/README.md`) |
 | `backend/` | our SPIR-V back end (structured IR to SPIR-V; replaced Ryujinx's `CodeGen/Spirv`), compiled into the translator |
 | `structure/` | our structurizer (IR basic blocks to the if/loop AST; replaced Ryujinx's StructuredProgram and goto elimination), compiled into the translator |
-| `translate/` | our translator driver and bookkeeping (decode, emit, passes, back end; definitions, resources, emitter context; replaced Ryujinx's `Translation` folder), compiled into the translator |
+| `translate/` | our translator driver and bookkeeping (emit, passes, back end; definitions, resources, emitter context, the decoded program and register types; replaced Ryujinx's `Translation` folder and the types the front end needs from its `Decoders`), compiled into the translator |
 | `spirv/` | our SPIR-V module writer (`Nx.Shaders.Spirv`; replaced Ryujinx's `Spv.Generator`) |
-| `smo/` | `mx_translate.c/.h`, `mx_ops.h` (unmodified), `mx_batch.c` (parallel batch driver), `build.ps1` |
-| `scripts/` | `dksh_to_corpus.py`, `corpus_to_mxs.py`, `build_corpus.py`, `check_translator.sh` (translator check, below) |
-| `oracle/` | `run_oracle.py` and `expected_sascha.json` |
-| `corpus/sascha_dksh/` | 289 stand-in Maxwell binaries (`.dksh`) plus the build report |
+| `scripts/` | `check_translator.sh` (translator check, below), `make_code_corpus.py`, `check_mufu_trig.py` |
 | `licenses/` | licence texts of the borrowed code |
 | `build/` | git-ignored: build output |
 
@@ -30,18 +25,16 @@ then it is tested on a stand-in corpus of real Maxwell binaries.
 
 ```powershell
 dotnet build tools\shaders\harness\SpirvHarness.csproj -c Release   # first restore ~2 min (an unreachable NuGet feed times out), then seconds
-pwsh -File tools\shaders\smo\build.ps1                              # clang-cl + vcvars64, builds build\smo\mx_batch.exe
 ```
 
-Needs .NET SDK 10, the Vulkan SDK (`spirv-val`, `glslang`; the oracle defaults to `C:\VulkanSDK\1.4.363.0\Bin`) and the
-project venv (`tools\.venv`) for the scripts.
+Needs .NET SDK 10, the Vulkan SDK (`spirv-val`) and the project venv (`tools\.venv`) for the scripts.
 
 ## Use
 
-Input is a folder of extracted blocks in Wonder's layout: `manifest.tsv` (columns `id stage code_off code_size ctrl_off
-ctrl_size program_start program_bytes const_off const_size code_sha1_16 code_file ctrl_file`), `code_<hash>.bin` (the code
-block, SPH at `program_start`) and `ctrl_<hash>.bin` (the NVN control section; the harness reads +0x6f8/+0x6fc/+0x700
-program length and constant data, +0x708 start, +0x714 stage, +0x748 work group, +0x754 shared memory).
+Input is a corpus written by `ampere/extract_corpus.py` (`unique.tsv`, `code/<hash>.bin`, `ctrl/<hash>.bin`; `docs/AMPERE.md`
+section 8): NVN2 control sections (docs/AMPERE.md section 3) and the CUDA kernel descriptors of the DLSS kernels. A folder in
+Wonder's layout (`manifest.tsv` naming `code_<hash>.bin` and `ctrl_<hash>.bin`) is still read; its Switch 1 blocks come out
+`unsupported` (Switch 1 layout).
 
 ```powershell
 dotnet tools\shaders\build\bin\Release\net10.0\spirv_harness.dll --batch <corpus> --out <out> --jobs 8 [--host desktop|moltenvk] [--target-env vulkan1.3] [--no-retry]
@@ -68,55 +61,24 @@ control flow including BRX, fixed-seed random branchy programs, the emitter help
 of each program's outputs (SPIR-V, plus messages, queries and any error text) with `harness/selftests_expected.tsv`. It
 prints pass and fail counts and exits 1 on any difference; flags limit the run to one option set. `--update` rewrites the file: a
 changed line is a changed translation, so review the diff before committing it. The programs are written in the harness; nothing
-comes from a game. They reach every translator line the `corpus/sascha_dksh` stand-in corpus reaches through Ampere code; what
-only the Maxwell path reaches is the Maxwell decoder and emitter driver in `translate/Translator.cs` and `XmadOptimizer` (its
-patterns never form from Ampere code, where every result goes through a copy).
-
-Stand-in corpus to translator input: `scripts\dksh_to_corpus.py <dksh dir> --out <dir>` (DKSH to the layout above);
-`scripts\corpus_to_mxs.py <corpus> --out <mxs dir>` (layout above to smo's stage files). The oracle does both itself.
+comes from a game. They reached every translator line the retired Maxwell stand-in corpus (`corpus/sascha_dksh`, in git history)
+reached through Ampere code. `XmadOptimizer` is not reached: its patterns never form from Ampere code, where every result goes
+through a copy.
 
 ### Differences from Wonder's harness
 
 - Host profile `--host desktop` (default): full precision, geometry shaders, float64. `--host moltenvk` reproduces Wonder's answers.
-- Stage comes from the SPH (vertex, tessellation, geometry, pixel); compute also from control +0x714 = 5, so DKSH-derived blocks work.
 - `spirv-val` target defaults to `vulkan1.3`; the executable is found through `VULKAN_SDK` or `PATH`.
 - Extra post-pass: `OpCapability MultiViewport` when a module decorates `ViewportIndex` without a capability (`docs/debug/001.md`).
 - Integer abs (IABS and `|x|` operands) is emitted as `x * ((x >> 31) | 1)`, not `SAbs`: NVIDIA's shader compiler can hang the GPU on an integer abs of a small select (#121; technique from Mario Kart World Recomp's 0f7038e). `--native-iabs` emits `SAbs` again, for comparison.
 - The translator is vendored in `translator\` with our changes made in place (Wonder builds a Ryujinx checkout with patches).
 
-## Stand-in corpus
-
-Real Maxwell binaries, made from freely licensed sources: Sascha Willems' Vulkan GLSL samples (MIT, commit `1cbc8d87`) rewritten by
-`scripts\build_corpus.py` into the GLSL dialect of devkitPro's `uam` (set numbers removed, push constants to a uniform
-block, `gl_VertexIndex` to `gl_VertexID`, and so on) and compiled by `uam` 1.0.0 (built from the official release
-tarball in WSL) to `.dksh` modules. 289 of 300 shaders compile (138 vertex, 138 fragment, 10 compute, 3 geometry); the
-222 distinct code blocks are what the oracle counts. Caveat: deko3d's driver constant buffer layout differs from NVN's
-(`uam` README: "Internal deko3d constbuf layout"), so texture handles sit at different words than in an NVN shader. That
-is why smo's translator, which hard-codes NVN's `c[2]` handle table, fails 72 of 222 blocks on this corpus
-("texture handle"); Ryujinx resolves them. The corpus shows that the plumbing and instruction coverage work; the pass-rate
-comparison that decides the translator must be redone on the real game shaders.
-
-## Oracle
-
-```powershell
-$env:VULKAN_SDK='C:\VulkanSDK\1.4.363.0'
-tools\.venv\Scripts\python.exe tools\shaders\oracle\run_oracle.py --dksh tools\shaders\corpus\sascha_dksh --out work\corpus\shaders_oracle_dksh --expect tools\shaders\oracle\expected_sascha.json
-```
-
-Runs both translators, re-validates every `.spv` itself with `spirv-val --target-env vulkan1.3`, prints per-stage counts
-and an agreement table, and exits 0 only when the totals equal the locked baseline and the independent validation
-count equals what each translator claimed. Current result: 222 blocks; Ryujinx 222 valid (206 first try, 16 after the
-DebugMode retry); smo 135 valid (87 not translated, 72 of them texture handles, see the corpus caveat). About 8 s.
-
 ## Provenance and licences
 
 | Files | From | Licence |
 |---|---|---|
-| `harness/*`, the else-if and FMZ changes in `translator/Ryujinx.Graphics.Shader` (formerly `spirv-else-if.patch`, `spirv-fmz.patch`) | SuperMarioWonderRecomp `tools/maxwell/` | MIT, Copyright (c) 2026 BelmanteGu (`licenses/LICENSE.SuperMarioWonderRecomp.MIT`); modified as listed above |
+| `harness/*`, the else-if change in `backend/SpirvBackend.cs` (formerly `spirv-else-if.patch`) | SuperMarioWonderRecomp `tools/maxwell/` | MIT, Copyright (c) 2026 BelmanteGu (`licenses/LICENSE.SuperMarioWonderRecomp.MIT`); modified as listed above |
 | `translator/` (vendored; our changes listed in `translator/README.md`) | Ryubing, commit `a82350bb77` | MIT (`translator/LICENSE.txt`, `licenses/LICENSE.Ryubing.MIT`) |
-| `smo/mx_translate.c`, `mx_translate.h`, `mx_ops.h` | smo-recomp `runtime/gfx/` | GPL-3.0 (`licenses/LICENSE.smo-recomp.GPL-3.0`), unmodified |
-| `smo/mx_batch.c`, `scripts/corpus_to_mxs.py` | derived from smo-recomp `tests/mx_all.c`, `tests/check_all_shaders.py` | GPL-3.0 |
-| `corpus/sascha_dksh/*.dksh` | compiled from SaschaWillems/Vulkan GLSL by `uam` 1.0.0 | sources MIT (Sascha Willems); `uam` is zlib-style plus Mesa MIT; output carries the source licence |
 | `ampere/decoder/*.cs` (decode rules) | inverted from Mesa NAK `src/nouveau/compiler/nak/sm70_encode.rs` (no code copied); gaps filled by nvdisasm bit probing (`ampere/probe`) | MIT, Copyright © 2022 Collabora, Ltd. (`licenses/LICENSE.mesa-nak.MIT`) |
 
 ## Changes for the NVN back end (S4d)

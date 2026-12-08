@@ -14,8 +14,8 @@
 //   - Volta control flow: BSSY/BSYNC/BREAK/WARPSYNC only steer reconvergence and are no-ops for one invocation;
 //     BRA/EXIT/KILL as usual; BRX through its constant-buffer jump table; CALL to a block ending in RET (the
 //     compiler's subroutines, return address passed in a register) is inlined at each call site; other CALLs are jumps.
-//   - Attribute usage, used features and the SPH-derived definitions are computed here the way Decoder.Decode does
-//     for Maxwell (same logic, Volta operand forms).
+//   - Attribute usage, used features and the SPH-derived definitions are computed here the way Ryujinx's Maxwell
+//     decoder (Decoder.Decode) did (same logic, Volta operand forms).
 //   - Anything the emitter cannot translate is recorded in AmpereProgram.Unsupported; the caller must treat a
 //     non-empty list as a failed block (never ship that SPIR-V).
 using Nx.Shaders.Ampere;
@@ -70,7 +70,7 @@ namespace Ryujinx.Graphics.Shader.Translation
     {
         private const int ThreadsPerWarp = 32;
 
-        /// Emit integer abs as SPIR-V SAbs (the old output) instead of x * ((x >> 31) | 1); see InstEmit.IAbs.
+        /// Emit integer abs as SPIR-V SAbs (the old output) instead of x * ((x >> 31) | 1); see AmpereEmit.IAbs.
         public static bool NativeIAbs;
 
         /// Builds the translation context. `insts` are the program's instructions (addresses from 0 = first
@@ -138,13 +138,13 @@ namespace Ryujinx.Graphics.Shader.Translation
                 }
                 SassInst captured = i;
                 InstEmitter emitter = ctx => AmpereEmit.EmitAmpere(ctx, prog, captured, null);
-                current.OpCodes.Add(new InstOp((ulong)i.Address, 7UL << 16, InstName.Nop, emitter, InstProps.None));
+                current.OpCodes.Add(new InstOp((ulong)i.Address, 7UL << 16, InstName.Nop, emitter));
                 current.EndAddress = (ulong)i.Address + 0x10;
                 prevAddr = i.Address;
             }
             main.SetBlocks(blocks.ToArray());
 
-            DecodedProgram decoded = new(main, new Dictionary<ulong, DecodedFunction> { [0] = main }, attributeUsage, features, clipDistances, 0);
+            DecodedProgram decoded = new(new Dictionary<ulong, DecodedFunction> { [0] = main }, attributeUsage, features, clipDistances, 0);
             int size = prog.Insts.Count == 0 ? 0 : prog.Insts[^1].Address + 0x10 + (compute ? 0 : 0x80);
             return new TranslatorContext(0, size, localMemorySize, definitions, gpuAccessor, options, decoded);
         }
@@ -298,7 +298,7 @@ namespace Ryujinx.Graphics.Shader.Translation
             return (reg, neg ? -off : off);
         }
 
-        // ---- features and attributes (Decoder.FillBlock / SetUserAttributeUses for Volta forms) -------------------
+        // ---- features and attributes (Ryujinx's Decoder.FillBlock / SetUserAttributeUses for Volta forms) ---------
 
         static void ScanFeatures(ShaderDefinitions definitions, AttributeUsage usage, ref FeatureFlags features, ref byte clip, SassInst i)
         {

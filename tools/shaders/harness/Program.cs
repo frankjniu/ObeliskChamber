@@ -1,7 +1,7 @@
-// spirv_harness: run Ryujinx's Maxwell shader translator offline on blocks extracted by tools/maxwell/containers.py.
+// spirv_harness: run our shader translator (Ampere front end, tools/shaders/translator) offline on extracted code blocks.
 //
 //   spirv_harness <code.bin> <ctrl.bin> [-o out.spv]
-//       one stage: code block + NVN control section as written by containers.py --extract
+//       one stage: code block + control section (as ampere/extract_corpus.py writes them)
 //       (for GLSL text to read: spirv-cross --vulkan-semantics out.spv)
 //   spirv_harness --batch <extracted dir> --out <dir> [--jobs 2] [--limit N] [--no-val] [--no-retry] [--debug-mode] [--target-env vulkan1.3] [--host desktop|moltenvk] [--no-float64] [--no-divergent-barriers]
 //       every distinct code block named in any manifest.tsv under <extracted dir>; writes <hash>.spv, results.tsv
@@ -11,9 +11,9 @@
 //   spirv_harness --self-tests <out dir> [--update] [--expected <tsv>] [--only <name part>] [option flags]
 //       synthetic Ampere programs under 7 option sets, output hashes against selftests_expected.tsv (SelfTests.cs)
 //
-// Everything this program learns about the block comes from the control section (see docs/nvn/SHADERS.md):
-// +0x708 program start (0x30 graphics, 0x100 compute), +0x6fc/+0x700 constant data size/offset. The stage comes
-// from the SPH inside the code (graphics) or from the NVN header magic (0x12345679 = compute).
+// What this program learns about a block comes from its control section: NVN2 (Switch 2, Ampere; docs/AMPERE.md section 3)
+// or a CUDA kernel (CudaKernel.cs). A Switch 1 (Maxwell) control section gets status "unsupported" (Switch 1 layout): the
+// Maxwell decoder and emitters are gone.
 
 using Nx.Shaders.Ampere;
 using Ryujinx.Graphics.Shader;
@@ -47,10 +47,9 @@ namespace SpirvHarness
 
     static partial class Program
     {
-        const uint ComputeMagic = 0x12345679;
         static readonly TimeSpan Timeout = TimeSpan.FromSeconds(60);
         static bool NoRetry;   // --no-retry: report attempt 1 only (the translator as Ryujinx runs it)
-        static bool Debug;     // --debug-mode: DebugMode from attempt 1 (also reports undecodable opcodes)
+        static bool Debug;     // --debug-mode: DebugMode from attempt 1
 
         static readonly Dictionary<string, string> GlslcByHash = new();   // --reflect <corpus>: code hash -> GLSLC output
 
@@ -144,61 +143,9 @@ namespace SpirvHarness
         {
             if (IsNvn2(ctrl)) return TranslateNvn2(code, ctrl, out spv, glslcPath);
             if (CudaKernel.Is(ctrl)) return TranslateCuda(code, ctrl, out spv);
-            Result r = new();
+            // Switch 1 (Maxwell) blocks: the Maxwell decoder and emitters are gone (the game is NVN2/Ampere only).
             spv = null;
-            int start = BitConverter.ToInt32(ctrl, 0x708);
-            int constSize = BitConverter.ToInt32(ctrl, 0x6fc);
-            int constOff = BitConverter.ToInt32(ctrl, 0x700);
-            bool compute = BitConverter.ToUInt32(code, 0) == ComputeMagic ||
-                           (ctrl.Length >= 0x718 && BitConverter.ToUInt32(ctrl, 0x714) == 5);   // NVN stage 5 (also set by dksh_to_corpus.py)
-            // SPH word 0 bits 10..13. Used here for binding ranges only; the translator reads the SPH itself.
-            int sphType = compute ? 0 : (BitConverter.ToInt32(code, start) >> 10) & 0xf;
-            // SPH types: 0/1 vertex (A / B), 2 tessellation control, 3 tessellation evaluation, 4 geometry, 5 pixel.
-            ShaderStage stage = compute ? ShaderStage.Compute : sphType switch
-            {
-                5 => ShaderStage.Fragment,
-                4 => ShaderStage.Geometry,
-                2 => ShaderStage.TessellationControl,
-                3 => ShaderStage.TessellationEvaluation,
-                _ => ShaderStage.Vertex,
-            };
-            r.Stage = stage.ToString().ToLowerInvariant();
-
-            Stopwatch sw = Stopwatch.StartNew();
-            // Attempt 1: normal translation. Attempt 2 (only after an exception, SPIR-V only, unless NoRetry):
-            // DebugMode, which turns off the translator's expression propagation. That pass folds the temporaries
-            // Ryujinx creates for SPIR-V call arguments back into the call, and the SPIR-V backend then throws in
-            // GenerateCall (see docs/nvn/TRANSLATOR.md, "Failures"). Status "ok-retry" = translated by attempt 2.
-            for (int attempt = 1; attempt <= (NoRetry ? 1 : 2); attempt++)
-            {
-                StaticGpuAccessor gpu = new(code, constOff, constSize, stage, ctrl);
-                TranslationFlags flags = (compute ? TranslationFlags.Compute : TranslationFlags.None) |
-                                         (attempt == 2 || Debug ? TranslationFlags.DebugMode : TranslationFlags.None);
-                TranslationOptions options = new(TargetLanguage.Spirv, TargetApi.Vulkan, flags);
-                try
-                {
-                    ShaderProgram program = Translator.CreateContext((ulong)start, gpu, options).Translate();
-                    spv = program.BinaryCode;
-                    if (spv != null && program.Info.Images.Count > 0) spv = AddImageWithoutFormatCapabilities(spv);
-                    if (spv != null) spv = AddMissingBuiltInCapabilities(spv);
-                    r.SpvBytes = spv?.Length ?? 0;
-                    r.Status = spv == null ? "no-output" : attempt == 1 ? "ok" : "ok-retry";
-                    r.Resources = DescribeResources(program.Info);
-                }
-                catch (Exception e)
-                {
-                    r.Status = "exception";
-                    r.Error = $"{e.GetType().Name}: {e.Message}";
-                    r.Stack = e.StackTrace ?? "";
-                    string frame = e.StackTrace?.Split('\n').FirstOrDefault(l => l.Contains("Ryujinx.Graphics.Shader"))?.Trim();
-                    if (frame != null) r.Error += $" @ {Regex.Replace(frame, @" in (/|[A-Za-z]:\\).*", "")}";
-                }
-                lock (gpu.Messages) r.Messages = gpu.Messages.Distinct().ToList();
-                r.Queries = string.Join(',', gpu.DrawTimeQueries);
-                if (r.Status != "exception") break;
-            }
-            r.Ms = sw.Elapsed.TotalMilliseconds;
-            return r;
+            return new Result { Status = "unsupported", Error = "unsupported (Switch 1 layout)" };
         }
 
         // One NVN2 (Switch 2, Ampere SM86) block: control section +0x38 program end, +0x3c/+0x40 constant data size/offset,

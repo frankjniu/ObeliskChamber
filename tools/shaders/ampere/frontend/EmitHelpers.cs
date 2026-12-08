@@ -7,8 +7,7 @@
 //
 // Derived from Ryujinx's Instructions/InstEmitMemory, InstEmitWarp, InstEmitFloatComparison, InstEmitIntegerComparison,
 // InstEmitAluHelper, InstEmitHelper and Decoders/InstDecoders (MIT, Copyright (c) Ryujinx Team and Contributors) with the
-// same results: the same operations and locals and constants created in the same order, and the same log text. Ryujinx's
-// Maxwell emitters keep their own copies until the Maxwell path goes.
+// same results: the same operations and locals and constants created in the same order, and the same log text.
 
 using Ryujinx.Graphics.Shader.Decoders;
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
@@ -592,186 +591,186 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
             return context.BitwiseAnd(src, Const(mask));
         }
+    }
 
-        // ---- decoder enums (Ryujinx Decoders/InstDecoders), nested so they do not clash with the Maxwell emitters' ----
+    // ---- decoder enums (Ryujinx Decoders/InstDecoders) ----
 
-        enum AtomOp
-        {
-            Add = 0,
-            Min = 1,
-            Max = 2,
-            Inc = 3,
-            Dec = 4,
-            And = 5,
-            Or = 6,
-            Xor = 7,
-            Exch = 8,
-            Safeadd = 10,
-        }
+    enum AtomOp
+    {
+        Add = 0,
+        Min = 1,
+        Max = 2,
+        Inc = 3,
+        Dec = 4,
+        And = 5,
+        Or = 6,
+        Xor = 7,
+        Exch = 8,
+        Safeadd = 10,
+    }
 
-        enum AtomSize
-        {
-            U32 = 0,
-            S32 = 1,
-            U64 = 2,
-            F32FtzRn = 3,
-            F16x2FtzRn = 4,
-            S64 = 5,
-        }
+    enum AtomSize
+    {
+        U32 = 0,
+        S32 = 1,
+        U64 = 2,
+        F32FtzRn = 3,
+        F16x2FtzRn = 4,
+        S64 = 5,
+    }
 
-        enum BoolOp
-        {
-            And = 0,
-            Or = 1,
-            Xor = 2,
-        }
+    enum BoolOp
+    {
+        And = 0,
+        Or = 1,
+        Xor = 2,
+    }
 
-        enum FComp
-        {
-            F = 0,
-            Lt = 1,
-            Eq = 2,
-            Le = 3,
-            Gt = 4,
-            Ne = 5,
-            Ge = 6,
-            Num = 7,
-            Nan = 8,
-            Ltu = 9,
-            Equ = 10,
-            Leu = 11,
-            Gtu = 12,
-            Neu = 13,
-            Geu = 14,
-            T = 15,
-        }
+    enum FComp
+    {
+        F = 0,
+        Lt = 1,
+        Eq = 2,
+        Le = 3,
+        Gt = 4,
+        Ne = 5,
+        Ge = 6,
+        Num = 7,
+        Nan = 8,
+        Ltu = 9,
+        Equ = 10,
+        Leu = 11,
+        Gtu = 12,
+        Neu = 13,
+        Geu = 14,
+        T = 15,
+    }
 
-        enum IComp
-        {
-            F = 0,
-            Lt = 1,
-            Eq = 2,
-            Le = 3,
-            Gt = 4,
-            Ne = 5,
-            Ge = 6,
-            T = 7,
-        }
+    enum IComp
+    {
+        F = 0,
+        Lt = 1,
+        Eq = 2,
+        Le = 3,
+        Gt = 4,
+        Ne = 5,
+        Ge = 6,
+        T = 7,
+    }
 
-        enum IpaOp
-        {
-            Pass = 0,
-            Multiply = 1,
-            Constant = 2,
-            Sc = 3,
-        }
+    enum IpaOp
+    {
+        Pass = 0,
+        Multiply = 1,
+        Constant = 2,
+        Sc = 3,
+    }
 
-        enum LsSize
-        {
-            U8 = 0,
-            S8 = 1,
-            U16 = 2,
-            S16 = 3,
-            B32 = 4,
-            B64 = 5,
-            B128 = 6,
-            UB128 = 7,
-        }
+    enum LsSize
+    {
+        U8 = 0,
+        S8 = 1,
+        U16 = 2,
+        S16 = 3,
+        B32 = 4,
+        B64 = 5,
+        B128 = 6,
+        UB128 = 7,
+    }
 
-        enum LsSize2
-        {
-            U8 = 0,
-            S8 = 1,
-            U16 = 2,
-            S16 = 3,
-            B32 = 4,
-            B64 = 5,
-            B128 = 6,
-        }
+    enum LsSize2
+    {
+        U8 = 0,
+        S8 = 1,
+        U16 = 2,
+        S16 = 3,
+        B32 = 4,
+        B64 = 5,
+        B128 = 6,
+    }
 
-        enum SReg
-        {
-            LaneId = 0,
-            Clock = 1,
-            VirtCfg = 2,
-            VirtId = 3,
-            Pm0 = 4,
-            Pm1 = 5,
-            Pm2 = 6,
-            Pm3 = 7,
-            Pm4 = 8,
-            Pm5 = 9,
-            Pm6 = 10,
-            Pm7 = 11,
-            OrderingTicket = 15,
-            PrimType = 16,
-            InvocationId = 17,
-            YDirection = 18,
-            ThreadKill = 19,
-            ShaderType = 20,
-            DirectCbeWriteAddressLow = 21,
-            DirectCbeWriteAddressHigh = 22,
-            DirectCbeWriteEnabled = 23,
-            MachineId0 = 24,
-            MachineId1 = 25,
-            MachineId2 = 26,
-            MachineId3 = 27,
-            Affinity = 28,
-            InvocationInfo = 29,
-            WScaleFactorXY = 30,
-            WScaleFactorZ = 31,
-            TId = 32,
-            TIdX = 33,
-            TIdY = 34,
-            TIdZ = 35,
-            CtaParam = 36,
-            CtaIdX = 37,
-            CtaIdY = 38,
-            CtaIdZ = 39,
-            Ntid = 40,
-            CirQueueIncrMinusOne = 41,
-            Nlatc = 42,
-            Swinlo = 48,
-            Swinsz = 49,
-            Smemsz = 50,
-            Smembanks = 51,
-            LWinLo = 52,
-            LWinSz = 53,
-            LMemLoSz = 54,
-            LMemHiOff = 55,
-            EqMask = 56,
-            LtMask = 57,
-            LeMask = 58,
-            GtMask = 59,
-            GeMask = 60,
-            RegAlloc = 61,
-            CtxAddr = 62,
-            GlobalErrorStatus = 64,
-            WarpErrorStatus = 66,
-            WarpErrorStatusClear = 67,
-            PmHi0 = 72,
-            PmHi1 = 73,
-            PmHi2 = 74,
-            PmHi3 = 75,
-            PmHi4 = 76,
-            PmHi5 = 77,
-            PmHi6 = 78,
-            PmHi7 = 79,
-            ClockLo = 80,
-            ClockHi = 81,
-            GlobalTimerLo = 82,
-            GlobalTimerHi = 83,
-            HwTaskId = 96,
-            CircularQueueEntryIndex = 97,
-            CircularQueueEntryAddressLow = 98,
-            CircularQueueEntryAddressHigh = 99,
-        }
+    enum SReg
+    {
+        LaneId = 0,
+        Clock = 1,
+        VirtCfg = 2,
+        VirtId = 3,
+        Pm0 = 4,
+        Pm1 = 5,
+        Pm2 = 6,
+        Pm3 = 7,
+        Pm4 = 8,
+        Pm5 = 9,
+        Pm6 = 10,
+        Pm7 = 11,
+        OrderingTicket = 15,
+        PrimType = 16,
+        InvocationId = 17,
+        YDirection = 18,
+        ThreadKill = 19,
+        ShaderType = 20,
+        DirectCbeWriteAddressLow = 21,
+        DirectCbeWriteAddressHigh = 22,
+        DirectCbeWriteEnabled = 23,
+        MachineId0 = 24,
+        MachineId1 = 25,
+        MachineId2 = 26,
+        MachineId3 = 27,
+        Affinity = 28,
+        InvocationInfo = 29,
+        WScaleFactorXY = 30,
+        WScaleFactorZ = 31,
+        TId = 32,
+        TIdX = 33,
+        TIdY = 34,
+        TIdZ = 35,
+        CtaParam = 36,
+        CtaIdX = 37,
+        CtaIdY = 38,
+        CtaIdZ = 39,
+        Ntid = 40,
+        CirQueueIncrMinusOne = 41,
+        Nlatc = 42,
+        Swinlo = 48,
+        Swinsz = 49,
+        Smemsz = 50,
+        Smembanks = 51,
+        LWinLo = 52,
+        LWinSz = 53,
+        LMemLoSz = 54,
+        LMemHiOff = 55,
+        EqMask = 56,
+        LtMask = 57,
+        LeMask = 58,
+        GtMask = 59,
+        GeMask = 60,
+        RegAlloc = 61,
+        CtxAddr = 62,
+        GlobalErrorStatus = 64,
+        WarpErrorStatus = 66,
+        WarpErrorStatusClear = 67,
+        PmHi0 = 72,
+        PmHi1 = 73,
+        PmHi2 = 74,
+        PmHi3 = 75,
+        PmHi4 = 76,
+        PmHi5 = 77,
+        PmHi6 = 78,
+        PmHi7 = 79,
+        ClockLo = 80,
+        ClockHi = 81,
+        GlobalTimerLo = 82,
+        GlobalTimerHi = 83,
+        HwTaskId = 96,
+        CircularQueueEntryIndex = 97,
+        CircularQueueEntryAddressLow = 98,
+        CircularQueueEntryAddressHigh = 99,
+    }
 
-        enum VoteMode
-        {
-            All = 0,
-            Any = 1,
-            Eq = 2,
-        }
+    enum VoteMode
+    {
+        All = 0,
+        Any = 1,
+        Eq = 2,
     }
 }

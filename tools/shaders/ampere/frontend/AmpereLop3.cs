@@ -3,7 +3,7 @@
 // known shapes (and their complements) and becomes that shape's few operations; null when nothing matches.
 //
 // Derived from Ryujinx's Instructions/Lop3Expression (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
-// results. Ryujinx's Maxwell emitters keep their own copy until the Maxwell path goes.
+// results.
 
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using Ryujinx.Graphics.Shader.Translation;

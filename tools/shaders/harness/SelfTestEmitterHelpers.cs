@@ -16,7 +16,7 @@ namespace SpirvHarness
     {
         static string EmitterHelperDump()
         {
-            Assembly asm = typeof(Translator).Assembly;
+            Assembly asm = typeof(TranslatorContext).Assembly;
             Type insts = asm.GetType("Ryujinx.Graphics.Shader.Translation.EmitterContextInsts");
             Type ecType = asm.GetType("Ryujinx.Graphics.Shader.Translation.EmitterContext");
             Type opHelper = asm.GetType("Ryujinx.Graphics.Shader.IntermediateRepresentation.OperandHelper");

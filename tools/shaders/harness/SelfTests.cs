@@ -9,7 +9,7 @@
 // With no option flag all seven sets run; with flags only that set. --update rewrites the expectations of the sets that ran from
 // this build (review the diff: every changed line is a translator output that changed). Outputs go to <out dir>/<set>/.
 //
-// The programs reach every case of AmpereEmit's dispatch (and the instructions it runs through Ryujinx's Maxwell emitters in every
+// The programs reach every case of AmpereEmit's dispatch (and the attribute and system register emitters in every
 // stage), the driver paths of translate/ (stage linking, VertexA/B, the generated passthrough shaders, transform feedback, alpha
 // test, host answers), the texture, memory and bindless passes, and the warp programs of --warp-tests.
 using Nx.Shaders.Ampere;

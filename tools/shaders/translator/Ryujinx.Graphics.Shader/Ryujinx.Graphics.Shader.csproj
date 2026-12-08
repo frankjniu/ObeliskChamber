@@ -20,7 +20,7 @@
 
   <ItemGroup>
     <Compile Include="**/*.cs" Exclude="bin/**;obj/**" />
-    <!-- Ampere front end: SassInst -> Ryujinx IR (uses translator internals and the Maxwell emitters, hence in this assembly). -->
+    <!-- Ampere front end: SassInst -> Ryujinx IR (uses translator internals, hence in this assembly). -->
     <Compile Include="../../ampere/frontend/*.cs" />
     <!-- Our SPIR-V back end: structured IR -> SPIR-V (uses the translator's IR types, hence in this assembly). -->
     <Compile Include="../../backend/*.cs" />
@@ -28,7 +28,7 @@
     <Compile Include="../../structure/*.cs" />
     <!-- Our IR passes (optimizer, its local passes and helpers; uses the translator's IR types). -->
     <Compile Include="../../passes/*.cs" />
-    <!-- Our translator driver and bookkeeping (definitions, resources, attribute usage, emitter context; the translator's own types). -->
+    <!-- Our translator driver and bookkeeping (definitions, resources, attribute usage, emitter context, decoded program and registers; the translator's own types). -->
     <Compile Include="../../translate/*.cs" />
   </ItemGroup>
 

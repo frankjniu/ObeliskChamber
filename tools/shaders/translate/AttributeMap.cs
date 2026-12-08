@@ -4,7 +4,7 @@
 // ShaderDefinitions (transform feedback outputs) and EmitterStageCode (emulated transform feedback stores).
 //
 // Derived from Ryujinx's Instructions/AttributeMap (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
-// results; only its namespace changed. Ryujinx's Maxwell attribute emitters keep their own copy until the Maxwell path goes.
+// results; only its namespace changed.
 
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using System.Collections.Generic;

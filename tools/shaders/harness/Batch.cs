@@ -82,7 +82,7 @@ namespace SpirvHarness
         // What the .spv files depend on besides the blocks: this harness and translator build, and the output options.
         static string JournalHeader(string[] args)
         {
-            string build = string.Join(",", new[] { typeof(Program).Assembly, typeof(Translator).Assembly }
+            string build = string.Join(",", new[] { typeof(Program).Assembly, typeof(TranslatorContext).Assembly }
                 .Distinct().Select(a => a.ManifestModule.ModuleVersionId.ToString("N")[..12]));
             string[] keyed = ["--no-val", "--no-retry", "--debug-mode", "--native-iabs", "--no-float64", "--no-divergent-barriers"];
             string[] valued = ["--target-env", "--host", "--texture-pool", "--sampler-pool", "--reflect"];

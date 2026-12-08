@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // --self-tests programs, op, sreg, attr and cf groups: AmpereEmit's dispatch case by case (every modifier and operand form its
 // emitter tells apart, and the forms it rejects), every special register of its table in every stage, attribute loads, stores
-// and interpolation over the whole attribute space in every stage (these run Ryujinx's Maxwell emitters on transcoded opcodes),
+// and interpolation over the whole attribute space in every stage (EmitAttributes.cs, our copies of Ryujinx's attribute emitters),
 // and the front end's control flow (branches with conditions, inlined subroutines, jump tables). Synthetic encodings only.
 using Nx.Shaders.Ampere;
 using Ryujinx.Graphics.Shader;
