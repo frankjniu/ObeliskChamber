@@ -2,8 +2,8 @@
 // Our own command generator. It walks our session's state (state.h) and builds one frame's records (cmd.h) directly, in the order the
 // Ryujinx.Audio port's CommandGenerator builds its command list, with the same contents and the same state changes (previous volumes,
 // filter restarts, splitter flags, effect status, sink offsets, memory pool use), performance markers, the upsampler and the device sink
-// included (upsample.h runs those). Voice dropping (a console DSP-time budget the port estimates per command) is not done: the PC renders
-// every voice.
+// included (upsample.h runs those). Each record gets the console DSP's estimated processing time (estimate.h) and the generator keeps
+// their total, as the port's CommandBuffer does; the session (session.h) drops voices from it when the game asks for voice dropping.
 //
 // The walk order and every rule here follow Ryujinx.Audio's CommandGenerator and CommandBuffer (Ryujinx, MIT). Checked against the port
 // frame by frame in tests/test_audio_native_session.cpp and, in play, by [audio] renderer = shadow.
@@ -14,6 +14,7 @@
 
 #include "bridge.h"
 #include "cmd.h"
+#include "estimate.h"
 #include "state.h"
 
 namespace nxrt::audio_native {
@@ -42,10 +43,11 @@ inline CommandType v2_type(ar::SampleFormat f) {
 
 class Generator {
   public:
+    // `estimator`: each record's estimated processing time (none: 0).
     Generator(Frame& out, uint32_t sample_count, RendererContext& ctx, VoiceContext& voices, MixContext& mixes,
-              EffectContext& effects, SinkContext& sinks, SplitterContext& splitters, PerformanceManager* perf)
+              EffectContext& effects, SinkContext& sinks, SplitterContext& splitters, PerformanceManager* perf, const Estimator* estimator = nullptr)
         : out_(out), n_(sample_count), ctx_(ctx), voices_(voices), mixes_(mixes), effects_(effects), sinks_(sinks), splitters_(splitters),
-          perf_(perf) {
+          perf_(perf), estimator_(estimator) {
         emit(ar::Constants::InvalidNodeId, CommandType::ClearMixBuffer, ClearCmd{});
     }
 
@@ -86,6 +88,9 @@ class Generator {
         if (timed) performance(pe, PerfMark::End, node);
     }
 
+    // The total of the records' estimates so far (the port's CommandBuffer.EstimatedProcessingTime: a uint that wraps).
+    uint32_t estimated() const { return estimated_; }
+
     void sinks(const FrameBuffers& list) {
         MixInfo& fm = mixes_.GetFinalState();
         for (uint32_t i = 0; i < sinks_.GetCount(); i++) {
@@ -102,6 +107,10 @@ class Generator {
         r.port_type = static_cast<uint8_t>(type);
         r.enabled = enabled;
         r.cmd = c;
+        if (estimator_ != nullptr) {
+            r.estimate = (*estimator_)(r);
+            estimated_ += r.estimate;
+        }
         return r;
     }
     void performance(PerfEntryAddresses& pe, PerfMark type, int32_t node) {
@@ -666,6 +675,8 @@ class Generator {
     SinkContext& sinks_;
     SplitterContext& splitters_;
     PerformanceManager* perf_;
+    const Estimator* estimator_;
+    uint32_t estimated_ = 0;
 };
 
 }  // namespace nxrt::audio_native

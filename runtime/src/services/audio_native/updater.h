@@ -5,7 +5,7 @@
 //
 // The rules here (validity checks, the play-state machine, wave-buffer attachment, effect resets, mix sorting, error reporting) follow
 // Ryujinx.Audio's StateUpdater and the server objects' Update methods (Ryujinx, MIT). Our code; checked against the port, update for
-// update, in tests/test_audio_native_session.cpp and, in play, by [audio] renderer = shadow (session_shadow.h).
+// update, in tests/test_audio_native_session.cpp and, in play, by [audio] renderer = shadow (port_shadow.h).
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -158,6 +158,9 @@ class Updater {
             const P p = in_.GetRefOrRefToCopy<P>();
             ar::VoiceOutStatus& st = out_.GetWriteRef<ar::VoiceOutStatus>()[0];
             if (!p.in_use) continue;
+            // A voice in use with no channel or more than the 6 the console has: refused as a bad id is (checked()). The port's arrays
+            // have 6 slots and its update reads channel 0's state (C# throws there).
+            if (p.channel_count == 0 || p.channel_count > ar::VoiceChannelCountMax) NXAUDREN_FATAL("audio_native: voice channel count out of range");
             VoiceInfo& v = voices.GetState(static_cast<int32_t>(i));
             ar::VoiceState* states[ar::VoiceChannelCountMax] = {};
             for (uint32_t c = 0; c < p.channel_count; c++) {

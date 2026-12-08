@@ -22,6 +22,7 @@
 namespace nxrt::audren {
 struct AudioRenderSystemTestAccess {
     static std::unique_ptr<CommandList> generate(AudioRenderSystem& r) { return r.GenerateCommandList(); }
+    static uint32_t voice_drop_count(AudioRenderSystem& r) { return r._voiceDropCount; }  // the voices the last frame dropped
 };
 }  // namespace nxrt::audren
 
@@ -39,7 +40,7 @@ inline uint64_t at(size_t off) { return reinterpret_cast<uint64_t>(gArena + off)
 
 // Arena layout.
 constexpr size_t kPcmMono = 0x10000, kPcmStereo = 0x30000, kAdpcm = 0x50000, kAdpcmCoefs = 0x58000, kAdpcmCtx = 0x58100,
-                 kAuxSend = 0x60000, kAuxRet = 0x70000, kCapture = 0x80000, kCircular = 0x90000, kFxWork = 0x100000;
+                 kAuxSend = 0x60000, kAuxRet = 0x70000, kCapture = 0x80000, kCircular = 0x90000, kPcmFloat = 0xA0000, kFxWork = 0x100000;
 constexpr uint32_t kAuxStorage = 4096, kCircularSize = 240 * 2 * 2 * 8;
 
 class Device : public IHardwareDevice {
@@ -74,6 +75,8 @@ inline void fill_guest() {
         gArena[kAdpcm + f * 8] = static_cast<uint8_t>(((r() % 8) << 4) | (r() % 12));
         for (int k = 1; k < 8; k++) gArena[kAdpcm + f * 8 + k] = static_cast<uint8_t>(r());
     }
+    auto* fl = reinterpret_cast<float*>(gArena + kPcmFloat);  // mono float samples (tests that turn a voice into PCM float)
+    for (int i = 0; i < 0x8000; i++) fl[i] = static_cast<float>(static_cast<int>(r() % 20000) - 10000) / 32768.0f;
     auto* coefs = reinterpret_cast<int16_t*>(gArena + kAdpcmCoefs);
     const int16_t c[16] = {2048, 0, 4096, -2048, 0, 0, 3072, -1024, 1536, 256, 3584, -1792, 2560, -512, 1024, 512};
     std::memcpy(coefs, c, sizeof(c));
@@ -478,13 +481,13 @@ struct PortSession {
     int32_t rev = 15;
 
     // rate 32000 renders 160-sample frames that our upsampler (or the port's) brings to the device's 48 kHz.
-    explicit PortSession(uint32_t perf_frames = 0, uint32_t rate = 48000, int32_t rev = 15) {
+    explicit PortSession(uint32_t perf_frames = 0, uint32_t rate = 48000, int32_t rev = 15, bool voice_drop = false) {
         std::vector<IWritableEvent*> ev = {&events[0], &events[1], &events[2], &events[3]};
         manager.Initialize(ev, &driver);
         AudioRendererConfiguration c{};
         c.sample_rate = rate, c.sample_count = rate / 200, c.mix_buffer_count = kMixBuffers, c.sub_mix_buffer_count = kSubMixes;
         c.voice_count = kVoices, c.sink_count = kSinks, c.effect_count = kEffects, c.performance_metric_frames_count = perf_frames;
-        c.voice_drop_enabled = false;
+        c.voice_drop_enabled = voice_drop;
         c.rendering_device = server::AudioRendererRenderingDevice::Dsp;
         c.execution_mode = server::AudioRendererExecutionMode::Auto;
         c.splitter_count = kSplitters, c.splitter_destination_count = kDestinations;

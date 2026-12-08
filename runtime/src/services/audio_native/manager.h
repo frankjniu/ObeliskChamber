@@ -114,24 +114,26 @@ class Manager {
         ReleaseId(id);
     }
 
+    // Register and Unregister hold start_lock_ throughout: the slot change, the "is any session left" decision and the thread's start or
+    // stop are one step, so a Register can't come between an Unregister's decision and its stop (and be left without a thread).
+    // Lock order: start_lock_, then slot_lock_ (the audio thread takes only slot_lock_, so stopping it under start_lock_ can't deadlock).
     void Register(int32_t id, Renderable* r) {
+        std::lock_guard<std::mutex> start(start_lock_);
         {
             std::lock_guard<std::mutex> hold(slot_lock_);
             slots_[static_cast<size_t>(id)] = r;
         }
-        std::lock_guard<std::mutex> hold(start_lock_);
         if (!running_.load()) start_locked();
     }
     void Unregister(int32_t id) {
-        bool any;
+        std::lock_guard<std::mutex> start(start_lock_);
+        bool any = false;
         {
             std::lock_guard<std::mutex> hold(slot_lock_);
             slots_[static_cast<size_t>(id)] = nullptr;
-            any = false;
             for (Renderable* r : slots_) any = any || r != nullptr;
             NXLOG_I("AudioRenderer", "Unregistered renderer (%d)", id);
         }
-        std::lock_guard<std::mutex> hold(start_lock_);
         if (!any) stop_locked();
     }
 
@@ -186,7 +188,7 @@ class Manager {
     std::vector<ar::IWritableEvent*> events_;
     ar::IHardwareDeviceDriver* driver_ = nullptr;
     std::mutex slot_lock_;   // slots_, free_ids_; held by the audio thread for each frame
-    std::mutex start_lock_;  // starting and stopping the thread
+    std::mutex start_lock_;  // Register / Unregister: the slots' changes with starting and stopping the thread (taken before slot_lock_)
     std::array<Renderable*, kSlots> slots_{};
     std::array<std::unique_ptr<NativeRenderable>, kSlots> natives_{};
     std::vector<int32_t> free_ids_;

@@ -60,6 +60,7 @@ inline void to_record(ar::ICommand& c, Record& r) {
     r.node = c.GetNodeId();
     r.enabled = c.Enabled;
     r.port_type = static_cast<uint8_t>(c.GetCommandType());
+    r.estimate = c.GetEstimatedProcessingTime();
     auto source_from = [](SourceCmd& s, const std::vector<ar::WaveBuffer>& wbs, ar::VoiceState* state, uint16_t out) {
         s.count = static_cast<uint32_t>(std::min<size_t>(kWaveBuffers, wbs.size()));
         for (uint32_t i = 0; i < kWaveBuffers; i++) s.wb[i] = i < s.count ? to_desc(wbs[i]) : WaveBufferDesc{};

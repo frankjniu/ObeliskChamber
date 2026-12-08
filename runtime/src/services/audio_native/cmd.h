@@ -280,6 +280,7 @@ struct Record {
     int32_t node = 0;
     bool enabled = true;  // false: skipped (the port's depop prepare for a voice that was not playing, and dropped voices)
     uint8_t port_type = 0;  // the port's CommandType, for logs and per-type counts
+    uint32_t estimate = 0;  // the console DSP's estimated processing time (estimate.h), for voice dropping
     Cmd cmd;
 };
 

@@ -7,9 +7,10 @@
 //                 sizes the tables. The game's work buffer itself is not used: the tables are our own vectors.
 //   Update        the game's RequestUpdate: our reader, the reply, the usage log line and the gauges.
 //   generate()    a frame's records (the manager's audio thread, under the session lock), then render() runs them on our DSP and sends
-//                 the device sink's samples to the device (outside the lock, as the port's DSP thread does). No voice is dropped.
-//   Start/Stop/Disable, the elapsed frame count, the rendering time limit, the voice drop parameter (kept and reported, not acted on),
-//   QuerySystemEvent and ExecuteAudioRendererRendering answer as the port does.
+//                 the device sink's samples to the device (outside the lock, as the port's DSP thread does). With voice dropping on (the
+//                 game's configuration), voices are dropped from the records' estimated console DSP time (estimate.h) as the port does.
+//   Start/Stop/Disable, the elapsed frame count, the rendering time limit, the voice drop parameter, QuerySystemEvent and
+//   ExecuteAudioRendererRendering answer as the port does.
 //
 // Follows Ryujinx.Audio's AudioRenderSystem (Ryujinx, MIT). Our code.
 #pragma once
@@ -183,7 +184,9 @@ class Session {
         perf_ = c.performance_metric_frames_count > 0 ? PerformanceManager::Create(c, behaviour_.GetPerformanceMetricsDataFormat()) : nullptr;
         rendering_time_limit_ = 100;
         voice_drop_enabled_ = c.voice_drop_enabled && execution_mode_ == ar::server::AudioRendererExecutionMode::Auto;
+        voice_drop_count_ = 0;
         voice_drop_parameter_ = 1.0f;
+        estimator_ = Estimator(Estimator::version_for(behaviour_), sample_count_, mix_buffer_count_);
         elapsed_frames_ = 0;
         return ar::ResultCode::Success;
     }
@@ -219,10 +222,15 @@ class Session {
         return r;
     }
 
-    // The frame's records, when the session is active (the manager's audio thread, then render()). Returns false when inactive.
+    // The frame's records, when the session is active (the manager's audio thread, then render()). Returns false when inactive: then,
+    // as the port, nothing else happens (no frame, no performance entry, no elapsed frame), except that the effects, sinks and
+    // upsamplers updates retired are freed (the previous frame, the last that could use them, has been rendered).
     bool generate(ar::IHardwareDevice* device) {
         std::lock_guard<std::mutex> hold(lock_);
-        if (!active_) return false;
+        if (!active_) {
+            release_retired();
+            return false;
+        }
         generate_locked(device);
         return true;
     }
@@ -247,7 +255,7 @@ class Session {
     bool IsActive() const { return active_; }
     int32_t GetSessionId() const { return session_id_; }
     uint64_t elapsed_frames() const { return elapsed_frames_; }
-    void SetRenderingTimeLimitPercent(uint32_t percent) { rendering_time_limit_ = std::min<uint32_t>(percent, 100); }
+    void SetRenderingTimeLimitPercent(uint32_t percent) { rendering_time_limit_ = percent; }  // as the port: stored as given (it asserts <= 100 in debug)
     uint32_t GetRenderingTimeLimit() const { return rendering_time_limit_; }
     void SetVoiceDropParameter(float p) { voice_drop_parameter_ = std::clamp(p, 0.0f, 4.0f); }
     float GetVoiceDropParameter() const { return voice_drop_parameter_; }
@@ -266,13 +274,65 @@ class Session {
     const FrameBuffers& frame_buffers() const { return frame_buffers_; }
 
   private:
-    void generate_locked(ar::IHardwareDevice* device) {
+    // The effects and sinks updates replaced, and the upsamplers released, once no frame can use them.
+    void release_retired() {
         retired_.clear();  // the previous frame has been rendered
         upsamplers_->collect();
+    }
+
+    // The port's GetMaxAllocatedTimeForDsp: the session's share of the console DSP's frame time, in the estimates' units.
+    int32_t max_dsp_time() const {
+        return static_cast<int32_t>(static_cast<float>(ar::Constants::AudioProcessorMaxUpdateTimePerSessions) * behaviour_.GetAudioRendererProcessingTimeLimit() *
+                                    (static_cast<float>(rendering_time_limit_) / 100.0f));
+    }
+
+    // The port's ComputeVoiceDrop on our records: from the first data source or performance record, voice by voice in the frame's
+    // order (highest priority first), while the voices' estimate is over the time left for them, each voice's records are disabled
+    // (its depop prepares enabled instead) and the voice is flagged, until a voice of the highest priority. As the port, the outer
+    // loop's i++ skips the record the inner loop stopped on. Returns the number of voices dropped.
+    uint32_t compute_voice_drop(std::vector<Record>& records, uint32_t voices_estimated, int64_t delta_time_dsp) {
+        using T = CommandType;
+        const size_t count = records.size();
+        size_t i = 0;
+        for (; i < count; i++) {
+            const T t = static_cast<T>(records[i].port_type);
+            if (t == T::AdpcmDataSourceVersion1 || t == T::AdpcmDataSourceVersion2 || t == T::PcmInt16DataSourceVersion1 ||
+                t == T::PcmInt16DataSourceVersion2 || t == T::PcmFloatDataSourceVersion1 || t == T::PcmFloatDataSourceVersion2 || t == T::Performance)
+                break;
+        }
+        uint32_t dropped = 0;
+        for (; i < count; i++) {
+            const int32_t target = records[i].node;
+            if (static_cast<int64_t>(voices_estimated) <= delta_time_dsp || static_cast<ar::NodeIdType>(target >> 28) != ar::NodeIdType::Voice) break;
+            VoiceInfo& voice = voices_.GetState((target >> 16) & 0xFFF);
+            if (voice.Priority == static_cast<uint32_t>(ar::Constants::VoiceHighestPriority)) break;
+            dropped++;
+            voice.VoiceDropFlag = true;
+            NXLOG_W("AudioRenderer", "Dropping voice %d", voice.NodeId);
+            for (; i < count; i++) {
+                Record& r = records[i];
+                if (r.node != target) break;
+                const T t = static_cast<T>(r.port_type);
+                if (t == T::DepopPrepare) {
+                    r.enabled = true;
+                } else if (t == T::Performance || !r.enabled) {
+                    continue;
+                } else {
+                    r.enabled = false;
+                    voices_estimated -= static_cast<uint32_t>(voice_drop_parameter_ * static_cast<float>(r.estimate));
+                }
+            }
+        }
+        return dropped;
+    }
+
+    void generate_locked(ar::IHardwareDevice* device) {
+        release_retired();
         for (MemoryPoolInfo& p : pools_) p.IsUsed = false;
         const uint64_t start = system_ticks();
         if (perf_) {
-            perf_->TapFrame(false, 0, rendering_start_tick_);  // our thread never runs behind its own DSP, and drops no voice
+            perf_->TapFrame(false, voice_drop_count_, rendering_start_tick_);  // our thread never runs behind its own DSP
+            voice_drop_count_ = 0;
             rendering_start_tick_ = 0;
         }
         frame_buffers_ = FrameBuffers{};
@@ -288,11 +348,19 @@ class Session {
         ctx.Upsamplers = upsamplers_.get();
         frame_.clear();
         voices_.Sort();
-        Generator g(frame_, sample_count_, ctx, voices_, mixes_, effects_, sinks_, splitters_, perf_.get());
+        Generator g(frame_, sample_count_, ctx, voices_, mixes_, effects_, sinks_, splitters_, perf_.get(), &estimator_);
         g.voices();
+        const uint32_t voices_estimated = static_cast<uint32_t>(voice_drop_parameter_ * static_cast<float>(g.estimated()));
         g.sub_mixes();
         g.final_mixes();
         g.sinks(frame_buffers_);
+        const uint32_t total_estimated = static_cast<uint32_t>(voice_drop_parameter_ * static_cast<float>(g.estimated()));
+        if (voice_drop_enabled_) {
+            const int64_t max_dsp = max_dsp_time();
+            const int64_t rest = static_cast<int64_t>(static_cast<uint32_t>(total_estimated - voices_estimated));  // a uint difference (wraps)
+            const int64_t delta = std::max<int64_t>(max_dsp - rest, 0);
+            voice_drop_count_ = compute_voice_drop(frame_.records, voices_estimated, delta);
+        }
         voices_.UpdateForCommandGeneration();
         if (behaviour_.IsEffectInfoVersion2Supported()) effects_.UpdateResultStateForCommandGeneration();
         generate_ticks_ = system_ticks() - start;
@@ -385,7 +453,9 @@ class Session {
     std::vector<float> mix_buffer_, depop_;
     uint32_t rendering_time_limit_ = 100;
     bool voice_drop_enabled_ = false;
+    uint32_t voice_drop_count_ = 0;  // voices dropped in the last frame (the next frame's performance header reports it)
     float voice_drop_parameter_ = 1.0f;
+    Estimator estimator_;
     uint64_t elapsed_frames_ = 0;
     uint64_t rendering_start_tick_ = 0, update_ticks_ = 0, generate_ticks_ = 0;
     Frame frame_;

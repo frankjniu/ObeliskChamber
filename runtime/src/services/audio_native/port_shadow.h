@@ -26,6 +26,18 @@
 
 namespace nxrt::audio_native {
 
+// The work buffer size our session asks for (session.h, layout) is written from the port's object sizes; they must stay the port's (the
+// game sizes its buffer from the answer). Here, where both are visible, so every build that has the port checks them.
+static_assert(layout::kVoiceInfo == sizeof(ar::VoiceInfo) && layout::kAlign == ar::VoiceInfo::Alignment);
+static_assert(layout::kVoiceChannelResource == sizeof(ar::VoiceChannelResource) && layout::kAlign == ar::VoiceChannelResource::Alignment);
+static_assert(layout::kVoiceState == sizeof(ar::VoiceState) && layout::kAlign == ar::VoiceState::Align);
+static_assert(layout::kMixInfo == sizeof(ar::MixInfo) && layout::kAlign == ar::MixInfo::Alignment);
+static_assert(layout::kMemoryPoolInfo == sizeof(ar::MemoryPoolInfo) && layout::kAlign == ar::MemoryPoolInfo::Alignment);
+static_assert(layout::kSplitterState == sizeof(ar::SplitterState) && layout::kAlign == ar::SplitterState::Alignment);
+static_assert(layout::kSplitterDestinationV1 == sizeof(ar::SplitterDestinationVersion1) && layout::kAlign == ar::SplitterDestinationVersion1::Alignment);
+static_assert(layout::kSplitterDestinationV2 == sizeof(ar::SplitterDestinationVersion2) && layout::kAlign == ar::SplitterDestinationVersion2::Alignment);
+static_assert(layout::kBiquadFilterState == sizeof(ar::BiquadFilterState));
+
 // What the shadow needs of the port's private parts.
 struct PortAccess {
     // A port session on `m` (whose threads never start): the id, the session, its Initialize. The processor gets devices that only report
@@ -113,8 +125,10 @@ class ShadowSession : public Renderable {
     Session& ours() { return *ours_; }
     ar::AudioRenderSystem& port() { return *port_; }
 
-    // The game's update: ours first into private buffers, then the port's into the game's (its answer is the one returned).
+    // The game's update: ours first into private buffers, then the port's into the game's (its answer is the one returned). Both under
+    // pair_lock_, so that no frame is built between the two sides' updates.
     ar::ResultCode Update(ar::Span<uint8_t> out, ar::Span<uint8_t> perf_out, ar::Span<const uint8_t> in) {
+        std::lock_guard<std::mutex> pair(pair_lock_);
         my_out_.assign(out.Length, 0);
         my_perf_.assign(perf_out.Length, 0);
         const ar::ResultCode mine = ours_->Update(ar::Span<uint8_t>(my_out_.data(), my_out_.size()), ar::Span<uint8_t>(my_perf_.data(), my_perf_.size()), in);
@@ -135,9 +149,11 @@ class ShadowSession : public Renderable {
         return theirs;
     }
 
+    // Both sides' frames under pair_lock_ (no update comes between them).
     bool generate(ar::IHardwareDevice* device) override {
         capture_.samples.clear();
         capture_.channels = device != nullptr ? device->GetChannelCount() : 2;
+        std::lock_guard<std::mutex> pair(pair_lock_);
         mine_ = ours_->generate(&capture_);
         list_ = PortAccess::generate(*port_);
         return mine_ || list_ != nullptr;
@@ -199,6 +215,7 @@ class ShadowSession : public Renderable {
         last = s;
     }
 
+    std::mutex pair_lock_;  // one side's update or frame never runs alone: held across both sides' Update, and across both generates
     std::unique_ptr<Session> ours_;
     std::unique_ptr<ar::AudioRenderSystem> port_;
     bool perf_;

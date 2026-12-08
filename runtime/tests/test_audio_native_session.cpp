@@ -8,7 +8,10 @@
 //     DSP clock is a fake one on both sides, so the timed entries match too; only each frame's start tick, a host time, is masked), and
 //     every frame's device samples, circular buffer sink bytes and aux / capture ring bytes, frame by frame;
 //   - broken updates (bad revision, section sizes, magic, a mix graph cycle, too many mix buffers) in the middle of the stream: the same
-//     result codes and replies, then the same frames again once the updates are good.
+//     result codes and replies, then the same frames again once the updates are good;
+//   - every frame's list: each record's command type, node, enabled flag and estimated console DSP time against the port's commands;
+//   - voice dropping on, with rendering time limits low enough that the port drops voices, for each estimator version (revisions 1, 5,
+//     9, 10 and 15) at 48 and 32 kHz: the voices dropped per frame as well as everything above.
 // Error cases that make the port's BehaviourInfo::AppendError fire are left out: the port asserts on them in a test build.
 #include <cstdint>
 #include <cstring>
@@ -29,6 +32,9 @@ struct SessionTestAccess {
         std::lock_guard<std::mutex> hold(s.lock_);
         s.generate_locked(d);
     }
+    static const std::vector<Record>& records(const Session& s) { return s.frame_.records; }
+    static uint32_t voice_drop_count(const Session& s) { return s.voice_drop_count_; }  // the voices the last frame dropped
+    static size_t retired(const Session& s) { return s.retired_.effects.size() + s.retired_.sinks.size(); }
 };
 }  // namespace nxrt::audio_native
 
@@ -53,11 +59,11 @@ struct FakeClock {
     }
 };
 
-AudioRendererConfiguration config(uint32_t perf_frames, uint32_t rate, int32_t rev) {
+AudioRendererConfiguration config(uint32_t perf_frames, uint32_t rate, int32_t rev, bool voice_drop = false) {
     AudioRendererConfiguration c{};
     c.sample_rate = rate, c.sample_count = rate / 200, c.mix_buffer_count = kMixBuffers, c.sub_mix_buffer_count = kSubMixes;
     c.voice_count = kVoices, c.sink_count = kSinks, c.effect_count = kEffects, c.performance_metric_frames_count = perf_frames;
-    c.voice_drop_enabled = false;
+    c.voice_drop_enabled = voice_drop;
     c.rendering_device = server::AudioRendererRenderingDevice::Dsp;
     c.execution_mode = server::AudioRendererExecutionMode::Auto;
     c.splitter_count = kSplitters, c.splitter_destination_count = kDestinations;
@@ -72,10 +78,19 @@ struct OurSession {
     an::Session session{0, &event};
     std::vector<uint8_t> output = std::vector<uint8_t>(0x20000);
     std::vector<uint8_t> perf = std::vector<uint8_t>(0x10000);
-    OurSession(uint32_t perf_frames, uint32_t rate, int32_t rev) {
-        const AudioRendererConfiguration c = config(perf_frames, rate, rev);
+    OurSession(uint32_t perf_frames, uint32_t rate, int32_t rev, bool voice_drop = false) {
+        const AudioRendererConfiguration c = config(perf_frames, rate, rev, voice_drop);
         REQUIRE(session.Initialize(c, an::Session::GetWorkBufferSize(c), 0) == ResultCode::Success);
     }
+};
+
+// One command of a frame's list, as the voice drop sees it.
+struct Listed {
+    uint8_t type = 0;
+    int32_t node = 0;
+    bool enabled = false;
+    uint32_t estimate = 0;
+    bool operator==(const Listed&) const = default;
 };
 
 // What one side gave the game and the device.
@@ -84,6 +99,15 @@ struct Trace {
     std::vector<std::vector<uint8_t>> replies, perf;
     std::vector<std::vector<int16_t>> frames;        // device samples per frame
     std::vector<std::vector<uint8_t>> circular, rings;  // the circular sink's buffer; the aux and capture rings (and their info blocks)
+    std::vector<std::vector<Listed>> lists;          // each frame's commands
+    std::vector<uint32_t> drops;                     // voices each frame dropped
+};
+
+// Voice dropping in a run: the session is configured with it, and before each update the rendering time limit and the voice drop
+// parameter are set (on both sides alike).
+struct DropSetup {
+    std::function<uint32_t(uint32_t frame)> limit;
+    std::function<float(uint32_t frame)> parameter;
 };
 
 // The performance history with each frame header's start tick (a host time) zeroed. Version 2 headers only carry it.
@@ -113,11 +137,12 @@ void snapshot(Trace& t, std::vector<int16_t>& device_out, size_t& taken) {
     t.rings.emplace_back(gArena + kAuxSend, gArena + kAuxSend + 0x30000);
 }
 
-template <class Update, class Render>
-void record(Trace& t, uint32_t frames, int32_t rev, std::vector<uint8_t>& out, std::vector<uint8_t>& perf, const Mutate& mutate, Update&& update,
-            Render&& render, std::vector<int16_t>& device_out) {
+template <class Before, class Update, class Render>
+void record(Trace& t, uint32_t frames, int32_t rev, std::vector<uint8_t>& out, std::vector<uint8_t>& perf, const Mutate& mutate, Before&& before,
+            Update&& update, Render&& render, std::vector<int16_t>& device_out) {
     size_t taken = 0;
     for (uint32_t f = 0; f < frames; f++) {
+        before(f);
         std::vector<uint8_t> in = build_update(f, rev);
         if (mutate) mutate(f, in);
         std::fill(perf.begin(), perf.end(), uint8_t{0});
@@ -132,34 +157,57 @@ void record(Trace& t, uint32_t frames, int32_t rev, std::vector<uint8_t>& out, s
     }
 }
 
-Trace run_port(uint32_t frames, uint32_t perf_frames, uint32_t rate, int32_t rev, const Mutate& mutate = {}) {
+Trace run_port(uint32_t frames, uint32_t perf_frames, uint32_t rate, int32_t rev, const Mutate& mutate = {}, const DropSetup* drop = nullptr) {
     fill_guest();
     FakeClock clock;
-    PortSession s(perf_frames, rate, rev);
+    PortSession s(perf_frames, rate, rev, drop != nullptr);
     Trace t;
     record(
         t, frames, rev, s.output, s.perf, mutate,
+        [&](uint32_t f) {
+            if (!drop) return;
+            s.renderer->SetRenderingTimeLimitPercent(drop->limit(f));
+            s.renderer->SetVoiceDropParameter(drop->parameter(f));
+        },
         [&](std::vector<uint8_t>& in) {
             return s.renderer->Update(Span<uint8_t>(s.output.data(), s.output.size()), Span<uint8_t>(s.perf.data(), s.perf.size()),
                                       Span<const uint8_t>(in.data(), in.size()));
         },
-        [&] { AudioRenderSystemTestAccess::generate(*s.renderer)->Process(s.device); }, s.device->out);
+        [&] {
+            std::unique_ptr<CommandList> list = AudioRenderSystemTestAccess::generate(*s.renderer);
+            std::vector<Listed> l;
+            for (const auto& c : list->Commands)
+                l.push_back({static_cast<uint8_t>(c->GetCommandType()), c->GetNodeId(), c->Enabled, c->GetEstimatedProcessingTime()});
+            t.lists.push_back(std::move(l));
+            t.drops.push_back(AudioRenderSystemTestAccess::voice_drop_count(*s.renderer));
+            list->Process(s.device);
+        },
+        s.device->out);
     return t;
 }
 
-Trace run_ours(uint32_t frames, uint32_t perf_frames, uint32_t rate, int32_t rev, const Mutate& mutate = {}) {
+Trace run_ours(uint32_t frames, uint32_t perf_frames, uint32_t rate, int32_t rev, const Mutate& mutate = {}, const DropSetup* drop = nullptr) {
     fill_guest();
     FakeClock clock;
-    OurSession s(perf_frames, rate, rev);
+    OurSession s(perf_frames, rate, rev, drop != nullptr);
     Trace t;
     record(
         t, frames, rev, s.output, s.perf, mutate,
+        [&](uint32_t f) {
+            if (!drop) return;
+            s.session.SetRenderingTimeLimitPercent(drop->limit(f));
+            s.session.SetVoiceDropParameter(drop->parameter(f));
+        },
         [&](std::vector<uint8_t>& in) {
             return s.session.Update(Span<uint8_t>(s.output.data(), s.output.size()), Span<uint8_t>(s.perf.data(), s.perf.size()),
                                     Span<const uint8_t>(in.data(), in.size()));
         },
         [&] {
             an::SessionTestAccess::generate(s.session, &s.device);
+            std::vector<Listed> l;
+            for (const an::Record& r : an::SessionTestAccess::records(s.session)) l.push_back({r.port_type, r.node, r.enabled, r.estimate});
+            t.lists.push_back(std::move(l));
+            t.drops.push_back(an::SessionTestAccess::voice_drop_count(s.session));
             s.session.render(&s.device);
         },
         s.device.out);
@@ -180,6 +228,8 @@ int compare(const Trace& port, const Trace& ours, const std::string& what) {
         else if (port.frames[f] != ours.frames[f]) report(f, "device output");
         else if (port.circular[f] != ours.circular[f]) report(f, "circular buffer sink");
         else if (port.rings[f] != ours.rings[f]) report(f, "aux / capture rings");
+        else if (port.lists[f] != ours.lists[f]) report(f, "command list (type, node, enabled or estimate)");
+        else if (port.drops[f] != ours.drops[f]) report(f, "voices dropped");
     }
     return bad;
 }
@@ -374,6 +424,59 @@ NXTEST(native_session_answers_broken_updates_as_the_port) {
     }
 }
 
+namespace {
+
+// For the voice drop runs: voice priorities that change over the stream (voice 0 has the highest priority, 0, in frames 40-59 only: the
+// drop stops at the first voice in the frame's order then, so nothing is dropped), and the game resetting each voice's drop flag every
+// 9 frames (a dropped voice is skipped until then). Voice 3 plays PCM float samples (the float sources' estimates).
+template <class P>
+void vary_priorities(std::vector<uint8_t>& u, uint32_t frame) {
+    const size_t base = section(u, kVoicesSection);
+    for (uint32_t i = 0; i < kActive; i++)
+        edit<P>(u, base + i * sizeof(P), [&](P& v) {
+            v.priority = i == 0 && frame >= 40 && frame < 60 ? 0u : 1u + (i * 5 + frame / 16) % 7;
+            v.reset_voice_drop_flag = (frame + i) % 9 == 0;
+            if (i == 3) {
+                v.sample_format = SampleFormat::PcmFloat;
+                v.wave_buffers[0].address = at(kPcmFloat), v.wave_buffers[0].size = 0x20000;
+            }
+        });
+}
+
+}  // namespace
+
+// Voice dropping on: rendering time limits from 5% to 49% (and 100% now and then) with the voice drop parameter at 0.6, 1 and 2.5, so
+// that the port drops all, some or none of the voices from frame to frame. For each estimator version, at 48 and 32 kHz: the same
+// command lists (estimates and enabled flags included), voices dropped, replies (the voices' drop flags), performance history (the
+// voices dropped in each frame header) and output.
+NXTEST(native_session_drops_voices_as_the_port) {
+    DropSetup drop;
+    drop.limit = [](uint32_t f) -> uint32_t { return f % 13 == 0 ? 100u : 5u + (f * 7) % 45; };
+    drop.parameter = [](uint32_t f) { return f % 17 < 12 ? 1.0f : (f % 2 ? 0.6f : 2.5f); };
+    for (uint32_t rate : {48000u, 32000u})
+        for (int32_t rev : {15, 10, 9, 5, 1})
+            for (uint32_t perf_frames : {0u, 4u}) {
+                const Mutate vary = [rev](uint32_t f, std::vector<uint8_t>& u) {
+                    if (rev >= 15) vary_priorities<VoiceInParameter2>(u, f);
+                    else vary_priorities<VoiceInParameter1>(u, f);
+                };
+                const Trace port = run_port(130, perf_frames, rate, rev, vary, &drop), ours = run_ours(130, perf_frames, rate, rev, vary, &drop);
+                const std::string what = "voice drop, revision " + std::to_string(rev) + ", " + std::to_string(rate) + " Hz" +
+                                         (perf_frames ? " with performance metrics" : "");
+                CHECK_EQ(compare(port, ours, what), 0);
+                for (ResultCode c : port.results) CHECK_EQ(static_cast<uint32_t>(c), static_cast<uint32_t>(ResultCode::Success));
+                size_t dropping = 0, some = 0, none = 0;
+                for (size_t f = 0; f < port.drops.size(); f++) {
+                    dropping += port.drops[f] > 0;
+                    some += port.drops[f] > 0 && port.drops[f] < 5;
+                    none += port.drops[f] == 0;
+                }
+                CHECK_MSG(dropping >= 20, what + ": the port dropped voices in " + std::to_string(dropping) + " frames");
+                CHECK_MSG(some >= 5, what + ": the port dropped 1 to 4 voices in " + std::to_string(some) + " frames");
+                CHECK_MSG(none >= 20, what + ": the port dropped nothing in " + std::to_string(none) + " frames");
+            }
+}
+
 // The session's own answers: rendering time limit, voice drop parameter, system event, elapsed frames, the unsupported manual mode.
 NXTEST(native_session_small_calls_answer_as_the_port) {
     fill_guest();
@@ -389,6 +492,8 @@ NXTEST(native_session_small_calls_answer_as_the_port) {
         o.session.SetRenderingTimeLimitPercent(v);
         CHECK_EQ(p.renderer->GetRenderingTimeLimit(), o.session.GetRenderingTimeLimit());
     }
+    o.session.SetRenderingTimeLimitPercent(150);  // stored as given, as the port's release build does (its debug build asserts)
+    CHECK_EQ(o.session.GetRenderingTimeLimit(), 150u);
     IWritableEvent *pe = nullptr, *oe = nullptr;
     CHECK_EQ(static_cast<uint32_t>(p.renderer->QuerySystemEvent(pe)), static_cast<uint32_t>(o.session.QuerySystemEvent(oe)));
     CHECK(pe != nullptr && oe == &o.event);
@@ -408,6 +513,27 @@ NXTEST(native_session_small_calls_answer_as_the_port) {
     CHECK(!o.session.generate(&o.device));
     o.session.Start();
     CHECK_EQ(o.session.elapsed_frames(), 0u);
+}
+
+// A stopped session builds no frame (as the port), but what its updates retired is still freed on the audio thread's next turn.
+NXTEST(native_session_frees_retired_objects_while_stopped) {
+    fill_guest();
+    OurSession o(0, 48000, 15);
+    auto update = [&](uint32_t f) {
+        std::vector<uint8_t> in = build_update(f);
+        return o.session.Update(Span<uint8_t>(o.output.data(), o.output.size()), Span<uint8_t>(o.perf.data(), o.perf.size()),
+                                Span<const uint8_t>(in.data(), in.size()));
+    };
+    REQUIRE(update(0) == ResultCode::Success);
+    o.session.Start();
+    REQUIRE(o.session.generate(&o.device));
+    o.session.render(&o.device);
+    o.session.Stop();
+    REQUIRE(update(80) == ResultCode::Success);  // the buffer mix's slot turns empty: the effect object is replaced
+    CHECK(an::SessionTestAccess::retired(o.session) > 0u);
+    CHECK(!o.session.generate(&o.device));
+    CHECK_EQ(an::SessionTestAccess::retired(o.session), 0u);
+    CHECK_EQ(o.session.elapsed_frames(), 1u);  // no frame built
 }
 
 // ---- the manager's audio thread and [audio] renderer = shadow ----
