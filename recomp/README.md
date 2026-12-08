@@ -35,6 +35,20 @@ lifts as a build step and builds the result as a static library (flags: C++20, `
 `-mcx16`, optnone for functions over `optnone_insns` instructions; `NX_USE_LAUNCHER` adds a time-limit fallback). Presets:
 `cmake --preset default`.
 
+`NXRECOMP_OPT=...,nvlocal` (experimental, off by default; `NXRECOMP_OPT` replaces the game's whole opt list, so name the defaults
+too, e.g. `flags,vstore,tregs,loopbar,nvlocal`, and lift into a clean folder because CMake does not re-lift when it changes; `opt.py` `callee_saved_local`) keeps x19..x28 in each function's locals:
+loaded once at entry, never stored to the context at a call or a return, never read back after a call (the AAPCS64 callee-saved
+promise). Functions with landing pads or a catch, pieces reached by a plain branch, mod-patched functions, functions with sites,
+hooks, an SVC or a `br` fallback, functions whose CFI takes the CFA from x19..x28, callers of setjmp / ucontext / fiber
+imports, and functions that touch x19..x28 before saving them (cold parts, MachineOutliner functions) together with
+their callers keep the plain code, so the context always holds
+the registers of the innermost plain frame, which is what the C++ unwinder and those functions read. Idea from XenonRecomp's
+`non_volatile_as_local` (hedge-dev, MIT). Test: `recomp/tests/opt_nvlocal_test.py`; the end-to-end oracle's exception programs
+(`12_eh_basic` .. `14_eh_calls`) are the check for the unwinder argument. Not exact below SP: a callee saves the context's x19..x28,
+not its caller's live locals, so the dead save slots it leaves below SP differ; under `nvlocal` the e2e and fncheck oracles compare
+the stack from the final SP up. In e2e that leaves out every test program's own frames, so run it with the default options too:
+those still compare every stack byte.
+
 ## How it is built
 
 - `nxrecomp/image.py` loads a module (NSO, smo-style ELF, or static ELF) into one `Image`; `funcs.py` finds function
