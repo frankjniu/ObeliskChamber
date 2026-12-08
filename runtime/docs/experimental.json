@@ -1,0 +1,126 @@
+{
+  "about": "Experimental features: off-by-default switches that players may turn on. The launcher's Settings > Experimental tab and the F1 menu's Experimental tab are built from this list (runtime/cmake/experimental.cmake makes the F1 table; the launcher imports this file). Every entry needs a row in docs/CONFIG.md with Kind 'Experimental', and every such row an entry here: the runtime build stops otherwise. Turning an entry off removes its key from ObeliskChamber.ini, so the key's default applies again. Fields: section, key, on (the value written when ticked), default (the value in force when the key is missing), compare (bool, number or text), group (speed, picture, amd_intel), vendors (GPU vendors it was meant for: nvidia, amd, intel; empty = all), restart (read once at start), where (both, or launcher for a key the game cannot change, such as a Set up key), setup (true: press Set up after changing it), owner (the PR or thread that answers for it), review_by (the release by which it graduates to a default or is removed), text (per language: title, help, tested; en required).",
+  "version": 1,
+  "entries": [
+    {
+      "section": "nvn", "key": "split_submit_ms", "on": "2", "default": "0", "compare": "number",
+      "group": "speed", "vendors": [], "restart": true, "where": "both", "setup": false,
+      "owner": "split submit (Stephen Jayakar)", "review_by": "0.4.2",
+      "text": {
+        "en": {
+          "title": "Split long GPU submissions",
+          "help": "Long batches of GPU work are sent in parts, so the GPU starts sooner. Can help a PC whose CPU is the limit and that waits on the GPU.",
+          "tested": "Not measured as a default. Try it on a CPU-bound PC and compare."
+        }
+      }
+    },
+    {
+      "section": "nvn", "key": "narrow_shadow_barriers", "on": "true", "default": "false", "compare": "bool",
+      "group": "amd_intel", "vendors": ["amd", "intel"], "restart": true, "where": "both", "setup": false,
+      "owner": "barrier diet round 2", "review_by": "0.4.2",
+      "text": {
+        "en": {
+          "title": "Narrow compute copy barriers",
+          "help": "GPU waits around compute copies wait only for copy work. Exact by the Vulkan spec.",
+          "tested": "NVIDIA RTX 3090 Ti: fewer barriers, no GPU time change. Not tested on AMD or Intel: please report."
+        }
+      }
+    },
+    {
+      "section": "nvn", "key": "narrow_transfer_pass_ends", "on": "true", "default": "false", "compare": "bool",
+      "group": "amd_intel", "vendors": ["amd", "intel"], "restart": true, "where": "both", "setup": false,
+      "owner": "barrier diet round 2", "review_by": "0.4.2",
+      "text": {
+        "en": {
+          "title": "Narrow barriers at copies and clears",
+          "help": "A texture copy or clear that ends a render pass waits only for copy work. Exact by the Vulkan spec.",
+          "tested": "NVIDIA RTX 3090 Ti: fewer barriers, no GPU time change. Not tested on AMD or Intel: please report."
+        }
+      }
+    },
+    {
+      "section": "nvn", "key": "narrow_update_barriers", "on": "true", "default": "false", "compare": "bool",
+      "group": "amd_intel", "vendors": ["amd", "intel"], "restart": true, "where": "both", "setup": false,
+      "owner": "barrier diet round 2", "review_by": "0.4.2",
+      "text": {
+        "en": {
+          "title": "Narrow barriers after buffer updates",
+          "help": "The wait after uniform updates and query copies covers only copy work. Exact by the Vulkan spec.",
+          "tested": "NVIDIA RTX 3090 Ti: fewer barriers, no GPU time change. Not tested on AMD or Intel: please report."
+        }
+      }
+    },
+    {
+      "section": "nvn", "key": "shadow_lean", "on": "true", "default": "false", "compare": "bool",
+      "group": "amd_intel", "vendors": ["amd", "intel"], "restart": true, "where": "both", "setup": false,
+      "owner": "compute shadows (after fefw-recomp)", "review_by": "0.4.2",
+      "text": {
+        "en": {
+          "title": "Leaner compute shadow copies",
+          "help": "Skips a barrier and a copy that compute work never needs.",
+          "tested": "NVIDIA RTX 3090 Ti: less copying, fps and GPU time within noise, screenshots unchanged. Not tested on AMD or Intel."
+        }
+      }
+    },
+    {
+      "section": "nvn", "key": "cs_ssbo_readonly", "on": "true", "default": "false", "compare": "bool",
+      "group": "amd_intel", "vendors": ["amd", "intel"], "restart": true, "where": "both", "setup": false,
+      "owner": "compute shadows (after fefw-recomp)", "review_by": "0.4.2",
+      "text": {
+        "en": {
+          "title": "Read-only compute buffers",
+          "help": "Buffers a compute shader only reads are bound read-only, so nothing is copied back.",
+          "tested": "NVIDIA RTX 3090 Ti: less copying, fps and GPU time within noise, screenshots unchanged. Not tested on AMD or Intel."
+        }
+      }
+    },
+    {
+      "section": "nvn", "key": "compute_shadow_min_bytes", "on": "4096", "default": "0", "compare": "number",
+      "group": "amd_intel", "vendors": ["amd", "intel"], "restart": true, "where": "both", "setup": false,
+      "owner": "compute shadows (after fefw-recomp)", "review_by": "0.4.2",
+      "text": {
+        "en": {
+          "title": "Small compute buffers in place",
+          "help": "Compute buffers under 4 KiB are read where they are instead of being copied in and out.",
+          "tested": "NVIDIA RTX 3090 Ti: less copying, fps and GPU time within noise, screenshots unchanged. Not tested on AMD or Intel."
+        }
+      }
+    },
+    {
+      "section": "gfx", "key": "rt_no_storage", "on": "true", "default": "false", "compare": "bool",
+      "group": "amd_intel", "vendors": ["amd"], "restart": true, "where": "both", "setup": false,
+      "owner": "AMD compression (after Red Tunic)", "review_by": "0.4.2",
+      "text": {
+        "en": {
+          "title": "Keep colour compression on render targets",
+          "help": "Render targets the game marked compressible are made without storage use, so AMD's colour compression can stay on. A missing effect or black area means it should stay off: report it with the log.",
+          "tested": "Not tested on AMD yet."
+        }
+      }
+    },
+    {
+      "section": "gfx", "key": "image_format_lists", "on": "true", "default": "false", "compare": "bool",
+      "group": "amd_intel", "vendors": ["amd"], "restart": true, "where": "both", "setup": false,
+      "owner": "AMD compression", "review_by": "0.4.2",
+      "text": {
+        "en": {
+          "title": "Name image view formats",
+          "help": "Images viewed in a second format list those formats when they are made, which lets the driver keep compression.",
+          "tested": "Not tested on AMD yet."
+        }
+      }
+    },
+    {
+      "section": "setup", "key": "intel_shaders", "on": "true", "default": "false", "compare": "bool",
+      "group": "amd_intel", "vendors": ["intel"], "restart": true, "where": "launcher", "setup": true,
+      "owner": "issue #81", "review_by": "0.4.2",
+      "text": {
+        "en": {
+          "title": "Intel shader translation",
+          "help": "Set up translates the shaders the way Ryujinx does for Intel GPUs: 64-bit float math done in 32-bit, no barriers inside branches. Press Set up after changing it: every shader is translated again.",
+          "tested": "Not tested on Intel Arc or Intel integrated GPUs yet."
+        }
+      }
+    }
+  ]
+}

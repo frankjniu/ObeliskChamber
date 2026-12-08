@@ -2,7 +2,8 @@
 // Fire Emblem: Fortune's Weave: the F1 menu (GamePlay::settings_menu, in place of the base settings page and the Diagnostics window).
 // notes/menu.md has the design and how it was tested.
 //
-// One window over the dimmed game, tabs Display, Graphics, Frame rate, Audio, Controls, Game and Debug. F1 or Minus + Plus on the pad open
+// One window over the dimmed game, tabs Display, Graphics, Frame rate, Audio, Controls, Game, Experimental (off-by-default features from
+// runtime/docs/experimental.json) and Debug. F1 or Minus + Plus on the pad open
 // and close it ([gfx] overlay_key, [gfx] overlay_pad); while it is open the game gets no input (play.cpp holds the keyboard, the mouse and
 // the pad back). The mouse clicks and drags as usual; the pad navigates: the d-pad or the left stick moves, left / right change the value of
 // the focused row, A opens a list or holds a slider, B goes back (and closes the menu when nothing is open), L / R switch tabs.
@@ -41,6 +42,7 @@
 #include "nxrt/audio_sink.h"
 #include "nxrt/config.h"
 #include "nxrt/cpu_info.h"
+#include "nxrt/experimental.h"
 #include "nxrt/extras.h"
 #include "nxrt/nvn_backend.h"
 #include "nxrt/frame_limiter.h"
@@ -80,8 +82,8 @@ const ImVec4 kGreen(0.55f, 0.86f, 0.55f, 1.0f);
 const ImVec4 kRed(1.0f, 0.42f, 0.38f, 1.0f);
 const ImVec4 kAccent(0.42f, 0.78f, 0.96f, 1.0f);
 
-enum Tab { kTabDisplay, kTabGraphics, kTabFrameRate, kTabAudio, kTabControls, kTabGame, kTabMods, kTabDebug, kTabCount };
-constexpr const char* kTabNames[kTabCount] = {"Display", "Graphics", "Frame rate", "Audio", "Controls", "Game", "Mods", "Debug"};
+enum Tab { kTabDisplay, kTabGraphics, kTabFrameRate, kTabAudio, kTabControls, kTabGame, kTabMods, kTabExperimental, kTabDebug, kTabCount };
+constexpr const char* kTabNames[kTabCount] = {"Display", "Graphics", "Frame rate", "Audio", "Controls", "Game", "Mods", "Experimental", "Debug"};
 
 // ---- the ObeliskChamber.ini keys the menu edits -------------------------------------------------------------------------------------------------
 // The value read at start is kept (boot) so a restart-only row can show what is in force and the bottom bar can list what waits. A key the
@@ -203,6 +205,10 @@ struct Menu {
     double monitors_at = -1e9;
     std::vector<std::string> audio_devices;
     bool audio_loaded = false;
+    // Experimental page: each feature as it was at start (restart notes), and the feature waiting for "Yes" on its first tick
+    std::map<std::string, std::string> exp_boot;
+    int exp_confirm = -1;
+    bool exp_confirmed = false;   // "Yes" was pressed once since the game started: later ticks need no question
     // Debug page
     double phase_prev[kHpCount] = {}, phase_ms[kHpCount] = {};
     uint64_t frames_prev = 0;
@@ -1504,6 +1510,108 @@ void game_page(UiHost& host, Menu& m) {
     play::draw_about_page(host.settings_path());
 }
 
+// ---- Experimental -----------------------------------------------------------------------------------------------------------------------
+// Off-by-default features a player may turn on (docs/experimental.json, nxrt/experimental.h; the launcher's Settings > Experimental tab
+// shows the same list). On writes the entry's value into ObeliskChamber.ini; off takes the key out again (config_remove), so the key's
+// default applies, `auto` included. Every entry is read once, at start. The first tick of a game session asks first.
+const char* vendor_names(unsigned mask) {
+    switch (mask) {
+        case kExpAmd: return "AMD";
+        case kExpIntel: return "Intel";
+        case kExpNvidia: return "NVIDIA";
+        case kExpAmd | kExpIntel: return "AMD and Intel";
+        default: return "other";
+    }
+}
+
+void exp_set(Menu& m, const ExperimentalFeature& f, bool on) {
+    std::string err;
+    const bool ok = on ? config_write(f.section, f.key, f.on, &err) : config_remove(f.section, f.key, &err);
+    if (ok) {
+        NXLOG_I(kTag, "experimental: [%s] %s %s %s (applies on restart)", f.section, f.key, on ? "turned on, written to" : "turned off, removed from",
+                config_file_path().c_str());
+        notify(m, std::string(on ? "Turned on: " : "Turned off: ") + tr(f.title) + "  (applies on restart)");
+    } else {
+        NXLOG_W(kTag, "cannot %s [%s] %s: %s", on ? "write" : "remove", f.section, f.key, err.c_str());
+        notify(m, "Could not save [" + std::string(f.section) + "] " + f.key + ": " + err, true);
+    }
+}
+
+void experimental_page(Menu& m) {
+    size_t n = 0;
+    const ExperimentalFeature* fs = experimental_features(&n);
+    for (size_t i = 0; i < n; ++i) {   // what is in force since the start (first visit: nothing was written from here before)
+        const std::string id = std::string(fs[i].section) + "." + fs[i].key;
+        if (!m.exp_boot.count(id)) m.exp_boot[id] = config_get_str(fs[i].section, fs[i].key, fs[i].def);
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, kOrange);
+    ImGui::TextWrapped("%s", tr("Experimental: these can crash, look wrong or run slower on your PC. Turn them off before reporting a bug, "
+                                "unless a developer asked you to try one. Each applies the next time the game starts."));
+    ImGui::PopStyleColor();
+    const unsigned gpu = experimental_gpu_vendor();
+    bool any_on = false;
+    struct Group { const char* id; const char* title; };
+    constexpr Group kGroups[] = {{"speed", "Speed"}, {"picture", "Picture"}, {"amd_intel", "For AMD and Intel testers"}};
+    for (const Group& g : kGroups) {
+        bool open = false;   // the group's heading and table, once it has a row
+        for (size_t i = 0; i < n; ++i) {
+            const ExperimentalFeature& f = fs[i];
+            if (std::strcmp(f.group, g.id) != 0) continue;
+            if (!open) {
+                section(g.title);
+                if (!begin_rows(g.id)) break;
+                open = true;
+            }
+            const std::string help = std::string(tr(f.help)) + "  " + tr(f.tested);
+            row(m, f.title, When::Restart, help.c_str());
+            ImGui::PushID(static_cast<int>(i));
+            const bool on = experimental_on(f);
+            any_on = any_on || on;
+            const std::string now = config_get_str(f.section, f.key, f.def);
+            if (std::strcmp(config_source(f.section, f.key), "env") == 0) {
+                ImGui::TextDisabled(tr("%s (set by %s)"), now.c_str(), config_env_name(f.section, f.key).c_str());
+            } else if (f.launcher_only) {
+                ImGui::TextDisabled(tr("%s: change it in the launcher (Settings > Experimental), then press Set up"), on ? tr("On") : tr("Off"));
+            } else if (m.exp_confirm == static_cast<int>(i)) {
+                ImGui::TextColored(kOrange, "%s", tr("Turn it on? It can crash or look wrong."));
+                if (button(m, "Yes, turn it on")) {
+                    m.exp_confirmed = true;
+                    m.exp_confirm = -1;
+                    exp_set(m, f, true);
+                }
+                ImGui::SameLine();
+                if (button(m, "No")) m.exp_confirm = -1;
+            } else {
+                bool v = on;
+                if (check(m, "##on", &v) && v != on) {
+                    if (v && !m.exp_confirmed) m.exp_confirm = static_cast<int>(i);
+                    else exp_set(m, f, v);
+                }
+                if (on && std::strcmp(f.compare, "bool") != 0 && lower(now) != lower(f.on)) {   // a value set in the ini by hand
+                    ImGui::SameLine();
+                    ImGui::TextDisabled(tr("set by hand: %s"), now.c_str());
+                }
+            }
+            if (f.vendors && gpu && !(f.vendors & gpu)) ImGui::TextDisabled(tr("Meant for %s GPUs"), tr(vendor_names(f.vendors)));
+            const std::string& boot = m.exp_boot[std::string(f.section) + "." + f.key];
+            pending_note(experimental_value_on(f, now) != experimental_value_on(f, boot), boot);
+            ImGui::PopID();
+        }
+        if (open) end_rows();
+    }
+    ImGui::Spacing();
+    ImGui::BeginDisabled(!any_on);
+    if (button(m, "Turn all off", "Takes every experimental key out of ObeliskChamber.ini, so the defaults apply at the next start.")) {
+        for (size_t i = 0; i < n; ++i)
+            if (!fs[i].launcher_only && experimental_on(fs[i]) && std::strcmp(config_source(fs[i].section, fs[i].key), "env") != 0)
+                exp_set(m, fs[i], false);
+        m.exp_confirm = -1;
+    }
+    ImGui::EndDisabled();
+    ImGui::Spacing();
+    ImGui::TextDisabled("%s", tr("Each one is in runtime/docs/CONFIG.md (Kind: Experimental). The log's start lists the ones that are on."));
+}
+
 // ---- Debug ------------------------------------------------------------------------------------------------------------------------------
 constexpr const char* kLevelNames[] = {"Errors", "Warnings", "Info (default)", "Debug", "Trace"};
 constexpr const char* kLevelVals[] = {"error", "warn", "info", "debug", "trace"};
@@ -1948,6 +2056,7 @@ void settings_menu(play::UiHost& host, gfx::Overlay& ov) {
                         gfx::draw_mod_panels();
                         ImGui::PopItemWidth();
                         break;
+                    case kTabExperimental: experimental_page(m); break;
                     case kTabDebug: debug_page(host, m, ov); break;
                 }
                 ImGui::PopItemWidth();

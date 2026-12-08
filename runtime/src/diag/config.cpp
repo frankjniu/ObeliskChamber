@@ -333,6 +333,47 @@ bool config_write(const char* section, const char* key, const std::string& value
     return true;
 }
 
+bool config_remove(const char* section, const char* key, std::string* err) {
+    namespace fs = std::filesystem;
+    const std::string path = config_file_path();
+    if (path.empty()) {
+        if (err) *err = "no ini file in use";
+        return false;
+    }
+    std::string base;
+    {
+        std::ifstream in(path, std::ios::binary);
+        if (in) base.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    const std::string text = ini_remove(base, section, key);
+    if (text != base) {   // nothing to take out: the file is left alone
+        const std::string tmp = path + ".tmp";
+        {
+            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+            out << text;
+            out.flush();
+            if (!out) {
+                if (err) *err = "cannot write " + tmp;
+                out.close();
+                std::error_code ec;
+                fs::remove(tmp, ec);
+                return false;
+            }
+        }
+        std::error_code ec;
+        fs::rename(tmp, path, ec);
+        if (ec) {
+            std::error_code rm;
+            fs::remove(tmp, rm);
+            if (err) *err = "cannot replace " + path + ": " + ec.message();
+            return false;
+        }
+    }
+    std::lock_guard<std::mutex> g(g_mu);
+    g_ini.erase(canon_id(S(section), S(key)));
+    return true;
+}
+
 void config_clear() {
     std::lock_guard<std::mutex> g(g_mu);
     g_ini.clear();

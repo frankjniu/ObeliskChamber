@@ -64,6 +64,8 @@ struct Config {
     mods_registry: String,
     /// No automatic save backups before Play (saves.rs). Off, so backups are made, unless the player turns them off.
     no_save_backups: bool,
+    /// The player has confirmed once that experimental features (Settings > Experimental) are untested and off by default.
+    experimental_ack: bool,
 }
 
 fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -343,6 +345,13 @@ fn save_dump(app: AppHandle, path: String) -> Result<dump::DumpReport, String> {
 fn read_settings(app: AppHandle) -> Result<settings::SettingsDump, String> {
     let cfg = load_config(&app);
     Ok(settings::read(&game_dir_of(&cfg, &need_repo(&cfg)?)))
+}
+
+/// The GPU the game last ran on (settings::gpu_status), for the Experimental tab's vendor rows. None before the first run.
+#[tauri::command]
+fn gpu_status(app: AppHandle) -> Result<Option<settings::GpuStatus>, String> {
+    let cfg = load_config(&app);
+    Ok(settings::gpu_status(&game_dir_of(&cfg, &need_repo(&cfg)?)))
 }
 
 #[tauri::command]
@@ -1043,6 +1052,7 @@ fn main() {
             validate_dump,
             save_dump,
             read_settings,
+            gpu_status,
             write_settings,
             upscaler_files,
             setup_status,

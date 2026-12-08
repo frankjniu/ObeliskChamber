@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Unit tests for the experimental features (nxrt/experimental.h, src/diag/experimental.cpp) and the key removal the Experimental tab's
+// "off" uses (nxrt::ini_remove, nxrt::config_remove in src/diag/ini_merge.cpp and src/diag/config.cpp).
+#include "test_framework.h"
+
+#include "nxrt/config.h"
+#include "nxrt/experimental.h"
+
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+
+NXTEST_GROUP(experimental)
+
+using namespace nxrt;
+
+namespace {
+
+const ExperimentalFeature* find(const char* sec, const char* key) {
+    size_t n = 0;
+    const ExperimentalFeature* f = experimental_features(&n);
+    for (size_t i = 0; i < n; ++i)
+        if (!std::strcmp(f[i].section, sec) && !std::strcmp(f[i].key, key)) return &f[i];
+    return nullptr;
+}
+
+std::string read_all(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+}  // namespace
+
+NXTEST(ini_remove_drops_only_that_key) {
+    const std::string base = "; top\r\n[nvn]\r\nsplit_submit_ms = 2 ; mine\r\nreplay_threads = 2\r\n[gfx]\r\nsplit_submit_ms = 9\r\n";
+    CHECK_EQ(ini_remove(base, "nvn", "split_submit_ms"), std::string("; top\r\n[nvn]\r\nreplay_threads = 2\r\n[gfx]\r\nsplit_submit_ms = 9\r\n"));
+}
+
+NXTEST(ini_remove_every_copy_case_insensitive_and_padded_headers) {
+    const std::string base = "[ NVN ]\nSplit_Submit_MS=1\nx = 1\n[nvn]\nsplit_submit_ms = 3\n";
+    CHECK_EQ(ini_remove(base, "nvn", "split_submit_ms"), std::string("[ NVN ]\nx = 1\n[nvn]\n"));
+}
+
+NXTEST(ini_remove_keeps_comments_and_a_missing_final_newline) {
+    const std::string base = "[nvn]\n; split_submit_ms = 2\nx = 1";
+    CHECK_EQ(ini_remove(base, "nvn", "split_submit_ms"), base);   // a commented-out line is not a key
+    CHECK_EQ(ini_remove("[nvn]\nx = 1\nsplit_submit_ms = 2", "nvn", "split_submit_ms"), std::string("[nvn]\nx = 1\n"));
+    CHECK_EQ(ini_remove("k = 1\n[s]\nk = 2\n", "", "k"), std::string("[s]\nk = 2\n"));   // before the first header: section ""
+}
+
+NXTEST(config_remove_takes_the_key_out_of_the_file_and_the_values) {
+    const std::string path = (std::filesystem::temp_directory_path() / "nxrt_experimental_remove.ini").string();
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << "[nvn]\nsplit_submit_ms = 2\nreplay_threads = 2\n";
+    }
+    CHECK(config_load_file(path.c_str()));
+    CHECK(config_get_int("nvn", "split_submit_ms", 0) == 2);
+    std::string err;
+    CHECK(config_remove("nvn", "split_submit_ms", &err));
+    CHECK(config_get_int("nvn", "split_submit_ms", 0) == 0);   // the default again
+    CHECK(!config_has("nvn", "split_submit_ms"));
+    CHECK(config_get_int("nvn", "replay_threads", 0) == 2);
+    CHECK_EQ(read_all(path), std::string("[nvn]\nreplay_threads = 2\n"));
+    CHECK(config_remove("nvn", "split_submit_ms", &err));   // nothing left to take out: still true, the file unchanged
+    CHECK_EQ(read_all(path), std::string("[nvn]\nreplay_threads = 2\n"));
+    config_clear();
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
+
+NXTEST(manifest_entries_are_complete) {
+    size_t n = 0;
+    const ExperimentalFeature* f = experimental_features(&n);
+    CHECK(n > 0);
+    for (size_t i = 0; i < n; ++i) {
+        CHECK(f[i].section && f[i].key && f[i].on && f[i].def && f[i].title && f[i].help && f[i].tested);
+        CHECK(experimental_value_on(f[i], f[i].on));    // the value written when ticked is "on"
+        CHECK(!experimental_value_on(f[i], f[i].def));  // the default is "off"
+    }
+}
+
+NXTEST(value_on_compares_by_meaning) {
+    const ExperimentalFeature* b = find("nvn", "narrow_update_barriers");
+    const ExperimentalFeature* num = find("nvn", "split_submit_ms");
+    CHECK(b && num);
+    if (!b || !num) return;
+    CHECK(experimental_value_on(*b, "TRUE"));
+    CHECK(experimental_value_on(*b, "1"));
+    CHECK(!experimental_value_on(*b, "0"));
+    CHECK(!experimental_value_on(*b, "no"));
+    CHECK(experimental_value_on(*num, "3"));      // set by hand to another value: still on
+    CHECK(!experimental_value_on(*num, "0.0"));
+    CHECK(!experimental_value_on(*num, " 0 "));
+}
+
+NXTEST(on_text_lists_what_the_ini_sets) {
+    config_load_string("[nvn]\nsplit_submit_ms = 2\nnarrow_update_barriers = false\n");
+    CHECK_EQ(experimental_on_text(), std::string("[nvn] split_submit_ms = 2"));
+    CHECK_EQ(experimental_report_text(), std::string("experimental features on: [nvn] split_submit_ms = 2\n"));
+    config_load_string("[nvn]\nreplay_threads = 2\n");
+    CHECK(experimental_on_text().empty());
+    CHECK(experimental_report_text().empty());
+    config_clear();
+}
+
+NXTEST(vendor_bits) {
+    CHECK(experimental_vendor_bit(0x10de) == kExpNvidia);
+    CHECK(experimental_vendor_bit(0x1002) == kExpAmd);
+    CHECK(experimental_vendor_bit(0x8086) == kExpIntel);
+    CHECK(experimental_vendor_bit(0x5143) == 0u);
+}

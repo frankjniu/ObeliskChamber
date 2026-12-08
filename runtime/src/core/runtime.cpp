@@ -10,6 +10,7 @@
 #include "nxrt/diag.h"
 #include "nxrt/dispatch.h"
 #include "nxrt/eh.h"
+#include "nxrt/experimental.h"
 #include "nxrt/ftrace.h"
 #include "nxrt/gauge.h"
 #include "nxrt/hooks.h"
@@ -78,6 +79,7 @@ bool init(const InitOptions& opt) {
     if (opt.memguard) memguard_start();
     if (opt.watchdog) watchdog_start();
     config_log_effective();
+    experimental_start();       // the Experimental tab's features that are on: a log line and a freeze-dump line (src/diag/experimental.cpp)
     runlog_start();             // run record for tests ([diag] run_events, event_ring, telemetry_s, ...; [dev] profile); a no-op when unset
     fault_watch_start();        // [diag] fault_watch: page faults split by address and code (pf_* hitch counters); off by default
     hitch_start();              // frame summary every 10 s and a line per frame over 50 ms ([diag] hitch_log / hitch_summary_s / hitch_ms); on by default

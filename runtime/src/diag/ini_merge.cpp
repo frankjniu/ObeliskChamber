@@ -223,4 +223,23 @@ std::string ini_merge(const std::string& base, const std::string& updates, const
     return out;
 }
 
+std::string ini_remove(const std::string& base, const char* section, const char* key) {
+    const std::string want_sec = lower(trim(section ? section : "")), want_key = lower(trim(key ? key : ""));
+    std::string out, sec;
+    size_t start = 0;
+    while (start < base.size()) {
+        const size_t nl = base.find('\n', start);
+        const size_t end = nl == std::string::npos ? base.size() : nl + 1;   // the line with its own line ending
+        std::string line = base.substr(start, (nl == std::string::npos ? base.size() : nl) - start);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        std::string name, k;
+        size_t eq = 0;
+        const bool drop = !header_of(line, &name) && sec == want_sec && key_of(line, &k, &eq) && k == want_key;
+        if (header_of(line, &name)) sec = name;
+        if (!drop) out.append(base, start, end - start);   // every other line exactly as it was
+        start = end;
+    }
+    return out;
+}
+
 }  // namespace nxrt

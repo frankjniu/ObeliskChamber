@@ -43,6 +43,9 @@ pub struct Edit {
     pub section: String,
     pub key: String,
     pub value: String,
+    /// Drop the key instead of setting it, so the runtime default applies again (the Experimental tab's off; value is ignored).
+    #[serde(default)]
+    pub remove: bool,
 }
 
 fn load(path: &Path) -> Option<Ini> {
@@ -100,7 +103,11 @@ pub fn apply(dir: &Path, edits: &[Edit]) -> Result<(), String> {
             None => return Err(format!("{CONTROLS_INI} does not exist yet. Start the game once so it creates it.")),
         };
         for e in mine {
-            ini.set(&e.section, &e.key, &e.value);
+            if e.remove {
+                ini.remove(&e.section, &e.key);
+            } else {
+                ini.set(&e.section, &e.key, &e.value);
+            }
         }
         write_atomic(&path, &ini.to_text())?;
     }
@@ -225,6 +232,27 @@ pub fn ensure_play_paths(dir: &Path, p: &Paths) -> Result<(), String> {
     Ok(())
 }
 
+/// The GPU the game last ran on, from the runtime's ObeliskChamber_gpu.json (runtime/src/diag/experimental.cpp, `[fs] gpu_status`).
+/// The Experimental tab greys out rows meant for another vendor with it. None before the first run or when the file is off or bad.
+pub const GPU_FILE: &str = "ObeliskChamber_gpu.json";
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+pub struct GpuStatus {
+    /// "nvidia", "amd", "intel" or "other"
+    pub vendor: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+pub fn gpu_status(game_dir: &Path) -> Option<GpuStatus> {
+    let bytes = fs::read(game_dir.join(GPU_FILE)).ok()?;
+    if bytes.len() > 64 * 1024 {
+        return None;
+    }
+    let s: GpuStatus = serde_json::from_slice(&bytes).ok()?;
+    matches!(s.vendor.as_str(), "nvidia" | "amd" | "intel" | "other").then_some(s)
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -294,5 +322,30 @@ mod tests {
         fs::write(game.join("locales").join("zh.ini"), "the player's own").unwrap();
         install_locales(&game, &p);
         assert_eq!(fs::read_to_string(game.join("locales").join("zh.ini")).unwrap(), "the player's own");
+    }
+
+    #[test]
+    fn gpu_status_reads_the_runtime_file() {
+        let d = tmp("gpu");
+        assert_eq!(gpu_status(&d), None);
+        fs::write(d.join(GPU_FILE), "{\n  \"version\": 1,\n  \"vendor\": \"amd\",\n  \"vendor_id\": \"0x1002\",\n  \"name\": \"AMD Radeon RX 6600\"\n}\n").unwrap();
+        assert_eq!(gpu_status(&d), Some(GpuStatus { vendor: "amd".into(), name: "AMD Radeon RX 6600".into() }));
+        fs::write(d.join(GPU_FILE), "{\"vendor\": \"voodoo\"}").unwrap();
+        assert_eq!(gpu_status(&d), None);
+        fs::write(d.join(GPU_FILE), "not json").unwrap();
+        assert_eq!(gpu_status(&d), None);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn remove_edit_drops_the_key() {
+        let d = tmp("remove");
+        fs::write(d.join(GAME_INI), "[nvn]\r\nshadow_lean = true\r\nkeep = 1\r\n").unwrap();
+        let e = |remove| Edit { file: "game".into(), section: "nvn".into(), key: "shadow_lean".into(), value: "true".into(), remove };
+        apply(&d, &[e(true)]).unwrap();
+        assert_eq!(fs::read_to_string(d.join(GAME_INI)).unwrap(), "[nvn]\r\nkeep = 1\r\n");
+        apply(&d, &[e(false)]).unwrap();
+        assert_eq!(load(&d.join(GAME_INI)).unwrap().get("nvn", "shadow_lean").as_deref(), Some("true"));
+        let _ = fs::remove_dir_all(&d);
     }
 }
