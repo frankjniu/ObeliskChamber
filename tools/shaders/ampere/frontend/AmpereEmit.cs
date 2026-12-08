@@ -187,6 +187,14 @@ namespace Ryujinx.Graphics.Shader.Instructions
         static IrOperand IAbs(EmitterContext ctx, IrOperand v) =>
             AmpereTranslator.NativeIAbs ? ctx.IAbsolute(v) : ctx.IMultiply(v, ctx.BitwiseOr(ctx.ShiftRightS32(v, Const(31)), Const(1)));
 
+        // FMZ (FMUL, FFMA, HMUL2, HFMA2): the hardware's product is 0 when either factor is 0, even times Inf or NaN, so FMUL
+        // gives 0 and FFMA gives c. Without TranslationFlags.Fmz (the default) the mode is ignored, as before: the product is
+        // IEEE (0 * Inf = NaN). With it, a select on "a == 0 || b == 0" after the product, as our former spirv-fmz change to
+        // Ryujinx's Maxwell emitter did (from SuperMarioWonderRecomp tools/maxwell, MIT, BelmanteGu; EmitFmul/EmitFfma there).
+        static bool Fmz(EmitterContext ctx, SassInst i) => ctx.TranslatorContext.Options.Flags.HasFlag(TranslationFlags.Fmz) && AmpereTranslator.CarriesFmz(i);
+        static IrOperand FmzZero(EmitterContext ctx, IrOperand a, IrOperand b) =>
+            ctx.BitwiseOr(ctx.FPCompareEqual(a, ConstF(0f)), ctx.FPCompareEqual(b, ConstF(0f)));
+
         static bool HasSuffix(Op o, string s) => (o.Suffixes != null && o.Suffixes.Contains(s)) || (o.Kind == OperandKind.Mem && o.Text != null && System.Text.RegularExpressions.Regex.IsMatch(o.Text, @"R(\d+|Z)" + System.Text.RegularExpressions.Regex.Escape(s) + @"(?![0-9A-Z])"));
 
         /// Raw 32-bit value of a source operand (no modifiers), `word` = 0/1 for the low/high register of a pair.
@@ -337,15 +345,23 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     return;
                 case "FMUL":
                     {
-                        IrOperand r = ctx.FPMultiply(FSrc(ctx, o[1]), FSrc(ctx, o[2]));
+                        IrOperand a = FSrc(ctx, o[1]), b = FSrc(ctx, o[2]);
+                        IrOperand zeroFactor = Fmz(ctx, i) ? FmzZero(ctx, a, b) : null;
+                        IrOperand r = ctx.FPMultiply(a, b);
                         float scale = Has(i, "M2") ? 2 : Has(i, "M4") ? 4 : Has(i, "M8") ? 8 : Has(i, "D2") ? 0.5f : Has(i, "D4") ? 0.25f : Has(i, "D8") ? 0.125f : 1;
                         if (scale != 1) r = ctx.FPMultiply(r, ConstF(scale));
+                        if (zeroFactor != null) r = ctx.ConditionalSelect(zeroFactor, ConstF(0f), r);
                         Dst(ctx, o[0], FinishF(ctx, i, r));
                         return;
                     }
                 case "FFMA":
-                    Dst(ctx, o[0], FinishF(ctx, i, ctx.FPFusedMultiplyAdd(FSrc(ctx, o[1]), FSrc(ctx, o[2]), FSrc(ctx, o[3]))));
-                    return;
+                    {
+                        IrOperand a = FSrc(ctx, o[1]), b = FSrc(ctx, o[2]), c = FSrc(ctx, o[3]);
+                        IrOperand r = ctx.FPFusedMultiplyAdd(a, b, c);
+                        if (Fmz(ctx, i)) r = ctx.ConditionalSelect(FmzZero(ctx, a, b), c, r);
+                        Dst(ctx, o[0], FinishF(ctx, i, r));
+                        return;
+                    }
                 case "FMNMX":
                     {
                         IrOperand a = FSrc(ctx, o[1]), b = FSrc(ctx, o[2]);
@@ -1019,11 +1035,21 @@ namespace Ryujinx.Graphics.Shader.Instructions
             switch (i.Opcode)
             {
                 case "HADD2": for (int n = 0; n < 2; n++) r[n] = ctx.FPAdd(a[n], b[n]); break;
-                case "HMUL2": for (int n = 0; n < 2; n++) r[n] = ctx.FPMultiply(a[n], b[n]); break;
+                case "HMUL2":
+                    for (int n = 0; n < 2; n++)
+                    {
+                        r[n] = ctx.FPMultiply(a[n], b[n]);
+                        if (Fmz(ctx, i)) r[n] = ctx.ConditionalSelect(FmzZero(ctx, a[n], b[n]), ConstF(0f), r[n]);
+                    }
+                    break;
                 case "HFMA2":
                     {
                         IrOperand[] c = HalfPair(ctx, o, ref k);
-                        for (int n = 0; n < 2; n++) r[n] = ctx.FPFusedMultiplyAdd(a[n], b[n], c[n]);
+                        for (int n = 0; n < 2; n++)
+                        {
+                            r[n] = ctx.FPFusedMultiplyAdd(a[n], b[n], c[n]);
+                            if (Fmz(ctx, i)) r[n] = ctx.ConditionalSelect(FmzZero(ctx, a[n], b[n]), c[n], r[n]);
+                        }
                         break;
                     }
                 case "HMNMX2":
@@ -1039,7 +1065,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 if (Has(i, "RELU")) r[n] = ctx.FPMaximum(r[n], ConstF(0));
             }
             if (Has(i, "F32")) Dst(ctx, o[0], r[0]);
-            else if (i.Mods.All(m => m is "SAT" or "RELU" or "FTZ" or "MMA")) Dst(ctx, o[0], ctx.PackHalf2x16(r[0], r[1]));
+            else if (i.Mods.All(m => m is "SAT" or "RELU" or "FTZ" or "MMA" || (m == "FMZ" && Fmz(ctx, i)))) Dst(ctx, o[0], ctx.PackHalf2x16(r[0], r[1]));
             else throw Unsup();
         }
 

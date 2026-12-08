@@ -121,6 +121,16 @@ namespace SpirvHarness
             Op("hmul2", b => { halves(b); b.A("HMUL2", "", R(0), R(11), R(12)); b.A("HMUL2", "FTZ", R(1), RS(11, ".H0_NH1"), NegR(12)); b.A("HMUL2", "F32", R(2), R(11), R(13)); });
             Op("hfma2", b => { halves(b); b.A("HFMA2", "", R(0), R(11), R(12), R(13)); b.A("HFMA2", "MMA", R(1), R(11), I(0x40004000), R(13)); b.A("HFMA2", "SAT", R(2), RS(11, ".H1_H1"), R(12), NegR(13));
                 b.A("HFMA2", "MMA", R(3), RZr(), RZr(), F(1f), F(2f)); });
+            // ---- FMZ (TranslationFlags.Fmz, harness --fmz; ignored by default): FMUL and FFMA with register, immediate (the former
+            // FMUL32I/FFMA32I forms) and constant operands, scale, SAT and negation; HMUL2 and HFMA2 packed (unsupported without
+            // --fmz) and F32. --self-tests --fmz-check checks that --fmz changes exactly these programs.
+            Op("fmz_fmul", b => { b.A("FMUL", "FMZ", R(0), R(5), R(6)); b.A("FMUL", "FMZ", R(1), R(8), F(0.5f)); b.A("FMUL", "FMZ.M2.SAT", R(2), NegR(5), C(3, 0x4));
+                b.A("FMUL", "FMZ.D4", R(3), AbsR(6), R(7)); });
+            Op("fmz_ffma", b => { b.A("FFMA", "FMZ", R(0), R(5), R(6), R(7)); b.A("FFMA", "FMZ.SAT", R(1), NegR(8), F(3f), AbsR(7)); b.A("FFMA", "FMZ", R(2), R(5), C(3, 0x4), NegR(8));
+                b.A("FFMA", "FMZ", R(3), R(6), R(6), C(3, 0x8)); });
+            Op("fmz_hmul2", b => { halves(b); b.A("HMUL2", "FMZ", R(0), R(11), R(12)); b.A("HMUL2", "FMZ.SAT", R(1), RS(11, ".H0_NH1"), NegR(12)); });
+            Op("fmz_hfma2", b => { halves(b); b.A("HFMA2", "FMZ", R(0), R(11), R(12), R(13)); b.A("HFMA2", "MMA.FMZ", R(1), R(11), I(0x40004000), R(13)); });
+            Op("fmz_half_f32", b => { halves(b); b.A("HMUL2", "F32.FMZ", R(0), R(11), R(13)); b.A("HFMA2", "F32.FMZ", R(1), R(11), R(12), R(13)); });
             Op("hmnmx2", b => { halves(b); b.A("HMNMX2", "", R(0), R(11), R(12), PT); b.A("HMNMX2", "", R(1), R(11), R(13), P(0)); });
             Op("hadd2_bad", b => { halves(b); b.A("HADD2", "BF16_V2", R(0), R(11), R(12)); });
             Op("hsetp2", b => { halves(b); b.A("HSETP2", "GT.AND", P(1), P(2), R(11), R(12), PT); b.A("HSETP2", "LE.H_AND", P(3), P(4), R(11), R(13), P(0)); b.A("HSETP2", "NE.OR", P(5), PT, RS(11, ".H1_H1"), F(1f), F(1f), PT);

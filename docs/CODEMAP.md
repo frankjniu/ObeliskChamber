@@ -793,9 +793,9 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## tools/shaders/ampere/frontend
 
-- `AmpereEmit.cs` (1912) Ampere (Volta-family SASS) instructions into Ryujinx's IR.
+- `AmpereEmit.cs` (1938) Ampere (Volta-family SASS) instructions into Ryujinx's IR.
 - `AmpereLop3.cs` (149) LOP3/PLOP3 truth tables to IR: the lookup table, under swaps and inversions of the three inputs, is matched against known shapes (and their complements) and becomes that shape's...
-- `AmpereTranslator.cs` (384) Ampere (SM86, NVN2) front end for our shader translator: builds a TranslatorContext from decoded SASS (Nx.Shaders.Ampere.SassInst) instead of Maxwell code.
+- `AmpereTranslator.cs` (391) Ampere (SM86, NVN2) front end for our shader translator: builds a TranslatorContext from decoded SASS (Nx.Shaders.Ampere.SassInst) instead of Maxwell code.
 - `EmitAttributes.cs` (516) The Ampere front end's emitters for attribute I/O and special registers, called by AmpereEmit.cs with the decoded Ampere fields: ALD and AST (input, output and per-patch attribu...
 - `EmitHelpers.cs` (776) The Maxwell emitter helpers the Ampere front end (AmpereEmit.cs) uses, and the decoder enums it names: constant-buffer loads with a dynamic bank, local and shared loads and stor...
 
@@ -869,12 +869,12 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `Batch.cs` (395) --batch: a supervisor process around --worker processes, so that a translator crash the CLR cannot catch (an access violation in native code, a stack overflow, a FailFast) costs...
 - `CudaKernel.cs` (50) CUDA kernel descriptor: what tools/shaders/ampere/extract_corpus.py keeps of a cubin kernel (.nv.info, .nv.shared, .nv.constant4) in place of an NVN control section.
 - `Nvn2Reflection.cs` (128) Reflection section (type 3) of an NVN2 GLSLC output (Switch 2): uniform blocks and opaque uniforms with their per-stage bindings.
-- `Program.cs` (532) spirv_harness: run our shader translator (Ampere front end, tools/shaders/translate/NxShaderTranslator.csproj) offline on extracted code blocks.
+- `Program.cs` (549) spirv_harness: run our shader translator (Ampere front end, tools/shaders/translate/NxShaderTranslator.csproj) offline on extracted code blocks.
 - `SelfTestEmitterHelpers.cs` (106) --self-tests program ei.emitter_insts: calls every EmitterContextInsts helper (translate/EmitterInsts.cs;
-- `SelfTestOps.cs` (664) --self-tests programs, op, sreg, attr and cf groups: AmpereEmit's dispatch case by case (every modifier and operand form its emitter tells apart, and the forms it rejects), ever...
+- `SelfTestOps.cs` (674) --self-tests programs, op, sreg, attr and cf groups: AmpereEmit's dispatch case by case (every modifier and operand form its emitter tells apart, and the forms it rejects), ever...
 - `SelfTestPrograms.cs` (195) The --self-tests programs (SelfTests.cs runs them): synthetic Ampere instruction lists written here, nothing from any game.
 - `SelfTestTexMem.cs` (316) --self-tests programs, tex and mem groups: texture shapes, offsets (constant and not), gathers, queries and derivatives in fragment, vertex (also as compute) and compute stages ...
-- `SelfTests.cs` (389) --self-tests <out dir> [--update] [--expected <tsv>] [option set flags]: the committed check of the translator on Ampere input.
+- `SelfTests.cs` (439) --self-tests <out dir> [--update] [--expected <tsv>] [option set flags]: the committed check of the translator on Ampere input.
 - `StaticGpuAccessor.cs` (268) What Ryujinx's shader translator asks of "the GPU", answered from the shader file alone.
 - `WarpTests.cs` (98) Synthetic, game-independent programs exercise the real Ampere -> SPIR-V path.
 
@@ -924,7 +924,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## tools/shaders/scripts
 
 - `check_mufu_trig.py` (87)
-- `check_translator.sh` (30)
+- `check_translator.sh` (32)
 - `make_code_corpus.py` (83)
 
 ## tools/shaders/spirv
@@ -960,7 +960,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `IoDefinition.cs` (49) An input or output the program uses: storage kind, I/O variable, location and component, compared by value (the program's set of them is a hash set keyed on this).
 - `MemoryDefinition.cs` (23) A local or shared memory array the program declares: name, element type and length.
 - `OperandInfo.cs` (36) The variable type of an AST operand: a local's own type, otherwise S32 for arguments, constants and undefined values.
-- `Options.cs` (86) What a translation is asked to make and what the host can do: the target language and API, the translation flags (compute, vertex A of a VertexA/VertexB pair, debug mode), the o...
+- `Options.cs` (87) What a translation is asked to make and what the host can do: the target language and API, the translation flags (compute, vertex A of a VertexA/VertexB pair, debug mode), the o...
 - `Register.cs` (65) Registers as the IR names them: general purpose registers (R0-R254, RZ = 255), predicates (P0-P6, PT = 7) and flags (the four condition code bits, then the Ampere uniform regist...
 - `ResourceManager.cs` (585) The resources a program uses and their bindings: constant buffers by slot, storage buffers by the constant buffer word their address was loaded from, textures and images by hand...
 - `ResourceReservations.cs` (201) Bindings the translator reserves ahead of the game's resources, and the per-vertex output layout of vertex and geometry shaders run as compute.

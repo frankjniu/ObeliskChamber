@@ -29,6 +29,7 @@ namespace Ryujinx.Graphics.Shader.Translation
         VertexA = 1 << 0,   // the first half of a VertexA/VertexB pair: no point size write, no vertex epilogue
         Compute = 1 << 1,
         DebugMode = 1 << 2, // a comment per instruction, and the structurizer keeps expressions apart
+        Fmz = 1 << 3,       // FMUL/FFMA/HMUL2/HFMA2 .FMZ as the hardware does it: a zero factor makes the product 0 (ampere/frontend/AmpereEmit.cs)
     }
 
     public readonly struct TranslationOptions

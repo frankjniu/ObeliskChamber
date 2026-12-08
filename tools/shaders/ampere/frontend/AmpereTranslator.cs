@@ -49,6 +49,9 @@ namespace Ryujinx.Graphics.Shader.Translation
         /// Reasons this block cannot be translated (instruction forms the front end does not handle). Non-empty = failed.
         public List<string> Unsupported { get; } = new();
 
+        /// Instructions with the FMZ mode (AmpereTranslator.CarriesFmz), which TranslationFlags.Fmz changes.
+        public int FmzInstructions => Insts.Count(AmpereTranslator.CarriesFmz);
+
         internal AmpereProgram(List<SassInst> insts, IGpuAccessor gpu)
         {
             Insts = insts;
@@ -72,6 +75,10 @@ namespace Ryujinx.Graphics.Shader.Translation
 
         /// Emit integer abs as SPIR-V SAbs (the old output) instead of x * ((x >> 31) | 1); see AmpereEmit.IAbs.
         public static bool NativeIAbs;
+
+        /// An instruction with the FMZ mode (FMUL, FFMA, HMUL2, HFMA2 .FMZ; Ampere has no separate FMUL32I/FFMA32I, their
+        /// immediate forms are FMUL/FFMA): what TranslationFlags.Fmz changes, and what the harness counts (--batch summary).
+        public static bool CarriesFmz(SassInst i) => (i.Opcode is "FMUL" or "FFMA" or "HMUL2" or "HFMA2") && i.Mods.Contains("FMZ");
 
         /// Builds the translation context. `insts` are the program's instructions (addresses from 0 = first
         /// instruction after the SPH); the SPH itself is read through gpuAccessor at address 0 (graphics only).

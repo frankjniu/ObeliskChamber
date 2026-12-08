@@ -3,9 +3,11 @@
 //   spirv_harness <code.bin> <ctrl.bin> [-o out.spv]
 //       one stage: code block + control section (as ampere/extract_corpus.py writes them)
 //       (for GLSL text to read: spirv-cross --vulkan-semantics out.spv)
-//   spirv_harness --batch <extracted dir> --out <dir> [--jobs 2] [--limit N] [--no-val] [--no-retry] [--debug-mode] [--target-env vulkan1.3] [--host desktop|moltenvk] [--no-float64] [--no-divergent-barriers]
+//   spirv_harness --batch <extracted dir> --out <dir> [--jobs 2] [--limit N] [--no-val] [--no-retry] [--debug-mode] [--target-env vulkan1.3] [--host desktop|moltenvk] [--no-float64] [--no-divergent-barriers] [--fmz]
 //       every distinct code block named in any manifest.tsv under <extracted dir>; writes <hash>.spv, results.tsv
-//       (one line per block) and summary.txt (counts, exceptions and translator messages grouped by text).
+//       (one line per block) and summary.txt (counts, exceptions and translator messages grouped by text, and the FMZ
+//       census: how many blocks have an FMUL/FFMA/HMUL2/HFMA2 .FMZ, which --fmz would change).
+//   --fmz (any mode): emit the FMZ mode as the hardware does it (TranslationFlags.Fmz; off by default, README "FMZ").
 //       The translation runs in a child process (--worker, Batch.cs) that journals each block to <out>/journal.tsv, so a
 //       native crash in the translator costs one block (status "crash"), not the run, and a stopped run resumes.
 //   spirv_harness --self-tests <out dir> [--update] [--expected <tsv>] [--only <name part>] [option flags]
@@ -43,6 +45,7 @@ namespace SpirvHarness
         public string Queries = "";
         public string Reflection = "";
         public List<string> Unsupported = new();
+        public List<string> FmzOps = new();   // the block's FMZ instructions by mnemonic (one entry per instruction)
     }
 
     static partial class Program
@@ -50,6 +53,7 @@ namespace SpirvHarness
         static readonly TimeSpan Timeout = TimeSpan.FromSeconds(60);
         static bool NoRetry;   // --no-retry: report attempt 1 only (the translator as Ryujinx runs it)
         static bool Debug;     // --debug-mode: DebugMode from attempt 1
+        static bool Fmz;       // --fmz: TranslationFlags.Fmz (FMZ as the hardware does it; off by default)
 
         static readonly Dictionary<string, string> GlslcByHash = new();   // --reflect <corpus>: code hash -> GLSLC output
 
@@ -65,6 +69,7 @@ namespace SpirvHarness
             StaticGpuAccessor.TexturePoolLength = int.Parse(Opt(args, "--texture-pool", "65536"));
             StaticGpuAccessor.SamplerPoolLength = int.Parse(Opt(args, "--sampler-pool", "4096"));
             Debug = args.Contains("--debug-mode");
+            Fmz = args.Contains("--fmz");
             AmpereTranslator.NativeIAbs = args.Contains("--native-iabs");
             try
             {
@@ -79,9 +84,10 @@ namespace SpirvHarness
                 Console.Error.WriteLine(e.Message);
             }
             Console.Error.WriteLine("usage: spirv_harness <code.bin> <ctrl.bin> [-o out.spv] [--glslc <GLSLC output, NVN2>]\n" +
-                                    "       spirv_harness --batch <extracted dir> --out <dir> [--jobs N] [--limit N] [--no-val] [--no-retry] [--debug-mode] [--target-env E] [--host desktop|moltenvk] [--no-float64] [--no-divergent-barriers] [--spirv-val PATH] [--reflect <Ampere corpus>] [--crash-budget N]\n" +
+                                    "       spirv_harness --batch <extracted dir> --out <dir> [--jobs N] [--limit N] [--no-val] [--no-retry] [--debug-mode] [--target-env E] [--host desktop|moltenvk] [--no-float64] [--no-divergent-barriers] [--spirv-val PATH] [--reflect <Ampere corpus>] [--crash-budget N] [--fmz]\n" +
                                     "       spirv_harness --warp-tests <out dir>\n" +
-                                    "       spirv_harness --self-tests <out dir> [--update] [--expected <tsv>] [--only <name part>] [--no-float64] [--host moltenvk] [--no-divergent-barriers] [--debug-mode] [--native-iabs]");
+                                    "       spirv_harness --self-tests <out dir> [--update] [--expected <tsv>] [--only <name part>] [--no-float64] [--host moltenvk] [--no-divergent-barriers] [--debug-mode] [--native-iabs] [--fmz]\n" +
+                                    "       spirv_harness --self-tests <out dir> --fmz-check   (FMZ: --fmz changes exactly the programs with an FMZ instruction)");
             return 2;
         }
 
@@ -181,6 +187,7 @@ namespace SpirvHarness
 
             Stopwatch sw = Stopwatch.StartNew();
             IReadOnlyList<SassInst> insts = SassDecoder.DecodeBlock(code, start, end);
+            r.FmzOps = insts.Where(AmpereTranslator.CarriesFmz).Select(i => i.Opcode).ToList();
             for (int attempt = 1; attempt <= (NoRetry ? 1 : 2); attempt++)
             {
                 // Address 0 of the accessor's code is the SPH (graphics) or the first instruction (compute); the constant
@@ -189,7 +196,8 @@ namespace SpirvHarness
                 if (refl != null) foreach (var h in refl.BufferTextureHandles(nvnStage, ctrl)) gpu.BufferTextures.Add(h);
                 else foreach (var h in BufferFetchHandles(insts, compute)) gpu.BufferTextures.Add(h);
                 TranslationFlags flags = (compute ? TranslationFlags.Compute : TranslationFlags.None) |
-                                         (attempt == 2 || Debug ? TranslationFlags.DebugMode : TranslationFlags.None);
+                                         (attempt == 2 || Debug ? TranslationFlags.DebugMode : TranslationFlags.None) |
+                                         (Fmz ? TranslationFlags.Fmz : TranslationFlags.None);
                 TranslationOptions options = new(TargetLanguage.Spirv, TargetApi.Vulkan, flags);
                 AmpereProgram prog = null;
                 try
@@ -243,12 +251,14 @@ namespace SpirvHarness
             int end = Math.Min(k.TextSize, code.Length) & ~0xf;
             Stopwatch sw = Stopwatch.StartNew();
             IReadOnlyList<SassInst> insts = SassDecoder.DecodeBlock(code, 0, end);
+            r.FmzOps = insts.Where(AmpereTranslator.CarriesFmz).Select(i => i.Opcode).ToList();
             for (int attempt = 1; attempt <= (NoRetry ? 1 : 2); attempt++)
             {
                 StaticGpuAccessor gpu = new(code, 0, 0, ShaderStage.Compute, null);
                 (int x, int y, int z) = k.LocalSize;
                 gpu.SetCompute(x, y, z, k.Shared);
-                TranslationFlags flags = TranslationFlags.Compute | (attempt == 2 || Debug ? TranslationFlags.DebugMode : TranslationFlags.None);
+                TranslationFlags flags = TranslationFlags.Compute | (attempt == 2 || Debug ? TranslationFlags.DebugMode : TranslationFlags.None) |
+                                         (Fmz ? TranslationFlags.Fmz : TranslationFlags.None);
                 TranslationOptions options = new(TargetLanguage.Spirv, TargetApi.Vulkan, flags);
                 AmpereProgram prog = null;
                 try
@@ -524,6 +534,13 @@ namespace SpirvHarness
             Top("spirv-val errors (first error, by message)", all.Where(r => r.ValError != "").Select(r => r.ValError));
             Top("translator messages (blocks reporting them)", all.SelectMany(r => r.Messages));
             Top("draw-time queries (blocks making them)", all.SelectMany(r => r.Queries.Split(',', StringSplitOptions.RemoveEmptyEntries)));
+            // FMZ census (README "FMZ"): the blocks --fmz changes, translated or not, and their FMZ instructions by mnemonic.
+            List<Result> fmz = all.Where(r => r.FmzOps.Count > 0).ToList();
+            sb.AppendLine();
+            sb.AppendLine($"FMZ (FMUL/FFMA/HMUL2/HFMA2 .FMZ; --fmz {(Fmz ? "on" : "off")}): {fmz.Count} of {all.Count} blocks have one " +
+                          $"({fmz.Count(r => r.Status is "ok" or "ok-retry")} of {all.Count(r => r.Status is "ok" or "ok-retry")} translated blocks; " +
+                          $"stages using them {fmz.Sum(r => r.Stages)}), {fmz.Sum(r => r.FmzOps.Count)} instructions: " +
+                          string.Join(", ", fmz.SelectMany(r => r.FmzOps).GroupBy(o => o).OrderBy(g => g.Key).Select(g => $"{g.Key} {g.Count()}")));
             Top("resource kinds (blocks using them)", all.SelectMany(r => r.Resources.Split(' ', StringSplitOptions.RemoveEmptyEntries)
                 .Select(x => Regex.Replace(x, @"=s\d+b\d+$", "")).Distinct()), 60);
             return sb.ToString();

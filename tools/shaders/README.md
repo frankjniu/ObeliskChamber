@@ -53,7 +53,7 @@ uniform buffers with binding 0 reserved for the support buffer, set 1 storage bu
 ### Translator check
 
 ```bash
-tools/shaders/scripts/check_translator.sh [out dir] [--no-build]   # build, --warp-tests, --self-tests; exit 0 = pass (about 10 s)
+tools/shaders/scripts/check_translator.sh [out dir] [--no-build]   # build, --warp-tests, --self-tests, --fmz-check; exit 0 = pass (about 15 s)
 ```
 
 `--self-tests <out dir> [--update] [--expected <tsv>] [--only <name part>] [flags]` translates about 3,300 synthetic Ampere programs
@@ -65,6 +65,25 @@ prints pass and fail counts and exits 1 on any difference; flags limit the run t
 changed line is a changed translation, so review the diff before committing it. The programs are written in the harness; nothing
 comes from a game. They reached every translator line the retired Maxwell stand-in corpus (`corpus/sascha_dksh`, in git history)
 reached through Ampere code.
+
+### FMZ (`--fmz`, off by default)
+
+FMUL, FFMA, HMUL2 and HFMA2 can carry the FMZ mode (`.FMZ`; Ampere has no separate FMUL32I/FFMA32I, their immediate forms are
+FMUL/FFMA, and no other op has the mode): on the hardware a zero factor makes the product 0 even times Inf or NaN, so FMUL gives 0
+and FFMA gives its addend. By default the translator ignores the mode, as it always has (the product is IEEE: 0 * Inf = NaN), and
+packed HMUL2/HFMA2 .FMZ stay `unsupported`. `--fmz` (any harness mode; `TranslationFlags.Fmz` for other callers) emits it: the
+product is followed by a select on `a == 0 || b == 0` (FMUL and HMUL2: 0, FFMA and HFMA2: the addend; per half for the packed
+forms, which then translate), before SAT. Technique and shape from our former `spirv-fmz` change to Ryujinx's Maxwell emitter
+(SuperMarioWonderRecomp `tools/maxwell`, MIT, BelmanteGu; table below). Not measured in the game yet: it adds two compares, an
+OR and a select per FMZ instruction, and changes only shaders with one; a switch to use it in the game would need a new
+`SHADER_TRANSLATOR_VERSION` and an A/B.
+
+- Census: `--batch` writes an `FMZ` line in `summary.txt` (blocks with an FMZ instruction, how many of them translated, the
+  stages using them, and the instructions by mnemonic), with or without `--fmz`. `results.tsv` is unchanged.
+- Check: `--self-tests <out dir> --fmz-check` (part of `check_translator.sh`) translates every self-test program under the default
+  option set without and with `--fmz` and fails unless `--fmz` changes exactly the programs with an FMZ instruction (the
+  `op.fmz_*` programs, whose expectations are for the seven default sets, without `--fmz`). `--self-tests <out dir> --fmz` runs
+  the programs with it (a `custom` set with no expectations).
 
 ### Differences from Wonder's harness
 
@@ -317,7 +336,7 @@ again, and a `translator_regress.py` run ("After a translator update" above).
 | `spirv-pixld-iomap-spirv` | `CodeGen/Spirv/IoMap.cs` (now `backend/Interface.cs`) | PIXLD: SPIR-V built-in SampleId |
 | `spirv-pixld-iomap-glsl` | `CodeGen/Glsl/Instructions/IoMap.cs` (removed with the GLSL back end) | PIXLD: GLSL `gl_SampleID` |
 | `spirv-pixld-declarations-spirv` | `CodeGen/Spirv/Declarations.cs` (now `backend/Interface.cs`) | PIXLD: SampleRateShading capability and `ClipDistance[7]` |
-| `spirv-fmz` | `Instructions/InstEmitFloatArithmetic.cs` (removed with the Maxwell path; the Ampere front end has no FMZ handling yet) | FMUL/FFMA honour the FMZ mode: 0 * Inf/NaN gives 0 as on the hardware, not NaN (from SuperMarioWonderRecomp `tools/maxwell`, MIT, BelmanteGu) |
+| `spirv-fmz` | `Instructions/InstEmitFloatArithmetic.cs` (removed with the Maxwell path; the Ampere front end's version, behind `--fmz`: `ampere/frontend/AmpereEmit.cs`, FMZ above) | FMUL/FFMA honour the FMZ mode: 0 * Inf/NaN gives 0 as on the hardware, not NaN (from SuperMarioWonderRecomp `tools/maxwell`, MIT, BelmanteGu) |
 | `spirv-pixld-instemit` | `Instructions/InstEmit.cs` (removed with the Maxwell path) | PIXLD.MY_INDEX reads the sample index, other modes write 0 (upstream left the register unwritten: undefined in SPIR-V) |
 | `ampere-uniform-registers` | `Decoders/RegisterConsts.cs` (now `translate/Register.cs`) | SSA room for the Ampere uniform registers UR0-62 and UP0-6, kept as Flag registers 4..75 |
 | `spirv-call-args` | `StructuredIr/AstOptimizer.cs` (now `structure/Cleanup.cs`) | call arguments stay locals (GenerateCall crashed on texel-fetch scale calls); atomics with an unused result are kept; atomics and calls are not propagated into their use (they ran twice) |

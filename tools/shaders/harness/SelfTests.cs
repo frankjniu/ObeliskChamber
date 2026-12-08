@@ -8,6 +8,9 @@
 // or the exception's type and message) is hashed with sha256 and compared with selftests_expected.tsv (program, option set, hash).
 // With no option flag all seven sets run; with flags only that set. --update rewrites the expectations of the sets that ran from
 // this build (review the diff: every changed line is a translator output that changed). Outputs go to <out dir>/<set>/.
+// --fmz (TranslationFlags.Fmz, off by default) is not one of the seven: with it the run is a "custom" set with no expectations.
+// --fmz-check runs every program under the default set without and with --fmz and fails unless --fmz changes exactly the
+// programs that have an FMZ instruction (the op.fmz_* programs).
 //
 // The programs reach every case of AmpereEmit's dispatch (and the attribute and system register emitters in every
 // stage), the driver paths of translate/ (stage linking, VertexA/B, the generated passthrough shaders, transform feedback, alpha
@@ -223,7 +226,8 @@ namespace SpirvHarness
             string expectedPath = OptValue(args, "--expected") ?? FindExpected();
             string only = OptValue(args, "--only");
             // the option set named by the flags given, or all seven
-            string[] given = args.Where(a => a is "--no-float64" or "--no-divergent-barriers" or "--debug-mode" or "--native-iabs").ToArray();
+            if (args.Contains("--fmz-check")) return FmzCheck(outDir, only);
+            string[] given = args.Where(a => a is "--no-float64" or "--no-divergent-barriers" or "--debug-mode" or "--native-iabs" or "--fmz").ToArray();
             if (OptValue(args, "--host") is string host) given = given.Append("--host").Append(host).ToArray();
             var sets = given.Length == 0 ? OptionSets.ToList()
                 : OptionSets.Where(o => Same(o.Args, given)).DefaultIfEmpty((Name: "custom", Args: given)).ToList();
@@ -254,13 +258,13 @@ namespace SpirvHarness
                 foreach (var (setName, setArgs) in sets)
                 {
                     Apply(setArgs);
-                    TranslationFlags setFlags = setArgs.Contains("--debug-mode") ? TranslationFlags.DebugMode : TranslationFlags.None;
+                    TranslationFlags setFlags = SetFlags(setArgs);
                     string dir = Path.Combine(outDir, setName);
                     Directory.CreateDirectory(dir);
                     var hashes = new string[cases.Count];
                     Parallel.For(0, cases.Count, new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount }, k =>
                     {
-                        hashes[k] = RunCase(cases[k], setFlags, dir);
+                        hashes[k] = RunCase(cases[k], setFlags, dir, out _);
                     });
                     for (int k = 0; k < cases.Count; k++)
                     {
@@ -309,6 +313,50 @@ namespace SpirvHarness
             return fail == 0 && missing.Count == 0 && (added == 0 || sets.Any(s => s.Name == "custom") || only != null) ? 0 : 1;
         }
 
+        static TranslationFlags SetFlags(string[] a) =>
+            (a.Contains("--debug-mode") ? TranslationFlags.DebugMode : TranslationFlags.None) | (a.Contains("--fmz") ? TranslationFlags.Fmz : TranslationFlags.None);
+
+        /// --fmz-check: every program under the default option set, without and with --fmz. Passes when --fmz changes exactly the
+        /// programs that have an FMZ instruction (AmpereTranslator.CarriesFmz): it must change each of them and nothing else.
+        static int FmzCheck(string outDir, string only)
+        {
+            List<Case> cases = AllCases();
+            if (only != null) cases = cases.Where(c => c.Name.Contains(only)).ToList();
+            bool savedHost = StaticGpuAccessor.DesktopHost, savedF64 = StaticGpuAccessor.NoFloat64, savedBar = StaticGpuAccessor.NoDivergentBarriers, savedAbs = AmpereTranslator.NativeIAbs;
+            var off = new string[cases.Count];
+            var on = new string[cases.Count];
+            var carries = new bool[cases.Count];
+            try
+            {
+                Apply(new string[0]);
+                foreach (var (name, flags, hashes) in new[] { ("fmz-off", TranslationFlags.None, off), ("fmz-on", TranslationFlags.Fmz, on) })
+                {
+                    string dir = Path.Combine(outDir, name);
+                    Directory.CreateDirectory(dir);
+                    Parallel.For(0, cases.Count, new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount }, k =>
+                    {
+                        hashes[k] = RunCase(cases[k], flags, dir, out bool fmz);
+                        if (fmz) carries[k] = true;
+                    });
+                }
+            }
+            finally
+            {
+                StaticGpuAccessor.DesktopHost = savedHost; StaticGpuAccessor.NoFloat64 = savedF64; StaticGpuAccessor.NoDivergentBarriers = savedBar; AmpereTranslator.NativeIAbs = savedAbs;
+            }
+            int changed = 0, bad = 0;
+            for (int k = 0; k < cases.Count; k++)
+            {
+                bool differs = off[k] != on[k];
+                if (differs) changed++;
+                if (differs == carries[k]) continue;
+                bad++;
+                Console.WriteLine(differs ? $"FAIL {cases[k].Name}: changed by --fmz without an FMZ instruction" : $"FAIL {cases[k].Name}: has an FMZ instruction but --fmz did not change it");
+            }
+            Console.WriteLine($"fmz-check: {carries.Count(x => x)} of {cases.Count} programs have an FMZ instruction, {changed} changed by --fmz, {bad} wrong (outputs in {outDir})");
+            return bad == 0 ? 0 : 1;
+        }
+
         static bool Same(string[] a, string[] b) => a.Length == b.Length && a.OrderBy(x => x).SequenceEqual(b.OrderBy(x => x));
 
         static string OptValue(string[] args, string name)
@@ -334,8 +382,9 @@ namespace SpirvHarness
             return null;
         }
 
-        /// Runs one program; writes its shaders (<name>[.part].spv/.glsl) and the rest as text (<name>.txt); returns the sha256 of all of it.
-        static string RunCase(Case c, TranslationFlags setFlags, string dir)
+        /// Runs one program; writes its shaders (<name>[.part].spv) and the rest as text (<name>.txt); returns the sha256 of all of
+        /// it. fmz: the program has an FMZ instruction (AmpereTranslator.CarriesFmz).
+        static string RunCase(Case c, TranslationFlags setFlags, string dir, out bool fmz)
         {
             var env = new Env { Flags = setFlags };
             string error = null;
@@ -368,6 +417,7 @@ namespace SpirvHarness
                 if (p.Unsupported.Count > 0) text.Append("unsupported ").Append(string.Join("; ", p.Unsupported)).Append('\n');
             if (env.Text != null) text.Append(env.Text);
             if (error != null) text.Append("error ").Append(error).Append('\n');
+            lock (env.Programs) fmz = env.Programs.Any(p => p.FmzInstructions > 0);
             byte[] t = Encoding.UTF8.GetBytes(text.ToString());
             File.WriteAllBytes(Path.Combine(dir, c.Name + ".txt"), t);
             blob.Write(t);
