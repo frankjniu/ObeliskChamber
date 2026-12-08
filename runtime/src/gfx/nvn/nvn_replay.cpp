@@ -5622,14 +5622,16 @@ uint64_t split_main(bool mark) {
     return v;      // 0 with the split done: the mark was refused (nvn_gpu.cpp turned the chains off)
 }
 
-// split: the parts after this point wait (a split here). At the end of the submission (kJoinEnd) no split is needed: its last part waits
-// for chain_wait anyway (flush_batch).
+// split: the parts after this point wait (a split here). At the end of the submission (kJoinEnd) too: a semaphore wait holds its whole
+// part from the start, so without the split the main work recorded beside the running segments (in the last part) would wait for them and
+// nothing would overlap (desktop A/B of 90295f3: 0% overlap, all joins at the end). The split hands that work over unwaited; only the
+// final, nearly empty part waits.
 // Inside a main dispatch that went on without a join (in_main: its pipeline may be bound, its shadows copied in) no split either: the part
 // being recorded waits as a whole (later than needed, still right: everything the segments wait for was handed to the GPU before them).
 void join(int why) {
     if (!st.running) return;
     if (st.in_main) ++st.n_join_inside;
-    else if (why != kJoinEnd) {
+    else {
         end_pass();
         split_main(false);
     }
