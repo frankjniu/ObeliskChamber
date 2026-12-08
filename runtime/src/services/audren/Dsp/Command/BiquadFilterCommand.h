@@ -25,6 +25,8 @@ class BiquadFilterCommand : public ICommand {
     BiquadFilterParameter2 _parameter{};
 
   public:
+    // Our own (not in the C#): read access for the native DSP bridge (src/services/audio_native/bridge.h).
+    const BiquadFilterParameter2& Filter() const { return _parameter; }
     BiquadFilterCommand() = default;
 
     BiquadFilterCommand& Initialize(int32_t baseIndex, BiquadFilterParameter2& filter, Span<::nxrt::audren::BiquadFilterState> biquadFilterStateMemory,

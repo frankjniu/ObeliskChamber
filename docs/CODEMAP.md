@@ -9,8 +9,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `fefw_build_pipelines.h` (74) `ObeliskChamber.exe --build-pipelines` (S1): the lines it prints and the status file it keeps, for the launcher (launcher/src-tauri/src/ pipelines.rs reads the file) and for a p...
 - `fefw_cpu.h` (118) The CPU features the game needs, checked before any game code runs (fefw_main.cpp check_cpu_or_exit, first thing).
 - `fefw_fma.c` (247) fma and fmaf for the compatible build of fefw.exe (processors without FMA3: tools/build/fefw_build.py, variant "compat").
-- `fefw_hle.cpp` (523) Native routines that the lifted game code calls in place of a lifted guest function (GameConfig.inline_replace bodies;
-- `fefw_main.cpp` (793) ObeliskChamber.exe: Fire Emblem: Fortune's Weave (Switch 2, 04007EF01F8AE000, update 131072) as a native Windows process.
+- `fefw_hle.cpp` (1336) Native routines that the lifted game code calls in place of a lifted guest function (GameConfig.inline_replace bodies;
+- `fefw_main.cpp` (817) ObeliskChamber.exe: Fire Emblem: Fortune's Weave (Switch 2, 04007EF01F8AE000, update 131072) as a native Windows process.
 - `fefw_rt_api.h` (36) The one call between fefw.exe (linked on the player's PC: the lifted game libraries + fefw_stub.cpp) and fefw_rt.dll (the runtime, shipped prebuilt with no game code).
 - `fefw_stub.cpp` (42) fefw.exe of the release package: built on the player's PC (tools/build/fefw_build.py, bundled Zig) from this file and the six libraries lifted out of their own dump.
 
@@ -26,7 +26,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## game-build/scripts
 
 - `build_fefw.ps1` (42) Configure + build ObeliskChamber.exe into game-build\fefw\build\<config> (runtime sources are compiled in;
-- `make-release-linux.sh` (168)
+- `make-release-linux.sh` (171)
 - `make-release.ps1` (238) Packs the player zip: no game code or data in it.
 
 ## launcher
@@ -43,7 +43,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `i18n.js` (98)
 - `main.js` (167)
 - `menu.js` (388) Game-menu behaviour for the launcher: a cursor that follows the focus, the arrow keys and a controller to move it, confirm and back, tabs on Q / E (L / R on a pad), the help box...
-- `rusttext.js` (145)
+- `rusttext.js` (147)
 - `update.js` (29)
 - `util.js` (44)
 
@@ -57,36 +57,37 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `dump.rs` (241) Checks the player's own decrypted dump. Read-only: nothing here writes to the dump.
 - `ini.rs` (248) A careful line editor for the runtime's ini files (ObeliskChamber.ini, controls.ini).
 - `locale.rs` (112) Language packs: plain data files next to the launcher, `<launcher folder>/locales/<code>.json`.
-- `main.rs` (1008) Launcher for the fefw recomp (ObeliskChamber.exe).
+- `main.rs` (1122) Launcher for the fefw recomp (ObeliskChamber.exe).
 - `mod_browse.rs` (872) The Mods page's Browse tab: mods from GameBanana's public apiv11 for Fire Emblem: Fortune's Weave (game 26274), and optionally a curated JSON list (the launcher's `mods_registry...
 - `mod_install.rs` (1567) Installing a mod from an archive (.zip, .7z) or a folder into mods/, for the Mods page.
-- `mods.rs` (651) The launcher's Mods page: the installed mods as the game finds them, their parts, their RomFS clashes, and the changes a player makes to them (switch a part on or off, change wh...
+- `mods.rs` (843) The launcher's Mods page: the installed mods as the game finds them, their parts, their RomFS clashes, and the changes a player makes to them (switch a part on or off, change wh...
 - `nup.rs` (267) Reads a `.nup` package (https://github.com/a55uka/nup, format 1) and unpacks it into the folder layout the rest of the launcher expects: `<out>/base/{exefs,romfs}`, `<out>/updat...
 - `pipelines.rs` (403) The pipeline build before play (S1). `ObeliskChamber.exe --build-pipelines` builds every pipeline the player's own earlier sessions recorded (pipeline_keys.bin in the run folder...
-- `play.rs` (446) Starts ObeliskChamber.exe in the run folder, watches it, and reports how it ended.
+- `play.rs` (472) Starts ObeliskChamber.exe in the run folder, watches it, and reports how it ended.
 - `prepare.rs` (267) `ObeliskChamber-launcher.exe --prepare --game <dump folder or .nup>`: Set up without a window, for RecompLauncher (recomplauncher.json at the top of the release;
+- `saves.rs` (567) Save backups: copies of the game's save folder in `save-backups/` of the run folder, made by the launcher before Play when something changed (the first Play, a new launcher vers...
 - `settings.rs` (298) Reads and edits the runtime's ini files in the run folder: ObeliskChamber.ini (every key: runtime/docs/CONFIG.md) and controls.ini (the play-mode file the game writes on its fir...
-- `setup.rs` (1326) First-run setup from a source checkout. The repository ships no game code: every step runs one of the repository's own scripts on the player's PC, against the player's own dump,...
-- `steam.rs` (512) Linux: adds ObeliskChamber.exe to Steam as a non-Steam game (userdata/<account>/config/shortcuts.vdf), so it can be started from Steam and from the Steam Deck's Game Mode.
+- `setup.rs` (1339) First-run setup from a source checkout. The repository ships no game code: every step runs one of the repository's own scripts on the player's PC, against the player's own dump,...
+- `steam.rs` (534) Linux: adds ObeliskChamber.exe to Steam as a non-Steam game (userdata/<account>/config/shortcuts.vdf), so it can be started from Steam and from the Steam Deck's Game Mode.
 - `update.rs` (589) Updates of the release package from inside the launcher: asks GitHub for the latest release, downloads its package for this platform (the -win64.zip, or the -linux-x64.tar.gz) w...
 
 ## launcher/src/locales
 
-- `en.js` (580) English: the source text. Every key here is the fallback for the other packs.
-- `zh.js` (578) 简体中文。键与 en.js 一一对应；缺的键回退英文，不会显示原始 key。
+- `en.js` (632) English: the source text. Every key here is the fallback for the other packs.
+- `zh.js` (630) 简体中文。键与 en.js 一一对应；缺的键回退英文，不会显示原始 key。
 
 ## launcher/src/pages
 
 - `about.js` (153)
-- `mods.js` (676)
-- `play.js` (133)
-- `settings.js` (617)
+- `mods.js` (770)
+- `play.js` (200)
+- `settings.js` (621)
 - `setup.js` (254)
 
 ## recomp/include/nxrecomp
 
 - `ctx.h` (326) nxrecomp: the generated-code ABI. Everything the lifted code (the output of the nxrecomp lifter) needs from the outside, in one header: - the guest CPU context `Ctx` and the 128...
-- `cxx.h` (782) C++ helpers for the code the lifter's tier 2 emits (nxrecomp/lift/tier2).
+- `cxx.h` (793) C++ helpers for the code the lifter's tier 2 emits (nxrecomp/lift/tier2).
 - `cxx_fp.h` (152) Helpers for tier-2 code of one instruction family (see nxrecomp/lift/tier2/x_*.py).
 - `cxx_ldst.h` (56) Helpers for tier-2 code of one instruction family (see nxrecomp/lift/tier2/x_*.py).
 - `cxx_lse.h` (8) Helpers for tier-2 code of one instruction family (see nxrecomp/lift/tier2/x_*.py).
@@ -107,7 +108,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `jumptables.py` (287) Jump-table resolution for `br xN`. recomp/THIRD_PARTY.md): the backward search for the `add anchor, entry << shift` that computes the target, the table read, and the bound from ...
 - `nso.py` (104) Switch NSO reading (LZ4 segments) and NSO->ELF conversion;
 - `opt.py` (512) Function-level optimisation of the lifter's C++ (program.lift_function output): guest registers and NZCV in locals.
-- `program.py` (818) The program level of the lifter: function discovery -> one C++ function per guest function -> sharded sources.
+- `program.py` (820) The program level of the lifter: function discovery -> one C++ function per guest function -> sharded sources.
 
 ## recomp/nxrecomp/lift
 
@@ -142,7 +143,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `config.h` (63) Configuration: an ini file plus environment-variable switches.
 - `cpu_info.h` (58) The host processor for the F1 menu's Debug page and the log: what it is (read once) and how busy the game keeps it (sampled).
 - `cpu_limit.h` (19) "Potato mode" for performance tests (M5, Road to 0.4.0): [sched] cpu_limit = N holds the whole process to N physical cores, so a fast PC runs the game the way a small one would.
-- `diag.h` (141) Diagnostics: crash report ("HOST EXCEPTION"), thread registry, recent-file ring, freeze watchdog.
+- `diag.h` (144) Diagnostics: crash report ("HOST EXCEPTION"), thread registry, recent-file ring, freeze watchdog.
 - `dispatch.h` (58) Indirect-call dispatch: guest address -> lifted function (hash table), and HLE thunks (placeholder guest addresses for host functions: imports, run-time handed-out function poin...
 - `eh.h` (160) C++ exception support for lifted code: the unwinder (the runtime IS _Unwind_RaiseException / _Unwind_Resume), Itanium-ABI typeinfo matching (__do_catch semantics) and the catch ...
 - `extras.h` (205) Display extras (S14): HDR output, upscaling, frame generation and low-latency modes.
@@ -162,7 +163,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `ipc.h` (141) HIPC/CMIF service framework: sessions, domains, the service base class, the service registry, the `sm:` service manager and stub services that log every command and answer with ...
 - `jc2_mouse.h` (72) Switch 2 Joy-Con 2 mouse ("Nmouse" / "Jcms") from the PC mouse.
 - `kernel.h` (212) A small Horizon kernel: result codes, kernel objects and the handle table, guest threads (one Win32 thread per guest thread, console core model), and the 19.2 MHz system tick.
-- `log.h` (60) Leveled logging to a file (and optionally stderr).
+- `log.h` (63) Leveled logging to a file (and optionally stderr).
 - `lowlat.h` (108) Low-latency modes (S14): NVIDIA Reflex through VK_NV_low_latency2 and AMD Anti-Lag 2 through VK_AMD_anti_lag.
 - `memguard.h` (42) Memory guard: a background thread polls the process's private commit (PrivateUsage);
 - `memory.h` (132) Guest address space on the host. Guest pointers are host pointers (identity map): the loader reserves each module's image at the address it was lifted for;
@@ -180,7 +181,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `overlay.h` (118) Dear ImGui overlay on the Vulkan path (S4b): the settings / developer menu of the PC port.
 - `pgo.h` (14) Profile-guided builds (docs/PGO.md): writes the LLVM profile counters before the process ends.
 - `platform.h` (92) Platform layer (S4b): SDL3 window, fullscreen, relative (raw) mouse, gamepad hot-plug, Vulkan surface creation.
-- `play.h` (72) Play mode (S8): the PC front end of the recompiled game.
+- `play.h` (73) Play mode (S8): the PC front end of the recompiled game.
 - `render_status.h` (74) The live render state the F1 page shows (Graphics > Live render state): which upscaler really ran, at which sizes, and whether frame generation is really inserting frames.
 - `runlog.h` (59) Run record for tests (docs/TESTING.md): one JSON-lines file per run that says what the run was, what the game and the runtime did, and how the run ended, so a test tool reads on...
 - `runtime.h` (32) One-call bring-up of the runtime skeleton: config, log, symbols, crash handler, memory map, SVC table, watchdog, memory guard.
@@ -229,16 +230,16 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `gauge.cpp` (1029) Gauges and the soak sampler (declared in nxrt/gauge.h).
 - `gpu_diag.cpp` (271) GPU failure diagnostics (declared in nxrt/diag.h), from metrist38's fefw-recomp #100: - the first unexpected Vulkan result, and apart from it the first VK_ERROR_DEVICE_LOST, so ...
 - `ini_merge.cpp` (226) Writing a player's ini back without losing what they wrote (nxrt/config.h ini_merge;
-- `log.cpp` (407)
+- `log.cpp` (419)
 - `memguard.cpp` (289)
 - `registry.cpp` (130) Thread registry and recent-file ring (declared in nxrt/diag.h).
 - `runlog.cpp` (739) Run record for tests (include/nxrt/runlog.h, docs/TESTING.md): the event file, the in-memory ring of the last events, the exit summary, machine telemetry, hitch stack captures a...
-- `sampler.cpp` (286) In-process sampling profiler (S34), for machines where no profiler can run without administrator rights.
-- `stackwalk.cpp` (28) Pattern from smo-recomp runtime/core/hostrt.c crash_filter (RtlVirtualUnwind loop).
-- `stackwalk.h` (15) Internal: host stack capture without allocation (safe to call while another thread is suspended).
+- `sampler.cpp` (290) In-process sampling profiler (S34), for machines where no profiler can run without administrator rights.
+- `stackwalk.cpp` (123) Pattern from smo-recomp runtime/core/hostrt.c crash_filter (RtlVirtualUnwind loop).
+- `stackwalk.h` (22) Internal: host stack capture without allocation (safe to call while another thread is suspended).
 - `symbols.cpp` (370) Host-code symbolisation from the MSVC-format linker map that lld-link writes next to the exe (/MAP).
 - `trace_sites.cpp` (91) Bring-up probe ([diag] trace_sites / NXRT_DIAG_TRACE_SITES = "0x7100ba3bd8,0x7100ba3db0,..."): a mid hook at each listed address logs x0-x3, x19-x20, lr and sp the first [diag] ...
-- `watchdog.cpp` (436) Freeze watchdog (declared in nxrt/diag.h): a thread that notices when diag_frame_tick() stops advancing and then dumps every registered thread's host stack and guest registers t...
+- `watchdog.cpp` (439) Freeze watchdog (declared in nxrt/diag.h): a thread that notices when diag_frame_tick() stops advancing and then dumps every registered thread's host stack and guest registers t...
 
 ## runtime/src/eh
 
@@ -270,11 +271,11 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `submit_timeline.cpp` (195) [prof] submit_timeline: see submit_timeline.h.
 - `submit_timeline.h` (44) [prof] submit_timeline (measurement only, off by default): a per-submission timeline of a window of presents, written to a CSV file, to find where the GPU is idle at 4K (between...
 - `video_alloc_stats.h` (157) What the video memory allocator (VMA) holds against what it has handed out.
-- `vk_device.cpp` (2061) Vulkan device layer (declarations in include/nxrt/gfx.h): instance + validation, GPU choice, logical device, VMA, image-format checks, buffers, one-shot submits.
+- `vk_device.cpp` (2062) Vulkan device layer (declarations in include/nxrt/gfx.h): instance + validation, GPU choice, logical device, VMA, image-format checks, buffers, one-shot submits.
 - `vk_gauges.h` (47) Live-object gauges of the Vulkan layer (leak monitor, see nxrt/gauge.h).
 - `vk_layer_filter.cpp` (275) Overwolf installs Vulkan layers (VK_LAYER_OW_*, ow-graphics-vulkan.dll, ow-graphics-hook64.dll) in the registry.
 - `vk_layer_filter.h` (24) Process-local exclusion of Overwolf's Vulkan layers (see vk_layer_filter.cpp).
-- `vk_renderer.cpp` (1293) Renderer (declarations in include/nxrt/gfx.h): swapchain or offscreen image ring, present modes, frames in flight, GPU timestamps, resize and minimise handling, screenshots, ove...
+- `vk_renderer.cpp` (1300) Renderer (declarations in include/nxrt/gfx.h): swapchain or offscreen image ring, present modes, frames in flight, GPU timestamps, resize and minimise handling, screenshots, ove...
 - `vma_impl.cpp` (9) The one translation unit that holds the VulkanMemoryAllocator implementation (MIT, pinned in cmake/gfx_deps.cmake).
 
 ## runtime/src/gfx/extras
@@ -321,10 +322,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `api_blend_color.cpp` (237) NVNblendState, NVNcolorState and NVNchannelMaskState: plain data in the guest object (8, 4 and 4 bytes).
 - `api_builders.cpp` (409) NVN builders: NVNdeviceBuilder, NVNqueueBuilder, NVNwindowBuilder, NVNmemoryPoolBuilder, NVNbufferBuilder and NVNeventBuilder.
 - `api_cmd_state.cpp` (426) State and bind commands of a command buffer (S4d).
-- `api_cmd_work.cpp` (794) Recorded work commands (S4d, family cmd_work): draws, clears, copies, downsample, uniform buffer updates, counters, barriers, fences and events, compute dispatch, DrawTexture an...
-- `api_cmdbuf.cpp` (496) NVNcommandBuffer lifecycle: initialize/finalize, command and control memory bookkeeping, Begin/EndRecording, handles, Call/CopyCommands.
+- `api_cmd_work.cpp` (800) Recorded work commands (S4d, family cmd_work): draws, clears, copies, downsample, uniform buffer updates, counters, barriers, fences and events, compute dispatch, DrawTexture an...
+- `api_cmdbuf.cpp` (497) NVNcommandBuffer lifecycle: initialize/finalize, command and control memory bookkeeping, Begin/EndRecording, handles, Call/CopyCommands.
 - `api_depth_poly_ms.cpp` (297) NVNdepthStencilState (8 bytes), NVNpolygonState (4 bytes) and NVNmultisampleState (0x18 bytes): plain data in the guest object.
-- `api_device.cpp` (655) NVNdevice, NVNqueue, NVNsync, NVNevent and NVNwindow (S4d).
+- `api_device.cpp` (674) NVNdevice, NVNqueue, NVNsync, NVNevent and NVNwindow (S4d).
 - `api_dlss.cpp` (357) NVN2 DLSS entry points (api_dlss.h): the network builder, the network, the evaluation parameters and nvnCommandBufferEvaluateDlss.
 - `api_dlss.h` (112) NVN2 DLSS on the host (api_dlss.cpp: the entry points;
 - `api_dlss_replay.cpp` (853) The render-thread half of NVN2 DLSS (api_dlss.h): an EvaluateDlss command upscales the input colour region into the output region with the host upscaler of [dlss] upscaler, then...
@@ -343,26 +344,26 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_bc1.cpp` (89) BC1 encoding for [gfx] astc_bc = bc1 (nvn_texdata.h): opaque ASTC textures are stored as BC1 (4 bits a texel) instead of BC7 (8 bits).
 - `nvn_checkpoints.cpp` (348) [gfx] gpu_checkpoints (default off): NVIDIA's diagnostic checkpoints (VK_NV_device_diagnostic_checkpoints) for device losses.
 - `nvn_checkpoints.h` (20)
-- `nvn_cmd.h` (274) Recorded commands (S4d). A command buffer appends records to a CmdList;
+- `nvn_cmd.h` (275) Recorded commands (S4d). A command buffer appends records to a CmdList;
 - `nvn_cmd_handles.cpp` (225) NVNcommandHandle table and the command-memory lifetime rule.
 - `nvn_cmdq.cpp` (787) Deferred Vulkan command recording on a worker thread: [nvn] replay_threads (nvn_cmdq.h).
 - `nvn_cmdq.h` (47)
-- `nvn_core.h` (365) Host objects of the NVN back end (S4d). Design (see docs/S4d.md): * The game allocates every NVN object.
+- `nvn_core.h` (368) Host objects of the NVN back end (S4d). Design (see docs/S4d.md): * The game allocates every NVN object.
 - `nvn_decoded.h` (204) The "plain data" NVN objects: builders, state objects, samplers and texture views.
 - `nvn_enums.cpp` (399) NVN enum values -> Vulkan enum values (S4d).
 - `nvn_enums.h` (54) NVN enum values -> Vulkan enum values (S4d).
 - `nvn_format.cpp` (414) NVNformat -> FormatInfo table and the vertex-attribute format map (S4d).
 - `nvn_format.h` (43) NVNformat -> storage facts and Vulkan formats (S4d).
-- `nvn_framegen.cpp` (276) HUD-less colour for frame generation (nvn_framegen.h).
+- `nvn_framegen.cpp` (277) HUD-less colour for frame generation (nvn_framegen.h).
 - `nvn_framegen.h` (35) The HUD-less colour of frame generation (FSR 3 and DLSS-G;
 - `nvn_framegen_select.h` (123) The rule that picks the HUD-less capture target of frame generation (nvn_framegen.cpp): what makes a colour target a candidate, and which of the frame's candidates the capture k...
 - `nvn_gpl.cpp` (1399) Pipelines linked from separately compiled parts (S24, VK_EXT_graphics_pipeline_library).
-- `nvn_gpu.cpp` (1998) The Vulkan side of the NVN back end: the render thread, submission slots (command buffer, descriptor pools, upload memory), the timeline semaphore, deferred destruction, barrier...
+- `nvn_gpu.cpp` (2001) The Vulkan side of the NVN back end: the render thread, submission slots (command buffer, descriptor pools, upload memory), the timeline semaphore, deferred destruction, barrier...
 - `nvn_gpu.h` (74) The boundary between the NVN entry points (host side, api_*.cpp) and the GPU back end (render thread, nvn_gpu*.cpp, nvn_replay.cpp).
-- `nvn_gpu_internal.h` (452) Internal interfaces of the Vulkan side of the NVN back end (render thread only).
+- `nvn_gpu_internal.h` (455) Internal interfaces of the Vulkan side of the NVN back end (render thread only).
 - `nvn_gpu_pool.cpp` (2492) Memory pools as Vulkan memory. A pool's storage is the game's own memory (a view of the runtime's pagefile-backed heap);
 - `nvn_gpu_stub.cpp` (46) GPU boundary without a GPU: for unit tests of the api files (scripts\nvn_unit.ps1 links this file instead of the real back end).
-- `nvn_gpu_texture.cpp` (4707) Texture images of the NVN back end (render thread only).
+- `nvn_gpu_texture.cpp` (4714) Texture images of the NVN back end (render thread only).
 - `nvn_impl.h` (34) Registration of the NVN implementations (S4d).
 - `nvn_loader.cpp` (288) NVN front-end shell (declarations in include/nxrt/nvn.h): nvnBootstrapLoader / nvnDeviceGetProcAddress and a logging stub for every entry point of the generated table.
 - `nvn_mask_clear.cpp` (284) Masked colour clear (declarations in nvn_mask_clear.h): one layout with a fragment push constant range, one pipeline per (format, attachment count, attachment, mask, kind, sampl...
@@ -376,7 +377,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_present_pass.h` (56) Present pass of the NVN-on-Vulkan back end: draws a game's window texture (a VkImageView in SHADER_READ_ONLY_OPTIMAL) onto a destination image (the swapchain image or the headle...
 - `nvn_prewarm.cpp` (1279) Pipeline prewarm (S10). A graphics pipeline is created the first time a draw needs its combination of shaders and baked state, and on the real GPU that costs from a few to a few...
 - `nvn_register.cpp` (32)
-- `nvn_replay.cpp` (6772) The command list interpreter of the NVN back end (render thread).
+- `nvn_replay.cpp` (6781) The command list interpreter of the NVN back end (render thread).
 - `nvn_residency.cpp` (237) Texture residency: the pool feedback marks (nvn_residency.h).
 - `nvn_residency.h` (79) Texture residency ([gfx] residency, #133, #116, #123, #137): which textures the shaders still sample, and the video memory of the ones they stopped sampling given back while thi...
 - `nvn_shaders.cpp` (1961) Also: the reflection of Wonder's runtime/src/nvn/nvn_spirv_reflect.cpp is in this file too (one source file builds it).
@@ -390,7 +391,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_tex_patch.cpp` (261) Texture rectangle patch (nxrt/tex_patch.h): each level the rectangle covers is untiled, the rectangle's blocks are replaced, the level is tiled back into the game's storage and ...
 - `nvn_texdata.cpp` (1228) CPU-side texture data preparation (S4d). See nvn_texdata.h for what comes out.
 - `nvn_texdata.h` (178) CPU-side texture data preparation (S4d). No Vulkan calls: the output is plain bytes plus the VkFormat that the GPU layer copies them into.
-- `nvn_texprep.cpp` (861) Background preparation of texture upload data.
+- `nvn_texprep.cpp` (863) Background preparation of texture upload data.
 - `nvn_texprep.h` (96) Background preparation of texture upload data (S21).
 - `nvn_texture_layout.cpp` (258) Texture storage layout (family texture). Rules, from the builder: * dimensions per target: 1D has height 1;
 - `nvn_texture_layout.h` (37) Storage layout of an NVN texture, computed from its builder (family texture, S4d).
@@ -407,7 +408,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `pad_map.h` (45) Play mode: from a gamepad as SDL reports it to the Switch pad the game expects.
 - `pad_orient.cpp` (101) Play mode pad orientation, see pad_orient.h.
 - `pad_orient.h` (20) Play mode: the pad's orientation from its gyro and accelerometer.
-- `play.cpp` (1563) Play mode: the glue. See include/nxrt/play.h for the start-up order and docs/S8.md for the design.
+- `play.cpp` (1578) Play mode: the glue. See include/nxrt/play.h for the start-up order and docs/S8.md for the design.
 - `play_camlook.cpp` (73) Play mode camera look maths, see play_camlook.h.
 - `play_camlook.h` (39) Play mode: mouse look that moves a camera and not the player's body.
 - `play_config.cpp` (1146) Play mode: factory settings and the settings file (reader and writer).
@@ -479,7 +480,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `memory.cpp` (1088) Guest address space on the host (layout and contract: include/nxrt/memory.h).
 - `unmapped.cpp` (724) Reads (and writes) of guest addresses nothing is mapped at: [memory] unmapped_access = zero (default) answers them the way the yuzu family of emulators (yuzu, Eden, Citron, Suyu...
-- `write_watch.cpp` (1051) Page write tracking by page protection (include/nxrt/write_watch.h).
+- `write_watch.cpp` (1052) Page write tracking by page protection (include/nxrt/write_watch.h).
 
 ## runtime/src/os
 
@@ -490,10 +491,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `acc.cpp` (309) acc:u0 (nn::account::IAccountServiceForApplication) and acc:u1 (the same answers for the system side), with the interfaces they return: IProfile (nn::account::profile), IManager...
 - `album.cpp` (214) caps:su (IScreenShotApplicationService): the photos the game saves are written as PNG files into the album folder ([album] dir, default "album" next to the exe).
 - `am.cpp` (1459) appletOE and appletAE (S3c): the applet manager as the one application sees it.
-- `audio.cpp` (435) audren:u (S3c): the audio renderer service.
+- `audio.cpp` (643) audren:u (S3c): the audio renderer service.
 - `audio_devices.cpp` (112) Lists the active render endpoints (IMMDeviceEnumerator) for [audio] device and for the start-up log of the XAudio2 sink.
 - `audio_out.cpp` (745) audout:u and audin:u (S3c): the output and capture devices an application opens for PCM streams.
-- `audio_paced.cpp` (128) The paced sink: a simulated output device.
+- `audio_paced.cpp` (129) The paced sink: a simulated output device.
 - `audio_sink.cpp` (257) The active host audio sink (include/nxrt/audio_sink.h): a NullSink until replaced.
 - `audio_wav.cpp` (290) 16-bit PCM WAV writer (WavWriter) and the tee sink behind [audio] wav_dump (include/nxrt/audio_sink.h).
 - `audio_xaudio2.cpp` (496) XAudio2 host sink (S3c): an AudioSink that plays the guest's interleaved int16 PCM on the output device chosen by [audio] device (the default device unless it names another one).
@@ -501,7 +502,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `fs.cpp` (1044) fsp-srv (S3c): the file system service of the application.
 - `fs_romfs.cpp` (1072) Adapted from yuzu src/core/file_sys/fsmitm_romfsbuild.cpp (GPL-2.0-or-later;
 - `fs_romfs.h` (72) A RomFS image synthesised from a host folder: the byte-addressed storage nn::fs::MountRom reads (fsp-srv OpenDataStorageByCurrentProcess returns it as an IStorage;
-- `fs_volume.cpp` (728) Host-folder volumes for fsp-srv; see fs_volume.h for the model.
+- `fs_volume.cpp` (857) Host-folder volumes for fsp-srv; see fs_volume.h for the model.
 - `fs_volume.h` (106) Host-folder file systems for fsp-srv (S3c): the volume behind an IFileSystem.
 - `hid.cpp` (1422) hid service (IHidServer, S3c): the applet resource, the shared memory the SDK reads controller state from, the sampling that fills it from nxrt::hid::input_source(), and the com...
 - `hid_shm.h` (169) HID shared memory (S3c): the 0x40000-byte block the guest reads controller state from, and the sampling hooks of the hid service.
@@ -509,7 +510,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `logfault.cpp` (474) Log and fatal services (S3c): lm (ILogService / ILogger), fatal:u (fatal service) and fatal:p (private fatal service).
 - `misc.cpp` (999) Small Horizon services of the title's Service Access Control list (S3c): csrng, ldr:ro, mm:u, hwopus, aoc:u, caps:u, caps:su, mii:u, irs, nfc:user, nfc:mf:u, nfp:user, ectx:aw, ...
 - `mod_interfaces.cpp` (106) Named interface tables for NxModApi version 6: contract in nxrt/mod_interfaces.h, rules in docs/MOD_INTERFACES.md.
-- `mods_dll.cpp` (704) Code mods as DLLs (nxrt/mod_api.h): every *.dll in the exefs/ folder of an installed mod (installed_mods(), common.cpp) is loaded when play mode starts;
+- `mods_dll.cpp` (834) Code mods as DLLs (nxrt/mod_api.h): every *.dll in the exefs/ folder of an installed mod (installed_mods(), common.cpp) is loaded when play mode starts;
 - `network.cpp` (1312) Offline network services (S3c): nifm, bsd, bsdcfg, ssl, nim:eca, friend, prepo, pctl, bcat, ldn, nsd, sfdnsres, ntc, ngct, ngc, notif.
 - `pl.cpp` (324) nn::pl:u and pl:s (S3c): the six shared system fonts in the 0x1100000-byte shared memory.
 - `power.cpp` (255) Power services (S3c): apm (IManager), apm:am (IManager, 8.0+), apm:p (IManagerPrivileged, 1.0-7.0.1), apm:sys (ISystemManager), psm (IPsmServer) with its IPsmSession, and the ap...
@@ -520,6 +521,38 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `timezone.cpp` (486) Time zone rules and calendar conversion (see timezone.h).
 - `timezone.h` (41) Time zone rules and calendar conversion for the time services (time.cpp uses it;
 - `vi_nv.cpp` (1406) vi:u, vi:s, vi:m (the display services and the binder driver of a layer's buffer queue) and nvdrv, nvdrv:a, nvdrv:s, nvdrv:t (the nvhost devices), as far as the SDK uses them be...
+
+## runtime/src/services/audio_native
+
+- `adpcm.h` (142) Our own audio renderer (replacing the Ryujinx.Audio port in src/services/audren step by step;
+- `audio_log.h` (113) Log lines from the audio thread, written by a helper thread.
+- `audio_thread.h` (113) Our audio thread: runs each 5 ms audio frame on one thread: build every session's frame, render it to the session's device, then wait until the device needs the next frame.
+- `aux_io.h` (137) Our own audio renderer: the steps that hand mix buffers to the game's own code and back.
+- `bridge.h` (724) Our own DSP: runs a frame's records (cmd.h) on its mix buffers (FrameBuffers), with the voice, filter, depop and effect-result memory the records point at.
+- `cmd.h` (287) Our own command list: what one audio frame asks the DSP to do, as plain records.
+- `compressor.h` (109) Our own audio renderer: the compressor (linked across channels: mean-square level, soft knee 3 dB wide around the threshold, attack and release smoothing with a hold band, optio...
+- `delay.h` (243) Our own audio renderer: the delay effect (echo with feedback, channel spread and a one-pole low pass in the loop) for 1, 2, 4 or 6 channels, and the delay line the reverbs share.
+- `dsp_switch.cpp` (164) [audio] renderer, fast_dsp and profile (see dsp_switch.h).
+- `dsp_switch.h` (38) [audio] renderer: which audio renderer the game's audren sessions get.
+- `estimate.h` (359) The console DSP's estimated processing time of each of our records (cmd.h), for voice dropping (session.h): what the Ryujinx.Audio port's CommandProcessingTimeEstimatorVersion1 ...
+- `generator.h` (682) Our own command generator. It walks our session's state (state.h) and builds one frame's records (cmd.h) directly, in the order the Ryujinx.Audio port's CommandGenerator builds ...
+- `graph.h` (279) Our own update of the mix graph. It reads the splitter part of the game's update (splitter states and their destination lists), updates each mix's volumes, destination and effec...
+- `limiter.h` (75) Our own audio renderer: the limiter (peak detector and gain smoother with attack/release coefficients, plus a look-ahead delay) for 1, 2, 4 or 6 channels.
+- `manager.h` (200) Our audio renderer manager ([audio] renderer = native or shadow): hands out the session ids, opens one output device per session slot through the host driver (6 channels when it...
+- `mix.h` (171) Our own audio renderer: the per-buffer mixing steps of the console DSP.
+- `port_bridge.h` (399) The Ryujinx.Audio port's command lists on our DSP: each port command becomes one of our records (cmd.h) and our DSP (bridge.h) runs it, or, with `shadow`, runs it on private cop...
+- `port_shadow.h` (236) [audio] renderer = shadow: each game session gets one of our sessions and one of the Ryujinx.Audio port's, fed the same updates and rendered in step on our audio thread (manager...
+- `port_thread.h` (30) [audio] thread = native for the Ryujinx.Audio port ([audio] renderer = ryujinx): the port's sessions rendered on our audio thread (audio_thread.h) instead of the port's manager ...
+- `protocol.h` (128) Formats the game reads or writes that the Ryujinx.Audio port keeps inside its server headers (audren/Server), copied here so that our own renderer (state.h, session.h) does not ...
+- `reverb.h` (188) Our own audio renderer: the standard reverb effect (early reflections tapped off a pre-delay line, then a 4-line feedback delay network with decaying all-pass stages and a high-...
+- `reverb3d.h` (438) Our own audio renderer: the I3DL2 reverb (the "3D" reverb with room, reflections and late-reverb levels in millibels, decay and damping in seconds and ratios, density and diffus...
+- `session.h` (474) One audio renderer session of our own ([audio] renderer = native): what the Ryujinx.Audio port's AudioRenderSystem does for a session, on our own state (state.h), update reader ...
+- `sort.h` (108) .NET's Array.Sort for int keys with a comparison (introsort: insertion sort up to 16 elements, median-of-three quicksort, heap sort past the depth limit).
+- `src_tables.h` (311) Our own audio renderer: the coefficient tables of the console DSP's resampler (4-tap "default" and 8-tap "high" quality, three curves each, picked by the rate ratio).
+- `state.h` (1016) Our own audio renderer's server state: everything a session keeps between the game's updates and the frames it renders.
+- `updater.h` (760) Our own reader for the game's renderer updates (RequestUpdate).
+- `upsample.h` (129) Step 5 of replacing the Ryujinx.Audio port: our own upsampler, device output and performance markers (the last three commands the native path ran through the port's own command ...
+- `voice_source.h` (487) Our own audio renderer: one voice channel's data source.
 
 ## runtime/src/services/audren
 
@@ -537,7 +570,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## runtime/src/services/audren/Dsp
 
 - `AdpcmHelper.h` (192) Port of Ryujinx.Audio/Renderer/Dsp/AdpcmHelper.cs (Ryubing fork, MIT).
-- `AudioProcessor.h` (314) Port of Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs (Ryubing fork, MIT): the DSP thread.
+- `AudioProcessor.h` (329) Port of Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs (Ryubing fork, MIT): the DSP thread.
 - `BiquadFilterHelper.h` (291) Port of Ryujinx.Audio/Renderer/Dsp/BiquadFilterHelper.cs (Ryubing fork, MIT).
 - `DataSourceHelper.h` (321) Port of Ryujinx.Audio/Renderer/Dsp/DataSourceHelper.cs (Ryubing fork, MIT).
 - `FixedPointHelper.h` (25) Port of Ryujinx.Audio/Renderer/Dsp/FixedPointHelper.cs (Ryubing fork, MIT).
@@ -550,34 +583,34 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `AdpcmDataSourceCommandVersion1.h` (67) Port of Ryujinx.Audio/Renderer/Dsp/Command/AdpcmDataSourceCommandVersion1.cs (Ryubing fork, MIT).
 - `AuxiliaryBufferCommand.h` (180) Port of Ryujinx.Audio/Renderer/Dsp/Command/AuxiliaryBufferCommand.cs (Ryubing fork, MIT).
-- `BiquadFilterAndMixCommand.h` (101) Port of Ryujinx.Audio/Renderer/Dsp/Command/BiquadFilterAndMixCommand.cs (Ryubing fork, MIT).
-- `BiquadFilterCommand.h` (62) Port of Ryujinx.Audio/Renderer/Dsp/Command/BiquadFilterCommand.cs (Ryubing fork, MIT).
+- `BiquadFilterAndMixCommand.h` (103) Port of Ryujinx.Audio/Renderer/Dsp/Command/BiquadFilterAndMixCommand.cs (Ryubing fork, MIT).
+- `BiquadFilterCommand.h` (64) Port of Ryujinx.Audio/Renderer/Dsp/Command/BiquadFilterCommand.cs (Ryubing fork, MIT).
 - `CaptureBufferCommand.h` (117) Port of Ryujinx.Audio/Renderer/Dsp/Command/CaptureBufferCommand.cs (Ryubing fork, MIT).
 - `CircularBufferSinkCommand.h` (75) Port of Ryujinx.Audio/Renderer/Dsp/Command/CircularBufferSinkCommand.cs (Ryubing fork, MIT).
 - `ClearMixBufferCommand.h` (27) Port of Ryujinx.Audio/Renderer/Dsp/Command/ClearMixBufferCommand.cs (Ryubing fork, MIT).
-- `CommandList.h` (76) Port of Ryujinx.Audio/Renderer/Dsp/Command/CommandList.cs (Ryubing fork, MIT).
-- `CompressorCommand.h` (201) Port of Ryujinx.Audio/Renderer/Dsp/Command/CompressorCommand.cs (Ryubing fork, MIT).
+- `CommandList.h` (82) Port of Ryujinx.Audio/Renderer/Dsp/Command/CommandList.cs (Ryubing fork, MIT).
+- `CompressorCommand.h` (205) Port of Ryujinx.Audio/Renderer/Dsp/Command/CompressorCommand.cs (Ryubing fork, MIT).
 - `CopyMixBufferCommand.h` (31) Port of Ryujinx.Audio/Renderer/Dsp/Command/CopyMixBufferCommand.cs (Ryubing fork, MIT).
 - `DataSourceVersion2Command.h` (95) Port of Ryujinx.Audio/Renderer/Dsp/Command/DataSourceVersion2Command.cs (Ryubing fork, MIT).
-- `DelayCommand.h` (274) Port of Ryujinx.Audio/Renderer/Dsp/Command/DelayCommand.cs (Ryubing fork, MIT).
+- `DelayCommand.h` (278) Port of Ryujinx.Audio/Renderer/Dsp/Command/DelayCommand.cs (Ryubing fork, MIT).
 - `DepopForMixBuffersCommand.h` (70) Port of Ryujinx.Audio/Renderer/Dsp/Command/DepopForMixBuffersCommand.cs (Ryubing fork, MIT).
 - `DepopPrepareCommand.h` (57) Port of Ryujinx.Audio/Renderer/Dsp/Command/DepopPrepareCommand.cs (Ryubing fork, MIT).
 - `DeviceSinkCommand.h` (96) Port of Ryujinx.Audio/Renderer/Dsp/Command/DeviceSinkCommand.cs (Ryubing fork, MIT).
 - `DownMixSurroundToStereoCommand.h` (73) Port of Ryujinx.Audio/Renderer/Dsp/Command/DownMixSurroundToStereoCommand.cs (Ryubing fork, MIT).
 - `FillBufferCommand.h` (58) Port of Ryujinx.Audio/Renderer/Dsp/Command/FillBufferCommand.cs (Ryubing fork, MIT).
 - `ICommand.h` (69) Port of Ryujinx.Audio/Renderer/Dsp/Command/ICommand.cs and CommandType.cs (Ryubing fork, MIT).
-- `LimiterCommandVersion1.h` (150) Port of Ryujinx.Audio/Renderer/Dsp/Command/LimiterCommandVersion1.cs (Ryubing fork, MIT).
-- `LimiterCommandVersion2.h` (172) Port of Ryujinx.Audio/Renderer/Dsp/Command/LimiterCommandVersion2.cs (Ryubing fork, MIT).
+- `LimiterCommandVersion1.h` (154) Port of Ryujinx.Audio/Renderer/Dsp/Command/LimiterCommandVersion1.cs (Ryubing fork, MIT).
+- `LimiterCommandVersion2.h` (176) Port of Ryujinx.Audio/Renderer/Dsp/Command/LimiterCommandVersion2.cs (Ryubing fork, MIT).
 - `MixCommand.h` (47) Port of Ryujinx.Audio/Renderer/Dsp/Command/MixCommand.cs (Ryubing fork, MIT).
 - `MixRampCommand.h` (61) Port of Ryujinx.Audio/Renderer/Dsp/Command/MixRampCommand.cs (Ryubing fork, MIT).
 - `MixRampGroupedCommand.h` (83) Port of Ryujinx.Audio/Renderer/Dsp/Command/MixRampGroupedCommand.cs (Ryubing fork, MIT).
-- `MultiTapBiquadFilterAndMixCommand.h` (115) Port of Ryujinx.Audio/Renderer/Dsp/Command/MultiTapBiquadFilterAndMixCommand.cs (Ryubing fork, MIT).
+- `MultiTapBiquadFilterAndMixCommand.h` (118) Port of Ryujinx.Audio/Renderer/Dsp/Command/MultiTapBiquadFilterAndMixCommand.cs (Ryubing fork, MIT).
 - `MultiTapBiquadFilterCommand.h` (69) Port of Ryujinx.Audio/Renderer/Dsp/Command/MultiTapBiquadFilterCommand.cs (Ryubing fork, MIT).
 - `PcmFloatDataSourceCommandVersion1.h` (69) Port of Ryujinx.Audio/Renderer/Dsp/Command/PcmFloatDataSourceCommandVersion1.cs (Ryubing fork, MIT).
 - `PcmInt16DataSourceCommandVersion1.h` (70) Port of Ryujinx.Audio/Renderer/Dsp/Command/PcmInt16DataSourceCommandVersion1.cs (Ryubing fork, MIT).
 - `PerformanceCommand.h` (47) Port of Ryujinx.Audio/Renderer/Dsp/Command/PerformanceCommand.cs (Ryubing fork, MIT).
-- `Reverb3dCommand.h` (262) Port of Ryujinx.Audio/Renderer/Dsp/Command/Reverb3dCommand.cs (Ryubing fork, MIT).
-- `ReverbCommand.h` (261) Port of Ryujinx.Audio/Renderer/Dsp/Command/ReverbCommand.cs (Ryubing fork, MIT).
+- `Reverb3dCommand.h` (266) Port of Ryujinx.Audio/Renderer/Dsp/Command/Reverb3dCommand.cs (Ryubing fork, MIT).
+- `ReverbCommand.h` (265) Port of Ryujinx.Audio/Renderer/Dsp/Command/ReverbCommand.cs (Ryubing fork, MIT).
 - `UpsampleCommand.h` (75) Port of Ryujinx.Audio/Renderer/Dsp/Command/UpsampleCommand.cs (Ryubing fork, MIT).
 - `VolumeCommand.h` (48) Port of Ryujinx.Audio/Renderer/Dsp/Command/VolumeCommand.cs (Ryubing fork, MIT).
 - `VolumeRampCommand.h` (52) Port of Ryujinx.Audio/Renderer/Dsp/Command/VolumeRampCommand.cs (Ryubing fork, MIT).
@@ -601,17 +634,19 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## runtime/src/services/audren/Integration
 
+- `Census.cpp` (115) Implementation of the [audio] census (see Census.h).
+- `Census.h` (21) [audio] census: a log of which renderer features the title uses, counted from the DSP command lists the renderer runs.
 - `HostAudioDevice.cpp` (105) Implementation of HostAudioDevice / HostAudioDeviceDriver (see HostAudioDevice.h).
 - `HostAudioDevice.h` (57) Host output for the audio renderer: an IHardwareDevice that plays the renderer's PCM16 on the host audio sink (nxrt::audio::sink()).
 - `IHardwareDevice.h` (29) Port of Ryujinx.Audio/Integration/IHardwareDevice.cs (Ryubing fork, MIT): the output device a DeviceSinkCommand writes PCM16 to.
 - `IHardwareDeviceDriver.h` (30) Port of the output side of Ryujinx.Audio/Integration/IHardwareDeviceDriver.cs (Ryubing fork, MIT).
 - `IWritableEvent.h` (19) Port of Ryujinx.Audio/Integration/IWritableEvent.cs (Ryubing fork, MIT): the system event an audio renderer session signals after each update.
-- `ThreadBoost.h` (70) Scheduling for the audio renderer's two threads (the DSP thread and the thread that paces it).
+- `ThreadBoost.h` (111) Scheduling for the audio renderer's two threads (the DSP thread and the thread that paces it).
 
 ## runtime/src/services/audren/Server
 
-- `AudioRenderSystem.h` (893) Port of Ryujinx.Audio/Renderer/Server/AudioRenderSystem.cs (Ryubing fork, MIT): one audio renderer session.
-- `AudioRendererManager.h` (399) Port of Ryujinx.Audio/Renderer/Server/AudioRendererManager.cs (Ryubing fork, MIT): the session table of the audio renderer service and the worker thread that drives every open A...
+- `AudioRenderSystem.h` (910) Port of Ryujinx.Audio/Renderer/Server/AudioRenderSystem.cs (Ryubing fork, MIT): one audio renderer session.
+- `AudioRendererManager.h` (430) Port of Ryujinx.Audio/Renderer/Server/AudioRendererManager.cs (Ryubing fork, MIT): the session table of the audio renderer service and the worker thread that drives every open A...
 - `BehaviourInfo.h` (215) Port of Ryujinx.Audio/Renderer/Server/BehaviourInfo.cs (Ryubing fork, MIT).
 - `CommandBuffer.h` (317) Port of Ryujinx.Audio/Renderer/Server/CommandBuffer.cs (Ryubing fork, MIT).
 - `CommandGenerator.h` (973) Port of Ryujinx.Audio/Renderer/Server/CommandGenerator.cs (Ryubing fork, MIT).
@@ -627,7 +662,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## runtime/src/services/audren/Server/Effect
 
 - `AuxiliaryBufferEffect.h` (77) Port of Ryujinx.Audio/Renderer/Server/Effect/AuxiliaryBufferEffect.cs (Ryubing fork, MIT).
-- `BaseEffect.h` (174) Port of Ryujinx.Audio/Renderer/Server/Effect/BaseEffect.cs (Ryubing fork, MIT).
+- `BaseEffect.h` (180) Port of Ryujinx.Audio/Renderer/Server/Effect/BaseEffect.cs (Ryubing fork, MIT).
 - `BiquadFilterEffect.h` (77) Port of Ryujinx.Audio/Renderer/Server/Effect/BiquadFilterEffect.cs (Ryubing fork, MIT).
 - `BufferMixEffect.h` (45) Port of Ryujinx.Audio/Renderer/Server/Effect/BufferMixEffect.cs (Ryubing fork, MIT).
 - `CaptureBufferEffect.h` (72) Port of Ryujinx.Audio/Renderer/Server/Effect/CaptureBufferEffect.cs (Ryubing fork, MIT).
@@ -649,7 +684,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## runtime/src/services/audren/Server/Mix
 
 - `ArraySortHelper.h` (170) Port of the .NET ArraySortHelper<T> introspective sort with a Comparison<T> comparer (dotnet/runtime, System.Private.CoreLib, MIT).
-- `MixContext.h` (186) Port of Ryujinx.Audio/Renderer/Server/Mix/MixContext.cs (Ryubing fork, MIT).
+- `MixContext.h` (192) Port of Ryujinx.Audio/Renderer/Server/Mix/MixContext.cs (Ryubing fork, MIT).
 - `MixInfo.h` (208) Port of Ryujinx.Audio/Renderer/Server/Mix/MixInfo.cs (Ryubing fork, MIT).
 
 ## runtime/src/services/audren/Server/Performance
@@ -664,13 +699,13 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `PerformanceEntryVersion2.h` (34) Port of Ryujinx.Audio/Renderer/Server/Performance/PerformanceEntryVersion2.cs (Ryubing fork, MIT).
 - `PerformanceFrameHeaderVersion1.h` (48) Port of Ryujinx.Audio/Renderer/Server/Performance/PerformanceFrameHeaderVersion1.cs (Ryubing fork, MIT).
 - `PerformanceFrameHeaderVersion2.h` (50) Port of Ryujinx.Audio/Renderer/Server/Performance/PerformanceFrameHeaderVersion2.cs (Ryubing fork, MIT).
-- `PerformanceManager.h` (57) Port of Ryujinx.Audio/Renderer/Server/Performance/PerformanceManager.cs (Ryubing fork, MIT).
+- `PerformanceManager.h` (58) Port of Ryujinx.Audio/Renderer/Server/Performance/PerformanceManager.cs (Ryubing fork, MIT).
 - `PerformanceManagerGeneric.h` (330) Port of Ryujinx.Audio/Renderer/Server/Performance/PerformanceManagerGeneric.cs (Ryubing fork, MIT).
 
 ## runtime/src/services/audren/Server/Sink
 
 - `BaseSink.h` (66) Port of Ryujinx.Audio/Renderer/Server/Sink/BaseSink.cs (Ryubing fork, MIT).
-- `CircularBufferSink.h` (97) Port of Ryujinx.Audio/Renderer/Server/Sink/CircularBufferSink.cs (Ryubing fork, MIT).
+- `CircularBufferSink.h` (103) Port of Ryujinx.Audio/Renderer/Server/Sink/CircularBufferSink.cs (Ryubing fork, MIT).
 - `DeviceSink.h` (71) Port of Ryujinx.Audio/Renderer/Server/Sink/DeviceSink.cs (Ryubing fork, MIT).
 - `SinkContext.h` (55) Port of Ryujinx.Audio/Renderer/Server/Sink/SinkContext.cs (Ryubing fork, MIT).
 
@@ -678,7 +713,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `ISplitterDestinationInParameter.h` (67) Port of Ryujinx.Audio/Renderer/Parameter/ISplitterDestinationInParameter.cs (Ryubing fork, MIT).
 - `SequenceReader.h` (80) Port of the System.Buffers.SequenceReader<byte> use in Ryujinx.Audio (splitter and mix input parsing) over one contiguous span.
-- `SplitterContext.h` (363) Port of Ryujinx.Audio/Renderer/Server/Splitter/SplitterContext.cs (Ryubing fork, MIT).
+- `SplitterContext.h` (369) Port of Ryujinx.Audio/Renderer/Server/Splitter/SplitterContext.cs (Ryubing fork, MIT).
 - `SplitterDestination.h` (219) Port of Ryujinx.Audio/Renderer/Server/Splitter/SplitterDestination.cs (Ryubing fork, MIT).
 - `SplitterDestinationVersion1.h` (127) Port of Ryujinx.Audio/Renderer/Server/Splitter/SplitterDestinationVersion1.cs (Ryubing fork, MIT).
 - `SplitterDestinationVersion2.h` (159) Port of Ryujinx.Audio/Renderer/Server/Splitter/SplitterDestinationVersion2.cs (Ryubing fork, MIT).
@@ -743,7 +778,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## tools/perf
 
-- `ab_run.ps1` (165) A/B performance runs over a scripted route (docs/PERF_ROUTES.md): the game is started unattended several times per variant, the two variants alternating (A B, B A, A B, ...) so ...
+- `ab_run.ps1` (177) A/B performance runs over a scripted route (docs/PERF_ROUTES.md): the game is started unattended several times per variant, the two variants alternating (A B, B A, A B, ...) so ...
 - `hitch_detail.py` (169) Finer classification of a fefw.log's slow frames than hitch_report.py: one row per cause, with the frame's main contributor named, and the BC7 cache reads of the render thread p...
 - `perf_report.py` (262) Performance summary of ObeliskChamber.log files, and an A/B comparison of two sets of runs.
 - `pgo_stamp.py` (48) Records which runtime source a runtime profile (rt.profdata) was trained on, next to it, so make-release.ps1 can warn when the runtime has changed since (docs/PGO.md, "A release...
@@ -830,8 +865,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## tools/test
 
 - `run_suite.ps1` (20) Runs tools/test/testrun.py with the repository's Python (tools\.venv when it exists, else py -3 / python), passing every argument on.
-- `test_testlib.py` (282) Unit tests of the test runner's own pieces that need no game: the A/B statistics and the route and reference screenshot checks.
-- `testrun.py` (530) One command for the game's test suites, A/B runs and the overnight queue (docs/TESTING.md).
+- `test_testlib.py` (337) Unit tests of the test runner's own pieces that need no game: the A/B statistics and the route and reference screenshot checks.
+- `testrun.py` (562) One command for the game's test suites, A/B runs and the overnight queue (docs/TESTING.md).
 
 ## tools/test/routes
 
@@ -844,7 +879,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `builds.py` (77) A cache of built game folders by commit, so an A/B of two builds never rebuilds the release or run folder (Kai, Dec 2).
 - `checks.py` (393) The checks a case can ask for (its "expect" block, docs/TESTING.md).
 - `history.py` (83) work/tests/history.jsonl: one line per case run, so a run can be read against the last good run of the same case on the same PC.
-- `launch.py` (82) Starts the game for one run and waits for it, with everything a run needs set through the environment.
+- `launch.py` (88) Starts the game for one run and waits for it, with everything a run needs set through the environment.
 - `machine.py` (74) The PC's own settings for test runs: work/tests/machine.json (not in the repo;
 - `preflight.py` (95) The check before each run: refuse to start a run whose numbers would be doubtful, instead of finding out hours later.
 - `queue.py` (67) An overnight queue: work/tests/queue/*.json, run in name order, each moved to done/ (or failed/) with its report's folder noted.
