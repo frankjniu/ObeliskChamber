@@ -301,8 +301,6 @@ namespace Nx.Shaders.Spirv
         public Instruction Kill() => V(Op.OpKill);
         public Instruction EmitVertex() => V(Op.OpEmitVertex);
         public Instruction EndPrimitive() => V(Op.OpEndPrimitive);
-        public Instruction BeginInvocationInterlockEXT() => V(Op.OpBeginInvocationInterlockEXT);
-        public Instruction EndInvocationInterlockEXT() => V(Op.OpEndInvocationInterlockEXT);
         public Instruction ControlBarrier(Instruction execution, Instruction memory, Instruction semantics) => V(Op.OpControlBarrier, execution, memory, semantics);
         public Instruction MemoryBarrier(Instruction memory, Instruction semantics) => V(Op.OpMemoryBarrier, memory, semantics);
 

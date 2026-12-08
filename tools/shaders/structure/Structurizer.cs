@@ -31,7 +31,6 @@ namespace Nx.Shaders.Structure
             AttributeUsage attributeUsage,
             ShaderDefinitions definitions,
             ResourceManager resourceManager,
-            TargetLanguage targetLanguage,
             bool debugMode)
         {
             Builder b = new(attributeUsage, definitions, resourceManager);
@@ -63,7 +62,7 @@ namespace Nx.Shaders.Structure
                         }
                         else
                         {
-                            AddOperation(b, operation, targetLanguage, functions);
+                            AddOperation(b, operation, functions);
                         }
                     }
                 }
@@ -109,7 +108,7 @@ namespace Nx.Shaders.Structure
             }
         }
 
-        private static void AddOperation(Builder b, Operation operation, TargetLanguage targetLanguage, IReadOnlyList<Function> functions)
+        private static void AddOperation(Builder b, Operation operation, IReadOnlyList<Function> functions)
         {
             IrOp inst = operation.Inst;
 
@@ -122,7 +121,7 @@ namespace Nx.Shaders.Structure
             // Sources, then the extra destinations (written through, as out arguments).
             IAstNode[] sources = new IAstNode[sourcesCount + extraDests];
 
-            if (inst == IrOp.Call && targetLanguage == TargetLanguage.Spirv)
+            if (inst == IrOp.Call)
             {
                 // SPIR-V passes arguments by pointer: every input argument is copied to a fresh local first (as glslang does).
                 Operand target = operation.GetSource(0);
@@ -265,7 +264,6 @@ namespace Nx.Shaders.Structure
                 IrOp.MultiplyHighS32 => HelperFunctionsMask.MultiplyHighS32,
                 IrOp.MultiplyHighU32 => HelperFunctionsMask.MultiplyHighU32,
                 IrOp.SwizzleAdd => HelperFunctionsMask.SwizzleAdd,
-                IrOp.FSIBegin or IrOp.FSIEnd => HelperFunctionsMask.FSI,
                 _ => 0,
             };
         }

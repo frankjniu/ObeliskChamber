@@ -11,17 +11,4 @@ namespace Ryujinx.Graphics.Shader
         FractionalEventSpacing = 1,
         FractionalOddSpacing = 2,
     }
-
-    static class TessSpacingExtensions
-    {
-        extension(TessSpacing spacing)
-        {
-            public string Glsl => spacing switch
-            {
-                TessSpacing.FractionalEventSpacing => "fractional_even_spacing",
-                TessSpacing.FractionalOddSpacing => "fractional_odd_spacing",
-                _ => "equal_spacing",
-            };
-        }
-    }
 }

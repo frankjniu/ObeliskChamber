@@ -111,8 +111,7 @@ namespace Nx.Shaders.Passes
             HelperFunctionManager hfm,
             BasicBlock[] blocks,
             ResourceManager resourceManager,
-            IGpuAccessor gpuAccessor,
-            TargetLanguage targetLanguage)
+            IGpuAccessor gpuAccessor)
         {
             HelperCache helpers = new(hfm);
             SpilledBases spilled = new();
@@ -129,7 +128,7 @@ namespace Nx.Shaders.Passes
 
                     if (IsGlobalMemory(operation.StorageKind))
                     {
-                        LinkedListNode<INode> rewritten = Rewrite(helpers, spilled, resourceManager, gpuAccessor, targetLanguage, block, node);
+                        LinkedListNode<INode> rewritten = Rewrite(helpers, spilled, resourceManager, gpuAccessor, block, node);
 
                         if (rewritten != null)
                         {
@@ -194,7 +193,6 @@ namespace Nx.Shaders.Passes
             SpilledBases spilled,
             ResourceManager resourceManager,
             IGpuAccessor gpuAccessor,
-            TargetLanguage targetLanguage,
             BasicBlock block,
             LinkedListNode<INode> node)
         {
@@ -206,7 +204,7 @@ namespace Nx.Shaders.Passes
             if (!match.Found)
             {
                 // Not one buffer: a helper that compares the address with every buffer its phi sources could come from.
-                if (!TryGetMultiTargetHelper(helpers, resourceManager, gpuAccessor, targetLanguage, spilled, block, operation, out functionId))
+                if (!TryGetMultiTargetHelper(helpers, resourceManager, gpuAccessor, spilled, block, operation, out functionId))
                 {
                     return null;
                 }
@@ -244,12 +242,12 @@ namespace Nx.Shaders.Passes
                 offset = sum;
             }
 
-            if (CanAccessInline(operation, targetLanguage))
+            if (CanAccessInline(operation))
             {
                 return ReplaceWithStorageAccess(resourceManager, node, operation, offset, match);
             }
 
-            if (!TryGetSingleTargetHelper(helpers, resourceManager, targetLanguage, operation, match, out functionId))
+            if (!TryGetSingleTargetHelper(helpers, resourceManager, operation, match, out functionId))
             {
                 return null;
             }
@@ -257,15 +255,10 @@ namespace Nx.Shaders.Passes
             return InsertHelperCall(node, operation, offset, functionId);
         }
 
-        // 32-bit accesses, except signed atomic min/max outside SPIR-V (GLSL lowers those to a CAS loop in a helper).
-        private static bool CanAccessInline(Operation operation, TargetLanguage targetLanguage)
+        // 32-bit accesses (smaller ones go through a helper).
+        private static bool CanAccessInline(Operation operation)
         {
-            if (operation.StorageKind != StorageKind.GlobalMemory)
-            {
-                return false;
-            }
-
-            return (operation.Inst != IrOp.AtomicMaxS32 && operation.Inst != IrOp.AtomicMinS32) || targetLanguage == TargetLanguage.Spirv;
+            return operation.StorageKind == StorageKind.GlobalMemory;
         }
 
         private static LinkedListNode<INode> ReplaceWithStorageAccess(

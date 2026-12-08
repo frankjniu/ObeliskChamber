@@ -18,9 +18,7 @@ namespace Ryujinx.Graphics.Shader.Translation
 
     public enum TargetLanguage
     {
-        Glsl = 0,
-        Spirv = 1,
-        Arb = 2,   // never generated: Translate throws NotImplementedException for it
+        Spirv = 1,   // the only output (upstream's Glsl = 0 and Arb = 2 are gone)
     }
 
     [Flags]

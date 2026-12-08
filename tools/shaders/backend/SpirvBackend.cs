@@ -92,12 +92,6 @@ namespace Nx.Shaders.Backend
                         e.AddCapability(Capability.Geometry);
                     }
 
-                    if (e.Host.SupportsFragmentShaderInterlock)
-                    {
-                        e.AddCapability(Capability.FragmentShaderPixelInterlockEXT);
-                        e.AddExtension("SPV_EXT_fragment_shader_interlock");
-                    }
-
                     break;
 
                 case ShaderStage.Geometry:
@@ -229,11 +223,6 @@ namespace Nx.Shaders.Backend
                     if (defs.EarlyZForce)
                     {
                         e.AddExecutionMode(main, ExecutionMode.EarlyFragmentTests);
-                    }
-
-                    if ((e.Info.HelperFunctionsMask & HelperFunctionsMask.FSI) != 0 && e.Host.SupportsFragmentShaderInterlock)
-                    {
-                        e.AddExecutionMode(main, ExecutionMode.PixelInterlockOrderedEXT);
                     }
 
                     break;

@@ -2,8 +2,7 @@
 // in place. Each is made once per shader (per name, or per name and shared memory id) when first asked for and appended to the
 // shader's function list; its index there is its function id (and so decides its SPIR-V ids). The helpers:
 // - ConvertDoubleToFloat / ConvertFloatToDouble: fp64 <-> fp32 on two 32-bit words, for hosts without fp64 (DoubleToFloat).
-// - SharedAtomicMinS32 / MaxS32 and SharedStore8 / 16: signed atomics and sub-word stores on shared memory as compare-and-swap
-//   loops.
+// - SharedStore8 / 16: sub-word stores on shared memory as compare-and-swap loops.
 // - Shuffle / ShuffleUp / ShuffleDown / ShuffleXor: Maxwell SHFL semantics (clamp and segment mask, five-bit lane index, the
 //   valid flag as a second result), and our former portable-warp-shuffle change: on subgroups wider than 32 the invalid case reads the lane's
 //   own value (on 32-wide ones the computed lane is read and the final select drops it), and on subgroups wider than 32 (AMD wave64) the lane id and the shuffle index stay within the lane's 32-lane half.
@@ -98,8 +97,6 @@ namespace Nx.Shaders.Passes
         {
             return name switch
             {
-                HelperFunctionName.SharedAtomicMaxS32 => SharedAtomicSigned(id, isMin: false),
-                HelperFunctionName.SharedAtomicMinS32 => SharedAtomicSigned(id, isMin: true),
                 HelperFunctionName.SharedStore8 => SharedStore(id, 8),
                 HelperFunctionName.SharedStore16 => SharedStore(id, 16),
                 _ => throw new ArgumentException($"Invalid function name {name}"),
@@ -207,23 +204,6 @@ namespace Nx.Shaders.Passes
             context.Return();
 
             return Finish(context, "ConvertFloatToDouble", false, 1, 2);
-        }
-
-        // Arguments: word offset, value. Returns the old value.
-        private static Function SharedAtomicSigned(int id, bool isMin)
-        {
-            EmitterContext context = new();
-
-            Operand wordOffset = Argument(0);
-            Operand value = Argument(1);
-
-            Operand result = SharedCasLoop(context, wordOffset, id, old => isMin
-                ? context.IMinimumS32(old, value)
-                : context.IMaximumS32(old, value));
-
-            context.Return(result);
-
-            return Finish(context, $"SharedAtomic{(isMin ? "Min" : "Max")}_{id}", true, 2, 0);
         }
 
         // Arguments: byte offset, value (its low bitSize bits are stored).

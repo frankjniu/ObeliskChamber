@@ -1,7 +1,6 @@
 // The helper functions of the global-to-storage pass (GlobalToStorage.cs), for accesses it can't rewrite in place. Two kinds:
 // - single target: the buffer is known but the access is a small integer (8/16-bit load or store on 32-bit words: shift and
-//   mask, or a compare-and-swap loop for a store), or a signed atomic min/max outside SPIR-V. Arguments: offset, then the
-//   access's values.
+//   mask, or a compare-and-swap loop for a store). Arguments: offset, then the access's values.
 // - multi target: the buffer is not known. The helper takes the 64-bit address and checks it against each buffer the address
 //   could come from (the descriptors found along its phi sources), in turn, and accesses the first whose range holds it; a
 //   load that matches none reads 0, a store does nothing.
@@ -97,7 +96,6 @@ namespace Nx.Shaders.Passes
         private static bool TryGetSingleTargetHelper(
             HelperCache helpers,
             ResourceManager resourceManager,
-            TargetLanguage targetLanguage,
             Operation access,
             BufferMatch match,
             out int functionId)
@@ -127,7 +125,7 @@ namespace Nx.Shaders.Passes
                 value = Argument(1);
             }
 
-            if (!TryEmitStorageAccess(resourceManager, targetLanguage, context, access.Inst, access.StorageKind, offset, compare, value, match, out Operand result))
+            if (!TryEmitStorageAccess(resourceManager, context, access.Inst, access.StorageKind, offset, compare, value, match, out Operand result))
             {
                 functionId = 0;
                 return false;
@@ -156,7 +154,6 @@ namespace Nx.Shaders.Passes
             HelperCache helpers,
             ResourceManager resourceManager,
             IGpuAccessor gpuAccessor,
-            TargetLanguage targetLanguage,
             SpilledBases spilled,
             BasicBlock block,
             Operation access,
@@ -222,7 +219,7 @@ namespace Nx.Shaders.Passes
                 Operand alignedBase = context.BitwiseAnd(baseLow, Const(-alignment));
                 Operand hostOffset = context.ISubtract(addressLow, alignedBase);
 
-                if (!TryEmitStorageAccess(resourceManager, targetLanguage, context, access.Inst, access.StorageKind, hostOffset, compare, value, match, out Operand result))
+                if (!TryEmitStorageAccess(resourceManager, context, access.Inst, access.StorageKind, hostOffset, compare, value, match, out Operand result))
                 {
                     functionId = 0;
                     return false;
@@ -369,7 +366,6 @@ namespace Nx.Shaders.Passes
         /// </summary>
         private static bool TryEmitStorageAccess(
             ResourceManager resourceManager,
-            TargetLanguage targetLanguage,
             EmitterContext context,
             IrOp inst,
             StorageKind kind,
@@ -396,7 +392,7 @@ namespace Nx.Shaders.Passes
                     throw new NotImplementedException();
                 }
 
-                result = EmitAtomic(context, targetLanguage, inst, binding, wordOffset, compare, value);
+                result = EmitAtomic(context, inst, binding, wordOffset, compare, value);
             }
             else if (inst == IrOp.Store)
             {
@@ -451,11 +447,9 @@ namespace Nx.Shaders.Passes
             return true;
         }
 
-        // The atomic on the storage buffer word; signed min/max outside SPIR-V as a compare-and-swap loop. Null for an atomic
-        // instruction not listed.
+        // The atomic on the storage buffer word. Null for an atomic instruction not listed.
         private static Operand EmitAtomic(
             EmitterContext context,
-            TargetLanguage targetLanguage,
             IrOp inst,
             int binding,
             Operand wordOffset,
@@ -473,15 +467,11 @@ namespace Nx.Shaders.Passes
                 case IrOp.AtomicCompareAndSwap:
                     return context.AtomicCompareAndSwap(Sb, binding, Const(0), wordOffset, compare, value);
                 case IrOp.AtomicMaxS32:
-                    return targetLanguage == TargetLanguage.Spirv
-                        ? context.AtomicMaxS32(Sb, binding, Const(0), wordOffset, value)
-                        : EmitCasLoop(context, wordOffset, binding, word => context.IMaximumS32(word, value));
+                    return context.AtomicMaxS32(Sb, binding, Const(0), wordOffset, value);
                 case IrOp.AtomicMaxU32:
                     return context.AtomicMaxU32(Sb, binding, Const(0), wordOffset, value);
                 case IrOp.AtomicMinS32:
-                    return targetLanguage == TargetLanguage.Spirv
-                        ? context.AtomicMinS32(Sb, binding, Const(0), wordOffset, value)
-                        : EmitCasLoop(context, wordOffset, binding, word => context.IMinimumS32(word, value));
+                    return context.AtomicMinS32(Sb, binding, Const(0), wordOffset, value);
                 case IrOp.AtomicMinU32:
                     return context.AtomicMinU32(Sb, binding, Const(0), wordOffset, value);
                 case IrOp.AtomicOr:

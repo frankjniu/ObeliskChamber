@@ -1,10 +1,10 @@
-// Three transforms that replace one operation with a call to a generated helper function (HelperFunctionManager). They are:
+// Two transforms that replace one operation with a call to a generated helper function (HelperFunctionManager). They are:
 // - ShufflePass: warp shuffles (index, down, up, xor) become our portable shuffle helpers, which emulate a 32-lane warp on the
 //   host's subgroup size and give the "lane valid" result as an out argument.
 // - SharedStoreSmallIntCas: 8- and 16-bit stores to shared memory become a compare-and-swap loop on the 32-bit word, since
 //   other invocations may write the rest of the word at the same time (compute only).
-// - SharedAtomicSignedCas: signed min/max atomics on shared memory become a compare-and-swap loop, for targets other than
-//   SPIR-V (compute only).
+// (Upstream's SharedAtomicSignedCas, a compare-and-swap loop for signed shared min/max on targets other than SPIR-V, is gone:
+// SPIR-V has those atomics.)
 //
 // Derived from Ryujinx's Translation/Transforms/ShufflePass, SharedStoreSmallIntCas and SharedAtomicSignedCas (MIT,
 // Copyright (c) Ryujinx Team and Contributors) with the same results. The helper is registered before the call is built, and
@@ -35,7 +35,7 @@ namespace Nx.Shaders.Passes
 
     class ShufflePass : ITransformPass
     {
-        public static bool IsEnabled(IGpuAccessor gpuAccessor, ShaderStage stage, TargetLanguage targetLanguage, FeatureFlags usedFeatures)
+        public static bool IsEnabled(IGpuAccessor gpuAccessor, ShaderStage stage, FeatureFlags usedFeatures)
         {
             return usedFeatures.HasFlag(FeatureFlags.Shuffle);
         }
@@ -76,7 +76,7 @@ namespace Nx.Shaders.Passes
 
     class SharedStoreSmallIntCas : ITransformPass
     {
-        public static bool IsEnabled(IGpuAccessor gpuAccessor, ShaderStage stage, TargetLanguage targetLanguage, FeatureFlags usedFeatures)
+        public static bool IsEnabled(IGpuAccessor gpuAccessor, ShaderStage stage, FeatureFlags usedFeatures)
         {
             return stage == ShaderStage.Compute && usedFeatures.HasFlag(FeatureFlags.SharedMemory);
         }
@@ -113,50 +113,6 @@ namespace Nx.Shaders.Passes
             int functionId = context.Hfm.GetOrCreateFunctionId(helper, memoryId.Value);
 
             return HelperCall.Replace(node, store, null, [Const(functionId), byteOffset, value]);
-        }
-    }
-
-    class SharedAtomicSignedCas : ITransformPass
-    {
-        public static bool IsEnabled(IGpuAccessor gpuAccessor, ShaderStage stage, TargetLanguage targetLanguage, FeatureFlags usedFeatures)
-        {
-            // SPIR-V has signed atomic min/max on shared memory.
-            return targetLanguage != TargetLanguage.Spirv && stage == ShaderStage.Compute && usedFeatures.HasFlag(FeatureFlags.SharedMemory);
-        }
-
-        public static LinkedListNode<INode> RunPass(TransformContext context, LinkedListNode<INode> node)
-        {
-            Operation atomic = (Operation)node.Value;
-
-            HelperFunctionName helper;
-
-            switch (atomic.Inst)
-            {
-                case IrOp.AtomicMaxS32:
-                    helper = HelperFunctionName.SharedAtomicMaxS32;
-                    break;
-                case IrOp.AtomicMinS32:
-                    helper = HelperFunctionName.SharedAtomicMinS32;
-                    break;
-                default:
-                    return node;
-            }
-
-            if (atomic.StorageKind != StorageKind.SharedMemory)
-            {
-                return node;
-            }
-
-            Operand result = atomic.Dest;
-            Operand memoryId = atomic.GetSource(0);
-            Operand byteOffset = atomic.GetSource(1);
-            Operand value = atomic.GetSource(2);
-
-            Debug.Assert(memoryId.Type == OperandType.Constant);
-
-            int functionId = context.Hfm.GetOrCreateFunctionId(helper, memoryId.Value);
-
-            return HelperCall.Replace(node, atomic, result, [Const(functionId), byteOffset, value]);
         }
     }
 }

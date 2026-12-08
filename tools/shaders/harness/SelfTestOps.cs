@@ -199,7 +199,7 @@ namespace SpirvHarness
             Op("match_all_nopred", b => b.A("MATCH", "ALL", R(0), R(4)));
             Op("cmp_const_first", b => { b.A("FSET", "LT.AND", R(11), R(5), R(6), PT); b.A("ISETP", "NE.U32.AND", P(1), PT, I(0), R(11), PT); b.A("ISETP", "NE.AND", P(2), PT, R(11), I(0), PT);
                 b.A("SEL", "", R(0), I(1), I(0), P(1)); b.A("SEL", "", R(1), I(1), I(0), P(2)); });
-            // XMAD-style 16-bit partial products (the IR shape XmadOptimizer folds; Ampere code reaches it only through registers)
+            // XMAD-style 16-bit partial products (the IR shape the former XmadOptimizer folded; Ampere code reaches it only through registers)
             Op("xmad_shape", b => { b.A("LOP3", "LUT", R(11), R(9), I(0xffff), RZr(), I(0xc0), NPT); b.A("LOP3", "LUT", R(12), R(10), I(0xffff), RZr(), I(0xc0), NPT); b.A("IMAD", "", R(13), R(11), R(12), R(7));
                 b.A("SHF", "R.U32.HI", R(14), RZr(), I(16), R(10)); b.A("IMAD", "", R(15), R(11), R(14), RZr()); b.A("LOP3", "LUT", R(16), R(15), I(0xffff), RZr(), I(0xc0), NPT); b.A("SHF", "L.U32", R(17), R(10), I(16), RZr());
                 b.A("LOP3", "LUT", R(18), R(16), R(17), RZr(), I(0xfc), NPT); b.A("SHF", "R.U32.HI", R(19), RZr(), I(16), R(9)); b.A("SHF", "R.U32.HI", R(20), RZr(), I(16), R(18)); b.A("IMAD", "", R(21), R(19), R(20), RZr());

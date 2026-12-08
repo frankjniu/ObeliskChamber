@@ -1,5 +1,5 @@
 // One decoded program on its way to a shader: the translator's second half. Translate emits the IR (Translator.cs),
-// builds each function's CFG, finds the arguments of called functions, puts each function in SSA form and runs the
+// builds each function's CFG, puts each function in SSA form and runs the
 // optimizer and transforms on it, then structurizes the functions and generates SPIR-V. It also holds what
 // the caller sets between stages before translating (the next stage, for unused outputs and passthrough attributes;
 // whether this is the last vertex-pipeline stage; the vertex stage of geometry as compute), merges a VertexA program
@@ -33,7 +33,6 @@ namespace Ryujinx.Graphics.Shader.Translation
         public readonly ResourceManager ResourceManager;
         public readonly IGpuAccessor GpuAccessor;
         public readonly TargetApi TargetApi;
-        public readonly TargetLanguage TargetLanguage;
         public readonly ShaderStage Stage;
         public readonly ref FeatureFlags UsedFeatures;   // the program's, which transforms may add to
 
@@ -44,7 +43,6 @@ namespace Ryujinx.Graphics.Shader.Translation
             ResourceManager resourceManager,
             IGpuAccessor gpuAccessor,
             TargetApi targetApi,
-            TargetLanguage targetLanguage,
             ShaderStage stage,
             ref FeatureFlags usedFeatures)
         {
@@ -54,7 +52,6 @@ namespace Ryujinx.Graphics.Shader.Translation
             ResourceManager = resourceManager;
             GpuAccessor = gpuAccessor;
             TargetApi = targetApi;
-            TargetLanguage = targetLanguage;
             Stage = stage;
             UsedFeatures = ref usedFeatures;
         }
@@ -266,19 +263,13 @@ namespace Ryujinx.Graphics.Shader.Translation
                 usedFeatures |= FeatureFlags.VtgAsCompute;
             }
 
-            // Every function's CFG first, and the register arguments of the called ones (main, 0, has none), since calls
-            // are fixed up with the callee's.
+            // Every function's CFG first. The Ampere front end emits one function, main (its CALL/RET stay inside main), so
+            // upstream's register arguments of called functions (RegisterUsage) are gone: functions[0] is the only one here.
             ControlFlowGraph[] cfgs = new ControlFlowGraph[functions.Length];
-            RegisterUsage.FunctionRegisterUsage[] frus = new RegisterUsage.FunctionRegisterUsage[functions.Length];
 
             for (int i = 0; i < functions.Length; i++)
             {
                 cfgs[i] = ControlFlowGraph.Create(functions[i].Code);
-
-                if (i != 0)
-                {
-                    frus[i] = RegisterUsage.RunPass(cfgs[i]);
-                }
             }
 
             // Filled in as each function is done; helper functions the passes generate are added after them.
@@ -295,19 +286,8 @@ namespace Ryujinx.Graphics.Shader.Translation
             {
                 ControlFlowGraph cfg = cfgs[i];
 
-                int inArgumentsCount = 0;
-                int outArgumentsCount = 0;
-
-                if (i != 0)
-                {
-                    inArgumentsCount = frus[i].InArguments.Length;
-                    outArgumentsCount = frus[i].OutArguments.Length;
-                }
-
                 if (cfg.Blocks.Length != 0)
                 {
-                    RegisterUsage.FixupCalls(cfg.Blocks, frus);
-
                     Dominance.FindDominators(cfg);
                     Dominance.FindDominanceFrontiers(cfg.Blocks);
 
@@ -320,7 +300,6 @@ namespace Ryujinx.Graphics.Shader.Translation
                         resourceManager,
                         GpuAccessor,
                         Options.TargetApi,
-                        Options.TargetLanguage,
                         Definitions.Stage,
                         ref usedFeatures);
 
@@ -328,7 +307,7 @@ namespace Ryujinx.Graphics.Shader.Translation
                     TransformPasses.RunPass(context);
                 }
 
-                funcs[i] = new Function(cfg.Blocks, $"fun{i}", false, inArgumentsCount, outArgumentsCount);
+                funcs[i] = new Function(cfg.Blocks, $"fun{i}", false, 0, 0);
             }
 
             return Generate(
@@ -359,7 +338,6 @@ namespace Ryujinx.Graphics.Shader.Translation
                 attributeUsage,
                 definitions,
                 resourceManager,
-                Options.TargetLanguage,
                 Options.Flags.HasFlag(TranslationFlags.DebugMode));
 
             int geometryVerticesPerPrimitive = Definitions.OutputTopology switch
@@ -401,8 +379,6 @@ namespace Ryujinx.Graphics.Shader.Translation
 
             return Options.TargetLanguage switch
             {
-                // The GLSL back end (Ryujinx's CodeGen/Glsl) is gone: for GLSL text, run spirv-cross --vulkan-semantics on the SPIR-V.
-                TargetLanguage.Glsl => throw new NotSupportedException("GLSL output was removed; translate to SPIR-V and use spirv-cross --vulkan-semantics"),
                 TargetLanguage.Spirv => new ShaderProgram(info, TargetLanguage.Spirv, Nx.Shaders.Backend.SpirvBackend.Generate(sInfo, parameters)),
                 _ => throw new NotImplementedException(Options.TargetLanguage.ToString()),
             };

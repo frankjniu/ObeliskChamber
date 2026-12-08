@@ -24,14 +24,9 @@ namespace Nx.Shaders.Passes
         {
             BasicBlock[] blocks = context.Blocks;
 
-            foreach (BasicBlock block in blocks)
-            {
-                XmadOptimizer.RunPass(block);
-            }
-
             Simplify(blocks, context.ResourceManager);
 
-            GlobalToStorage.RunPass(context.Hfm, blocks, context.ResourceManager, context.GpuAccessor, context.TargetLanguage);
+            GlobalToStorage.RunPass(context.Hfm, blocks, context.ResourceManager, context.GpuAccessor);
 
             bool hostHasFloat64 = context.GpuAccessor.QueryHostSupportsShaderFloat64();
 

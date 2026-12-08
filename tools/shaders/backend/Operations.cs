@@ -126,11 +126,9 @@ namespace Nx.Shaders.Backend
                 case IrOp.LoopContinue: e.Branch(e.Loops[EnclosingLoop(e)].Continue); return Value.None;
                 case IrOp.Comment: return Value.None;
 
-                // Geometry, interlock, barriers.
+                // Geometry, barriers.
                 case IrOp.EmitVertex: e.EmitVertex(); return Value.None;
                 case IrOp.EndPrimitive: e.EndPrimitive(); return Value.None;
-                case IrOp.FSIBegin: if (e.Host.SupportsFragmentShaderInterlock) { e.BeginInvocationInterlockEXT(); } return Value.None;
-                case IrOp.FSIEnd: if (e.Host.SupportsFragmentShaderInterlock) { e.EndInvocationInterlockEXT(); } return Value.None;
                 case IrOp.Barrier: return Barrier(e);
                 case IrOp.GroupMemoryBarrier: return MemoryBarrier(e, Scope.Workgroup);
                 case IrOp.MemoryBarrier: return MemoryBarrier(e, Scope.Device);

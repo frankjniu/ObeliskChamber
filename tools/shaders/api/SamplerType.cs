@@ -74,40 +74,6 @@ namespace Ryujinx.Graphics.Shader
                 }
             }
 
-            public string GlslSamplerTypeName
-            {
-                get
-                {
-                    string typeName = (type & SamplerType.Mask) switch
-                    {
-                        SamplerType.None => "sampler",
-                        SamplerType.Texture1D => "sampler1D",
-                        SamplerType.TextureBuffer => "samplerBuffer",
-                        SamplerType.Texture2D => "sampler2D",
-                        SamplerType.Texture3D => "sampler3D",
-                        SamplerType.TextureCube => "samplerCube",
-                        _ => throw new ArgumentException($"Invalid sampler type \"{type}\"."),
-                    };
-
-                    if ((type & SamplerType.Multisample) != 0)
-                    {
-                        typeName += "MS";
-                    }
-
-                    if ((type & SamplerType.Array) != 0)
-                    {
-                        typeName += "Array";
-                    }
-
-                    if ((type & SamplerType.Shadow) != 0)
-                    {
-                        typeName += "Shadow";
-                    }
-
-                    return typeName;
-                }
-            }
-
             public string GlslTextureTypeName
             {
                 get

@@ -143,17 +143,17 @@ namespace SpirvHarness
             Gs("gs_layer", b => { b.A("ALD","",R(0),A(0x70),R(RZ)); b.A("AST","",A(0x70),R(0)); b.A("AST","",A(0x64),R(0)); b.A("AST","",A(0x2c0),R(0)); b.A("ALD","",R(1),A(0x2c0),R(RZ)); b.A("AST","",A(0x80),R(1)); b.A("OUT","EMIT",R(14),R(RZ),R(14)); b.A("OUT","EMIT_THEN_CUT",R(14),R(RZ),R(14)); });
             Gs("gs_empty", b => { b.A("OUT","EMIT",R(14),R(RZ),R(14)); b.A("OUT","CUT",R(RZ),R(14),R(RZ)); });
 
-            // language, unnormalized coordinates, gather bias precision, no snorm buffer formats, vector indexing bug, no gather
+            // unnormalized coordinates, gather bias precision, no snorm buffer formats, vector indexing bug, no gather
             // offsets, no separate samplers, non-constant offsets supported, every sampler a buffer, format, draw parameters from built-ins, debug
-            var variants = new (string tag, TargetLanguage lang, bool notNorm, int gatherBias, bool noSnorm, bool vecBug, bool noGatherOff, bool noSep, bool nonConstOk, bool buf, TextureFormat fmt, bool dpBuiltIns, bool debug)[] {
-                ("d",  TargetLanguage.Spirv, false, 0, false, false, false, false, false, false, TextureFormat.R8G8B8A8Unorm, true,  false),
-                ("h",  TargetLanguage.Spirv, true,  8, true,  true,  true,  false, false, false, TextureFormat.R8G8B8A8Snorm, false, false),
-                ("h2", TargetLanguage.Spirv, true,  4, true,  false, false, true,  true,  true,  TextureFormat.R16Snorm, true,  false),
-                ("hb", TargetLanguage.Spirv, false, 2, true,  true,  false, false, false, true,  TextureFormat.R16G16B16A16Snorm, true,  true),
-                ("hn", TargetLanguage.Spirv, true,  0, true,  false, false, true,  false, true,  TextureFormat.R8Unorm, false, false),
+            var variants = new (string tag, bool notNorm, int gatherBias, bool noSnorm, bool vecBug, bool noGatherOff, bool noSep, bool nonConstOk, bool buf, TextureFormat fmt, bool dpBuiltIns, bool debug)[] {
+                ("d",  false, 0, false, false, false, false, false, false, TextureFormat.R8G8B8A8Unorm, true,  false),
+                ("h",  true,  8, true,  true,  true,  false, false, false, TextureFormat.R8G8B8A8Snorm, false, false),
+                ("h2", true,  4, true,  false, false, true,  true,  true,  TextureFormat.R16Snorm, true,  false),
+                ("hb", false, 2, true,  true,  false, false, false, true,  TextureFormat.R16G16B16A16Snorm, true,  true),
+                ("hn", true,  0, true,  false, false, true,  false, true,  TextureFormat.R8Unorm, false, false),
                 // the format and flag combinations of the former GLSL variants g and gd, as SPIR-V
-                ("gv",  TargetLanguage.Spirv, true,  8, true,  true,  true,  false, false, true,  TextureFormat.R8G8Snorm, false, false),
-                ("gdv", TargetLanguage.Spirv, false, 0, false, false, false, false, false, false, TextureFormat.R8G8B8A8Unorm, true,  false),
+                ("gv",  true,  8, true,  true,  true,  false, false, true,  TextureFormat.R8G8Snorm, false, false),
+                ("gdv", false, 0, false, false, false, false, false, false, TextureFormat.R8G8B8A8Unorm, true,  false),
             };
             // vertex attribute formats for vertex-as-compute: 0 float, 1 packed, 2 packed rgb10a2 signed sint, 3 rgb10a2 signed
             // normalized (float), 4 sint, 5 uint, 6..7 float
@@ -171,7 +171,6 @@ namespace SpirvHarness
             {
                 cases.Add(new Case($"tex.{name}.{v.tag}" + (asCompute ? ".ac" : ""), e =>
                 {
-                    e.Lang = v.lang;
                     if (v.debug) e.Flags |= TranslationFlags.DebugMode;
                     TestHost h = e.Host;
                     h.NotNormalized = v.notNorm; h.GatherBiasPrecision = v.gatherBias; h.NoSnormBuffer = v.noSnorm; h.VectorIndexingBug = v.vecBug;
@@ -294,20 +293,20 @@ namespace SpirvHarness
             F("phi_undef", b => { b.G(0,false,"BRA","",L(b.N+3)); b.A("MOV","",R(20),C(0,0x110)); b.A("MOV","",R(21),C(0,0x114)); b.A("LDG","E",R(0),M(20,8)); b.A("LDG","E",R(1),M(20)); b.A("LDG","E.U8",R(2),M(20,4)); });
             F("phi_undef_sum", b => { b.G(0,false,"BRA","",L(b.N+3)); b.A("IADD3","",R(20),R(4),C(0,0x110),R(RZ)); b.A("MOV","",R(21),C(0,0x114)); b.A("LDG","E",R(0),M(20,8)); });
 
-            // language and API, unaligned storage buffers, no separate samplers, every sampler 1D
-            var variants = new (string tag, TargetLanguage lang, TargetApi api, bool unal, bool nosep, bool s1d)[] {
-                ("spv", TargetLanguage.Spirv, TargetApi.Vulkan, false, false, false),
-                ("unal", TargetLanguage.Spirv, TargetApi.Vulkan, true, false, false),
-                ("nosep", TargetLanguage.Spirv, TargetApi.Vulkan, false, true, false),
-                ("s1d", TargetLanguage.Spirv, TargetApi.Vulkan, false, false, true),
-                ("spvgl", TargetLanguage.Spirv, TargetApi.OpenGL, false, false, false), // the former GLSL variant ogl's API, as SPIR-V
+            // API, unaligned storage buffers, no separate samplers, every sampler 1D
+            var variants = new (string tag, TargetApi api, bool unal, bool nosep, bool s1d)[] {
+                ("spv", TargetApi.Vulkan, false, false, false),
+                ("unal", TargetApi.Vulkan, true, false, false),
+                ("nosep", TargetApi.Vulkan, false, true, false),
+                ("s1d", TargetApi.Vulkan, false, false, true),
+                ("spvgl", TargetApi.OpenGL, false, false, false), // the former GLSL variant ogl's API, as SPIR-V
             };
             foreach (var (name, stage, emit) in progs)
             foreach (var v in variants)
             {
                 cases.Add(new Case($"mem.{name}.{v.tag}", e =>
                 {
-                    e.Lang = v.lang; e.Api = v.api;
+                    e.Api = v.api;
                     e.Host.UnalignedStorage = v.unal; e.Host.NoSeparateSampler = v.nosep; e.Host.Sampler1D = v.s1d;
                     e.Out("", e.Make(stage, emit, new Spec { FragmentImap = 0 }).Translate());
                 }));

@@ -24,7 +24,7 @@ namespace Nx.Shaders.Passes
 {
     class TexturePass : ITransformPass
     {
-        public static bool IsEnabled(IGpuAccessor gpuAccessor, ShaderStage stage, TargetLanguage targetLanguage, FeatureFlags usedFeatures)
+        public static bool IsEnabled(IGpuAccessor gpuAccessor, ShaderStage stage, FeatureFlags usedFeatures)
         {
             return true;
         }

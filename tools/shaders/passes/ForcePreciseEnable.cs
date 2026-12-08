@@ -14,7 +14,7 @@ namespace Nx.Shaders.Passes
 {
     class ForcePreciseEnable : ITransformPass
     {
-        public static bool IsEnabled(IGpuAccessor gpuAccessor, ShaderStage stage, TargetLanguage targetLanguage, FeatureFlags usedFeatures)
+        public static bool IsEnabled(IGpuAccessor gpuAccessor, ShaderStage stage, FeatureFlags usedFeatures)
         {
             return stage == ShaderStage.Fragment && gpuAccessor.QueryHostReducedPrecision();
         }

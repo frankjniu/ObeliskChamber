@@ -127,17 +127,17 @@ namespace SpirvHarness
             Action<B> tcsBody = b => { b.A("S2R", "", R(20), SR("SR_INVOCATIONID")); b.A("AST", "P", A(0x20), R(4)); b.A("AST", "P", A(0x30), R(4)); b.A("ALD", "", R(5), A(0x80), R(20)); b.A("AST", "", A(0x80), R(5)); b.A("AST", "", A(0x70), R(5)); };
             Action<B> tesBody = b => { b.A("ALD", "P", R(5), A(0x20)); b.A("ALD", "P", R(6), A(0x30)); b.A("ALD", "", R(7), A(0x2f0)); b.A("ALD", "", R(8), A(0x80), R(RZ)); b.A("FADD", "", R(0), R(5), R(7)); b.A("FADD", "", R(1), R(6), R(8)); VsOut(b); b.A("AST", "", A(0x80), R(0)); };
 
-            // host / state setups: language, API, debug, state, host tfb, tfb on, gs passthrough, viewport mask, bgra, depth clip, layer and viewport index from VTG
-            var variants = new (string tag, TargetLanguage lang, TargetApi api, bool debug, Func<GpuGraphicsState?> state, bool hostTfb, bool tfb, bool gsPass, bool vpMask, bool bgra, bool depthClip, bool layerVT, bool vpIdxVT)[] {
-                ("d", TargetLanguage.Spirv, TargetApi.Vulkan, false, () => null, false, false, false, false, true, true, true, true),
-                ("a", TargetLanguage.Spirv, TargetApi.Vulkan, false, () => State(InputTopology.Lines, AlphaTestOp.Less, 0.5f, true, true, true, true, true), true, true, false, true, false, false, false, false),
-                ("b", TargetLanguage.Spirv, TargetApi.Vulkan, false, () => State(InputTopology.LinesAdjacency, AlphaTestOp.Never, 0f, false, false, true, false, false), false, true, true, false, false, true, true, false),
-                ("e", TargetLanguage.Spirv, TargetApi.Vulkan, true, () => State(InputTopology.Points, AlphaTestOp.GreaterOrEqual, 0.25f, false, true, true, false, false), true, true, false, false, false, true, false, false),
-                ("h", TargetLanguage.Spirv, TargetApi.OpenGL, false, () => State(InputTopology.Lines, AlphaTestOp.LessOrEqual, 0.1f, false, false, false, false, false), false, false, true, false, true, false, true, false),
-                ("i", TargetLanguage.Spirv, TargetApi.Vulkan, false, () => State(InputTopology.Triangles, AlphaTestOp.Greater, 0.6f, false, true, true, true, false), false, true, false, true, false, false, true, true),
+            // host / state setups: API, debug, state, host tfb, tfb on, gs passthrough, viewport mask, bgra, depth clip, layer and viewport index from VTG
+            var variants = new (string tag, TargetApi api, bool debug, Func<GpuGraphicsState?> state, bool hostTfb, bool tfb, bool gsPass, bool vpMask, bool bgra, bool depthClip, bool layerVT, bool vpIdxVT)[] {
+                ("d", TargetApi.Vulkan, false, () => null, false, false, false, false, true, true, true, true),
+                ("a", TargetApi.Vulkan, false, () => State(InputTopology.Lines, AlphaTestOp.Less, 0.5f, true, true, true, true, true), true, true, false, true, false, false, false, false),
+                ("b", TargetApi.Vulkan, false, () => State(InputTopology.LinesAdjacency, AlphaTestOp.Never, 0f, false, false, true, false, false), false, true, true, false, false, true, true, false),
+                ("e", TargetApi.Vulkan, true, () => State(InputTopology.Points, AlphaTestOp.GreaterOrEqual, 0.25f, false, true, true, false, false), true, true, false, false, false, true, false, false),
+                ("h", TargetApi.OpenGL, false, () => State(InputTopology.Lines, AlphaTestOp.LessOrEqual, 0.1f, false, false, false, false, false), false, false, true, false, true, false, true, false),
+                ("i", TargetApi.Vulkan, false, () => State(InputTopology.Triangles, AlphaTestOp.Greater, 0.6f, false, true, true, true, false), false, true, false, true, false, false, true, true),
                 // the state setups of the former GLSL variants c and f (the only TrianglesAdjacency, Equal and NotEqual runs), as SPIR-V
-                ("cv", TargetLanguage.Spirv, TargetApi.OpenGL, false, () => State(InputTopology.TrianglesAdjacency, AlphaTestOp.Equal, 1f, true, true, false, true, false), false, true, false, true, true, false, false, true),
-                ("fv", TargetLanguage.Spirv, TargetApi.Vulkan, false, () => State(InputTopology.Triangles, AlphaTestOp.NotEqual, 0.75f, true, false, false, true, true), false, true, false, true, false, false, true, true),
+                ("cv", TargetApi.OpenGL, false, () => State(InputTopology.TrianglesAdjacency, AlphaTestOp.Equal, 1f, true, true, false, true, false), false, true, false, true, true, false, false, true),
+                ("fv", TargetApi.Vulkan, false, () => State(InputTopology.Triangles, AlphaTestOp.NotEqual, 0.75f, true, false, false, true, true), false, true, false, true, false, false, true, true),
             };
 
             var scenarios = new List<(string name, Action<Env> run)>();
@@ -179,7 +179,7 @@ namespace SpirvHarness
                 {
                     cases.Add(new Case($"drv.{name}.{v.tag}", e =>
                     {
-                        e.Lang = v.lang; e.Api = v.api;
+                        e.Api = v.api;
                         if (v.debug) e.Flags |= TranslationFlags.DebugMode;
                         TestHost h = e.Host;
                         h.State = v.state(); h.HostTransformFeedback = v.hostTfb; h.TransformFeedback = v.tfb; h.GsPassthrough = v.gsPass; h.ViewportMask = v.vpMask;

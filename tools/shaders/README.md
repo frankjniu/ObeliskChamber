@@ -64,8 +64,7 @@ of each program's outputs (SPIR-V, plus messages, queries and any error text) wi
 prints pass and fail counts and exits 1 on any difference; flags limit the run to one option set. `--update` rewrites the file: a
 changed line is a changed translation, so review the diff before committing it. The programs are written in the harness; nothing
 comes from a game. They reached every translator line the retired Maxwell stand-in corpus (`corpus/sascha_dksh`, in git history)
-reached through Ampere code. `XmadOptimizer` is not reached: its patterns never form from Ampere code, where every result goes
-through a copy.
+reached through Ampere code.
 
 ### Differences from Wonder's harness
 
@@ -241,7 +240,7 @@ header (MIT, Copyright (c) Ryujinx Team and Contributors); the types keep Ryujin
   reflection (161 overloads, 210 calls), and again on the earlier scratch sets (also with an extra descriptor set for arrays),
   since the sample corpus reaches few of these paths.
 - Ryujinx's GLSL back end (`CodeGen/Glsl` with its helper functions, and `Ryujinx.Common`'s `EmbeddedResources` that loaded them) is
-  gone, with no replacement: `TargetLanguage.Glsl` now throws `NotSupportedException`, and the harness has no `--glsl` any more. For
+  gone, with no replacement (`TargetLanguage.Glsl` is gone too, below), and the harness has no `--glsl` any more. For
   GLSL text to read, run `spirv-cross --vulkan-semantics` on the SPIR-V. The self-tests' GLSL variants went with it (5,796 of the
   24,500 expectations); every other expectation is unchanged. The setups only they ran (driver `c` and `f`: TrianglesAdjacency,
   alpha test Equal and NotEqual; texture `g` and `gd`: their format and flag combinations; memory `ogl`: the OpenGL API) came
@@ -282,6 +281,15 @@ header (MIT, Copyright (c) Ryujinx Team and Contributors); the types keep Ryujin
 - The vendored folder `tools/shaders/translator` is gone: its project is `translate/NxShaderTranslator.csproj` (assembly
   `Nx.Shaders.Translator`, was `Ryujinx.Graphics.Shader`), with the framework, language version and output paths of its
   `Directory.Build.props` in `translate/Directory.Build.props`; its licence copy duplicated `licenses/LICENSE.Ryubing.MIT`.
+- Code Ampere input cannot reach is gone (self-test expectations unchanged): `TargetLanguage.Glsl` and `Arb` and every branch on
+  the target language (the CAS loops for signed min/max atomics in GlobalToStorage, the `SharedAtomicSignedCas` transform and its
+  helpers, the structurizer's non-SPIR-V call arguments), the unused GLSL name strings (`GlslSamplerTypeName`, the topologies'
+  `GlslString`, the tessellation enums' `Glsl`), `ShaderProgram`'s text code, the back end's fragment shader interlock (no
+  front-end op makes `FSIBegin`/`FSIEnd`; the IR ops and their emitter helpers stay, since the self-tests list every helper),
+  `XmadOptimizer` (its 16-bit partial product patterns never form: no Ampere emitter masks a multiply's operands by 0xffff, and
+  register values always come through a copy), `RegisterUsage` (an Ampere program is one function; CALL/RET stay inside main),
+  and the harness's Switch 1 control-section reads. The `TargetApi.OpenGL` branches stay: the self-tests' `h`, `cv` and
+  `spvgl` variants reach them.
 
 Each replacement writes byte-identical output to the code it replaced, checked on the game corpus on a PC (12,009 of 12,009 modules
 identical in a byte comparison of the two `spirv` output folders, also with `--debug-mode` for the structurizer). Until the Maxwell path

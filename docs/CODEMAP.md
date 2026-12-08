@@ -27,7 +27,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `build_fefw.ps1` (42) Configure + build ObeliskChamber.exe into game-build\fefw\build\<config> (runtime sources are compiled in;
 - `make-release-linux.sh` (158)
-- `make-release.ps1` (250) Packs the player zip: no game code or data in it.
+- `make-release.ps1` (252) Packs the player zip: no game code or data in it.
 
 ## launcher
 
@@ -819,17 +819,17 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `IGpuAccessor.cs` (509) What the translator asks of "the GPU" (the harness's StaticGpuAccessor answers): constant buffer 1, compute sizes, the graphics state, host capabilities, texture types and forma...
 - `ILogger.cs` (22) Where the translator's messages go: Log(message), which by default writes nothing.
 - `InlineArrays.cs` (32) Fixed-length arrays held inline in a struct, for the graphics state (32 vertex attribute types, 8 fragment output types) and the layouts of the support and vertex info buffers (...
-- `InputTopology.cs` (52) The primitive topology a geometry shader reads, and its vertex counts (with and without adjacency).
-- `OutputTopology.cs` (29) The primitive topology a geometry shader writes (points, line strip, triangle strip), with upstream's values.
+- `InputTopology.cs` (42) The primitive topology a geometry shader reads, and its vertex counts (with and without adjacency).
+- `OutputTopology.cs` (14) The primitive topology a geometry shader writes (points, line strip, triangle strip), with upstream's values.
 - `ResourceReservationCounts.cs` (28) How many bindings of each kind the translator reserves ahead of the game's (support buffer, transform feedback and vertex- as-compute buffers), for a given emulation setup.
-- `SamplerType.cs` (175) A texture's dimensionality (1D, buffer, 2D, 3D, cube) with array, multisample and shadow flags, and the names made from it.
+- `SamplerType.cs` (141) A texture's dimensionality (1D, buffer, 2D, 3D, cube) with array, multisample and shadow flags, and the names made from it.
 - `SetBindingPair.cs` (9) A descriptor set and binding, as one value.
-- `ShaderProgram.cs` (40) A translated program: its info and its code (SPIR-V bytes).
+- `ShaderProgram.cs` (24) A translated program: its info and its code (SPIR-V bytes).
 - `ShaderProgramInfo.cs` (64) What a translated program uses, beside its code: its constant and storage buffers, textures and images, stage, geometry and thread counts, and the built-ins and outputs it uses.
 - `ShaderStage.cs` (42) The shader stages (compute, vertex, tessellation control and evaluation, geometry, fragment), with upstream's values, and the stage tests.
 - `SupportBuffer.cs` (107) The support buffer (uniform binding 0, std140): alpha test, BGRA flags, viewport inverse and size, render scales, transform feedback offsets and vertex count.
-- `TessPatchType.cs` (27) The tessellation patch types (isolines, triangles, quads), with upstream's values.
-- `TessSpacing.cs` (27) The tessellation spacings (equal, fractional even, fractional odd), with upstream's values.
+- `TessPatchType.cs` (14) The tessellation patch types (isolines, triangles, quads), with upstream's values.
+- `TessSpacing.cs` (14) The tessellation spacings (equal, fractional even, fractional odd), with upstream's values.
 - `TextureDescriptor.cs` (50) A texture or image of a translated program, as ShaderProgramInfo lists it: set, binding, sampler type, format, constant- buffer slot and handle, array length, separate sampler, ...
 - `TextureFormat.cs` (136) Image formats a translated program may declare, the GLSL format names (part of image resource names, which results.tsv lists and the runtime parses) and each format's component ...
 - `TextureHandle.cs` (130) How a texture handle packs its constant-buffer slots and offsets, and the texture and sampler ids in a packed handle.
@@ -848,7 +848,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `AstOperand.cs` (42) An AST operand: the IR operand's type and value, the variable type of a local, and a local's definition and use sets.
 - `AstOperation.cs` (99) An AST operation: instruction, storage kind, precise flag, index (a component index or mask) and sources, the first sourcesCount of which are uses and the rest definitions (out ...
 - `AstTextureOperation.cs` (55) An AST texture or image operation: an operation that also carries its sampler type, format, flags, and the texture's and a separate sampler's set and binding.
-- `HelperFunctionsMask.cs` (19) The helper functions a structured program asks the back end for (multiply-high, swizzle-add, fragment shader interlock), as flags;
+- `HelperFunctionsMask.cs` (18) The helper functions a structured program asks the back end for (multiply-high, swizzle-add), as flags;
 - `IAstNode.cs` (15) What every AST node offers: its parent block and its place in that block's linked list.
 - `StructuredFunction.cs` (47) One function of the structured program: its main block, name, return and argument types, and its local variables.
 - `StructuredProgramInfo.cs` (26) The structured program the back end reads: its functions (main first), the inputs and outputs it uses, and the helper functions it needs.
@@ -859,9 +859,9 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `Emitter.cs` (335) Our SPIR-V back end: the emitter, one per shader.
 - `Interface.cs` (382) Our SPIR-V back end: the shader's interface (inputs, outputs, built-ins, the gl_PerVertex blocks) and the IR-to-SPIR-V built-in map.
 - `Memory.cs` (219) Our SPIR-V back end: loads, stores and atomics on buffers, local and shared memory and interface variables.
-- `Operations.cs` (462) Our SPIR-V back end: one IR operation to SPIR-V.
+- `Operations.cs` (460) Our SPIR-V back end: one IR operation to SPIR-V.
 - `Resources.cs` (291) Our SPIR-V back end: resource declarations (constant and storage buffers, local and shared memory, textures, samplers, storage images) and a function's parameters and locals.
-- `SpirvBackend.cs` (418) Our SPIR-V back end: structured IR (Ryujinx's StructuredProgramInfo) to a SPIR-V 1.3 module, written with our writer (../spirv).
+- `SpirvBackend.cs` (407) Our SPIR-V back end: structured IR (Ryujinx's StructuredProgramInfo) to a SPIR-V 1.3 module, written with our writer (../spirv).
 - `Textures.cs` (467) Our SPIR-V back end: texture sampling, fetches, gathers and queries, and storage image loads, stores and atomics.
 
 ## tools/shaders/harness
@@ -873,9 +873,9 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `SelfTestEmitterHelpers.cs` (106) --self-tests program ei.emitter_insts: calls every EmitterContextInsts helper (translate/EmitterInsts.cs;
 - `SelfTestOps.cs` (664) --self-tests programs, op, sreg, attr and cf groups: AmpereEmit's dispatch case by case (every modifier and operand form its emitter tells apart, and the forms it rejects), ever...
 - `SelfTestPrograms.cs` (195) The --self-tests programs (SelfTests.cs runs them): synthetic Ampere instruction lists written here, nothing from any game.
-- `SelfTestTexMem.cs` (317) --self-tests programs, tex and mem groups: texture shapes, offsets (constant and not), gathers, queries and derivatives in fragment, vertex (also as compute) and compute stages ...
-- `SelfTests.cs` (390) --self-tests <out dir> [--update] [--expected <tsv>] [option set flags]: the committed check of the translator on Ampere input.
-- `StaticGpuAccessor.cs` (277) What Ryujinx's shader translator asks of "the GPU", answered from the shader file alone.
+- `SelfTestTexMem.cs` (316) --self-tests programs, tex and mem groups: texture shapes, offsets (constant and not), gathers, queries and derivatives in fragment, vertex (also as compute) and compute stages ...
+- `SelfTests.cs` (389) --self-tests <out dir> [--update] [--expected <tsv>] [option set flags]: the committed check of the translator on Ampere input.
+- `StaticGpuAccessor.cs` (268) What Ryujinx's shader translator asks of "the GPU", answered from the shader file alone.
 - `WarpTests.cs` (98) Synthetic, game-independent programs exercise the real Ampere -> SPIR-V path.
 
 ## tools/shaders/ir
@@ -908,20 +908,18 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `DrawParametersReplace.cs` (96) Vertex shaders: the NVN driver keeps the draw parameters (base vertex, base instance, draw index) in c[0] at bytes 0x640..0x648 (words 0x190..0x192).
 - `ForcePreciseEnable.cs` (45) Keeps small division-by-zero guards exact on hosts that run fragment shaders at reduced precision: in 1 / (x + c), the add is marked precise, so a small bias c is not rounded aw...
 - `GeometryToCompute.cs` (343) Geometry shaders run as compute (for hosts that emulate the geometry stage in compute): one invocation per input primitive and geometry-shader invocation (global id x = primitiv...
-- `GlobalToStorage.cs` (556) Global memory to storage buffers: Maxwell/Ampere shaders read and write buffers through 64-bit global addresses, which a Vulkan shader has no way to dereference.
-- `GlobalToStorageHelpers.cs` (518) The helper functions of the global-to-storage pass (GlobalToStorage.cs), for accesses it can't rewrite in place.
-- `HelperCallTransforms.cs` (162) Three transforms that replace one operation with a call to a generated helper function (HelperFunctionManager).
-- `HelperFunctionManager.cs` (453) The shader's generated helper functions: small IR functions the passes and transforms call instead of expanding an operation in place.
+- `GlobalToStorage.cs` (549) Global memory to storage buffers: Maxwell/Ampere shaders read and write buffers through 64-bit global addresses, which a Vulkan shader has no way to dereference.
+- `GlobalToStorageHelpers.cs` (508) The helper functions of the global-to-storage pass (GlobalToStorage.cs), for accesses it can't rewrite in place.
+- `HelperCallTransforms.cs` (118) Two transforms that replace one operation with a call to a generated helper function (HelperFunctionManager).
+- `HelperFunctionManager.cs` (433) The shader's generated helper functions: small IR functions the passes and transforms call instead of expanding an operation in place.
 - `IrUtil.cs` (180) Small IR helpers shared by our passes and the translator's transforms: input-load tests, "all sources are the same value", finding which phi source reaches a block under the sam...
-- `Optimizer.cs` (332) Our IR passes: the optimizer the translator runs on each function in SSA form.
-- `RegisterUsage.cs` (413) Register arguments of called functions (Maxwell CAL targets, before SSA).
+- `Optimizer.cs` (327) Our IR passes: the optimizer the translator runs on each function in SSA form.
 - `Simplification.cs` (176) Algebraic simplification of one operation: identities (x + 0, x * 1, x & ~0, x / 0, x - 0, x / 1, shifts by 0), absorbing constants (x & 0, x / ~0), a select on a constant condi...
 - `Ssa.cs` (343) SSA construction: renames the registers a function's operations read and write (GPRs, predicates, flags) to SSA locals.
 - `TexturePass.cs` (666) Texture operation fix-ups for the host and the render scale, run on every texture operation.
-- `TransformPasses.cs` (60) The translator's transforms: the passes that run once on each function after the optimizer, to lower what the target can't express directly.
+- `TransformPasses.cs` (59) The translator's transforms: the passes that run once on each function after the optimizer, to lower what the target can't express directly.
 - `VectorComponentSelect.cs` (100) For hosts whose drivers mis-compile a dynamically indexed vector in a uniform block: a constant-buffer load of vector element [i], with i not a constant, becomes a load of every...
 - `VertexToCompute.cs` (367) Vertex shaders run as compute (for hosts that emulate geometry or transform feedback stages in compute): the vertex inputs and outputs the fixed-function pipeline would provide ...
-- `XmadOptimizer.cs` (234) XMAD folding: Maxwell has no 32-bit integer multiply, so compilers spell x * y (+ z) as 16-bit XMAD partial products.
 
 ## tools/shaders/scripts
 
@@ -934,7 +932,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `Instruction.cs` (122) One SPIR-V instruction: opcode, result id, result type and operands.
 - `Module.cs` (253) A SPIR-V module being written: the sections of the logical layout (spec 2.4), result ids, and types and constants shared by content.
 - `Operands.cs` (96) Operands of a SPIR-V instruction: result ids (Instruction), literal numbers (LiteralInteger) and literal strings (LiteralString).
-- `Ops.cs` (549) The SPIR-V instructions the translator's back end emits, one method each, operands in the order the SPIR-V specification gives them (unified spec, "Instructions";
+- `Ops.cs` (547) The SPIR-V instructions the translator's back end emits, one method each, operands in the order the SPIR-V specification gives them (unified spec, "Instructions";
 
 ## tools/shaders/spirv/Khronos
 
@@ -945,7 +943,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `Builder.cs` (291) Our structurizer: builds one function's AST while the basic blocks are visited in order.
 - `Cleanup.cs` (157) Our structurizer: the last pass over a function's AST.
 - `GotoElimination.cs` (394) Our structurizer: removes the gotos Builder left, last first, by the method of Erosa and Hendren, "Taming Control Flow: A Structured Approach to Eliminating Goto Statements" (IC...
-- `Structurizer.cs` (374) Our structurizer: the translator's IR (basic blocks of operations, per function) to the structured AST our SPIR-V back end (../backend) reads: nested if/else/else-if and do-whil...
+- `Structurizer.cs` (372) Our structurizer: the translator's IR (basic blocks of operations, per function) to the structured AST our SPIR-V back end (../backend) reads: nested if/else/else-if and do-whil...
 
 ## tools/shaders/translate
 
@@ -962,18 +960,18 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `IoDefinition.cs` (49) An input or output the program uses: storage kind, I/O variable, location and component, compared by value (the program's set of them is a hash set keyed on this).
 - `MemoryDefinition.cs` (23) A local or shared memory array the program declares: name, element type and length.
 - `OperandInfo.cs` (36) The variable type of an AST operand: a local's own type, otherwise S32 for arguments, constants and undefined values.
-- `Options.cs` (88) What a translation is asked to make and what the host can do: the target language and API, the translation flags (compute, vertex A of a VertexA/VertexB pair, debug mode), the o...
+- `Options.cs` (86) What a translation is asked to make and what the host can do: the target language and API, the translation flags (compute, vertex A of a VertexA/VertexB pair, debug mode), the o...
 - `Register.cs` (65) Registers as the IR names them: general purpose registers (R0-R254, RZ = 255), predicates (P0-P6, PT = 7) and flags (the four condition code bits, then the Ampere uniform regist...
 - `ResourceManager.cs` (585) The resources a program uses and their bindings: constant buffers by slot, storage buffers by the constant buffer word their address was loaded from, textures and images by hand...
 - `ResourceReservations.cs` (201) Bindings the translator reserves ahead of the game's resources, and the per-vertex output layout of vertex and geometry shaders run as compute.
 - `ShaderDefinitions.cs` (315) What the translator knows about a program besides its code: the stage, compute work-group size, the graphics state at translation time (tessellation layout, alpha test, viewport...
 - `ShaderHeader.cs` (144) The Maxwell shader program header (SPH, 0x50 bytes before a graphics program's first instruction): stage, local memory sizes, geometry output topology and vertex count, the frag...
 - `ShaderProperties.cs` (117) The resources a program declares, as the resource manager adds them: constant and storage buffers by binding, textures and images by set and binding, local and shared memories b...
-- `ShaderTypes.cs` (182) Small shared types of the translator: the aggregate (element and vector) types resource and I/O definitions use, the feature flags a program collects while it is decoded and emi...
+- `ShaderTypes.cs` (180) Small shared types of the translator: the aggregate (element and vector) types resource and I/O definitions use, the feature flags a program collects while it is decoded and emi...
 - `StructureType.cs` (32) A structure type for a declared buffer: its fields (type, name, array length) in order.
 - `TextureDefinition.cs` (49) A texture or image the program declares: set, binding, array length, whether it has a separate sampler, name, sampler type, format and usage flags.
 - `Translator.cs` (263) The translator's first half: EmitShader turns a decoded program's functions into IR, one emitter context per function, with the output initialization at the start of main;
-- `TranslatorContext.cs` (504) One decoded program on its way to a shader: the translator's second half.
+- `TranslatorContext.cs` (480) One decoded program on its way to a shader: the translator's second half.
 
 ## tools/test
 

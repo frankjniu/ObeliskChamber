@@ -116,7 +116,6 @@ namespace SpirvHarness
     /// One self-test run: where its translations go and what they produced.
     sealed class Env
     {
-        public TargetLanguage Lang = TargetLanguage.Spirv;
         public TargetApi Api = TargetApi.Vulkan;
         public TranslationFlags Flags;
         public TestHost Host = new();
@@ -155,7 +154,7 @@ namespace SpirvHarness
             if (st == ShaderStage.Compute) gpu.SetCompute(64, 1, 1, 1024);
             lock (Gpus) Gpus.Add(gpu);
             TranslationFlags flags = Flags | s.Flags | (st == ShaderStage.Compute ? TranslationFlags.Compute : TranslationFlags.None);
-            var ctx = AmpereTranslator.CreateContext(gpu, new TranslationOptions(Lang, Api, flags), b.L, out var program, s.IndirectTargets, s.Cuda);
+            var ctx = AmpereTranslator.CreateContext(gpu, new TranslationOptions(TargetLanguage.Spirv, Api, flags), b.L, out var program, s.IndirectTargets, s.Cuda);
             lock (Programs) Programs.Add(program);
             return ctx;
         }
@@ -353,9 +352,9 @@ namespace SpirvHarness
             foreach (var (part, sp) in env.Outputs)
             {
                 string file = c.Name + (part == "" ? "" : "." + part);
-                byte[] bytes = sp.BinaryCode ?? (sp.Code != null ? Encoding.UTF8.GetBytes(sp.Code) : Array.Empty<byte>());
-                File.WriteAllBytes(Path.Combine(dir, file + (sp.BinaryCode != null ? ".spv" : ".glsl")), bytes);
-                byte[] head = Encoding.UTF8.GetBytes($"part '{part}' {(sp.BinaryCode != null ? "spirv" : "glsl")} {bytes.Length}\n");
+                byte[] bytes = sp.BinaryCode;
+                File.WriteAllBytes(Path.Combine(dir, file + ".spv"), bytes);
+                byte[] head = Encoding.UTF8.GetBytes($"part '{part}' spirv {bytes.Length}\n");
                 blob.Write(head);
                 blob.Write(bytes);
                 text.Append($"[{(part == "" ? "main" : part)}]\n").Append(Describe(sp.Info)).Append('\n');

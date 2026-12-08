@@ -16,7 +16,7 @@ namespace Nx.Shaders.Passes
 {
     class DrawParametersReplace : ITransformPass
     {
-        public static bool IsEnabled(IGpuAccessor gpuAccessor, ShaderStage stage, TargetLanguage targetLanguage, FeatureFlags usedFeatures)
+        public static bool IsEnabled(IGpuAccessor gpuAccessor, ShaderStage stage, FeatureFlags usedFeatures)
         {
             return stage == ShaderStage.Vertex;
         }

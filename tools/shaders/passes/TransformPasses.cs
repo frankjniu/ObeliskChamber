@@ -16,7 +16,7 @@ namespace Nx.Shaders.Passes
     interface ITransformPass
     {
         // Asked before the pass walks a function; usedFeatures is read at that moment (DrawParametersReplace can add to it).
-        abstract static bool IsEnabled(IGpuAccessor gpuAccessor, ShaderStage stage, TargetLanguage targetLanguage, FeatureFlags usedFeatures);
+        abstract static bool IsEnabled(IGpuAccessor gpuAccessor, ShaderStage stage, FeatureFlags usedFeatures);
 
         // Called for every operation (phis are skipped). Returns the node the walk goes on after: the node itself, or the
         // last node the pass put in its place.
@@ -32,7 +32,6 @@ namespace Nx.Shaders.Passes
             Run<VectorComponentSelect>(context);
             Run<TexturePass>(context);
             Run<SharedStoreSmallIntCas>(context);
-            Run<SharedAtomicSignedCas>(context);
             Run<ShufflePass>(context);
             Run<VertexToCompute>(context);
             Run<GeometryToCompute>(context);
@@ -40,7 +39,7 @@ namespace Nx.Shaders.Passes
 
         private static void Run<TPass>(TransformContext context) where TPass : ITransformPass
         {
-            if (!TPass.IsEnabled(context.GpuAccessor, context.Stage, context.TargetLanguage, context.UsedFeatures))
+            if (!TPass.IsEnabled(context.GpuAccessor, context.Stage, context.UsedFeatures))
             {
                 return;
             }

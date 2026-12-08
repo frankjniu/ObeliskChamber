@@ -18,16 +18,6 @@ namespace Ryujinx.Graphics.Shader
     {
         extension(InputTopology topology)
         {
-            public string GlslString => topology switch
-            {
-                InputTopology.Points => "points",
-                InputTopology.Lines => "lines",
-                InputTopology.LinesAdjacency => "lines_adjacency",
-                InputTopology.Triangles => "triangles",
-                InputTopology.TrianglesAdjacency => "triangles_adjacency",
-                _ => "points",
-            };
-            
             public int InputVertexCount => topology switch
             {
                 InputTopology.Points => 1,
