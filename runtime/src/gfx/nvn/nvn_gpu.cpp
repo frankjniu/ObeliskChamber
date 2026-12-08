@@ -37,6 +37,7 @@
 #include "nxrt/log.h"
 #include "nxrt/lowlat.h"
 #include "vk_gauges.h"
+#include "submit_timeline.h"
 #include "nvn_astc_gpu.h"
 #include "nvn_cmdq.h"
 #include "nvn_residency.h"
@@ -96,7 +97,13 @@ struct Slot {
     // waits for it (nvn_astc_gpu.cpp lands a transcode only once the value is reached, so the wait is for memory visibility, not time).
     VkSemaphore wait_sem = VK_NULL_HANDLE;
     uint64_t wait_value = 0;
+    // [prof] submit_timeline (submit_timeline.h), QPC ticks, 0 outside its window: main queued the submission, the render thread began and
+    // ended recording it, it went to vkQueueSubmit2
+    uint64_t tl_enq = 0, tl_rec0 = 0, tl_rec1 = 0, tl_sub = 0;
 };
+
+// [prof] submit_timeline: when main queued the submission the render thread is about to record (queue_submit's job sets it). Render thread.
+thread_local uint64_t t_tl_enq = 0;
 
 // [prof] gpu_stats = N: every N frames one log line (nvn.gpustats) with the GPU time per frame (the sum of each submission's first-to-last
 // timestamp, the present's own command buffer excluded) and the commands and barriers per frame; with [prof] gpu_passes as well, the GPU
@@ -477,6 +484,9 @@ void flush_batch() {
         const uint64_t tl = nxrt::hitch_ticks();
         std::lock_guard<std::mutex> lk(g->dev->queue_mutex());
         nxrt::hitch_phase_add(nxrt::kHpRenderLockWait, nxrt::hitch_ticks() - tl);
+        const uint64_t tsub = gfx::timeline::recording() ? gfx::timeline::cpu_now() : 0;
+        for (Slot* b : g->batch)
+            if (b->tl_rec0) b->tl_sub = tsub;
         r = vkQueueSubmit2(g->dev->queue(), 1, &si, VK_NULL_HANDLE);
     }
     if (r != VK_SUCCESS) {
@@ -731,6 +741,12 @@ Slot& acquire_slot() {
                 }
                 add(start, ts[1]);
                 stats_add(s.frame, ns, static_cast<double>(busy) * period);
+            }
+            if (s.tl_rec0) {   // [prof] submit_timeline: the ticks between split parts (each part's end stamp to the next one's start)
+                uint64_t inside = 0;
+                for (uint32_t k = 0; k < s.parts; k++)
+                    if (ts[3 + 2 * k] > ts[2 + 2 * k]) inside += ts[3 + 2 * k] - ts[2 + 2 * k];
+                gfx::timeline::nvn_submission(s.frame, s.serial, s.tl_enq, s.tl_rec0, s.tl_rec1, s.tl_sub, ts[0], ts[1], inside, s.parts);
             }
             // nvn.cnt.gpu_us: GPU time of the game's submissions, overlaps counted once (slots retire in queue order)
             const uint64_t from = std::max(ts[0], g->gpu_last_end);
@@ -1275,6 +1291,10 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
         s.cpu_t0 = ft::now_ns();
         s.frame = g->ctr.presents.load(std::memory_order_relaxed);
     }
+    s.tl_rec0 = s.timed && gfx::timeline::recording() ? gfx::timeline::cpu_now() : 0;
+    s.tl_enq = s.tl_rec0 ? (t_tl_enq ? t_tl_enq : s.tl_rec0) : 0;
+    s.tl_rec1 = s.tl_sub = 0;
+    t_tl_enq = 0;
     if (!unsignalled) residency_begin_submit(f);   // [gfx] residency: the pool marks' readback, demotions and promotions (nvn_residency.h)
     bool aborted = false;
     try {
@@ -1305,6 +1325,7 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
     if (g->qpool && !aborted) vkCmdWriteTimestamp(s.cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g->qpool, qi + 1);
     qscope.reset();       // every queued call made
     vkEndCommandBuffer(s.cb);
+    if (s.tl_rec0) s.tl_rec1 = gfx::timeline::cpu_now();
     if (!unsignalled) {
         s.serial = serial;
         g->submitted = serial;
@@ -1383,6 +1404,11 @@ bool take_batch_for_present(std::vector<VkCommandBuffer>* cmds, gfx::Renderer::S
 }
 
 void present_batch_done(const gfx::Renderer::SubmitPrefix& p) {
+    {   // [prof] submit_timeline: the batch went with the present's vkQueueSubmit2 (just made)
+        const uint64_t tsub = gfx::timeline::recording() ? gfx::timeline::cpu_now() : 0;
+        for (Slot* s : g->batch)
+            if (s->tl_rec0) s->tl_sub = tsub;
+    }
     if (!p.submitted) {   // as flush_batch: keep the timeline moving so waiters do not hang
         VkSemaphoreSignalInfo ssi = {VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
         ssi.semaphore = g->timeline;
@@ -1408,13 +1434,15 @@ uint64_t queue_submit(std::function<void(Frame&)> record, bool wait, bool gpu_do
     {
         std::lock_guard<std::mutex> lk(g->qmu);
         serial = g->reserved.fetch_add(1) + 1;
-        g->queue.push_back([record = std::move(record), serial, done, gpu_done] {
+        const uint64_t t_enq = gfx::timeline::recording() ? gfx::timeline::cpu_now() : 0;   // [prof] submit_timeline: main queued it
+        g->queue.push_back([record = std::move(record), serial, done, gpu_done, t_enq] {
             auto signal = on_exit([&] {
                 if (!done) return;
                 std::lock_guard<std::mutex> l2(done->m);
                 done->done = true;
                 done->cv.notify_all();
             });
+            t_tl_enq = t_enq;
             submit_on_render_thread(record, serial);
             if (gpu_done) { wait_serial_blocking(serial); retire(); }
         });
@@ -1789,7 +1817,9 @@ bool bring_up(gfx::Device& dev, gfx::Renderer* rend, FrameLimiter* limiter, bool
         }
     gp->stats.every = std::max<int64_t>(0, config_get_int("prof", "gpu_stats", 0));
     // frame trace, [prof] gpu_stats, or a soak ([diag] soak_csv: GPU time per submission for nvn.cnt.gpu_us)
-    if (ft::on() || gp->stats.every > 0 || !config_get_str("diag", "soak_csv", "").empty()) {
+    // [prof] submit_timeline needs the slots' stamps too
+    gfx::timeline::attach(&dev);
+    if (ft::on() || gp->stats.every > 0 || !config_get_str("diag", "soak_csv", "").empty() || gfx::timeline::wanted()) {
         VkQueryPoolCreateInfo qi = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
         qi.queryCount = kSlots * kQpSlot;
