@@ -111,6 +111,19 @@ uint64_t split_count();   // command buffers handed over early so far
 // its vkQueueSubmit2 waits for it. The highest value asked for wins.
 void frame_wait_async(Frame& f, VkSemaphore sem, uint64_t value);
 
+// [nvn] async_chains (nvn_replay.cpp, namespace achain): command buffers of a submission that run on the async queue of the graphics family.
+// Render thread. chain_init: once; false (and why) when the chains cannot run here. chain_split_mark: split_submission whose submitted part
+// signals the next value of the main -> async timeline (returned; 0: not split). chain_begin: a begun command buffer of f's slot for the
+// async queue (stamp: its timestamp pair with [prof] gpu_stats, else -1). chain_submit: ends it and submits it on the async queue, waiting
+// for main value `mark` and signalling the returned async value (always signalled, from the host if the queues refuse it). chain_wait: the
+// parts of f handed to the GPU from now on wait for async value `value`. chain_wait_host: the host waits for it (a recording that threw).
+bool chain_init(std::string* why);
+uint64_t chain_split_mark(Frame& f);
+VkCommandBuffer chain_begin(Frame& f, int* stamp);
+uint64_t chain_submit(Frame& f, VkCommandBuffer cb, int stamp, uint64_t mark);
+void chain_wait(Frame& f, uint64_t value);
+void chain_wait_host(uint64_t value);
+
 // Destruction: fn runs once every submission made so far (and the one being recorded) has completed.
 void defer_destroy(std::function<void()> fn);
 // The same for a closure that only calls Vulkan / VMA destroy functions (and atomic gauges) on objects nothing else refers to any more: with
