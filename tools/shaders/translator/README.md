@@ -22,7 +22,7 @@ build no longer clone Ryujinx and patch it at build time. This is the first step
   non-normalized coordinates, gather bias, SNORM buffers, vector indexing, draw parameters, small shared stores and signed shared
   atomics, vertex and geometry shaders as compute; 1,701 translations) under 7 host setups, since the sample corpus reaches few of
   their paths.
-- Ryujinx's CFG and SSA construction and call handling (`Translation`: ControlFlowGraph, Dominance, Ssa, RegisterUsage, FunctionMatch,
+- Ryujinx's CFG and SSA construction and call handling (`Translation`: ControlFlowGraph, Dominance, Ssa, RegisterUsage, FunctionMatch (deleted with the Maxwell path),
   HelperFunctionManager) are gone; ours are also in `../passes`. They were also compared on a scratch set of 426 hand-encoded
   Maxwell programs (calls with branches, loops, conditional returns and predicate writes; the FSI helper patterns and near misses;
   unreachable blocks; doubles on a host without fp64; shuffles on 32-wide subgroups; 1,278 translations under 3 setups) and again on the earlier
@@ -102,6 +102,7 @@ again, and a `translator_regress.py` run (`../README.md`, "After a translator up
 | `spirv-pixld-iomap-spirv` | `CodeGen/Spirv/IoMap.cs` (now `../backend/Interface.cs`) | PIXLD: SPIR-V built-in SampleId |
 | `spirv-pixld-iomap-glsl` | `CodeGen/Glsl/Instructions/IoMap.cs` (removed with the GLSL back end) | PIXLD: GLSL `gl_SampleID` |
 | `spirv-pixld-declarations-spirv` | `CodeGen/Spirv/Declarations.cs` (now `../backend/Interface.cs`) | PIXLD: SampleRateShading capability and `ClipDistance[7]` |
+| `spirv-fmz` | `Instructions/InstEmitFloatArithmetic.cs` (removed with the Maxwell path; the Ampere front end has no FMZ handling yet) | FMUL/FFMA honour the FMZ mode: 0 * Inf/NaN gives 0 as on the hardware, not NaN (from SuperMarioWonderRecomp `tools/maxwell`, MIT, BelmanteGu) |
 | `spirv-pixld-instemit` | `Instructions/InstEmit.cs` (removed with the Maxwell path) | PIXLD.MY_INDEX reads the sample index, other modes write 0 (upstream left the register unwritten: undefined in SPIR-V) |
 | `ampere-uniform-registers` | `Decoders/RegisterConsts.cs` (now `../translate/Register.cs`) | SSA room for the Ampere uniform registers UR0-62 and UP0-6, kept as Flag registers 4..75 |
 | `spirv-call-args` | `StructuredIr/AstOptimizer.cs` (now `../structure/Cleanup.cs`) | call arguments stay locals (GenerateCall crashed on texel-fetch scale calls); atomics with an unused result are kept; atomics and calls are not propagated into their use (they ran twice) |

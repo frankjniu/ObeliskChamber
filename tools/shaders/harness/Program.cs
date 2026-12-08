@@ -151,7 +151,7 @@ namespace SpirvHarness
         // One NVN2 (Switch 2, Ampere SM86) block: control section +0x38 program end, +0x3c/+0x40 constant data size/offset,
         // +0x56 stage (0 vs, 1 ps, 2 gs, 3 tcs, 4 tes, 5 cs). Graphics code starts with a 0x80-byte SPH v4, compute has
         // none. The SASS is decoded by tools/shaders/ampere/decoder and emitted into Ryujinx's IR by the Ampere front end
-        // (tools/shaders/ampere/frontend); from there on it is Ryujinx's translator as for Maxwell. A block with any
+        // (tools/shaders/ampere/frontend); from there on it is the shared translator (translate/, passes/, structure/, backend/). A block with any
         // instruction form the front end does not handle gets status "unsupported" and no SPIR-V.
         static Result TranslateNvn2(byte[] code, byte[] ctrl, out byte[] spv, string glslcPath)
         {
