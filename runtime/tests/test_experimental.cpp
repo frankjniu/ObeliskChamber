@@ -96,8 +96,8 @@ NXTEST(value_on_compares_by_meaning) {
     CHECK(experimental_value_on(*num, "3"));      // set by hand to another value: still on
     CHECK(!experimental_value_on(*num, "0.0"));
     CHECK(!experimental_value_on(*num, " 0 "));
-    CHECK(!experimental_value_on(*num, ""));       // config_get_double reads the default for these, so they are off
-    CHECK(!experimental_value_on(*num, "fast"));
+    CHECK(!experimental_value_on(*num, ""));       // config_get_double reads the default, so it is off
+    CHECK(experimental_value_on(*num, "Auto"));    // a mode word other than the default: on
 }
 
 NXTEST(on_text_lists_what_the_ini_sets) {

@@ -37,6 +37,7 @@
 #include "vk_gauges.h"
 #include "vk_layer_filter.h"
 #include "video_alloc_stats.h"
+#include "submit_timeline.h"
 #include "extras/framegen.h"
 #include "extras/framegen_ffx.h"
 #include "extras/temporal.h"
@@ -895,6 +896,24 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     // after a device loss, what the driver knows about the fault (faulting address, the vendor's fault code) for the report (#121).
     // [gfx] device_fault = false: not enabled.
     const bool x_fault = config_get_bool("gfx", "device_fault", true) && add_ext(VK_EXT_DEVICE_FAULT_EXTENSION_NAME, &afault);
+    // [prof] submit_timeline (measurement only): GPU timestamps related to QueryPerformanceCounter (submit_timeline.h). Not asked for otherwise.
+    bool x_cal = false;
+    if (timeline::wanted() && has_dext(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) && vkGetPhysicalDeviceCalibrateableTimeDomainsEXT) {
+        uint32_t nd = 0;
+        vkGetPhysicalDeviceCalibrateableTimeDomainsEXT(physical_, &nd, nullptr);
+        std::vector<VkTimeDomainEXT> doms(nd);
+        if (nd) vkGetPhysicalDeviceCalibrateableTimeDomainsEXT(physical_, &nd, doms.data());
+        bool has_dev = false, has_qpc = false;
+        for (uint32_t i = 0; i < nd; i++) {
+            has_dev = has_dev || doms[i] == VK_TIME_DOMAIN_DEVICE_EXT;
+            has_qpc = has_qpc || doms[i] == VK_TIME_DOMAIN_QUERY_PERFORMANCE_COUNTER_EXT;
+        }
+        if (has_dev && has_qpc) {
+            dev_exts.push_back(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+            x_cal = true;
+        }
+        if (!x_cal) NXLOG_W(kTag, "submit timeline: no QPC/device calibrated time domains: CPU and GPU times will not line up");
+    }
     // [gfx] gpu_checkpoints (default off; #121): NVIDIA's diagnostic checkpoints, a marker before every draw and dispatch; after a device loss
     // the driver says which marker the GPU last reached, and the report names those shaders. It costs some GPU time: for test builds.
     bool x_ckpt = false, x_amdmark = false;
@@ -1191,6 +1210,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
         vkGetDeviceProcAddr = sl_gdpa;
     }
     volkLoadDevice(device_);
+    timeline::set_qpc_domain(x_cal);
     driver_allocate_memory = vkAllocateMemory;
     driver_free_memory = vkFreeMemory;
     vkAllocateMemory = counted_allocate_memory;

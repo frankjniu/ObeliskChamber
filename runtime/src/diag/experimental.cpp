@@ -86,7 +86,8 @@ bool experimental_value_on(const ExperimentalFeature& f, const std::string& valu
         char* end = nullptr;
         const std::string v = lower_trim(value);
         const double x = std::strtod(v.c_str(), &end);
-        if (v.empty() || (end && *end)) return false;   // not a number: config_get_double reads the default, so it is off
+        if (v.empty()) return false;                                   // empty: config_get_double reads the default, so it is off
+        if (end && *end) return v != lower_trim(f.def);                // a word (split_submit_ms = auto): on unless it is the default
         return x != std::strtod(f.def, nullptr);
     }
     return lower_trim(value) != lower_trim(f.def);

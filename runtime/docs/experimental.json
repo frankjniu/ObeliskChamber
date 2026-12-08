@@ -15,6 +15,18 @@
       }
     },
     {
+      "section": "sched", "key": "pool", "on": "fast", "default": "all", "compare": "text",
+      "group": "speed", "vendors": [], "restart": true, "where": "both", "setup": false,
+      "owner": "sched pool (PR 346)", "review_by": "0.4.2",
+      "text": {
+        "en": {
+          "title": "Game threads on performance cores only",
+          "help": "On a hybrid CPU (Intel 12th gen and later), game threads stay off the efficiency cores. Acts only with at least 7 performance cores besides the first; on other CPUs it changes nothing.",
+          "tested": "i7-13700K: one batch had smoother 1% lows (+2.7%), a second batch was noise. Only tested on that CPU."
+        }
+      }
+    },
+    {
       "section": "nvn", "key": "narrow_shadow_barriers", "on": "true", "default": "false", "compare": "bool",
       "group": "amd_intel", "vendors": ["amd", "intel"], "restart": true, "where": "both", "setup": false,
       "owner": "barrier diet round 2", "review_by": "0.4.2",
