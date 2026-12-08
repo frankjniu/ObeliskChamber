@@ -29,7 +29,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
             // Some of those attributes are per invocation,
             // so we should ignore any primitive vertex indexing for those.
-            bool hasPrimitiveVertex = AttributeMap.HasPrimitiveVertex(context.TranslatorContext.Definitions.Stage, o) && !p;
+            bool hasPrimitiveVertex = Translation.AttributeMap.HasPrimitiveVertex(context.TranslatorContext.Definitions.Stage, o) && !p;
 
             if (!phys)
             {
@@ -68,7 +68,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     }
                     else
                     {
-                        value = AttributeMap.GenerateAttributeLoad(context, primVertex, offset, isOutput, p);
+                        value = Translation.AttributeMap.GenerateAttributeLoad(context, primVertex, offset, isOutput, p);
 
                         if ((!context.TranslatorContext.Definitions.SupportsScaledVertexFormats || context.VertexAsCompute) &&
                             context.TranslatorContext.Stage == ShaderStage.Vertex &&
@@ -102,7 +102,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     int offset = FixedFuncToUserAttribute(context.TranslatorContext, imm11 + index * 4, o);
                     bool isOutput = o && CanLoadOutput(offset);
 
-                    context.Copy(Register(rd), AttributeMap.GenerateAttributeLoad(context, primVertex, offset, isOutput, false));
+                    context.Copy(Register(rd), Translation.AttributeMap.GenerateAttributeLoad(context, primVertex, offset, isOutput, false));
                 }
             }
         }
@@ -128,7 +128,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     Operand offset = context.ISubtract(GprRegister(srcA), Const(AttributeConsts.UserAttributeBase));
                     Operand vecIndex = context.ShiftRightU32(offset, Const(4));
                     Operand elemIndex = context.BitwiseAnd(context.ShiftRightU32(offset, Const(2)), Const(3));
-                    Operand invocationId = AttributeMap.HasInvocationId(context.TranslatorContext.Definitions.Stage, isOutput: true)
+                    Operand invocationId = Translation.AttributeMap.HasInvocationId(context.TranslatorContext.Definitions.Stage, isOutput: true)
                         ? context.Load(StorageKind.Input, IoVariable.InvocationId)
                         : null;
 
@@ -145,7 +145,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     }
 
                     offset = FixedFuncToUserAttribute(context.TranslatorContext, offset, isOutput: true);
-                    AttributeMap.GenerateAttributeStore(context, offset, p, Register(rd));
+                    Translation.AttributeMap.GenerateAttributeStore(context, offset, p, Register(rd));
                 }
             }
         }
@@ -445,7 +445,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
         static Operand GenerateIpaLoad(EmitterContext context, int offset)
         {
-            return AttributeMap.GenerateAttributeLoad(context, null, offset, isOutput: false, isPerPatch: false);
+            return Translation.AttributeMap.GenerateAttributeLoad(context, null, offset, isOutput: false, isPerPatch: false);
         }
 
         static int FixedFuncToUserAttribute(TranslatorContext translatorContext, int attr, bool isOutput)
