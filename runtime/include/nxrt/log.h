@@ -45,6 +45,9 @@ using LogEventHook = void (*)(LogLevel level, const char* tag, const char* msg);
 void log_set_event_hook(LogEventHook hook);
 
 void logv(LogLevel l, const char* tag, const char* fmt, va_list ap);
+// An already formatted line. `site` stands for the call site in the repeat limit (normally the format string the text was made from);
+// for threads that format a line themselves and have another thread write it (the audio thread, services/audio_native/audio_log.h).
+void log_text(LogLevel l, const char* tag, const char* site, const char* text);
 void logf(LogLevel l, const char* tag, const char* fmt, ...)
 #if defined(__GNUC__) || defined(__clang__)
     __attribute__((format(printf, 3, 4)))

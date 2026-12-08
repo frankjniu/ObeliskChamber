@@ -270,6 +270,7 @@ when `ObeliskChamber.ini` doesn't set the same key.
 | `[audio] volume` | `1.0` | Master volume, up to `2.0` (200 %) | Taste |
 | `[audio] channels` | `2` | `6` for 5.1 speakers | You have 5.1 |
 | `[audio] mute_unfocused` | `0` | `1` silences the game when its window isn't focused | Taste |
+| `[audio] renderer` | `native` | Our own audio renderer. `ryujinx` switches back to the old one (the Ryujinx.Audio port), kept for one more release | Sound breaks, crackles or goes missing: try `ryujinx`, and say so in your bug report |
 
 ## Logs for bug reports
 
