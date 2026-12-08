@@ -915,11 +915,17 @@ uint64_t qpc_now() {     // ns, steady
 }
 void maybe_split() {
     const uint64_t ticks = split_ticks();
+    static const bool autom = split_auto_on();      // split_submit_ms = auto: only while the GPU waits for this submission
     static const uint32_t min_draws = static_cast<uint32_t>(std::max<int64_t>(0, nxrt::config_get_int("nvn", "split_min_draws", 16)));   // tests use 0
-    if (!ticks || P.open || g_split_draws < min_draws) return;
+    if ((!ticks && !autom) || P.open || g_split_draws < min_draws) return;
     if (g_occ_active >= 0 || g_cw[0].active >= 0 || g_cw[1].active >= 0 || g_xfb_active || g_xfb_began) return;   // queries, stream-out: one buffer
     const uint64_t now = qpc_now();
-    if (now - g_split_t0 < ticks) return;
+    if (autom) {
+        constexpr uint64_t kMinPartNs = 250000;     // a part has at least 0.25 ms of recording (and split_min_draws draws)
+        if (now - g_split_t0 < kMinPartNs || !split_auto_now()) return;
+    } else if (now - g_split_t0 < ticks) {
+        return;
+    }
     const int labels = g_dbg_depth;
     for (int i = 0; i < labels; ++i) vkCmdEndDebugUtilsLabelEXT(F->cb);     // labels cannot outlive their command buffer (later pops close nothing)
     if (labels) g_dbg_depth = 0;

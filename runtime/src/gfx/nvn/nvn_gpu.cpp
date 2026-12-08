@@ -229,6 +229,14 @@ struct Gpu {
     std::atomic<uint64_t> completed{0};
     uint64_t submitted = 0;               // render thread: last serial recorded (handed to vkQueueSubmit2, or waiting in `batch`)
     uint64_t flushed = 0;                 // render thread: last serial handed to vkQueueSubmit2
+    // [nvn] split_submit_ms = auto (render thread): a timeline semaphore each early part of a split submission signals (split_sent: the last
+    // value asked for), so the render thread can tell whether the GPU has finished everything handed to it; the GPU-limited share of recent
+    // presents; `flushed` at the previous present; counters for the log line
+    VkSemaphore split_sem = VK_NULL_HANDLE;
+    uint64_t split_sent = 0;
+    double split_bound = 0.0;
+    uint64_t split_prev_flushed = 0;
+    uint64_t split_checks = 0, split_auto_splits = 0, split_presents = 0, split_bound_presents = 0;
     // [nvn] submit_batch: recorded submissions wait here and go to the GPU in one vkQueueSubmit2 (flush_batch). Render thread.
     std::vector<Slot*> batch;
     uint32_t batch_max = 1;
@@ -537,6 +545,14 @@ bool split_submission(Frame& f) {
     VkSubmitInfo2 si = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
     si.commandBufferInfoCount = 1;
     si.pCommandBufferInfos = &cbi;
+    VkSemaphoreSubmitInfo sig = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+    if (g->split_sem) {               // [nvn] split_submit_ms = auto: this part's completion can be read (split_auto_now)
+        sig.semaphore = g->split_sem;
+        sig.value = ++g->split_sent;
+        sig.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        si.signalSemaphoreInfoCount = 1;
+        si.pSignalSemaphoreInfos = &sig;
+    }
     VkSemaphoreSubmitInfo wait = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     if (s.wait_value) {               // (kept on the slot: the last part's submission waits again, which costs nothing)
         wait.semaphore = s.wait_sem;
@@ -574,6 +590,59 @@ bool split_submission(Frame& f) {
 }
 
 uint64_t split_count() { return g_splits.load(std::memory_order_relaxed); }
+
+// [nvn] split_submit_ms = auto. Render thread.
+bool split_auto_on() {
+    static const bool on = [] {
+        const bool a = nxrt::config_get_str("nvn", "split_submit_ms", "0") == "auto";
+        if (a) NXLOG_I(kTag, "split_submit_ms auto on: a submission is split at a pass boundary only while the GPU has run out of work and "
+                             "recent presents were GPU-limited");
+        return a;
+    }();
+    return on;
+}
+
+bool split_auto_now() {
+    if (!g || !split_auto_on()) return false;
+    if (!g->split_sem) {     // made on first use (render thread)
+        VkSemaphoreTypeCreateInfo tci = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+        tci.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+        VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &tci};
+        if (vkCreateSemaphore(g->dev->device(), &sci, nullptr, &g->split_sem) != VK_SUCCESS) {
+            g->split_sem = VK_NULL_HANDLE;
+            return false;
+        }
+        vk_gauge_semaphores().add(1);
+    }
+    if (g->split_bound < 0.5) return false;         // recent presents found the GPU caught up: the CPU side sets the pace, splits would only cost
+    g->split_checks++;
+    if (read_completed() < g->flushed) return false;   // earlier submissions still run: the GPU has work
+    if (g->split_sent) {                             // and the parts of this submission already handed over
+        uint64_t v = 0;
+        if (vkGetSemaphoreCounterValue(g->dev->device(), g->split_sem, &v) != VK_SUCCESS || v < g->split_sent) return false;
+    }
+    g->split_auto_splits++;
+    return true;
+}
+
+namespace {
+// split_submit_ms = auto, once per present (render thread): GPU-limited when the GPU has not finished what was handed to it by the previous
+// present. A running share over about the last 20 presents; one log line every 600 presents.
+void split_auto_present() {
+    if (!g || !split_auto_on()) return;
+    const bool behind = g->split_prev_flushed && read_completed() < g->split_prev_flushed;
+    g->split_prev_flushed = g->flushed;
+    g->split_bound = g->split_bound * 0.95 + (behind ? 0.05 : 0.0);
+    g->split_presents++;
+    if (behind) g->split_bound_presents++;
+    if (g->split_presents >= 600) {
+        NXLOG_I(kTag, "split auto: %.2f splits/frame, %.2f checks/frame, GPU-limited at %.0f%% of presents (last 600)",
+                static_cast<double>(g->split_auto_splits) / 600.0, static_cast<double>(g->split_checks) / 600.0,
+                100.0 * static_cast<double>(g->split_bound_presents) / 600.0);
+        g->split_presents = g->split_bound_presents = g->split_checks = g->split_auto_splits = 0;
+    }
+}
+}  // namespace
 
 void frame_wait_async(Frame& f, VkSemaphore sem, uint64_t value) {
     if (!f.slot || !sem || !value) return;
@@ -1383,6 +1452,7 @@ void submit_recorded() {
 bool take_batch_for_present(std::vector<VkCommandBuffer>* cmds, gfx::Renderer::SubmitPrefix* p) {
     if (!g || !g->frame_batch || g->batch.empty()) {
         submit_recorded();
+        split_auto_present();   // [nvn] split_submit_ms = auto
         static const bool wait = nxrt::config_get_bool("nvn", "present_wait", true);
         if (g && wait && g->flushed) {
             p->wait = g->timeline;
@@ -1952,6 +2022,7 @@ void tear_down() {
     if (gp->qpool) { vkDestroyQueryPool(d.device(), gp->qpool, nullptr); vk_gauge_query_pools().sub(1); }
     if (gp->gpool) { vkDestroyQueryPool(d.device(), gp->gpool, nullptr); vk_gauge_query_pools().sub(1); }
     if (gp->timeline) { vkDestroySemaphore(d.device(), gp->timeline, nullptr); vk_gauge_semaphores().sub(1); }
+    if (gp->split_sem) { vkDestroySemaphore(d.device(), gp->split_sem, nullptr); vk_gauge_semaphores().sub(1); }
     g = nullptr;
     delete gp;
 }

@@ -106,6 +106,11 @@ struct Frame {
 // False (nothing done) when the submission cannot be split (batched submits, a pending pool copy, a frame that is not a slot's).
 bool split_submission(Frame& f);
 uint64_t split_count();   // command buffers handed over early so far
+// [nvn] split_submit_ms = auto: split_auto_on() says the mode is chosen; split_auto_now() (render thread, at a pass boundary where a split is
+// allowed) is true when recent presents were GPU-limited and the GPU has finished everything handed to it, earlier parts of this submission
+// included, so it waits for this one: then the commands so far should go to it.
+bool split_auto_on();
+bool split_auto_now();
 
 // [gfx] async_compute: the submission f belongs to reads what the async queue wrote up to timeline value `value` of `sem` (one semaphore);
 // its vkQueueSubmit2 waits for it. The highest value asked for wins.
