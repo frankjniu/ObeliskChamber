@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Ampere (Volta-family SASS) instructions into Ryujinx's IR. Uses the emitter helpers derived from Ryujinx's Maxwell
 // emitters in EmitHelpers.cs (comparisons, votes, constant/local/shared memory, atomics) and AmpereLop3.cs (LOP3 truth
-// tables) and, for attribute I/O and S2R, Ryujinx's own Maxwell emitters on a transcoded 64-bit Maxwell opcode (RunMaxwell).
+// tables) and EmitAttributes.cs (attribute I/O and S2R).
 // Semantics notes marked "inferred" are read from the compiler's output, not from documentation.
 using Nx.Shaders.Ampere;
 using Ryujinx.Graphics.Shader.Decoders;
@@ -427,7 +427,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 case "ATOMG": EmitAtomgAmpere(ctx, i); return;
                 case "RED": EmitRedAmpere(ctx, i); return;
 
-                // ---- attributes (Ryujinx's Maxwell emitters on transcoded opcodes)
+                // ---- attributes (EmitAttributes.cs)
                 case "ALD": EmitAldAmpere(ctx, i); return;
                 case "AST": EmitAstAmpere(ctx, i); return;
                 case "IPA": EmitIpaAmpere(ctx, i); return;
@@ -1062,12 +1062,10 @@ namespace Ryujinx.Graphics.Shader.Instructions
             string name = i.Operands[1].Text;
             if (!SRegs.TryGetValue(name, out SReg sr)) throw Unsup(name);
             if (sr is SReg.ClockLo or SReg.ClockHi) { Dst(ctx, d, Const(0)); return; }
-            // Ryujinx's S2R on a transcoded Maxwell opcode, writing a scratch-free destination: use the Gpr directly when
-            // the destination is a vector register, else a temporary Gpr-shaped write through RZ is not possible, so
-            // emit into R255's slot via a local copy.
+            // S2R: EmitS2r (EmitAttributes.cs) writes the vector register, RZ included (a copy to RZ, as Ryujinx's S2R).
             if (d.Kind == OperandKind.Reg)
             {
-                RunMaxwell(ctx, i, "1111000011001", (ulong)(d.Reg & 0xff) | ((ulong)sr << 20));
+                EmitS2r(ctx, d.Reg & 0xff, sr);
                 return;
             }
             // S2UR: emit into the vector form on a fresh local, then copy.
@@ -1082,22 +1080,6 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 _ => throw Unsup(name),
             };
             Dst(ctx, d, v);
-        }
-
-        /// Runs Ryujinx's Maxwell emitter for an opcode built from a 13-bit pattern prefix and field bits (guard = PT).
-        static void RunMaxwell(EmitterContext ctx, SassInst i, string pattern, ulong fields)
-        {
-            ulong raw = fields | (7UL << 16);
-            for (int b = 0; b < pattern.Length; b++)
-            {
-                if (pattern[b] == '1') raw |= 1UL << (63 - b);
-            }
-            InstOp op = InstTable.GetOp((ulong)i.Address, raw);
-            if (op.Emitter == null) throw Unsup("transcoding failed");
-            InstOp saved = ctx.CurrOp;
-            ctx.CurrOp = op;
-            op.Emitter(ctx);
-            ctx.CurrOp = saved;
         }
 
         // ---- attributes -------------------------------------------------------------------------------------------
@@ -1122,10 +1104,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
             if (o[0].Kind != OperandKind.Reg) throw Unsup("destination");
             (int reg, int imm) = AttrAddress(o[1]);
             int vtx = RegOrRz(o.Count > 2 ? o[2] : null);
-            ulong f = (ulong)(o[0].Reg & 0xff) | ((ulong)reg << 8) | ((ulong)imm << 20) | ((ulong)vtx << 39) | ((ulong)AlSizeOf(i) << 47);
-            if (Has(i, "P")) f |= 1UL << 31;
-            if (Has(i, "O")) f |= 1UL << 32;
-            RunMaxwell(ctx, i, "1110111111011", f);
+            EmitAld(ctx, o[0].Reg & 0xff, reg, vtx, imm, Has(i, "P"), Has(i, "O"), AlSizeOf(i));
         }
 
         static void EmitAstAmpere(EmitterContext ctx, SassInst i)
@@ -1134,10 +1113,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
             IReadOnlyList<Op> o = i.Operands;
             (int reg, int imm) = AttrAddress(o[0]);
             int src = RegOrRz(o[1]);
-            int vtx = RegOrRz(o.Count > 2 ? o[2] : null);
-            ulong f = (ulong)src | ((ulong)reg << 8) | ((ulong)imm << 20) | ((ulong)vtx << 39) | ((ulong)AlSizeOf(i) << 47);
-            if (Has(i, "P")) f |= 1UL << 31;
-            RunMaxwell(ctx, i, "1110111111110", f);
+            RegOrRz(o.Count > 2 ? o[2] : null); // the vertex operand is checked but not read
+            EmitAst(ctx, src, reg, imm, Has(i, "P"), AlSizeOf(i));
         }
 
         static void EmitIpaAmpere(EmitterContext ctx, SassInst i)
@@ -1146,15 +1123,15 @@ namespace Ryujinx.Graphics.Shader.Instructions
             // Volta's IPA has no multiply operand: IPA.PASS of a perspective user attribute returns attr/w (screen-linear)
             // and the code corrects it itself, e.g. 2db3327d9fbc5bb3:
             //   IPA.PASS R6, a[0x7c]; IPA.PASS R5, a[0x90]; MUFU.RCP R6, R6; FMUL R4, R6, R5
-            // Vulkan's input is already perspective-correct, so IPA.PASS of a user attribute goes through Ryujinx's
-            // Maxwell IPA.PASS, which multiplies a Perspective (SPH imap) input by gl_FragCoord.w (= 1/w) to give the
+            // Vulkan's input is already perspective-correct, so IPA.PASS of a user attribute goes through EmitIpaPass (as
+            // Ryujinx's Maxwell IPA.PASS), which multiplies a Perspective (SPH imap) input by gl_FragCoord.w (= 1/w) to give the
             // same attr/w; linear and flat inputs are not multiplied. IPA.CONSTANT (flat) stays a plain load (ALD path).
-            // The rest is Ryujinx's IPA.PASS too (fragment coordinates with render scale and y flip, front facing, ...).
+            // The rest is as Ryujinx's IPA.PASS too (fragment coordinates with render scale and y flip, front facing, ...).
             IReadOnlyList<Op> o = i.Operands;
             if (o[0].Kind != OperandKind.Reg) throw Unsup("destination");
             if (IsPredKind(o[1])) throw Unsup("predicate destination");
             // .CENTROID samples at the covered centroid of a multisampled pixel; Ryujinx's Maxwell IPA decodes the sample mode (Msi)
-            // and ignores it, so the input is read as at the pixel centre, which equals centroid without multisampling (Mario Kart
+            // and ignores it (EmitIpaPass does not take it), so the input is read as at the pixel centre, which equals centroid without multisampling (Mario Kart
             // World: nearly every fragment shader).
             if (Has(i, "OFFSET") || Has(i, "SAT")) throw Unsup("interpolation mode");
             (int reg, int imm) = AttrAddress(o[1]);
@@ -1162,13 +1139,11 @@ namespace Ryujinx.Graphics.Shader.Instructions
             if (o.Count > 2 && !(o[2].Kind == OperandKind.Reg && o[2].Reg == 255)) throw Unsup("offset register");
             if (imm is >= AttributeConsts.UserAttributeBase and < AttributeConsts.UserAttributeEnd && Has(i, "CONSTANT"))
             {
-                ulong f = (ulong)(o[0].Reg & 0xff) | (255UL << 8) | ((ulong)imm << 20) | (255UL << 39);
-                RunMaxwell(ctx, i, "1110111111011", f);
+                EmitAld(ctx, o[0].Reg & 0xff, RegisterConsts.RegisterZeroIndex, RegisterConsts.RegisterZeroIndex, imm, false, false, 0);
                 return;
             }
             if (imm > 0x3ff) throw Unsup("attribute offset");
-            ulong g = (ulong)(o[0].Reg & 0xff) | (255UL << 8) | (255UL << 20) | (255UL << 39) | ((ulong)imm << 28) | ((ulong)IpaOp.Pass << 54) | (7UL << 47);
-            RunMaxwell(ctx, i, "11100000", g);
+            EmitIpaPass(ctx, o[0].Reg & 0xff, imm);
         }
 
         static void EmitOutAmpere(EmitterContext ctx, SassInst i)
@@ -1177,8 +1152,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
             IReadOnlyList<Op> o = i.Operands;
             int type = Has(i, "EMIT_THEN_CUT") ? 3 : Has(i, "CUT") ? 2 : Has(i, "EMIT") ? 1 : throw Unsup();
             if (o.Count < 3) throw Unsup();
-            ulong f = (ulong)RegOrRz(o[0]) | ((ulong)RegOrRz(o[1]) << 8) | ((ulong)RegOrRz(o[2]) << 20) | ((ulong)type << 39);
-            RunMaxwell(ctx, i, "1111101111100", f);
+            RegOrRz(o[0]); RegOrRz(o[1]); RegOrRz(o[2]); // operands are checked but not read
+            EmitOut(ctx, type);
         }
 
         // ---- constant buffers and memory --------------------------------------------------------------------------

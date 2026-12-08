@@ -793,9 +793,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## tools/shaders/ampere/frontend
 
-- `AmpereEmit.cs` (1937) Ampere (Volta-family SASS) instructions into Ryujinx's IR.
+- `AmpereEmit.cs` (1912) Ampere (Volta-family SASS) instructions into Ryujinx's IR.
 - `AmpereLop3.cs` (149) LOP3/PLOP3 truth tables to IR: the lookup table, under swaps and inversions of the three inputs, is matched against known shapes (and their complements) and becomes that shape's...
 - `AmpereTranslator.cs` (384) Ampere (SM86, NVN2) front end for Ryujinx's shader translator: builds a TranslatorContext from decoded SASS (Nx.Shaders.Ampere.SassInst) instead of Maxwell code.
+- `EmitAttributes.cs` (516) The Ampere front end's emitters for attribute I/O and special registers, called by AmpereEmit.cs with the decoded Ampere fields: ALD and AST (input, output and per-patch attribu...
 - `EmitHelpers.cs` (777) The Maxwell emitter helpers the Ampere front end (AmpereEmit.cs) uses, and the decoder enums it names: constant-buffer loads with a dynamic bank, local and shared loads and stor...
 
 ## tools/shaders/ampere/oracle
@@ -824,7 +825,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `Nvn2Reflection.cs` (128) Reflection section (type 3) of an NVN2 GLSLC output (Switch 2): uniform blocks and opaque uniforms with their per-stage bindings.
 - `Program.cs` (585) spirv_harness: run Ryujinx's Maxwell shader translator offline on blocks extracted by tools/maxwell/containers.py.
 - `SelfTestEmitterHelpers.cs` (106) --self-tests program ei.emitter_insts: calls every EmitterContextInsts helper (translate/EmitterInsts.cs;
-- `SelfTestOps.cs` (646) --self-tests programs, op, sreg, attr and cf groups: AmpereEmit's dispatch case by case (every modifier and operand form its emitter tells apart, and the forms it rejects), ever...
+- `SelfTestOps.cs` (664) --self-tests programs, op, sreg, attr and cf groups: AmpereEmit's dispatch case by case (every modifier and operand form its emitter tells apart, and the forms it rejects), ever...
 - `SelfTestPrograms.cs` (193) The --self-tests programs (SelfTests.cs runs them): synthetic Ampere instruction lists written here, nothing from any game.
 - `SelfTestTexMem.cs` (314) --self-tests programs, tex and mem groups: texture shapes, offsets (constant and not), gathers, queries and derivatives in fragment, vertex (also as compute) and compute stages ...
 - `SelfTests.cs` (391) --self-tests <out dir> [--update] [--expected <tsv>] [option set flags]: the committed check of the translator on Ampere input.

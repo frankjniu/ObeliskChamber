@@ -44,8 +44,10 @@ build no longer clone Ryujinx and patch it at build time. This is the first step
   local and shared loads and stores, atomics, votes and ballots, float and integer comparisons, predicate logic, half
   immediates) and the decoder enums it names are our copies in `../ampere/frontend/EmitHelpers.cs`, the LOP3 truth tables in
   `../ampere/frontend/AmpereLop3.cs`, and `AttributeMap` (used by the driver) in `../translate/AttributeMap.cs`. Ryujinx's
-  Maxwell emitters keep their own originals until the Maxwell path goes; the front end still runs them for ALD, AST, IPA,
-  OUT and S2R (`RunMaxwell`).
+  Maxwell emitters keep their own originals until the Maxwell path goes. ALD, AST, IPA, OUT and S2R no longer run Ryujinx's
+  Maxwell emitters on a transcoded opcode (`RunMaxwell`, gone): `../ampere/frontend/EmitAttributes.cs` has our copies of
+  `InstEmitAttribute` and `InstEmitMove.S2r` (with the portable warp lowering), taking the decoded Ampere fields; the self-tests
+  gained `attr.*.reg_edges` (expectations from the build before).
 
 Each replacement writes byte-identical output to the code it replaced, checked on the game corpus on a PC (12,009 of 12,009 modules
 identical in a byte comparison of the two `spirv` folders, also with `--debug-mode` for the structurizer) and in any build on the 45 synthetic programs of `--warp-tests` and the 222 code blocks of `corpus/sascha_dksh`
@@ -76,7 +78,7 @@ again, and a `translator_regress.py` run (`../README.md`, "After a translator up
 | Former patch | File | Why |
 |---|---|---|
 | `portable-warp-shuffle` | `Translation/HelperFunctionManager.cs` (now `../passes/HelperFunctionManager.cs`) | NVIDIA SHFL clamp and five-bit operands, safe invalid source; 32-lane warps emulated in wider subgroups (AMD wave64) |
-| `portable-warp-move` | `Instructions/InstEmitMove.cs` | portable warp lowering (lane id and lane masks on the invocation's own 32-lane half; native on 32-wide subgroups) |
+| `portable-warp-move` | `Instructions/InstEmitMove.cs` (the Ampere front end's copy: `../ampere/frontend/EmitAttributes.cs`) | portable warp lowering (lane id and lane masks on the invocation's own 32-lane half; native on 32-wide subgroups) |
 | `portable-warp-vote` | `Instructions/InstEmitWarp.cs` | portable warp lowering (votes on the invocation's own 32-lane half; native on 32-wide subgroups) |
 | `spirv-else-if` | `CodeGen/Spirv/SpirvGenerator.cs` (now `../backend/SpirvBackend.cs`) | "else if" chains emitted as nested selections; before, every ElseIf/Else after the first If was unreachable (from SuperMarioWonderRecomp `tools/maxwell`, MIT, BelmanteGu) |
 | `spirv-fmz` | `Instructions/InstEmitFloatArithmetic.cs` | FMUL/FFMA honour the FMZ mode: 0 * Inf/NaN gives 0 as on the hardware, not NaN (from SuperMarioWonderRecomp `tools/maxwell`, MIT, BelmanteGu) |

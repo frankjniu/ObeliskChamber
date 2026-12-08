@@ -407,7 +407,7 @@ namespace SpirvHarness
             cases.Add(new Case("sreg.cs.unknown", Stage(V.Compute, b => b.A("S2R", "", R(0), SR("SR_NOSUCH")))));
         }
 
-        // ---- attr: ALD/AST/IPA/OUT over the attribute space in every stage (Ryujinx's Maxwell emitters on transcoded opcodes) ----
+        // ---- attr: ALD/AST/IPA/OUT over the attribute space in every stage (AmpereEmit's EmitAttributes.cs) ----
 
         static void AttributeCases(List<Case> cases)
         {
@@ -479,6 +479,24 @@ namespace SpirvHarness
                 cases.Add(new Case($"attr.{t}.bad_vertex", Stage(st, b => b.A("ALD", "", R(11), A(0x80), U(4)))));
                 cases.Add(new Case($"attr.{t}.bad_operand", Stage(st, b => b.A("AST", "", M(4), R(4)))));
                 cases.Add(new Case($"attr.{t}.out", Stage(st, b => { VsOut(b); b.A("OUT", "EMIT", R(14), R(RZ), R(14)); b.A("OUT", "CUT", R(RZ), R(14), R(RZ)); b.A("OUT", "EMIT_THEN_CUT", R(14), R(14), R(RZ)); })));
+                // register edges: loads into RZ and across R254/RZ, stores from RZ and across R254/RZ, a vertex register where
+                // the stage has no per-vertex inputs, per-patch with an index register
+                cases.Add(new Case($"attr.{t}.reg_edges", Stage(st, b =>
+                {
+                    O vtx = perVertexIn ? R(12) : null;
+                    O[] Ops(O d, O a) => vtx == null ? new[] { d, a } : new[] { d, a, vtx };
+                    b.A("MOV", "", R(12), I(1)); b.A("IMAD", "SHL", R(13), R(4), I(4), RZr());
+                    b.A("ALD", "", Ops(R(RZ), A(0x80))); b.A("ALD", "64", Ops(R(254), A(0x90))); b.A("ALD", "", R(11), A(0x84), R(12));
+                    if (st is V.TessellationControl or V.TessellationEvaluation) b.A("ALD", "P", R(31), A(0, 13));
+                    b.A("IADD3", "", R(0), R(11), R(254), R(31));
+                    if (st == V.Fragment) b.A("I2F", "", R(0), R(0));
+                    else
+                    {
+                        b.A("AST", "", A(0x80), R(RZ)); b.A("AST", "64", A(0x90), R(254)); b.A("AST", "", A(0x94), R(0), R(12));
+                        if (st == V.TessellationControl) b.A("AST", "P", A(0, 13), R(0));
+                        VsOut(b);
+                    }
+                })));
             }
             cases.Add(new Case("attr.fs.ipa_forms", Frag(b =>
             {
