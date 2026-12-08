@@ -87,7 +87,8 @@ std::shared_ptr<AudioSink> sink() {
             // The real open comes with the first frames; the probe below only finds out whether a device is there. With gap_fades it
             // asks for the channel count the renderer will use (audio.cpp configured_channels), so a 5.1 start keeps the probe too.
             const bool fades = config_get_bool("audio", "gap_fades", false);
-            const uint32_t probe_channels = fades && config_get_int("audio", "channels", 2) == 6 ? 6u : 2u;
+            const bool spatial = config_get_bool("audio", "spatial", false);
+            const uint32_t probe_channels = fades && !spatial && config_get_int("audio", "channels", 2) == 6 ? 6u : 2u;
             chosen = make_xaudio2_sink();
             if (!chosen) {
                 NXLOG_W("audio", "XAudio2 is not available: using the null sink (no sound)");
@@ -95,9 +96,12 @@ std::shared_ptr<AudioSink> sink() {
                 // (a 6-channel probe that fails is tried again at 2, as without gap_fades, before giving up on the device)
                 NXLOG_W("audio", "XAudio2 cannot open an output device: using the null sink (no sound)");
                 chosen.reset();
-            } else if (!fades) {
+            } else if (!fades || spatial) {
                 chosen->close();
-            }  // with gap_fades the probe stays open and the first real open at the same format keeps it (one device open at start)
+            }  // with gap_fades the probe stays open and the first real open at the same format keeps it (one device open at start);
+               // with spatial on it is closed: the XAudio2 sink is then only the fallback, opened when spatial can't play
+            // [audio] spatial = on (off by default): Windows spatial audio, with the XAudio2 sink as its fallback.
+            if (chosen && spatial) chosen = make_spatial_sink(chosen);
         } else if (want != "null") {
             NXLOG_W("audio", "[audio] sink = %s is not a sink name (auto, xaudio2, paced, null): using the null sink", want.c_str());
         }

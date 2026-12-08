@@ -43,6 +43,41 @@ constexpr UINT32 kMaxQueued = 60;        // beyond this many queued buffers writ
 constexpr GUID kSubtypePcm = {0x00000001, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
 // SPEAKER_5POINT1: FRONT_LEFT | FRONT_RIGHT | FRONT_CENTER | LOW_FREQUENCY | BACK_LEFT | BACK_RIGHT.
 constexpr DWORD kChannelMask51 = 0x3F;
+// SPEAKER_7POINT1_SURROUND: the 5.1 speakers plus SIDE_LEFT (0x200) | SIDE_RIGHT (0x400).
+constexpr DWORD kChannelMask71 = 0x63F;
+
+// [audio] upmix = 7.1 (off by default): the game's 5.1 mix on a 7.1 device. XAudio2's own matrix sends the 5.1 back channels to the
+// back speakers only and leaves the side speakers silent; this spreads each surround channel over its side and back speaker at equal
+// power (0.7071 each), and passes the front, centre and LFE through. Any other device layout is left to XAudio2.
+void apply_upmix_71(IXAudio2SourceVoice* source, IXAudio2MasteringVoice* master, uint32_t channels) {
+    const std::string want = config_get_str("audio", "upmix", "off");
+    if (want != "7.1") return;
+    if (channels != 6) {
+        NXLOG_I("audio", "xaudio2: [audio] upmix = 7.1 needs the game's 5.1 mix ([audio] channels = 6); playing %u channels as they are",
+                channels);
+        return;
+    }
+    DWORD mask = 0;
+    XAUDIO2_VOICE_DETAILS details{};
+    master->GetVoiceDetails(&details);
+    if (FAILED(master->GetChannelMask(&mask)) || mask != kChannelMask71 || details.InputChannels != 8) {
+        NXLOG_I("audio", "xaudio2: [audio] upmix = 7.1: the device is not 7.1 (mask 0x%lx, %u channels); left to Windows",
+                static_cast<unsigned long>(mask), details.InputChannels);
+        return;
+    }
+    // Rows: device channels in mask order (FL FR FC LFE BL BR SL SR); columns: the 5.1 source (FL FR FC LFE BL BR).
+    constexpr float g = 0.70710678f;
+    float m[8 * 6] = {};
+    for (int c = 0; c < 4; c++) m[c * 6 + c] = 1.0f;
+    m[4 * 6 + 4] = g, m[6 * 6 + 4] = g;  // back left -> back left + side left
+    m[5 * 6 + 5] = g, m[7 * 6 + 5] = g;  // back right -> back right + side right
+    const HRESULT hr = source->SetOutputMatrix(master, 6, 8, m);
+    if (FAILED(hr)) {
+        NXLOG_W("audio", "xaudio2: [audio] upmix = 7.1: SetOutputMatrix failed (0x%08lx); left to Windows", static_cast<unsigned long>(hr));
+        return;
+    }
+    NXLOG_I("audio", "xaudio2: 7.1 upmix on (5.1 surrounds spread over the side and back speakers)");
+}
 
 std::string to_utf8(const std::wstring& w) {
     if (w.empty()) return {};
@@ -197,8 +232,8 @@ bool XAudio2Sink::open(uint32_t sample_rate, uint32_t channels) {
     // frame was written, keeps it instead of closing and opening it again (two opens at start can be heard as a click). Later opens
     // (device follow, a reopen by audren/audout) close and open as always.
     if (fades_ && source_ && !lost_.load() && frames_written_.load() == 0 && sample_rate == rate_ && channels == channels_ &&
-        config_get_str("audio", "device", "default") == opened_want_) {
-        return true;
+        config_get_str("audio", "device", "default") == opened_want_ && !(follow_default_ && default_output_id() != opened_default_id_)) {
+        return true;   // (a default endpoint that moved since the probe is opened again here, not a second later by follow_device)
     }
     close_device();
     if (channels != 2 && channels != 6) {
@@ -296,6 +331,7 @@ bool XAudio2Sink::open(uint32_t sample_rate, uint32_t channels) {
         teardown();
         return false;
     }
+    apply_upmix_71(source_, master_, channels);
     applied_volume_ = std::min(effective_volume(), 1.0f);
     source_->SetVolume(applied_volume_);
     boost_ = BoostLimiter{};
