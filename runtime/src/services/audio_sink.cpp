@@ -84,15 +84,20 @@ std::shared_ptr<AudioSink> sink() {
         if (want == "paced") {
             chosen = make_paced_sink(config_get_double("audio", "paced_ppm", 0.0));
         } else if (want == "xaudio2" || want == "auto") {
+            // The real open comes with the first frames; the probe below only finds out whether a device is there. With gap_fades it
+            // asks for the channel count the renderer will use (audio.cpp configured_channels), so a 5.1 start keeps the probe too.
+            const bool fades = config_get_bool("audio", "gap_fades", false);
+            const uint32_t probe_channels = fades && config_get_int("audio", "channels", 2) == 6 ? 6u : 2u;
             chosen = make_xaudio2_sink();
             if (!chosen) {
                 NXLOG_W("audio", "XAudio2 is not available: using the null sink (no sound)");
-            } else if (!chosen->open(48000, 2)) {   // the real open comes with the first frames; this only finds out whether a device is there
+            } else if (!chosen->open(48000, probe_channels) && (probe_channels == 2 || !chosen->open(48000, 2))) {
+                // (a 6-channel probe that fails is tried again at 2, as without gap_fades, before giving up on the device)
                 NXLOG_W("audio", "XAudio2 cannot open an output device: using the null sink (no sound)");
                 chosen.reset();
-            } else if (!config_get_bool("audio", "gap_fades", false)) {
+            } else if (!fades) {
                 chosen->close();
-            }  // with gap_fades the probe stays open and the first real open at 48 kHz stereo keeps it (one device open at start)
+            }  // with gap_fades the probe stays open and the first real open at the same format keeps it (one device open at start)
         } else if (want != "null") {
             NXLOG_W("audio", "[audio] sink = %s is not a sink name (auto, xaudio2, paced, null): using the null sink", want.c_str());
         }
