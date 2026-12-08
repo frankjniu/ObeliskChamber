@@ -903,6 +903,7 @@ uint64_t g_split_t0 = 0;
 uint32_t g_split_draws = 0;
 uint64_t split_ticks() {
     static const uint64_t t = [] {
+        if (split_auto_on()) return uint64_t{0};      // "auto" is not a number: not read as one (the effective-config dump keeps "auto")
         const double ms = nxrt::config_get_double("nvn", "split_submit_ms", 0.0);
         if (ms > 0) NXLOG_I(kTag, "split_submit_ms %.2f: long submissions go to the GPU in parts at pass boundaries", ms);
         return ms > 0 ? static_cast<uint64_t>(ms * 1e6) : 0;     // ns

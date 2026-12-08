@@ -606,7 +606,11 @@ bool split_auto_on() {
         v.erase(0, v.find_first_not_of(" \t"));
         v.erase(v.find_last_not_of(" \t") + 1);
         for (char& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        const bool a = v == "auto";
+        bool a = v == "auto";
+        if (a && g && (g->frame_batch || g->batch_max > 1)) {    // split_submission refuses every split there
+            NXLOG_I(kTag, "split_submit_ms auto: off, submissions are batched ([nvn] submit_batch)");
+            a = false;
+        }
         if (a) NXLOG_I(kTag, "split_submit_ms auto on: submissions are split as with split_submit_ms = 1, only while "
                              "recent frames waited on the GPU (share %.2f of presents, waits of %llu us or more)", split_auto_share(),
                        static_cast<unsigned long long>(split_auto_wait_us()));
@@ -626,7 +630,7 @@ bool split_auto_now() {
 
 namespace {
 // split_submit_ms = auto, once per present (render thread): GPU-limited when, since the previous present, the game or the render thread
-// waited at least 0.2 ms for the GPU alone. (Not "the GPU had not finished the previous frame": a frame in which the GPU ran dry, the very
+// waited at least split_auto_wait_us for the GPU alone. (Not "the GPU had not finished the previous frame": a frame in which the GPU ran dry, the very
 // case splits help, would count as not limited.) A running share over about the last 20 presents; presents more than 50 ms apart (loads,
 // pauses, the repeated present) leave it as it is. One log line every 600 presents.
 void split_auto_present() {
