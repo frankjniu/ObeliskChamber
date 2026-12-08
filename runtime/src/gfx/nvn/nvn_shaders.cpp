@@ -3,8 +3,8 @@
 // Also: the reflection of Wonder's runtime/src/nvn/nvn_spirv_reflect.cpp is in this file too (one source file builds it).
 // NVN shader stages -> offline-translated SPIR-V (nvn_shaders.h, SuperMarioWonderRecomp docs/nvn/TRANSLATOR.md "Runtime side").
 //
-// The meaning of each binding comes from the translator's own naming and numbering (Ryujinx.Graphics.Shader,
-// Translation/ResourceManager.cs): uniform buffers are "<stage>_c<k>" at binding stageSlot * 18 + 1 + k, storage
+// The meaning of each binding comes from the translator's own naming and numbering (tools/shaders/translate/
+// ResourceManager.cs, from Ryujinx.Graphics.Shader's): uniform buffers are "<stage>_c<k>" at binding stageSlot * 18 + 1 + k, storage
 // buffers "<stage>_s<slot>", textures "<stage>_t_tcb_<word hex>" (handle in the texture bank c[2]) or
 // "<stage>_t_cb<k>_<word hex>" (handle in c[k]), images "<stage>_i_..." likewise with a format suffix. The one thing
 // neither the names nor the numbers carry is the c[0] offset a storage buffer's address was loaded from; that comes

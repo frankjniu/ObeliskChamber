@@ -1,3 +1,13 @@
+// The translator's entry point and its first half: CreateContext decodes a Maxwell program (reading the shader header
+// for graphics stages, the work group for compute, and the transform feedback layout) into a TranslatorContext;
+// EmitShader turns the decoded functions into IR, one emitter context per function, with the output initialization at
+// the start of main and, per instruction, the predicate check as a branch around it. TranslatorContext.cs does the rest
+// (CFG, SSA, passes, structurizer, back end).
+//
+// Derived from Ryujinx's Translation/Translator (MIT, Copyright (c) Ryujinx Team and Contributors) with the same results:
+// the same gpu accessor queries in the same order, function ids by address, the same initialization stores and branches.
+// Public API (the harness calls CreateContext), so its name and namespace stay.
+
 using Nx.Shaders.Passes;
 using Ryujinx.Graphics.Shader.Decoders;
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
@@ -12,6 +22,10 @@ namespace Ryujinx.Graphics.Shader.Translation
         private const int ThreadsPerWarp = 32;
         private const int HeaderSize = 0x50;
 
+        /// <summary>The words of transform feedback state: 0xc0 output words (attribute space up to 0x300 bytes).</summary>
+        private const int TransformFeedbackWords = 0xc0;
+
+        /// <summary>One function's IR, as emitted.</summary>
         internal readonly struct FunctionCode
         {
             public Operation[] Code { get; }
@@ -22,20 +36,21 @@ namespace Ryujinx.Graphics.Shader.Translation
             }
         }
 
+        /// <summary>Decodes the program at address (its header first, for graphics stages).</summary>
         public static TranslatorContext CreateContext(ulong address, IGpuAccessor gpuAccessor, TranslationOptions options)
         {
-            return DecodeShader(address, gpuAccessor, options);
-        }
-
-        private static TranslatorContext DecodeShader(ulong address, IGpuAccessor gpuAccessor, TranslationOptions options)
-        {
+            bool compute = options.Flags.HasFlag(TranslationFlags.Compute);
             int localMemorySize;
             ShaderDefinitions definitions;
             DecodedProgram program;
 
-            if (options.Flags.HasFlag(TranslationFlags.Compute))
+            if (compute)
             {
-                definitions = CreateComputeDefinitions(gpuAccessor);
+                definitions = new ShaderDefinitions(
+                    ShaderStage.Compute,
+                    gpuAccessor.QueryComputeLocalSizeX(),
+                    gpuAccessor.QueryComputeLocalSizeY(),
+                    gpuAccessor.QueryComputeLocalSizeZ());
                 localMemorySize = gpuAccessor.QueryComputeLocalMemorySize();
 
                 program = Decoder.Decode(definitions, gpuAccessor, address);
@@ -45,7 +60,8 @@ namespace Ryujinx.Graphics.Shader.Translation
                 ShaderHeader header = new(gpuAccessor, address);
 
                 definitions = CreateGraphicsDefinitions(gpuAccessor, header);
-                localMemorySize = GetLocalMemorySize(header);
+                // Call-return stack space is per warp in the header.
+                localMemorySize = header.ShaderLocalMemoryLowSize + header.ShaderLocalMemoryHighSize + (header.ShaderLocalMemoryCrsSize / ThreadsPerWarp);
 
                 program = Decoder.Decode(definitions, gpuAccessor, address + HeaderSize);
             }
@@ -56,25 +72,13 @@ namespace Ryujinx.Graphics.Shader.Translation
             {
                 foreach (Block block in function.Blocks)
                 {
-                    if (maxEndAddress < block.EndAddress)
-                    {
-                        maxEndAddress = block.EndAddress;
-                    }
+                    maxEndAddress = Math.Max(maxEndAddress, block.EndAddress);
                 }
             }
 
-            int size = (int)maxEndAddress + (options.Flags.HasFlag(TranslationFlags.Compute) ? 0 : HeaderSize);
+            int size = (int)maxEndAddress + (compute ? 0 : HeaderSize);
 
             return new TranslatorContext(address, size, localMemorySize, definitions, gpuAccessor, options, program);
-        }
-
-        private static ShaderDefinitions CreateComputeDefinitions(IGpuAccessor gpuAccessor)
-        {
-            return new ShaderDefinitions(
-                ShaderStage.Compute,
-                gpuAccessor.QueryComputeLocalSizeX(),
-                gpuAccessor.QueryComputeLocalSizeY(),
-                gpuAccessor.QueryComputeLocalSizeZ());
         }
 
         private static ShaderDefinitions CreateGraphicsDefinitions(IGpuAccessor gpuAccessor, ShaderHeader header)
@@ -97,43 +101,46 @@ namespace Ryujinx.Graphics.Shader.Translation
                 transformFeedbackOutputs);
         }
 
+        /// <summary>
+        /// Where each output word is captured (buffer, offset, stride) when transform feedback is on and the host has it;
+        /// null otherwise. vecMap has a bit per 4-word attribute with a captured word. Also used by the Ampere front end.
+        /// </summary>
         internal static TransformFeedbackOutput[] GetTransformFeedbackOutputs(IGpuAccessor gpuAccessor, out ulong transformFeedbackVecMap)
         {
-            bool transformFeedbackEnabled =
-                gpuAccessor.QueryTransformFeedbackEnabled() &&
-                gpuAccessor.QueryHostSupportsTransformFeedback();
-            TransformFeedbackOutput[] transformFeedbackOutputs = null;
             transformFeedbackVecMap = 0UL;
 
-            if (transformFeedbackEnabled)
+            if (!gpuAccessor.QueryTransformFeedbackEnabled() || !gpuAccessor.QueryHostSupportsTransformFeedback())
             {
-                transformFeedbackOutputs = new TransformFeedbackOutput[0xc0];
+                return null;
+            }
 
-                for (int tfbIndex = 0; tfbIndex < 4; tfbIndex++)
+            TransformFeedbackOutput[] outputs = new TransformFeedbackOutput[TransformFeedbackWords];
+
+            for (int tfbIndex = 0; tfbIndex < 4; tfbIndex++)
+            {
+                ReadOnlySpan<byte> locations = gpuAccessor.QueryTransformFeedbackVaryingLocations(tfbIndex);
+                int stride = gpuAccessor.QueryTransformFeedbackStride(tfbIndex);
+
+                // locations[i] is the output word written at byte i * 4 of the buffer's vertex.
+                for (int i = 0; i < locations.Length; i++)
                 {
-                    ReadOnlySpan<byte> locations = gpuAccessor.QueryTransformFeedbackVaryingLocations(tfbIndex);
-                    int stride = gpuAccessor.QueryTransformFeedbackStride(tfbIndex);
+                    byte wordOffset = locations[i];
 
-                    for (int i = 0; i < locations.Length; i++)
+                    if (wordOffset < TransformFeedbackWords)
                     {
-                        byte wordOffset = locations[i];
-                        if (wordOffset < 0xc0)
-                        {
-                            transformFeedbackOutputs[wordOffset] = new TransformFeedbackOutput(tfbIndex, i * 4, stride);
-                            transformFeedbackVecMap |= 1UL << (wordOffset / 4);
-                        }
+                        outputs[wordOffset] = new TransformFeedbackOutput(tfbIndex, i * 4, stride);
+                        transformFeedbackVecMap |= 1UL << (wordOffset / 4);
                     }
                 }
             }
 
-            return transformFeedbackOutputs;
+            return outputs;
         }
 
-        private static int GetLocalMemorySize(ShaderHeader header)
-        {
-            return header.ShaderLocalMemoryLowSize + header.ShaderLocalMemoryHighSize + (header.ShaderLocalMemoryCrsSize / ThreadsPerWarp);
-        }
-
+        /// <summary>
+        /// Emits every function of the program to IR: main first, then the called functions by address (ids given here).
+        /// With initializeOutputs, main starts with the output initialization; initializationOperations is its length.
+        /// </summary>
         internal static FunctionCode[] EmitShader(
             TranslatorContext translatorContext,
             ResourceManager resourceManager,
@@ -163,27 +170,30 @@ namespace Ryujinx.Graphics.Shader.Translation
                     initializationOperations = context.OperationsCount;
                 }
 
-                DecodedFunction function = program.GetFunctionById(index);
-
-                foreach (Block block in function.Blocks)
+                foreach (Block block in program.GetFunctionById(index).Blocks)
                 {
                     context.CurrBlock = block;
-
                     context.EnterBlock(block.Address);
 
                     EmitOps(context, block);
                 }
 
-                functions[index] = new(context.GetOperations());
+                functions[index] = new FunctionCode(context.GetOperations());
             }
 
             return functions;
         }
 
+        // ---- output initialization ---------------------------------------------------------------------------------------
+
+        /// <summary>
+        /// Gives outputs the next stage reads a defined value (0, w = 1) before the program runs, in case it does not write
+        /// them: position and clip distances of vertex shaders, the user attribute components the next stage reads (except
+        /// passthrough ones), its per-patch inputs, and the free locations fixed function attributes go to. Fragment shaders
+        /// only initialize their four colour outputs of the second source with dual source blending; compute nothing.
+        /// </summary>
         private static void EmitOutputsInitialization(EmitterContext context, AttributeUsage attributeUsage, IGpuAccessor gpuAccessor, ShaderStage stage)
         {
-            // Compute has no output attributes, so we
-            // don't need to initialize outputs on that stage.
             if (stage == ShaderStage.Compute)
             {
                 return;
@@ -191,9 +201,6 @@ namespace Ryujinx.Graphics.Shader.Translation
 
             if (stage == ShaderStage.Fragment)
             {
-                // Fragment is the last stage, so we don't need to
-                // initialize outputs unless we're using DSB, in which
-                // we need to make sure the ouput has a valid value.
                 if (gpuAccessor.QueryGraphicsState().DualSourceBlendEnable)
                 {
                     for (int i = 0; i < 4; i++)
@@ -207,29 +214,39 @@ namespace Ryujinx.Graphics.Shader.Translation
 
             if (stage == ShaderStage.Vertex)
             {
-                InitializeVertexOutputs(context);
-            }
-
-            UInt128 usedAttributes = context.TranslatorContext.AttributeUsage.NextInputAttributesComponents;
-            while (usedAttributes != UInt128.Zero)
-            {
-                int index = (int)UInt128.TrailingZeroCount(usedAttributes);
-                int vecIndex = index / 4;
-
-                usedAttributes &= ~(UInt128.One << index);
-
-                // We don't need to initialize passthrough attributes.
-                if ((context.TranslatorContext.AttributeUsage.PassthroughAttributes & (1 << vecIndex)) != 0)
+                for (int c = 0; c < 4; c++)
                 {
-                    continue;
+                    context.Store(StorageKind.Output, IoVariable.Position, null, Const(c), ConstF(c == 3 ? 1f : 0f));
                 }
 
-                InitializeOutputComponent(context, vecIndex, index & 3, perPatch: false);
+                if (context.Program.ClipDistancesWritten != 0)
+                {
+                    for (int i = 0; i < 8; i++)
+                    {
+                        context.Store(StorageKind.Output, IoVariable.ClipDistance, null, Const(i), ConstF(0f));
+                    }
+                }
             }
 
-            if (context.TranslatorContext.AttributeUsage.NextUsedInputAttributesPerPatch != null)
+            AttributeUsage usage = context.TranslatorContext.AttributeUsage;
+
+            for (UInt128 components = usage.NextInputAttributesComponents; components != UInt128.Zero; )
             {
-                foreach (int vecIndex in context.TranslatorContext.AttributeUsage.NextUsedInputAttributesPerPatch.Order())
+                int index = (int)UInt128.TrailingZeroCount(components);
+                int vecIndex = index / 4;
+
+                components &= ~(UInt128.One << index);
+
+                // Passthrough attributes are written by the passthrough itself.
+                if ((usage.PassthroughAttributes & (1 << vecIndex)) == 0)
+                {
+                    InitializeOutputComponent(context, vecIndex, index & 3, perPatch: false);
+                }
+            }
+
+            if (usage.NextUsedInputAttributesPerPatch != null)
+            {
+                foreach (int vecIndex in usage.NextUsedInputAttributesPerPatch.Order())
                 {
                     InitializeOutput(context, vecIndex, perPatch: true);
                 }
@@ -237,8 +254,9 @@ namespace Ryujinx.Graphics.Shader.Translation
 
             if (attributeUsage.NextUsesFixedFuncAttributes)
             {
-                bool supportsLayerFromVertexOrTess = gpuAccessor.QueryHostSupportsLayerVertexTessellation();
-                int fixedStartAttr = supportsLayerFromVertexOrTess ? 0 : 1;
+                // Layer is the first fixed function attribute; it is only an output here if the host can write it from
+                // vertex or tessellation shaders. Then 4 more (colours, fog) and the texture coordinates.
+                int fixedStartAttr = gpuAccessor.QueryHostSupportsLayerVertexTessellation() ? 0 : 1;
 
                 for (int i = fixedStartAttr; i < fixedStartAttr + 5 + AttributeConsts.TexCoordCount; i++)
                 {
@@ -253,22 +271,6 @@ namespace Ryujinx.Graphics.Shader.Translation
             }
         }
 
-        private static void InitializeVertexOutputs(EmitterContext context)
-        {
-            for (int c = 0; c < 4; c++)
-            {
-                context.Store(StorageKind.Output, IoVariable.Position, null, Const(c), ConstF(c == 3 ? 1f : 0f));
-            }
-
-            if (context.Program.ClipDistancesWritten != 0)
-            {
-                for (int i = 0; i < 8; i++)
-                {
-                    context.Store(StorageKind.Output, IoVariable.ClipDistance, null, Const(i), ConstF(0f));
-                }
-            }
-        }
-
         private static void InitializeOutput(EmitterContext context, int location, bool perPatch)
         {
             for (int c = 0; c < 4; c++)
@@ -277,37 +279,39 @@ namespace Ryujinx.Graphics.Shader.Translation
             }
         }
 
+        /// <summary>One user attribute output component := 0 (w := 1), for this invocation's vertex in tessellation control shaders.</summary>
         private static void InitializeOutputComponent(EmitterContext context, int location, int c, bool perPatch)
         {
             StorageKind storageKind = perPatch ? StorageKind.OutputPerPatch : StorageKind.Output;
+            bool perInvocation = context.TranslatorContext.Definitions.Stage == ShaderStage.TessellationControl && !perPatch;
+            Operand value() => ConstF(c == 3 ? 1f : 0f);
 
             if (context.TranslatorContext.Definitions.OaIndexing)
             {
-                Operand invocationId = null;
+                // Indexed outputs are one array: element location * 4 + component.
+                Operand invocationId = perInvocation ? context.Load(StorageKind.Input, IoVariable.InvocationId) : null;
 
-                if (context.TranslatorContext.Definitions.Stage == ShaderStage.TessellationControl && !perPatch)
-                {
-                    invocationId = context.Load(StorageKind.Input, IoVariable.InvocationId);
-                }
+                context.Store(storageKind, IoVariable.UserDefined, invocationId, Const(location * 4 + c), value());
+            }
+            else if (perInvocation)
+            {
+                Operand invocationId = context.Load(StorageKind.Input, IoVariable.InvocationId);
 
-                int index = location * 4 + c;
-
-                context.Store(storageKind, IoVariable.UserDefined, invocationId, Const(index), ConstF(c == 3 ? 1f : 0f));
+                context.Store(storageKind, IoVariable.UserDefined, Const(location), invocationId, Const(c), value());
             }
             else
             {
-                if (context.TranslatorContext.Definitions.Stage == ShaderStage.TessellationControl && !perPatch)
-                {
-                    Operand invocationId = context.Load(StorageKind.Input, IoVariable.InvocationId);
-                    context.Store(storageKind, IoVariable.UserDefined, Const(location), invocationId, Const(c), ConstF(c == 3 ? 1f : 0f));
-                }
-                else
-                {
-                    context.Store(storageKind, IoVariable.UserDefined, null, Const(location), Const(c), ConstF(c == 3 ? 1f : 0f));
-                }
+                context.Store(storageKind, IoVariable.UserDefined, null, Const(location), Const(c), value());
             }
         }
 
+        // ---- instructions ------------------------------------------------------------------------------------------------
+
+        /// <summary>
+        /// Emits a block's instructions. A predicated instruction is skipped by a branch on its predicate (to the next
+        /// block when it is the block's last, else to a label after it). Never-executed (@!PT) instructions are dropped;
+        /// branches, and SYNC/BRK with a single target, take the predicate themselves.
+        /// </summary>
         private static void EmitOps(EmitterContext context, Block block)
         {
             for (int opIndex = 0; opIndex < block.OpCodes.Count; opIndex++)
@@ -316,22 +320,7 @@ namespace Ryujinx.Graphics.Shader.Translation
 
                 if (context.TranslatorContext.Options.Flags.HasFlag(TranslationFlags.DebugMode))
                 {
-                    string instName;
-
-                    if (op.Emitter != null)
-                    {
-                        instName = op.Name.ToString();
-                    }
-                    else
-                    {
-                        instName = "???";
-
-                        context.TranslatorContext.GpuAccessor.Log($"Invalid instruction at 0x{op.Address:X6} (0x{op.RawOpCode:X16}).");
-                    }
-
-                    string dbgComment = $"0x{op.Address:X6}: 0x{op.RawOpCode:X16} {instName}";
-
-                    context.Add(new CommentNode(dbgComment));
+                    EmitDebugComment(context, op);
                 }
 
                 InstConditional opConditional = new(op.RawOpCode);
@@ -342,14 +331,8 @@ namespace Ryujinx.Graphics.Shader.Translation
                     continue;
                 }
 
-                Operand predSkipLbl = null;
-
                 if (Decoder.IsPopBranch(op.Name))
                 {
-                    // If the instruction is a SYNC or BRK instruction with only one
-                    // possible target address, then the instruction is basically
-                    // just a simple branch, we can generate code similar to branch
-                    // instructions, with the condition check on the branch itself.
                     noPred = block.SyncTargets.Count <= 1;
                 }
                 else if (op.Name == InstName.Bra)
@@ -357,7 +340,9 @@ namespace Ryujinx.Graphics.Shader.Translation
                     noPred = true;
                 }
 
-                if (!(opConditional.Pred == RegisterConsts.PredicateTrueIndex || noPred))
+                Operand predSkipLbl = null;
+
+                if (opConditional.Pred != RegisterConsts.PredicateTrueIndex && !noPred)
                 {
                     Operand label;
 
@@ -368,7 +353,6 @@ namespace Ryujinx.Graphics.Shader.Translation
                     else
                     {
                         label = Label();
-
                         predSkipLbl = label;
                     }
 
@@ -393,6 +377,25 @@ namespace Ryujinx.Graphics.Shader.Translation
                     context.MarkLabel(predSkipLbl);
                 }
             }
+        }
+
+        /// <summary>Debug mode: a comment with the instruction's address, encoding and name (logged when it does not decode).</summary>
+        private static void EmitDebugComment(EmitterContext context, InstOp op)
+        {
+            string instName;
+
+            if (op.Emitter != null)
+            {
+                instName = op.Name.ToString();
+            }
+            else
+            {
+                instName = "???";
+
+                context.TranslatorContext.GpuAccessor.Log($"Invalid instruction at 0x{op.Address:X6} (0x{op.RawOpCode:X16}).");
+            }
+
+            context.Add(new CommentNode($"0x{op.Address:X6}: 0x{op.RawOpCode:X16} {instName}"));
         }
     }
 }

@@ -7,7 +7,7 @@ build no longer clone Ryujinx and patch it at build time. This is the first step
 - Ryujinx's `Spv.Generator` (the SPIR-V module writer) is gone; our own writer is `../spirv` (`Nx.Shaders.Spirv`). The Khronos SPIR-V
   header it carried is `../spirv/Khronos/spirv.cs`.
 - Ryujinx's SPIR-V back end (`CodeGen/Spirv`: structured IR to SPIR-V) is gone; our own back end is `../backend` (`Nx.Shaders.Backend`),
-  compiled into this assembly because it reads the translator's IR types. `Translation/TranslatorContext.cs` calls it.
+  compiled into this assembly because it reads the translator's IR types. `../translate/TranslatorContext.cs` calls it.
 - Ryujinx's structurizer (`StructuredIr`: StructuredProgram, StructuredProgramContext, PhiFunctions, GotoElimination, GotoStatement, AstOptimizer;
   IR basic blocks to the if/loop AST) is gone; ours is `../structure` (`Nx.Shaders.Structure`), also compiled in. The AST node types
   and the resource definitions in `StructuredIr` are still Ryujinx's.
@@ -27,13 +27,22 @@ build no longer clone Ryujinx and patch it at build time. This is the first step
   Maxwell programs (calls with branches, loops, conditional returns and predicate writes; the FSI helper patterns and near misses;
   unreachable blocks; doubles on a host without fp64; shuffles on 32-wide subgroups; 1,278 translations under 3 setups) and again on the earlier
   scratch sets, since the sample corpus has no calls and reaches few of their other paths.
+- Ryujinx's translator driver and bookkeeping (all of `Translation`: Translator, TranslatorContext, TransformContext, EmitterContext,
+  EmitterContextInsts, ResourceManager, ResourceReservations, ShaderDefinitions, ShaderHeader, AttributeUsage and the small enums
+  and records) are gone; ours are `../translate`, also compiled in. Their types keep the namespace `Ryujinx.Graphics.Shader.Translation`
+  and their names (the harness and the Ampere front end use the public ones). They were also compared on a scratch set of 51
+  driver scenarios under 10 host and graphics-state setups (stage linking, VertexA/VertexB, the generated geometry and vertex
+  passthrough shaders, transform feedback native and emulated, alpha test, alpha to coverage, BGRA swap, viewport and depth
+  modes, tessellation, OpenGL and GLSL, vertex and geometry as compute; 510 runs), on every emitter helper called through
+  reflection (161 overloads, 210 calls), and again on the earlier scratch sets (also with an extra descriptor set for arrays),
+  since the sample corpus reaches few of these paths. (Game corpus check on a PC pending for this one.)
 
 Each replacement writes byte-identical output to the code it replaced, checked on the game corpus on a PC (12,009 of 12,009 modules
 identical in a byte comparison of the two `spirv` folders, also with `--debug-mode` for the structurizer) and in any build on the 45 synthetic programs of `--warp-tests` and the 222 code blocks of `corpus/sascha_dksh`
 (`scripts/dksh_to_corpus.py`, then `--batch`, also with `--no-float64`, `--host moltenvk`, `--no-divergent-barriers`, `--debug-mode`, `--native-iabs` and a combination).
-What is left of Ryujinx here: the decoder and instruction emitters for Maxwell, the IR types, the translator driver around the
-passes (Translator, TranslatorContext, the emitter context, resource and attribute bookkeeping), the AST node types and the resource
-definitions, and the GLSL back end (`CodeGen/Glsl`, used only by the harness's `--glsl`).
+What is left of Ryujinx here: the decoder and instruction emitters for Maxwell, the IR types, the AST node types and the resource
+definitions, the shared types at the assembly root (the gpu accessor interface, graphics state, program info and descriptors, the
+support and vertex info buffers), and the GLSL back end (`CodeGen/Glsl`, used only by the harness's `--glsl`).
 
 | Folder | Upstream | Changes |
 |---|---|---|
@@ -66,7 +75,7 @@ again, and a `translator_regress.py` run (`../README.md`, "After a translator up
 | `ampere-uniform-registers` | `Decoders/RegisterConsts.cs` | SSA room for the Ampere uniform registers UR0-62 and UP0-6, kept as Flag registers 4..75 |
 | `spirv-call-args` | `StructuredIr/AstOptimizer.cs` (now `../structure/Cleanup.cs`) | call arguments stay locals (GenerateCall crashed on texel-fetch scale calls); atomics with an unused result are kept; atomics and calls are not propagated into their use (they ran twice) |
 | `spirv-g2s-c0-base` | `Translation/Optimizations/GlobalToStorage.cs` (now `../passes/GlobalToStorage.cs`) | a global address made of two constant-buffer values prefers the c[0] (driver) addend as the storage descriptor |
-| `ampere-resource-slots` | `Translation/ResourceManager.cs` | NVN2's 32 constant banks (push constants in c[0x18]) and up to 32 storage buffers |
+| `ampere-resource-slots` | `Translation/ResourceManager.cs` (now `../translate/ResourceManager.cs`) | NVN2's 32 constant banks (push constants in c[0x18]) and up to 32 storage buffers |
 | `ampere-bindless-pool` | `Translation/Optimizations/BindlessElimination.cs` (now `../passes/BindlessElimination.cs`) | bindless handles not pinned to one constant-buffer word index the texture and sampler pools, whatever produced them |
 | `ampere-no-bindless-to-array` | `Translation/Optimizations/Optimizer.cs` (now `../passes/Optimizer.cs`) | no BindlessToArray on Vulkan (an NVN2 uniform block's size is not known offline); fine derivatives from NVN2's SHFL.BFLY + FSWZADD spelling become OpDPdx/OpDPdy (helper lanes take part) |
 | `ampere-bindless-offsets` | `Translation/Transforms/TexturePass.cs` (now `../passes/TexturePass.cs`) | texture offset emulation for pool-indexed textures keeps the sampler binding and index (a bindless sample with a non-constant offset threw) |

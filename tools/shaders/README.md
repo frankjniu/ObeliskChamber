@@ -17,6 +17,7 @@ then it is tested on a stand-in corpus of real Maxwell binaries.
 | `translator/` | Ryujinx's shader translator, vendored from Ryubing with our changes in place (`translator/README.md`) |
 | `backend/` | our SPIR-V back end (structured IR to SPIR-V; replaced Ryujinx's `CodeGen/Spirv`), compiled into the translator |
 | `structure/` | our structurizer (IR basic blocks to the if/loop AST; replaced Ryujinx's StructuredProgram and goto elimination), compiled into the translator |
+| `translate/` | our translator driver and bookkeeping (decode, emit, passes, back end; definitions, resources, emitter context; replaced Ryujinx's `Translation` folder), compiled into the translator |
 | `spirv/` | our SPIR-V module writer (`Nx.Shaders.Spirv`; replaced Ryujinx's `Spv.Generator`) |
 | `smo/` | `mx_translate.c/.h`, `mx_ops.h` (unmodified), `mx_batch.c` (parallel batch driver), `build.ps1` |
 | `scripts/` | `dksh_to_corpus.py`, `corpus_to_mxs.py`, `build_corpus.py` |
