@@ -6600,9 +6600,10 @@ void run_list(const CmdList& list, int depth) {
             case Op::WaitEvent: note_unsupported("GPU-side WaitEvent"); break;
             case Op::CallCommands: {
                 const auto& p = r.payload<P_CallCommands>();
-                const uint64_t* h = reinterpret_cast<const uint64_t*>(r.blob<P_CallCommands>());
+                const CallEntry* c = reinterpret_cast<const CallEntry*>(r.blob<P_CallCommands>());
                 for (uint32_t i = 0; i < p.count; ++i) {
-                    Ref<CmdList> l = handle_lookup(h[i]);
+                    if (c[i].list) { run_list(*c[i].list, depth + 1); continue; }   // held by this list since the call was recorded
+                    Ref<CmdList> l = handle_lookup(c[i].handle);                    // unknown when recorded: looked up now (as before)
                     if (l) run_list(*l, depth + 1);
                     else NVN_LOG_ONCE("missing-handle", "CallCommands of an unknown handle skipped");
                 }
