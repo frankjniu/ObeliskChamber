@@ -21,6 +21,7 @@ namespace nxrt::gfx::timeline {
 namespace {
 constexpr const char* kTag = "gfx.timeline";
 constexpr uint64_t kCalEvery = 60;        // presents between two calibration pairs
+constexpr uint64_t kFlushEvery = 600;     // presents between two writes of the rows gathered
 
 struct Row {
     char kind;          // 's' submission, 'c' present CPU, 'g' present GPU, 'k' calibration
@@ -36,6 +37,8 @@ struct State {
     std::vector<Row> rows;
     uint64_t first = 0;     // presents counter at the window's start (0: not started)
     bool done = false;
+    bool header = false;    // the file was created and its header written (later writes append)
+    size_t written = 0;
 };
 
 State& st() {
@@ -72,14 +75,15 @@ void calibrate() {
     if (vkGetCalibratedTimestampsEXT(s.dev->device(), 2, ci, ts, &dev_ns) == VK_SUCCESS) push('k', {ts[0], ts[1], dev_ns});
 }
 
-void write_file() {
+// Writes the rows gathered so far: every kFlushEvery presents and at the window's end, so a run that ends early still leaves its rows.
+void write_file(bool last) {
     State& s = st();
     std::vector<Row> rows;
     {
         std::lock_guard<std::mutex> lk(s.mu);
         rows.swap(s.rows);
     }
-    FILE* f = std::fopen(s.path.c_str(), "w");
+    FILE* f = std::fopen(s.path.c_str(), s.header ? "a" : "w");
     if (!f) {
         NXLOG_E(kTag, "submit timeline: cannot write %s", s.path.c_str());
         return;
@@ -87,9 +91,12 @@ void write_file() {
     LARGE_INTEGER qpf;
     QueryPerformanceFrequency(&qpf);
     const double period = s.dev ? static_cast<double>(s.dev->timestamp_period_ns()) : 0.0;
-    std::fprintf(f, "# submit timeline: CPU = QPC ticks, GPU = GPU ticks; columns by kind in runtime/docs/CONFIG_DEV.md ([prof] submit_timeline)\n");
-    std::fprintf(f, "meta,qpf,%lld,gpu_period_ns,%.6f,calibrated,%d,first_present,%llu\n", static_cast<long long>(qpf.QuadPart), period,
-                 s.qpc_domain ? 1 : 0, static_cast<unsigned long long>(s.first));
+    if (!s.header) {
+        s.header = true;
+        std::fprintf(f, "# submit timeline: CPU = QPC ticks, GPU = GPU ticks; columns by kind in runtime/docs/CONFIG_DEV.md ([prof] submit_timeline)\n");
+        std::fprintf(f, "meta,qpf,%lld,gpu_period_ns,%.6f,calibrated,%d,first_present,%llu\n", static_cast<long long>(qpf.QuadPart), period,
+                     s.qpc_domain ? 1 : 0, static_cast<unsigned long long>(s.first));
+    }
     for (const Row& r : rows) {
         switch (r.kind) {
             case 's':   // present,serial,t_enq,t_rec0,t_rec1,t_sub,gpu0,gpu1,inside_idle,parts
@@ -111,7 +118,9 @@ void write_file() {
         }
     }
     std::fclose(f);
-    NXLOG_I(kTag, "submit timeline: %zu rows for presents %llu to %llu written to %s (%s)", rows.size(), static_cast<unsigned long long>(s.first),
+    s.written += rows.size();
+    if (!last) return;
+    NXLOG_I(kTag, "submit timeline: %zu rows for presents %llu to %llu written to %s (%s)", s.written, static_cast<unsigned long long>(s.first),
             static_cast<unsigned long long>(s.first + static_cast<uint64_t>(s.frames)), s.path.c_str(),
             s.qpc_domain ? "GPU times calibrated to QPC" : "no calibrated timestamps: GPU and CPU times cannot be lined up");
 }
@@ -144,12 +153,13 @@ void on_present(uint64_t present) {
     }
     const uint64_t n = present - s.first;
     if (n % kCalEvery == 0) calibrate();
+    if (n % kFlushEvery == 0) write_file(false);
     // a few presents past the window so the last submissions and present stamps are read back (slots are reused a few frames later)
     if (n >= static_cast<uint64_t>(s.frames)) g_rec.store(false, std::memory_order_relaxed);
     if (n >= static_cast<uint64_t>(s.frames) + 8) {
         calibrate();
         s.done = true;
-        write_file();
+        write_file(true);
     }
 }
 
