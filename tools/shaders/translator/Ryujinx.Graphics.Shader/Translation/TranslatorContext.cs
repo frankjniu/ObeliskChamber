@@ -174,7 +174,7 @@ namespace Ryujinx.Graphics.Shader.Translation
 
         public void SetNextStage(TranslatorContext nextStage)
         {
-            AttributeUsage.MergeFromtNextStage(
+            AttributeUsage.MergeFromNextStage(
                 Definitions.GpPassthrough,
                 nextStage._program.UsedFeatures.HasFlag(FeatureFlags.FixedFuncAttr),
                 nextStage.AttributeUsage);

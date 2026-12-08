@@ -1,3 +1,15 @@
+// Bindings the translator reserves ahead of the game's resources, and the per-vertex output layout of vertex and
+// geometry shaders run as compute. Reserved: constant buffer 0 (the support buffer) always; with transform feedback
+// emulation, storage buffers 0..3 (one per feedback buffer); for vertex/geometry as compute, one constant buffer (vertex
+// info), three storage buffers (vertex output, geometry vertex and index output) and 2 + 32 buffer textures (index
+// buffer, topology remap, one per vertex attribute). The output layout gives each written output component a word
+// offset in the vertex: position, point size, clip distances written, layer, viewport index, viewport mask, then the user
+// attributes, in that order.
+//
+// Derived from Ryujinx's Translation/ResourceReservations (MIT, Copyright (c) Ryujinx Team and Contributors) with the
+// same results. Kept as it was: the viewport index slot is keyed as IoVariable.VertexIndex (so lookups for
+// ViewportIndex do not find it), and the textures' set is fixed at 2.
+
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using Ryujinx.Graphics.Shader.StructuredIr;
 using System.Collections.Generic;
@@ -11,7 +23,7 @@ namespace Ryujinx.Graphics.Shader.Translation
 
         public const int MaxVertexBufferTextures = 32;
 
-        private const int TextureSetIndex = 2; // TODO: Get from GPU accessor.
+        private const int TextureSetIndex = 2;
 
         public int VertexInfoConstantBufferBinding { get; }
         public int VertexOutputStorageBufferBinding { get; }
@@ -31,39 +43,31 @@ namespace Ryujinx.Graphics.Shader.Translation
         private readonly int _tfeBufferSbBaseBinding;
         private readonly int _vertexBufferTextureBaseBinding;
 
+        /// <summary>Word offset in the vertex of each input and output component (vertex/geometry as compute only). Insertion order is the layout order.</summary>
         private readonly Dictionary<IoDefinition, int> _offsets;
         internal IReadOnlyDictionary<IoDefinition, int> Offsets => _offsets;
 
         internal ResourceReservations(bool isTransformFeedbackEmulated, bool vertexAsCompute)
         {
-            // All stages reserves the first constant buffer binding for the support buffer.
-            ReservedConstantBuffers = 1;
+            ReservedConstantBuffers = 1;   // the support buffer, in every stage
             ReservedStorageBuffers = 0;
             ReservedTextures = 0;
             ReservedImages = 0;
 
             if (isTransformFeedbackEmulated)
             {
-                // Transform feedback emulation currently always uses 4 storage buffers.
-                _tfeBufferSbBaseBinding = ReservedStorageBuffers;
+                _tfeBufferSbBaseBinding = 0;
                 ReservedStorageBuffers = TfeBuffersCount;
             }
 
             if (vertexAsCompute)
             {
-                // One constant buffer reserved for vertex related state.
                 VertexInfoConstantBufferBinding = ReservedConstantBuffers++;
 
-                // One storage buffer for the output vertex data.
                 VertexOutputStorageBufferBinding = ReservedStorageBuffers++;
-
-                // One storage buffer for the output geometry vertex data.
                 GeometryVertexOutputStorageBufferBinding = ReservedStorageBuffers++;
-
-                // One storage buffer for the output geometry index data.
                 GeometryIndexOutputStorageBufferBinding = ReservedStorageBuffers++;
 
-                // Enough textures reserved for all vertex attributes, plus the index buffer.
                 IndexBufferTextureBinding = ReservedTextures;
                 TopologyRemapBufferTextureBinding = ReservedTextures + 1;
                 _vertexBufferTextureBaseBinding = ReservedTextures + 2;
@@ -71,6 +75,8 @@ namespace Ryujinx.Graphics.Shader.Translation
             }
         }
 
+        /// <param name="vacInput">What the previous stage writes (geometry as compute after a vertex stage), if anything.</param>
+        /// <param name="vacOutput">What this stage writes.</param>
         internal ResourceReservations(
             IGpuAccessor gpuAccessor,
             bool isTransformFeedbackEmulated,
@@ -84,75 +90,67 @@ namespace Ryujinx.Graphics.Shader.Translation
 
                 if (vacInput.HasValue)
                 {
-                    InputSizePerInvocation = FillIoOffsetMap(gpuAccessor, StorageKind.Input, vacInput.Value);
+                    InputSizePerInvocation = AddVertexLayout(gpuAccessor, StorageKind.Input, vacInput.Value);
                 }
 
-                OutputSizePerInvocation = FillIoOffsetMap(gpuAccessor, StorageKind.Output, vacOutput);
+                OutputSizePerInvocation = AddVertexLayout(gpuAccessor, StorageKind.Output, vacOutput);
             }
         }
 
-        private int FillIoOffsetMap(IGpuAccessor gpuAccessor, StorageKind storageKind, IoUsage vacUsage)
+        /// <summary>Gives each component the usage names a word offset, from 0; returns the words per vertex.</summary>
+        private int AddVertexLayout(IGpuAccessor gpuAccessor, StorageKind storageKind, IoUsage usage)
         {
             int offset = 0;
 
+            void Add(IoVariable variable, int location = 0, int component = 0)
+            {
+                _offsets.Add(new IoDefinition(storageKind, variable, location, component), offset++);
+            }
+
             for (int c = 0; c < 4; c++)
             {
-                _offsets.Add(new IoDefinition(storageKind, IoVariable.Position, 0, c), offset++);
+                Add(IoVariable.Position, 0, c);
             }
 
-            _offsets.Add(new IoDefinition(storageKind, IoVariable.PointSize), offset++);
+            Add(IoVariable.PointSize);
 
-            int clipDistancesWrittenMap = vacUsage.ClipDistancesWritten;
-
-            while (clipDistancesWrittenMap != 0)
+            for (int clipMap = usage.ClipDistancesWritten; clipMap != 0; clipMap &= clipMap - 1)
             {
-                int index = BitOperations.TrailingZeroCount(clipDistancesWrittenMap);
-
-                _offsets.Add(new IoDefinition(storageKind, IoVariable.ClipDistance, 0, index), offset++);
-
-                clipDistancesWrittenMap &= ~(1 << index);
+                Add(IoVariable.ClipDistance, 0, BitOperations.TrailingZeroCount(clipMap));
             }
 
-            if (vacUsage.UsesRtLayer)
+            if (usage.UsesRtLayer)
             {
-                _offsets.Add(new IoDefinition(storageKind, IoVariable.Layer), offset++);
+                Add(IoVariable.Layer);
             }
 
-            if (vacUsage.UsesViewportIndex && gpuAccessor.QueryHostSupportsViewportIndexVertexTessellation())
+            if (usage.UsesViewportIndex && gpuAccessor.QueryHostSupportsViewportIndexVertexTessellation())
             {
-                _offsets.Add(new IoDefinition(storageKind, IoVariable.VertexIndex), offset++);
+                Add(IoVariable.VertexIndex);   // sic: see the header
             }
 
-            if (vacUsage.UsesViewportMask && gpuAccessor.QueryHostSupportsViewportMask())
+            if (usage.UsesViewportMask && gpuAccessor.QueryHostSupportsViewportMask())
             {
-                _offsets.Add(new IoDefinition(storageKind, IoVariable.ViewportMask), offset++);
+                Add(IoVariable.ViewportMask);
             }
 
-            int usedDefinedMap = vacUsage.UserDefinedMap;
-
-            while (usedDefinedMap != 0)
+            for (int userMap = usage.UserDefinedMap; userMap != 0; userMap &= userMap - 1)
             {
-                int location = BitOperations.TrailingZeroCount(usedDefinedMap);
+                int location = BitOperations.TrailingZeroCount(userMap);
 
                 for (int c = 0; c < 4; c++)
                 {
-                    _offsets.Add(new IoDefinition(storageKind, IoVariable.UserDefined, location, c), offset++);
+                    Add(IoVariable.UserDefined, location, c);
                 }
-
-                usedDefinedMap &= ~(1 << location);
             }
 
             return offset;
         }
 
+        /// <summary>Variables stored with a component (or array) index in the layout.</summary>
         internal static bool IsVectorOrArrayVariable(IoVariable variable)
         {
-            return variable switch
-            {
-                IoVariable.ClipDistance or
-                IoVariable.Position => true,
-                _ => false,
-            };
+            return variable is IoVariable.ClipDistance or IoVariable.Position;
         }
 
         public int GetTfeBufferStorageBufferBinding(int bufferIndex)

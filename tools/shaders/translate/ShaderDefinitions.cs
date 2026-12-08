@@ -1,5 +1,13 @@
+// What the translator knows about a program besides its code: the stage, compute work-group size, the graphics state at
+// translation time (tessellation layout, alpha test, viewport and depth modes, attribute and render target types), the
+// header's geometry and fragment fields, whether inputs or outputs are indexed (then declared as arrays), and the
+// transform feedback layout: which output word goes to which buffer, offset and stride.
+//
+// Derived from Ryujinx's Translation/ShaderDefinitions (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
+// results. Kept as it was: the transform feedback map is filled in the constructor, so the per-component check it makes
+// sees LastInVertexPipeline as the constructor left it (false in the vertex-only constructor, which callers set later).
+
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
-using System;
 using System.Collections.Generic;
 using System.Numerics;
 
@@ -21,11 +29,8 @@ namespace Ryujinx.Graphics.Shader.Translation
 
         public bool AlphaToCoverageDitherEnable => _graphicsState.AlphaToCoverageEnable && _graphicsState.AlphaToCoverageDitherEnable;
         public bool ViewportTransformDisable => _graphicsState.ViewportTransformDisable;
-
         public bool DepthMode => _graphicsState.DepthMode;
-
         public float PointSize => _graphicsState.PointSize;
-
         public AlphaTestOp AlphaTestCompare => _graphicsState.AlphaTestCompare;
         public float AlphaTestReference => _graphicsState.AlphaTestReference;
 
@@ -36,15 +41,12 @@ namespace Ryujinx.Graphics.Shader.Translation
 
         public InputTopology InputTopology => _graphicsState.Topology;
         public OutputTopology OutputTopology { get; }
-
         public int MaxOutputVertices { get; }
 
         public bool DualSourceBlend => _graphicsState.DualSourceBlendEnable;
         public bool EarlyZForce => _graphicsState.EarlyZForce;
-
         public bool YNegateEnabled => _graphicsState.YNegateEnabled;
         public bool OriginUpperLeft => _graphicsState.OriginUpperLeft;
-
         public bool HalvePrimitiveId => _graphicsState.HalvePrimitiveId;
 
         public ImapPixelType[] ImapTypes { get; }
@@ -59,61 +61,26 @@ namespace Ryujinx.Graphics.Shader.Translation
 
         public bool TransformFeedbackEnabled { get; }
 
+        /// <summary>Per output word (0xc0 words: attribute byte address / 4), where it is captured; null without transform feedback.</summary>
         private readonly TransformFeedbackOutput[] _transformFeedbackOutputs;
 
-        readonly struct TransformFeedbackVariable : IEquatable<TransformFeedbackVariable>
-        {
-            public IoVariable IoVariable { get; }
-            public int Location { get; }
-            public int Component { get; }
+        /// <summary>Captured outputs by I/O variable, location and component (component 0 unless the location is captured per component).</summary>
+        private readonly Dictionary<CapturedOutput, TransformFeedbackOutput> _capturedOutputs;
 
-            public TransformFeedbackVariable(IoVariable ioVariable, int location = 0, int component = 0)
-            {
-                IoVariable = ioVariable;
-                Location = location;
-                Component = component;
-            }
+        private readonly record struct CapturedOutput(IoVariable IoVariable, int Location, int Component);
 
-            public override bool Equals(object other)
-            {
-                return other is TransformFeedbackVariable tfbVar && Equals(tfbVar);
-            }
-
-            public bool Equals(TransformFeedbackVariable other)
-            {
-                return IoVariable == other.IoVariable &&
-                    Location == other.Location &&
-                    Component == other.Component;
-            }
-
-            public override int GetHashCode()
-            {
-                return (int)IoVariable | (Location << 8) | (Component << 16);
-            }
-
-            public override string ToString()
-            {
-                return $"{IoVariable}.{Location}.{Component}";
-            }
-        }
-
-        private readonly Dictionary<TransformFeedbackVariable, TransformFeedbackOutput> _transformFeedbackDefinitions;
-
+        /// <summary>A vertex stage with only transform feedback state (the vertex passthrough of vertex/geometry as compute).</summary>
         public ShaderDefinitions(ShaderStage stage, ulong transformFeedbackVecMap, TransformFeedbackOutput[] transformFeedbackOutputs)
         {
             Stage = stage;
             TransformFeedbackEnabled = transformFeedbackOutputs != null;
             _transformFeedbackOutputs = transformFeedbackOutputs;
-            _transformFeedbackDefinitions = new();
+            _capturedOutputs = new();
 
-            PopulateTransformFeedbackDefinitions(transformFeedbackVecMap, transformFeedbackOutputs);
+            MapCapturedOutputs(transformFeedbackVecMap, transformFeedbackOutputs);
         }
 
-        public ShaderDefinitions(
-            ShaderStage stage,
-            int computeLocalSizeX,
-            int computeLocalSizeY,
-            int computeLocalSizeZ)
+        public ShaderDefinitions(ShaderStage stage, int computeLocalSizeX, int computeLocalSizeY, int computeLocalSizeZ)
         {
             Stage = stage;
             ComputeLocalSizeX = computeLocalSizeX;
@@ -121,6 +88,7 @@ namespace Ryujinx.Graphics.Shader.Translation
             ComputeLocalSizeZ = computeLocalSizeZ;
         }
 
+        /// <summary>A graphics stage without header I/O maps (the generated geometry passthrough).</summary>
         public ShaderDefinitions(
             ShaderStage stage,
             GpuGraphicsState graphicsState,
@@ -157,6 +125,7 @@ namespace Ryujinx.Graphics.Shader.Translation
             GpPassthrough = gpPassthrough;
             ThreadsPerInputPrimitive = threadsPerInputPrimitive;
             OutputTopology = outputTopology;
+            // A passthrough geometry shader emits each input vertex once.
             MaxOutputVertices = gpPassthrough ? graphicsState.Topology.InputVertexCountNoAdjacency : maxOutputVertices;
             ImapTypes = imapTypes;
             OmapTargets = omapTargets;
@@ -166,38 +135,38 @@ namespace Ryujinx.Graphics.Shader.Translation
             SupportsScaledVertexFormats = supportsScaledVertexFormats;
             TransformFeedbackEnabled = transformFeedbackOutputs != null;
             _transformFeedbackOutputs = transformFeedbackOutputs;
-            _transformFeedbackDefinitions = new();
+            _capturedOutputs = new();
 
-            PopulateTransformFeedbackDefinitions(transformFeedbackVecMap, transformFeedbackOutputs);
+            MapCapturedOutputs(transformFeedbackVecMap, transformFeedbackOutputs);
         }
 
-        private void PopulateTransformFeedbackDefinitions(ulong transformFeedbackVecMap, TransformFeedbackOutput[] transformFeedbackOutputs)
+        /// <summary>
+        /// Maps each captured output word (vecMap: one bit per 4-word attribute) to its I/O variable. A user attribute
+        /// location whose captured components are not consecutive in the buffer is mapped per component; the first word
+        /// mapped for a key wins.
+        /// </summary>
+        private void MapCapturedOutputs(ulong vecMap, TransformFeedbackOutput[] outputs)
         {
-            while (transformFeedbackVecMap != 0)
+            while (vecMap != 0)
             {
-                int vecIndex = BitOperations.TrailingZeroCount(transformFeedbackVecMap);
+                int vecIndex = BitOperations.TrailingZeroCount(vecMap);
 
                 for (int subIndex = 0; subIndex < 4; subIndex++)
                 {
                     int wordOffset = vecIndex * 4 + subIndex;
-                    int byteOffset = wordOffset * 4;
 
-                    if (transformFeedbackOutputs[wordOffset].Valid)
+                    if (!outputs[wordOffset].Valid)
                     {
-                        IoVariable ioVariable = Instructions.AttributeMap.GetIoVariable(this, byteOffset, out int location);
-                        int component = 0;
-
-                        if (HasPerLocationInputOrOutputComponent(ioVariable, location, subIndex, isOutput: true))
-                        {
-                            component = subIndex;
-                        }
-
-                        TransformFeedbackVariable transformFeedbackVariable = new(ioVariable, location, component);
-                        _transformFeedbackDefinitions.TryAdd(transformFeedbackVariable, transformFeedbackOutputs[wordOffset]);
+                        continue;
                     }
+
+                    IoVariable ioVariable = Instructions.AttributeMap.GetIoVariable(this, wordOffset * 4, out int location);
+                    int component = HasPerLocationInputOrOutputComponent(ioVariable, location, subIndex, isOutput: true) ? subIndex : 0;
+
+                    _capturedOutputs.TryAdd(new CapturedOutput(ioVariable, location, component), outputs[wordOffset]);
                 }
 
-                transformFeedbackVecMap &= ~(1UL << vecIndex);
+                vecMap &= ~(1UL << vecIndex);
             }
         }
 
@@ -213,36 +182,33 @@ namespace Ryujinx.Graphics.Shader.Translation
 
         public bool TryGetTransformFeedbackOutput(IoVariable ioVariable, int location, int component, out TransformFeedbackOutput transformFeedbackOutput)
         {
-            if (!HasTransformFeedbackOutputs())
+            if (!TransformFeedbackEnabled || !(LastInVertexPipeline || Stage == ShaderStage.Fragment))
             {
                 transformFeedbackOutput = default;
                 return false;
             }
 
-            TransformFeedbackVariable transformFeedbackVariable = new(ioVariable, location, component);
-            return _transformFeedbackDefinitions.TryGetValue(transformFeedbackVariable, out transformFeedbackOutput);
+            return _capturedOutputs.TryGetValue(new CapturedOutput(ioVariable, location, component), out transformFeedbackOutput);
         }
 
-        private bool HasTransformFeedbackOutputs()
-        {
-            return TransformFeedbackEnabled && (LastInVertexPipeline || Stage == ShaderStage.Fragment);
-        }
-
+        /// <summary>Outputs are captured from the last vertex-pipeline stage; the fragment stage matches its inputs to them.</summary>
         public bool HasTransformFeedbackOutputs(bool isOutput)
         {
             return TransformFeedbackEnabled && ((isOutput && LastInVertexPipeline) || (!isOutput && Stage == ShaderStage.Fragment));
         }
 
+        /// <summary>Whether the variable is declared once per location (user attributes when not indexed, fragment colors).</summary>
         public bool HasPerLocationInputOrOutput(IoVariable ioVariable, bool isOutput)
         {
             if (ioVariable == IoVariable.UserDefined)
             {
-                return (!isOutput && !IaIndexing) || (isOutput && !OaIndexing);
+                return isOutput ? !OaIndexing : !IaIndexing;
             }
 
             return ioVariable == IoVariable.FragmentOutputColor;
         }
 
+        /// <summary>Whether a user attribute is declared per component: captured, and its component not in a consecutive run from x.</summary>
         public bool HasPerLocationInputOrOutputComponent(IoVariable ioVariable, int location, int component, bool isOutput)
         {
             if (ioVariable != IoVariable.UserDefined || !HasTransformFeedbackOutputs(isOutput))
@@ -260,36 +226,35 @@ namespace Ryujinx.Graphics.Shader.Translation
 
         public TransformFeedbackOutput GetTransformFeedbackOutput(int location, int component)
         {
-            return GetTransformFeedbackOutput((AttributeConsts.UserAttributeBase / 4) + location * 4 + component);
+            return GetTransformFeedbackOutput(UserWord(location) + component);
         }
 
+        /// <summary>
+        /// The number of components, from x, of the location that are captured at consecutive buffer offsets (1 to 4), or 1
+        /// if the component asked for is past that run.
+        /// </summary>
         public int GetTransformFeedbackOutputComponents(int location, int component)
         {
-            int baseIndex = (AttributeConsts.UserAttributeBase / 4) + location * 4;
-            int index = baseIndex + component;
+            int baseIndex = UserWord(location);
             int count = 1;
 
-            for (; count < 4; count++)
+            while (count < 4)
             {
-                ref TransformFeedbackOutput prev = ref _transformFeedbackOutputs[baseIndex + count - 1];
-                ref TransformFeedbackOutput curr = ref _transformFeedbackOutputs[baseIndex + count];
+                TransformFeedbackOutput prev = _transformFeedbackOutputs[baseIndex + count - 1];
+                TransformFeedbackOutput curr = _transformFeedbackOutputs[baseIndex + count];
 
-                int prevOffset = prev.Offset;
-                int currOffset = curr.Offset;
-
-                if (!prev.Valid || !curr.Valid || prevOffset + 4 != currOffset)
+                if (!prev.Valid || !curr.Valid || prev.Offset + 4 != curr.Offset)
                 {
                     break;
                 }
+
+                count++;
             }
 
-            if (baseIndex + count <= index)
-            {
-                return 1;
-            }
-
-            return count;
+            return component >= count ? 1 : count;
         }
+
+        private static int UserWord(int location) => AttributeConsts.UserAttributeBase / 4 + location * 4;
 
         public AggregateType GetFragmentOutputColorType(int location)
         {
@@ -298,23 +263,17 @@ namespace Ryujinx.Graphics.Shader.Translation
 
         public AggregateType GetUserDefinedType(int location, bool isOutput)
         {
-            if ((!isOutput && IaIndexing) || (isOutput && OaIndexing))
+            if (isOutput ? OaIndexing : IaIndexing)
             {
                 return AggregateType.Array | AggregateType.Vector4 | AggregateType.FP32;
             }
 
-            AggregateType type = AggregateType.Vector4;
+            // Vertex inputs take the vertex attribute format's type; everything else is float.
+            AggregateType elementType = Stage == ShaderStage.Vertex && !isOutput
+                ? _graphicsState.AttributeTypes[location].AsAggregate(SupportsScaledVertexFormats)
+                : AggregateType.FP32;
 
-            if (Stage == ShaderStage.Vertex && !isOutput)
-            {
-                type |= _graphicsState.AttributeTypes[location].AsAggregate(SupportsScaledVertexFormats);
-            }
-            else
-            {
-                type |= AggregateType.FP32;
-            }
-
-            return type;
+            return AggregateType.Vector4 | elementType;
         }
 
         public AttributeType GetAttributeType(int location)
@@ -337,6 +296,7 @@ namespace Ryujinx.Graphics.Shader.Translation
             return _graphicsState.AttributeTypes[location].HasFlag(AttributeType.PackedRgb10A2Signed);
         }
 
+        /// <summary>Index buffer words one geometry invocation may write: its vertices plus one restart index per strip.</summary>
         public int GetGeometryOutputIndexBufferStridePerInstance()
         {
             return MaxOutputVertices + OutputTopology switch
