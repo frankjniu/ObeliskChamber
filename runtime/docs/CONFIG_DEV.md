@@ -106,7 +106,6 @@ Keys that exist to compare two paths in one run, or to change shaders for a meas
 
 | Section | Key | Default | Environment variable | Read by | Meaning |
 |---|---|---|---|---|---|
-| `fefw` | `physx_skip_test` | `0` | `NXRT_FEFW_PHYSX_SKIP_TEST` | `games/ObeliskChamber/ObeliskChamber_frame.cpp` | Measurement only (a timing ceiling, not exact): N > 1 runs the PhysX sync step on one call in N and adds the skipped calls' dt to it. Needs the entry hook site 0x71014cf560 (main.sites) in the lifted game. `0`: off. |
 | `latency` | `ab_toggle_s` | `0` | `NXRT_LATENCY_AB_TOGGLE_S` | `src/gfx/extras/lowlat.cpp` | Test aid, not a user setting: flips the low-latency mode on and off every N seconds and resets the timing averages, for A/B comparisons. `0`: off. |
 | `nvn` | `gpl_ab` | `0` | `NXRT_NVN_GPL_AB` | `src/gfx/nvn/nvn_pipeline.cpp`, `src/gfx/nvn/nvn_gpl.cpp` | Measurement only. N > 0 keeps the linked and the replacement pipeline of every draw and uses one or the other in alternating windows of N presents (log lines "ab: present ..."), so one run compares the two. Report: `gplopt_ab_report.py`. |
 | `nvn` | `gpl_ab_pause` | `0` | `NXRT_NVN_GPL_AB_PAUSE` | `src/gfx/nvn/nvn_gpl.cpp` | Measurement only. N > 0: the compile threads rest in every other window of N presents. Slows loading (draws wait for parts); not for play. |

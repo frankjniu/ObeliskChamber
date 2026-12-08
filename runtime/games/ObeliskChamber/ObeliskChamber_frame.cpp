@@ -351,32 +351,6 @@ void hook_substeps(::Ctx* c, uint64_t, void*) {
     c->x[9] = static_cast<uint32_t>(std::max(1L, std::lround(4.0f * s)));
     count(kPhysics);
 }
-// Measurement only ([fefw] physx_skip_test = N, 0 off): the PhysX sync step (0x14cf560: x0 = the scene wrapper, s0 = dt) runs on one
-// call in N; the skipped calls' dt is added to the next one that runs, so the world keeps its speed in bigger steps. A timing ceiling for
-// "heavy systems at 60 Hz in fps120 mode": not exact (fewer, larger steps), never for players.
-constexpr uint32_t kPhysxStep = 0x14cf560;
-std::atomic<int> g_physx_skip_n{0};
-std::atomic<uint64_t> g_physx_calls{0}, g_physx_skipped{0};
-std::mutex g_physx_mu;
-float g_physx_acc = 0.0f;
-int hook_physx_skip(::Ctx* c, uint64_t, void*) {
-    const int n = g_physx_skip_n.load(std::memory_order_relaxed);
-    const float dt = c->v[0].f[0];
-    if (n <= 1 || !(dt > 0.0f)) return 0;
-    const uint64_t k = g_physx_calls.fetch_add(1, std::memory_order_relaxed);
-    std::lock_guard<std::mutex> lock(g_physx_mu);
-    if (k % static_cast<uint64_t>(n) != static_cast<uint64_t>(n) - 1) {
-        g_physx_acc += dt;
-        g_physx_skipped.fetch_add(1, std::memory_order_relaxed);
-        if ((g_physx_skipped.load(std::memory_order_relaxed) & 0xfff) == 1)
-            NXLOG_I(kTag, "physx_skip_test = %d: %llu of %llu sync steps skipped", n, static_cast<unsigned long long>(g_physx_skipped.load()),
-                    static_cast<unsigned long long>(k + 1));
-        return 1;   // handled: the step does not run this call
-    }
-    c->v[0].f[0] = dt + g_physx_acc;
-    g_physx_acc = 0.0f;
-    return 0;
-}
 // BGM option marquee: speed s11 px per frame (after its fcsel)
 void hook_marquee_speed(::Ctx* c, uint64_t, void*) {
     const float s = scale(kUi);
@@ -635,12 +609,6 @@ void frame_install(uint64_t base) {
     // the lifted modules are registered after play mode installs its hooks
     n += hook_add_mid(base + kQuakeStart, &hook_quake) ? 1 : 0;
     n += hook_add_entry(base + kTextStep, &hook_text_step) ? 1 : 0;
-    if (const int64_t skip = config_get_int("fefw", "physx_skip_test", 0); skip > 1) {
-        g_physx_skip_n.store(static_cast<int>(std::min<int64_t>(skip, 16)));
-        n += hook_add_entry(base + kPhysxStep, &hook_physx_skip) ? 1 : 0;
-        NXLOG_W(kTag, "[fefw] physx_skip_test = %d: the PhysX sync step runs on 1 call in %d (measurement only, needs the entryhook "
-                      "0x71014cf560 in main.sites)", static_cast<int>(std::min<int64_t>(skip, 16)), static_cast<int>(std::min<int64_t>(skip, 16)));
-    }
     std::string skipped;
     for (int g = 0; g < kGroups; ++g)
         if (s.skip >> g & 1u) skipped += std::string(skipped.empty() ? "" : ", ") + kGroupNames[g];
