@@ -22,6 +22,7 @@
 #include "nxrt/log.h"
 #include "nxrt/platform.h"
 #include "nxrt/render_status.h"
+#include "nvn_copy_census.h"
 #include "nvn_gpu_internal.h"
 #include "submit_timeline.h"
 

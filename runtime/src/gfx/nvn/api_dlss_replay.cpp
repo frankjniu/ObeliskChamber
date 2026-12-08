@@ -30,6 +30,7 @@
 #include "extras/taau.h"
 #include "extras/temporal.h"
 #include "nvn_format.h"
+#include "nvn_copy_census.h"
 #include "nvn_gpu_internal.h"
 #include "nxrt/config.h"
 #include "nxrt/log.h"

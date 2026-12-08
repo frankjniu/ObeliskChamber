@@ -41,6 +41,7 @@
 #include "nvn_framegen.h"
 #include "nvn_format.h"
 #include "nvn_mask_clear.h"
+#include "nvn_copy_census.h"
 #include "nvn_gpu_internal.h"
 #include "nvn_texprep.h"
 #include "nvn_tess_gen.h"
@@ -1665,6 +1666,7 @@ void prepare_textures(const ProgLayout& pl) {
     }
     size_t pool_from = need.size();   // need[pool_from..]: textures only needed because the pools hold them
     if (pl.has_set[kPoolSet]) {
+        copy_census_pool_use();       // [nvn] copy_census
         // a shader indexing the pools may sample any registered texture: those not ready, except what the pass renders to (their pool
         // elements hold the dummy meanwhile, nvn_pipeline.cpp)
         const bool compute = std::any_of(pl.bindings.begin(), pl.bindings.end(), [](const BindingDesc& d) { return d.nvn_stage == kCompute; });
@@ -5579,7 +5581,7 @@ void do_copy_buffer_texture(const P_CopyBufTex& p, bool to_texture) {
         tex_transition(t, *F, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         tev(t, "copy_buffer_to_texture", p.address, p.has_view ? 1 : 0);
         for (uint32_t i = 0; i < c.imageSubresource.layerCount; ++i) tex_sparse_before_copy(t, c.imageSubresource.baseArrayLayer + i, s.level);
-        copy_census_copy(2, nullptr, t);  // [nvn] copy_census
+        copy_census_copy(2, nullptr, t, CopyRegion{}, CopyRegion{s.level, c.imageSubresource.baseArrayLayer, r.x, r.y, static_cast<int32_t>(rw), static_cast<int32_t>(rh)});   // [nvn] copy_census
         tex_mark_gpu_written(t);
         vkCmdCopyBufferToImage(F->cb, br.buffer, tex_image(t), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
     } else {
@@ -5631,7 +5633,7 @@ void do_copy_texture_texture(const P_CopyTexTex& p) {
     if (!same) tex_transition(d, *F, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     tev(d, "copy_texture_to_texture", reinterpret_cast<uint64_t>(s), 0);
     copy_census_use(s, 1);                // [nvn] copy_census
-    copy_census_copy(0, s, d);
+    copy_census_copy(0, s, d, CopyRegion{ss.level, ss.layer, sr.x, sr.y, sr.w, sr.h}, CopyRegion{ds.level, ds.layer, dr.x, dr.y, dr.w, dr.h});
     for (int32_t i = 0; i < std::max(1, d->b.target != NVN_TEXTURE_TARGET_3D ? dr.d : 1); ++i) tex_sparse_before_copy(d, ds.layer + static_cast<uint32_t>(i), ds.level);
     tex_mark_gpu_written(d);
     const VkImageLayout sl = same ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -5683,7 +5685,10 @@ void do_downsample(const P_Downsample& p) {
     tex_transition(s, *F, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     tex_transition(d, *F, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     copy_census_use(s, 1);                // [nvn] copy_census
-    copy_census_copy(1, s, d);
+    {
+        const VkExtent3D de = tex_image_extent(d, 0);
+        copy_census_copy(1, s, d, CopyRegion{}, CopyRegion{0, 0, 0, 0, static_cast<int32_t>(de.width), static_cast<int32_t>(de.height)});
+    }
     tex_mark_gpu_written(d);
     VkImageResolve rs = {};
     rs.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
