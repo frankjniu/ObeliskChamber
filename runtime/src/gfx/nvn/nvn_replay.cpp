@@ -5881,27 +5881,12 @@ bool is_bind_op(Op op) {
     }
 }
 
-// [nvn] same_binds_skip (tuning, default off; needs same_binds): a bind that sets what is bound already is not applied at all. With
-// same_binds alone such a bind marks nothing dirty but still runs run_list's per-op checks and writes the same values into S again
-// (decodes of the state blocks, pool reference counts, the out_memo slot marks). Skipping it leaves S as it was, which is the same
-// state; the per-op checks do nothing for a bind (it is state: compute_out_may_wait, cs_keeps_open, wm_keeps_open, out_before_op).
-bool same_binds_skip_on() {
-    static const bool on = [] {
-        const bool v = same_binds_on() && nxrt::config_get_bool("nvn", "same_binds_skip", false);
-        if (v) NXLOG_I(kTag, "[nvn] same_binds_skip on: binds that change nothing are skipped whole");
-        return v;
-    }();
-    return on;
-}
-
-// true: the op is a bind that changes nothing and [nvn] same_binds_skip is on (run_list skips it)
-bool mark_dirty(const RecordReader& r) {
+void mark_dirty(const RecordReader& r) {
     if ((same_binds_on() || rs_on()) && is_bind_op(r.op())) {
         ++g_rs.binds;
         if (bind_is_same(r)) {
             ++g_rs.binds_same;
-            // under [nvn] trace a program bind still runs (apply_bind_program keeps the compute stage's missing blocks for the dispatch notes)
-            if (same_binds_on()) return same_binds_skip_on() && !(g_trace && r.op() == Op::BindProgram);
+            if (same_binds_on()) return;
         }
     }
     switch (r.op()) {
@@ -5925,7 +5910,6 @@ bool mark_dirty(const RecordReader& r) {
         case Op::SetRenderTargets: g_dirty = kAllDirty; break;
         default: break;
     }
-    return false;
 }
 
 // ---- windowed GPU counters (see g_cw) ----------------------------------------------------------------------------------------
@@ -5964,7 +5948,7 @@ void run_list(const CmdList& list, int depth) {
     if (depth > kMaxDepth) { NVN_LOG_ONCE("depth", "CallCommands nesting too deep"); return; }
     counters().lists_replayed.fetch_add(1, std::memory_order_relaxed);
     for (RecordReader r(list); r.next();) {
-        if (mark_dirty(r)) continue;   // [nvn] same_binds_skip
+        mark_dirty(r);
         // [nvn] compute_overlap: anything but state or another dispatch (do_dispatch decides for that one) ends the group with its barrier
         if (covl::g.pending && r.op() != Op::Dispatch && (r.op() == Op::Barrier || r.op() == Op::DispatchIndirect || !compute_out_may_wait(r.op()))) covl::flush();
         // [nvn] dispatch_barriers = tracked: the same for the dispatches left open

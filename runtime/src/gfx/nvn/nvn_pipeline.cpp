@@ -1145,27 +1145,8 @@ VkPipeline build_graphics_pipeline(const GraphicsKey& key, const ProgLayout& lay
     return pipe;
 }
 
-// [nvn] pipe_last_key (tuning, default off): the key and pipeline of the last lookup that hit a finished entry (no upgrade pending, no
-// gpl_ab pair). A draw asks for a pipeline whenever its state may have changed (a new pass, another layout), and the key is often the
-// same as the one before; then the 8-byte-word hash, the map lookup and the bucket scan are skipped (one memcmp). Render thread only,
-// like g_gfx; cleared with it (pipeline_shutdown).
-static bool pipe_last_key_on() {
-    static const bool on = [] {
-        const bool v = config_get_bool("nvn", "pipe_last_key", false);
-        if (v) NXLOG_I(kTag, "[nvn] pipe_last_key on: the last finished pipeline lookup is reused");
-        return v;
-    }();
-    return on;
-}
-static GraphicsKey g_last_key;
-static VkPipeline g_last_pipe = VK_NULL_HANDLE;
-
 VkPipeline graphics_pipeline(const GraphicsKey& key, const ProgLayout& layout) {
     ensure_cache();
-    if (g_last_pipe && pipe_last_key_on() && key == g_last_key) {
-        counters().pipeline_cache_hits.fetch_add(1, std::memory_order_relaxed);
-        return g_last_pipe;
-    }
     const uint64_t h = key.hash();
     auto& bucket = g_gfx[h];
     for (auto it = bucket.begin(); it != bucket.end(); ++it)
@@ -1179,10 +1160,6 @@ VkPipeline graphics_pipeline(const GraphicsKey& key, const ProgLayout& layout) {
             counters().pipeline_cache_hits.fetch_add(1, std::memory_order_relaxed);
             if (e.up && e.up->state.load(std::memory_order_acquire) != 0) gpl_take_upgrade(e.second, e.alt, e.up);
             if (e.alt && gpl_ab_whole()) return e.alt;
-            if (pipe_last_key_on() && e.second && !e.up && !e.alt) {   // finished: nothing can replace it later
-                g_last_key = key;
-                g_last_pipe = e.second;
-            }
             return e.second;
         }
     prewarm_init();
@@ -2279,7 +2256,6 @@ void pipeline_shutdown() {
             if (e.up && e.up->state.load() == 1 && e.up->pipe) vkDestroyPipeline(d, e.up->pipe, nullptr);     // built and never taken
         }
     g_gfx.clear();
-    g_last_pipe = VK_NULL_HANDLE;                // [nvn] pipe_last_key: its pipeline was destroyed above
     g_gfx_keys.sub(g_gfx_keys.get());
     gpl_shutdown();                              // the parts the pipelines were linked from
     for (auto& [k, p] : g_compute)
