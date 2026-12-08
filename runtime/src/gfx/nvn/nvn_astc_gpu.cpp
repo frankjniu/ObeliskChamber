@@ -58,8 +58,9 @@ constexpr uint64_t kHandoffHoldNs = 5ull * 1000000000ull;
 constexpr uint64_t kUnmeasuredTexels = 8ull << 20;
 constexpr double kStandinMs = 1.5;                   // what a quick CPU stand-in costs the render thread (preset 0 on the small levels: 1.4 ms measured)
 
-struct DecodePush { uint32_t in_base, out_base, width, height, bw, bh, bx, bslice, srgb; };
-struct EncodePush { uint32_t in_base, out_base, width, height, bx, bslice; };
+struct DecodePush { uint32_t in_base, out_base, width, height, bw, bh, bx, bslice, srgb, hints; };
+// hints .. abslice: [gfx] astc_gpu_hints (the source blocks' hints, written by the decode; hints = 0: not read)
+struct EncodePush { uint32_t in_base, out_base, width, height, bx, bslice, hints, h_base, bw, bh, abx, abslice; };
 
 enum class Kind { Rgba, Bc7, Bc1 };
 
@@ -84,7 +85,7 @@ struct Chunk { size_t i0, i1; VkDeviceSize in, out, bc; };
 
 struct Scratch {
     gfx::Buffer buf;
-    VkDeviceSize cap_in = 0, cap_out = 0, cap_bc = 0;   // the ASTC blocks, then the texels, then the encoded blocks
+    VkDeviceSize cap_in = 0, cap_out = 0, cap_bc = 0, cap_h = 0;   // the ASTC blocks, the texels, the encoded blocks, then the hints (a uint a block)
 };
 
 uint64_t div_up(uint64_t a, uint64_t b) { return (a + b - 1) / b; }
@@ -172,6 +173,7 @@ struct State {
     // cheaper than their stand-in ran past the budget without a limit: 188 in one frame on the GTX 970.
     double cap_ms = 250.0;
     bool upgrade = false;
+    bool hints = false;               // [gfx] astc_gpu_hints: the decode writes a hint per ASTC block and the BC7 encode skips the modes it rules out
     double budget_ms = 8.0;
     double load_ms = 8.0;             // [gfx] astc_gpu_load_ms: the least budget a present gets for a while after a load frame (0: none)
     double load_s = 3.0;              // [gfx] astc_gpu_load_s: how long that lasts
@@ -279,13 +281,15 @@ bool scratch_fit(Scratch& sc, const std::vector<Chunk>& chunks, const std::funct
     in = round_up(std::max<VkDeviceSize>(in, 16), al);
     out = round_up(std::max<VkDeviceSize>(out, 16), al);
     bc = round_up(std::max<VkDeviceSize>(bc, 16), al);
-    if (sc.buf && sc.cap_in >= in && sc.cap_out >= out && sc.cap_bc >= bc) return true;
+    VkDeviceSize h = round_up(std::max<VkDeviceSize>(S().hints ? in / 4 : 0, 16), al);   // [gfx] astc_gpu_hints: 4 bytes for each 16-byte block (off: a stub)
+    if (sc.buf && sc.cap_in >= in && sc.cap_out >= out && sc.cap_bc >= bc && sc.cap_h >= h) return true;
     in = std::max(in, sc.cap_in);
     out = std::max(out, sc.cap_out);
     bc = std::max(bc, sc.cap_bc);
+    h = std::max(h, sc.cap_h);
     if (sc.buf) retire(sc.buf);
     sc = Scratch();
-    if (device().create_buffer(in + out + bc, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+    if (device().create_buffer(in + out + bc + h, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                gfx::MemoryUse::GpuOnly, &sc.buf, "nvn astc scratch") != VK_SUCCESS) {
         sc = Scratch();
         return false;
@@ -293,25 +297,30 @@ bool scratch_fit(Scratch& sc, const std::vector<Chunk>& chunks, const std::funct
     sc.cap_in = in;
     sc.cap_out = out;
     sc.cap_bc = bc;
+    sc.cap_h = h;
     if (remade) *remade = true;
     return true;
 }
 
 void write_sets(const Scratch& sc, VkDescriptorSet dec, VkDescriptorSet enc) {
-    const VkDescriptorBufferInfo bi[4] = {{sc.buf.buffer, 0, sc.cap_in},
+    // binding 2 of both: the hints ([gfx] astc_gpu_hints), written by the decode and read by the encode
+    const VkDeviceSize ho = sc.cap_in + sc.cap_out + sc.cap_bc;
+    const VkDescriptorBufferInfo bi[6] = {{sc.buf.buffer, 0, sc.cap_in},
                                           {sc.buf.buffer, sc.cap_in, sc.cap_out},
+                                          {sc.buf.buffer, ho, sc.cap_h},
                                           {sc.buf.buffer, sc.cap_in, sc.cap_out},
-                                          {sc.buf.buffer, sc.cap_in + sc.cap_out, sc.cap_bc}};
-    VkWriteDescriptorSet w[4] = {};
-    for (int i = 0; i < 4; ++i) {
+                                          {sc.buf.buffer, sc.cap_in + sc.cap_out, sc.cap_bc},
+                                          {sc.buf.buffer, ho, sc.cap_h}};
+    VkWriteDescriptorSet w[6] = {};
+    for (int i = 0; i < 6; ++i) {
         w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        w[i].dstSet = i < 2 ? dec : enc;
-        w[i].dstBinding = static_cast<uint32_t>(i & 1);
+        w[i].dstSet = i < 3 ? dec : enc;
+        w[i].dstBinding = static_cast<uint32_t>(i % 3);
         w[i].descriptorCount = 1;
         w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         w[i].pBufferInfo = &bi[i];
     }
-    vkUpdateDescriptorSets(vkdev(), 4, w, 0, nullptr);
+    vkUpdateDescriptorSets(vkdev(), 6, w, 0, nullptr);
 }
 
 // What record() hands out per chunk: the scratch buffer and where the chunk's texels and encoded blocks start in it.
@@ -355,7 +364,7 @@ void record(VkCommandBuffer cb, const Scratch& sc, VkDescriptorSet dec, VkDescri
         for (size_t i = c.i0; i < c.i1; ++i) {
             const Region& r = j.rg[i];
             const uint32_t bx = static_cast<uint32_t>(div_up(r.w, j.bw)), by = static_cast<uint32_t>(div_up(r.h, j.bh));
-            const DecodePush pc = {static_cast<uint32_t>(ib / 16), static_cast<uint32_t>(ob / 4), r.w, r.h, j.bw, j.bh, bx, bx * by, j.srgb ? 1u : 0u};
+            const DecodePush pc = {static_cast<uint32_t>(ib / 16), static_cast<uint32_t>(ob / 4), r.w, r.h, j.bw, j.bh, bx, bx * by, j.srgb ? 1u : 0u, s.hints ? 1u : 0u};
             vkCmdPushConstants(cb, s.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
             const uint32_t bpw = j.bw * j.bh <= 64 ? 64 / (j.bw * j.bh) : 1;   // blocks per workgroup, as astc_decode.comp main
             vkCmdDispatch(cb, (bx + bpw - 1) / bpw, by, r.slices);
@@ -376,11 +385,14 @@ void record(VkCommandBuffer cb, const Scratch& sc, VkDescriptorSet dec, VkDescri
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, j.kind == Kind::Bc1 ? s.bc1 : s.bc7);
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &enc, 0, nullptr);
             const uint32_t bb = j.kind == Kind::Bc1 ? 8 : 16;
-            VkDeviceSize to = 0, bo = 0;
+            VkDeviceSize to = 0, bo = 0, hb = 0;
             for (size_t i = c.i0; i < c.i1; ++i) {
                 const Region& r = j.rg[i];
                 const uint32_t bx4 = (r.w + 3) / 4, by4 = (r.h + 3) / 4;
-                const EncodePush pc = {static_cast<uint32_t>(to / 4), static_cast<uint32_t>(bo / bb), r.w, r.h, bx4, bx4 * by4};
+                const uint32_t abx = static_cast<uint32_t>(div_up(r.w, j.bw)), aby = static_cast<uint32_t>(div_up(r.h, j.bh));
+                const bool hints = s.hints && j.kind == Kind::Bc7;   // (bc1_encode.comp has no use for them)
+                const EncodePush pc = {static_cast<uint32_t>(to / 4), static_cast<uint32_t>(bo / bb), r.w, r.h, bx4, bx4 * by4,
+                                       hints ? 1u : 0u, static_cast<uint32_t>(hb / 16), j.bw, j.bh, abx, abx * aby};
                 vkCmdPushConstants(cb, s.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
                 vkCmdDispatch(cb, (bx4 + 7) / 8, (by4 + 7) / 8, r.slices);
                 VkBufferImageCopy& cp = co.copies[i - c.i0];
@@ -389,6 +401,7 @@ void record(VkCommandBuffer cb, const Scratch& sc, VkDescriptorSet dec, VkDescri
                 cp.bufferImageHeight = by4 * 4;
                 to += region_out(r);
                 bo += region_bc(r, j.kind);
+                hb += region_in(r, j.bw, j.bh);
             }
         }
         if (stamp) (*stamp)(1);
@@ -565,7 +578,7 @@ bool run_sync(const uint8_t* blocks, const uint8_t* texels, uint32_t w, uint32_t
                 vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, kind == Kind::Bc1 ? s.bc1 : s.bc7);
                 vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.test_enc, 0, nullptr);
                 const uint32_t bx4 = (w + 3) / 4, by4 = (h + 3) / 4;
-                const EncodePush pc = {0, 0, w, h, bx4, bx4 * by4};
+                const EncodePush pc = {0, 0, w, h, bx4, bx4 * by4, 0, 0, 1, 1, 0, 0};   // (no source blocks: no hints)
                 vkCmdPushConstants(cb, s.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
                 vkCmdDispatch(cb, (bx4 + 7) / 8, (by4 + 7) / 8, 1);
                 stamp(1);
@@ -835,13 +848,14 @@ bool create_objects(std::string& why) {
     s.align = std::max<VkDeviceSize>(16, props.limits.minStorageBufferOffsetAlignment);
     s.ts_period_ns = props.limits.timestampPeriod;
     if (props.limits.maxComputeWorkGroupInvocations < 64 || props.limits.maxComputeWorkGroupSize[0] < 64) return why = "compute work groups of 64 are not supported", false;
-    const VkDescriptorSetLayoutBinding b[2] = {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-                                               {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+    const VkDescriptorSetLayoutBinding b[3] = {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                                               {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                                               {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};   // 2: [gfx] astc_gpu_hints
     VkDescriptorSetLayoutCreateInfo sli = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    sli.bindingCount = 2;
+    sli.bindingCount = 3;
     sli.pBindings = b;
     if (vkCreateDescriptorSetLayout(d, &sli, nullptr, &s.dsl) != VK_SUCCESS) return why = "descriptor set layout", false;
-    const VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(DecodePush)};
+    const VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, static_cast<uint32_t>(std::max(sizeof(DecodePush), sizeof(EncodePush)))};
     VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pli.setLayoutCount = 1;
     pli.pSetLayouts = &s.dsl;
@@ -851,7 +865,7 @@ bool create_objects(std::string& why) {
     if (!make_pipeline(kAstcDecodeComp, sizeof kAstcDecodeComp, &s.decode)) return why = "the decode pipeline did not build", false;
     if (!make_pipeline(kBc7EncodeComp, sizeof kBc7EncodeComp, &s.bc7)) return why = "the BC7 encode pipeline did not build", false;
     if (!make_pipeline(kBc1EncodeComp, sizeof kBc1EncodeComp, &s.bc1)) return why = "the BC1 encode pipeline did not build", false;
-    const VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4};
+    const VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6};
     VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dpi.maxSets = 2;
     dpi.poolSizeCount = 1;
@@ -922,6 +936,7 @@ void init_locked() {
         }
     }
     s.upgrade = nxrt::config_get_bool("gfx", "astc_gpu_upgrade", false);
+    s.hints = nxrt::config_get_bool("gfx", "astc_gpu_hints", false);
     s.budget_ms = std::clamp(nxrt::config_get_double("gfx", "astc_gpu_ms", 8.0), 0.5, 1000.0);
     s.load_ms = std::clamp(nxrt::config_get_double("gfx", "astc_gpu_load_ms", 8.0), 0.0, 1000.0);
     s.load_s = std::clamp(nxrt::config_get_double("gfx", "astc_gpu_load_s", 3.0), 0.0, 60.0);
@@ -954,10 +969,10 @@ void init_locked() {
         return;
     }
     NXLOG_I(kTag, "ASTC textures are decoded and encoded on the GPU ([gfx] astc_gpu = %s): pipelines built in %.0f ms, self-test passed after %.0f ms; up to %.1f ms of GPU time per present, "
-                  "at least %.1f ms for %.1f s after a load frame, results %s, CPU re-encode %s",
+                  "at least %.1f ms for %.1f s after a load frame, results %s, CPU re-encode %s, BC7 search %s",
             m.c_str(), build_ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), s.budget_ms, s.load_ms, s.load_s,
             s.cache == 1 ? "stored in [nvn] bc7_cache" : s.cache == 2 ? "stored in [nvn] bc7_cache only if this GPU turns out slow" : "not cached",
-            s.upgrade ? "on ([gfx] astc_gpu_upgrade)" : "off");
+            s.upgrade ? "on ([gfx] astc_gpu_upgrade)" : "off", s.hints ? "led by the ASTC blocks ([gfx] astc_gpu_hints on)" : "full");
     NXLOG_I(kTag, "BC7/BC1 entries of [nvn] bc7_cache are %s ([gfx] astc_gpu_cache_read = %s)",
             s.read == 1 ? "read" : s.read == 0 ? "not read: the GPU transcodes again" : (s.cache == 1 || s.upgrade) ? "read" : "not read while this GPU is fast",
             s.read == 1 ? "on" : s.read == 0 ? "off" : "auto");
@@ -1208,7 +1223,8 @@ bool build_work(Texture* t, PreparedTexture& prep, gfx::Buffer& staged, Work& w)
     if (w.j.rg.empty()) return false;
     // the cache copy: every level's blocks, read back when the GPU has run them
     const bool cache = s.cache == 1 || (s.cache == 2 && s.speed.load(std::memory_order_relaxed) == 2);
-    w.store = cache && w.j.kind != Kind::Rgba && !prep.gpu_cache_file.empty() && drop == 0 && levels >= prep.level.size();
+    // (not with [gfx] astc_gpu_hints: its blocks would be read later as the full search's, the entry key does not tell them apart)
+    w.store = cache && !s.hints && w.j.kind != Kind::Rgba && !prep.gpu_cache_file.empty() && drop == 0 && levels >= prep.level.size();
     w.t = Ref<Texture>::share(t);
     w.gen = t->prep_gen.load(std::memory_order_acquire);
     w.image = tex_gpu_image_id(t);
@@ -1464,7 +1480,7 @@ bool ctx_make(AsyncCtx& c) {
     ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     ai.commandBufferCount = 1;
     if (vkAllocateCommandBuffers(d, &ai, &c.cb) != VK_SUCCESS) return false;
-    const VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4};
+    const VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6};
     VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dpi.maxSets = 2;
     dpi.poolSizeCount = 1;
