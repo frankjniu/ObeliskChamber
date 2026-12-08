@@ -225,12 +225,13 @@ NXTEST(fast_reverb3d_matches_plain) {
 NXTEST(fast_reverb3d_timing) {
     if (!std::getenv("NXRT_AUDIO_TIMING")) return;
     std::mt19937 r(9);
-    for (uint16_t ch : {uint16_t(2), uint16_t(6)}) {
+    for (int kase = 0; kase < 3; kase++) {
+        const uint16_t ch = kase == 0 ? 2 : 6;
         ar::Reverb3dParameter p{};
         p.channel_count = ch;
         p.sample_rate = 48000;
         rnd_params(r, p);
-        p.reflection_delay = 0.02f;
+        p.reflection_delay = kase == 2 ? 0.0f : 0.02f;  // case 2: no reflection delay (early taps from 0), as one of the game's reverbs
         p.reverb_delay_time = 0.04f;
         p.density = 100.0f;
         std::vector<float> m(kBufs * N);
@@ -253,7 +254,7 @@ NXTEST(fast_reverb3d_timing) {
             }
             ns[mode] = best;
         }
-        std::printf("  reverb3d timing, %d channels: plain %.0f ns, fast %.0f ns per 240-sample frame (%.2fx)\n", ch, ns[0], ns[1], ns[0] / ns[1]);
+        std::printf("  reverb3d timing, %d channels%s: plain %.0f ns, fast %.0f ns per 240-sample frame (%.2fx)\n", ch, kase == 2 ? ", no reflection delay" : "", ns[0], ns[1], ns[0] / ns[1]);
     }
 }
 

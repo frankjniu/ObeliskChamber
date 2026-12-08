@@ -227,10 +227,12 @@ class Reverb3dEffect {
         }
     }
 
-    // [audio] fast_dsp: the same bits and state as process(). Works in blocks of up to kBlock samples, short enough that a block's
-    // taps of the pre-delay line read what process() would (see tap_clear(); otherwise one sample runs through process()), so the early reflections are summed four samples at a time with SSE2, each lane adding the same products in the
-    // same order as process(). The feedback network runs per sample exactly as in process(); the outputs are then written four
-    // samples at a time, channel by channel in process()'s order (so buffers shared between channels end up the same).
+    // [audio] fast_dsp: the same bits and state as process(). Works in blocks of up to kBlock samples with no write wrap of the
+    // pre-delay line inside: the block's pre-delay writes are computed first (they depend only on the inputs), and every tap reads
+    // either one of them or the line as it was before the block, whichever process() would read (see tap_at()). The early reflections
+    // are then summed four samples at a time with SSE2, each lane adding the same products in the same order as process(). The
+    // feedback network runs per sample exactly as in process(); the outputs are then written four samples at a time, channel by
+    // channel in process()'s order (so buffers shared between channels end up the same).
     void process_fast(uint16_t channels, float* const* out, const float* const* in, uint32_t n) {
 #if defined(__FMA__) || defined(__AVX2__) || defined(__FP_FAST_FMAF) || defined(__FAST_MATH__) || defined(_M_FP_FAST)
         // FMA or fast-math could change process()'s scalar multiply-adds but not the SSE2 ones: keep the bits the same.
@@ -238,10 +240,8 @@ class Reverb3dEffect {
         process(channels, out, in, n);
         return;
 #endif
-        // A reflection delay under 3 samples leaves no block of four: process() is as fast then.
-        uint32_t lo = early_tap_[0];
-        for (int e = 1; e < 20; e++) lo = std::min(lo, early_tap_[e]);
-        if (lo < 3) {
+        // A reflection tap past the line's end (process() reads outside the line then): leave it to process().
+        if (reflection_tap_ > pre_.max()) {
             g_reverb3d_plain_samples.fetch_add(n, std::memory_order_relaxed);
             return process(channels, out, in, n);
         }
@@ -269,25 +269,29 @@ class Reverb3dEffect {
         l.end_ = c.end;
     }
 
-    // A block of `b` samples with no write wrap inside it writes slots [end, end + b). Sample s reads slot end + s - back - 1, or
-    // when that is negative end + s + max - back (taps are at most max). The first is written by an earlier sample of the block unless
-    // back + 1 >= b; the second can only be written by sample s + max - back >= s, after process() has read it too. So reading all the
-    // block's taps first gives process()'s values when back + 1 >= b.
-    static bool tap_clear(uint32_t back, uint32_t b, uint32_t max) { return back + 1 >= b && back <= max; }
-
-    // Four samples of a tap starting at sample s of the block (see tap_clear()).
-    static __m128 tap4(const float* buf, int32_t end0, uint32_t back, uint32_t max, uint32_t s) {
-        const int32_t t = end0 + static_cast<int32_t>(s) - static_cast<int32_t>(back) - 1;
-        if (t >= 0) return _mm_loadu_ps(buf + t);
-        if (t + 3 < 0) return _mm_loadu_ps(buf + (t + static_cast<int32_t>(max) + 1));
-        float v[4];
-        for (int k = 0; k < 4; k++) v[k] = buf[t + k < 0 ? t + k + static_cast<int32_t>(max) + 1 : t + k];
-        return _mm_loadu_ps(v);
-    }
-    static float tap1(const float* buf, int32_t end0, uint32_t back, uint32_t max, uint32_t s) {
-        int32_t t = end0 + static_cast<int32_t>(s) - static_cast<int32_t>(back) - 1;
+    // A block of b samples with no write wrap inside it writes slots [end, end + b), sample j writing w[j]. Sample s's tap reads slot
+    // end + k with k = s - back - 1, wrapped by max + 1 when negative (taps are at most max). For k >= 0 that is w[k], written by an
+    // earlier sample. For k < 0 it is end + k (below the block's slots) or end + k + max + 1, which only sample k + max + 1 = s + max -
+    // back >= s writes, after process() has read it. So: w[k] when k >= 0, else the line as it was before the block.
+    static float tap_at(const float* buf, const float* w, int32_t end0, uint32_t back, uint32_t max, uint32_t s) {
+        const int32_t k = static_cast<int32_t>(s) - static_cast<int32_t>(back) - 1;
+        if (k >= 0) return w[k];
+        int32_t t = end0 + k;
         if (t < 0) t += static_cast<int32_t>(max) + 1;
         return buf[t];
+    }
+    // Four samples of tap_at() from sample s.
+    static __m128 tap4(const float* buf, const float* w, int32_t end0, uint32_t back, uint32_t max, uint32_t s) {
+        const int32_t k = static_cast<int32_t>(s) - static_cast<int32_t>(back) - 1;
+        if (k >= 0) return _mm_loadu_ps(w + k);
+        if (k + 3 < 0) {
+            const int32_t t = end0 + k;
+            if (t >= 0) return _mm_loadu_ps(buf + t);
+            if (t + 3 < 0) return _mm_loadu_ps(buf + (t + static_cast<int32_t>(max) + 1));
+        }
+        float v[4];
+        for (uint32_t j = 0; j < 4; j++) v[j] = tap_at(buf, w, end0, back, max, s + j);
+        return _mm_loadu_ps(v);
     }
 
     template <int C>
@@ -300,6 +304,7 @@ class Reverb3dEffect {
         alignas(16) float x[C][kBlock];
         alignas(16) float v[4][kBlock];
         alignas(16) float centre[kBlock];
+        alignas(16) float w[kBlock], tap_out[kBlock];  // the block's pre-delay writes; the late reverb's input tap per sample
         float* oo[6];
         const float* ii[6];
         uint32_t plain = 0;
@@ -307,14 +312,8 @@ class Reverb3dEffect {
             const uint32_t end0 = pre_.end();
             uint32_t b = std::min<uint32_t>(n - done, kBlock);
             if (end0 < max) b = std::min(b, max - end0);
-            // Shorten the block so every early tap is clear of its writes (see tap_clear()).
-            uint32_t lo = early_tap_[0];
-            for (int e = 1; e < 20; e++) lo = std::min(lo, early_tap_[e]);
-            b = std::min(b, lo + 1);
-            bool clear = end0 < max && b >= 4;
-            for (int e = 0; clear && e < 20; e++) clear = tap_clear(early_tap_[e], b, max);
-            if (!clear) {
-                // One sample through process(), then try again.
+            if (end0 >= max || b == 0) {
+                // The line's end sits on its last slot (set_delay() can leave it there): one sample through process().
                 for (int c = 0; c < C; c++) {
                     oo[c] = out[c] + done;
                     ii[c] = in[c] + done;
@@ -326,8 +325,18 @@ class Reverb3dEffect {
             }
             const float* buf = pre_.data();
             const int32_t e0 = static_cast<int32_t>(end0);
-            // Inputs (read before any output of the block is written, as process() reads each sample's inputs first).
+            // Inputs (read before any output of the block is written, as process() reads each sample's inputs first), and the
+            // block's pre-delay writes.
             for (int c = 0; c < C; c++) std::memcpy(x[c], in[c] + done, b * sizeof(float));
+            float pp = prev_pre_;
+            for (uint32_t s = 0; s < b; s++) {
+                float pre_in = 0;
+                for (int c = 0; c < C; c++) pre_in += x[c][s];
+                pp = (pre_in * target_pre_gain_) + (pp * prev_pre_gain_);
+                w[s] = pp;
+                tap_out[s] = tap_at(buf, w, e0, reflection_tap_, max, s);
+            }
+            prev_pre_ = pp;
             // Early reflections: o[ch] += tap * gain over the taps in process()'s order, then * the reflections gain.
             const uint32_t b4 = b & ~3u;
             const __m128 refl = _mm_set1_ps(early_refl_gain_);
@@ -337,7 +346,7 @@ class Reverb3dEffect {
                 for (int i = 0; i < (C == 6 ? 40 : 20); i++) {
                     const int e = C == 6 ? i / 2 : i;
                     const int ch = early_out[e];
-                    acc[ch] = _mm_add_ps(acc[ch], _mm_mul_ps(tap4(buf, e0, early_tap_[e], max, s), _mm_set1_ps(kEarlyGain[e])));
+                    acc[ch] = _mm_add_ps(acc[ch], _mm_mul_ps(tap4(buf, w, e0, early_tap_[e], max, s), _mm_set1_ps(kEarlyGain[e])));
                 }
                 for (int c = 0; c < kOuts; c++) _mm_store_ps(o[c] + s, c < C ? _mm_mul_ps(acc[c], refl) : acc[c]);
             }
@@ -345,11 +354,11 @@ class Reverb3dEffect {
                 float a[6] = {};
                 for (int i = 0; i < (C == 6 ? 40 : 20); i++) {
                     const int e = C == 6 ? i / 2 : i;
-                    a[early_out[e]] += tap1(buf, e0, early_tap_[e], max, s) * kEarlyGain[e];
+                    a[early_out[e]] += tap_at(buf, w, e0, early_tap_[e], max, s) * kEarlyGain[e];
                 }
                 for (int c = 0; c < kOuts; c++) o[c][s] = c < C ? a[c] * early_refl_gain_ : a[c];
             }
-            // Pre-delay input and the feedback network, per sample as in process() (line positions in locals).
+            // The pre-delay writes and the feedback network, per sample as in process() (line positions in locals).
             LineCursor3d lf[4], l1[4], l2[4], lp = cursor(pre_), lc = cursor(centre_);
             float r1[4], r2[4], po[4];
             for (int i = 0; i < 4; i++) {
@@ -360,13 +369,8 @@ class Reverb3dEffect {
                 r2[i] = d2_[i].rate;
                 po[i] = prev_out_[i];
             }
-            float pp = prev_pre_;
             for (uint32_t s = 0; s < b; s++) {
-                const float tap_out = tap1(buf, e0, reflection_tap_, max, s);
-                float pre_in = 0;
-                for (int c = 0; c < C; c++) pre_in += x[c][s];
-                pp = (pre_in * target_pre_gain_) + (pp * prev_pre_gain_);
-                lp.update(pp);
+                lp.update(w[s]);
                 float fo[4], fb[4];
                 for (int i = 0; i < 4; i++) {
                     const float f = lf[i].read();
@@ -380,7 +384,7 @@ class Reverb3dEffect {
                 fb[3] = fo[1] - fo[2];
                 for (int i = 0; i < 4; i++) {
                     // DecayStage3d::update() twice, then the line.
-                    const float in1 = tap_out * late_gain_ + fb[i];
+                    const float in1 = tap_out[s] * late_gain_ + fb[i];
                     const float p1 = in1 - r1[i] * l1[i].read();
                     const float t = l1[i].update(p1) + p1 * r1[i];
                     const float p2 = t - r2[i] * l2[i].read();
@@ -389,7 +393,6 @@ class Reverb3dEffect {
                 }
                 if constexpr (C == 6) centre[s] = lc.update((v[2][s] - v[3][s]) * 0.5f);
             }
-            prev_pre_ = pp;
             store(pre_, lp);
             store(centre_, lc);
             for (int i = 0; i < 4; i++) {
