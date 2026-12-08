@@ -1345,9 +1345,11 @@ extern "C" void nx_hle_sa_get_size_of(Ctx* c, void (*orig)(Ctx*)) {
 //
 // FEFW_HLE_JOB_GROUPS (off by default): 1 = Invoke written natively with the same claims (every component's update is the same guest
 // call, made in the same way), 2 = the same but every claim takes one component, so a worker that wakes late still finds work and one
-// heavy component no longer drags a run of others with it. The components of a group are updated concurrently by design (the game
-// already lets any thread take any run, in any order), so mode 2 stays within the schedules the game itself produces.
-// FEFW_HLE_JOB_STATS (off by default; needs FEFW_HLE_JOB_GROUPS): every 5 s job_stats.log (beside the program) gets one line: groups,
+// heavy component no longer drags a run of others with it. The components of a group are updated concurrently by design (any thread
+// takes any run), but the original always updates each run's neighbours one after another on one thread (with count >= 2 (W + 1), for
+// example, components 0 and 1 always share the first run); mode 2 can update such neighbours at the same time. A hidden dependency between
+// neighbours would show as a picture or behaviour difference, so mode 2 needs its own screenshot check.
+// FEFW_HLE_JOB_STATS (off by default; needs FEFW_HLE_JOB_GROUPS): every 5 s job_stats.log (in the working folder, as cull_verify.log) gets one line: groups,
 // components and time run by the main thread and by the workers, Drain and Wait time on the main thread, and (FEFW_HLE_JOB_STATS=2)
 // the heaviest single component of each main-thread run. Drain and Wait keep the lifted originals; the switch only times them.
 namespace {
@@ -1399,8 +1401,9 @@ void js_maybe_log(uint64_t t) {
     if (!g_js_since) { g_js_since = t; return; }
     if (t - g_js_since < 5000000000ull) return;
     JobStats s;
-    memcpy(&s, &g_js, sizeof s);
-    memset(&g_js, 0, sizeof g_js);
+    uint64_t* from = reinterpret_cast<uint64_t*>(&g_js);
+    uint64_t* to = reinterpret_cast<uint64_t*>(&s);
+    for (size_t i = 0; i < sizeof s / 8; ++i) to[i] = __atomic_exchange_n(&from[i], 0, __ATOMIC_RELAXED);   // no add lost between read and reset
     const double secs = double(t - g_js_since) / 1e9, ms = 1e-6;
     g_js_since = t;
     FILE* f = fopen("job_stats.log", "a");
@@ -1425,7 +1428,6 @@ void js_maybe_log(uint64_t t) {
 // main thread; "main" in the log), x2 = &cursor.
 void job_group_invoke(Ctx* c, int mode, int stats) {
     const uint64_t callable = c->x[0], cursor = c->x[2];
-    const uint32_t worker = gld<uint32_t>(c->x[1]);
     const uint64_t view = gld<uint64_t>(callable + 8);
     const int32_t count = int32_t(uint32_t((gld<uint64_t>(view + 8) - gld<uint64_t>(view)) >> 3));
     if (count < 1) return;
@@ -1456,6 +1458,7 @@ void job_group_invoke(Ctx* c, int mode, int stats) {
         if (first >= count) break;
     }
     if (!stats) return;
+    const uint32_t worker = gld<uint32_t>(c->x[1]);   // read only for the statistics (the original never reads x1)
     const uint64_t t1 = now_ns(), d = t1 - t0;
     t_invoke_ns += d;
     if (worker == 0) {
