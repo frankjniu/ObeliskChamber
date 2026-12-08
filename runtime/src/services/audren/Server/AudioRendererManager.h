@@ -25,6 +25,7 @@
 #include "../Integration/IWritableEvent.h"
 #include "../audren_types.h"
 #include "AudioRenderSystem.h"
+#include "../../audio_native/port_thread.h"
 #include "nxrt/kernel.h"
 #include "nxrt/log.h"
 
@@ -42,6 +43,8 @@ struct TickSource {
 };
 
 class AudioRendererManager {
+    friend struct ::nxrt::audio_native::PortAccess;  // our addition (not in Ryujinx): [audio] renderer = shadow opens sessions without the threads
+
   private:
     // Lock used for session allocation (C# _sessionLock). Not reentrant: the *Locked helpers below expect it to be held.
     std::mutex _sessionLock;
@@ -229,7 +232,7 @@ class AudioRendererManager {
         _isRunning.store(true);
 
         // TODO (C#): virtual device mapping (IAudioDevice)
-        Processor.Start(_deviceDriver);
+        Processor.Start(_deviceDriver, audio_native::thread_mode() == audio_native::ThreadMode::Ryujinx);  // ours: no DSP thread in native mode
 
         _workerThread = std::thread([this] { SendCommandsWorker(); });
     }
@@ -246,14 +249,38 @@ class AudioRendererManager {
 
     // C# SendCommands (the worker main function): dispatches every session's commands to the AudioProcessor, one frame at a time.
     void SendCommandsWorker() {
-        BoostAudioThread();
+        BoostAudioThread("port manager");
         TimerResolutionScope::Acquire();
+
+        // Our addition: [audio] thread = native builds, renders and paces each frame on this one thread (audio_native/audio_thread.h).
+        if (audio_native::thread_mode() == audio_native::ThreadMode::Native) {
+            audio_native::run_audio_thread(
+                "native audio thread", _isRunning,
+                [this] {
+                    std::lock_guard<std::mutex> guard(_sessionLock);
+                    for (AudioRenderSystem* renderer : _sessions) {
+                        if (renderer != nullptr) {
+                            renderer->SendCommands();
+                        }
+                    }
+                },
+                [this] { return audio_native::ThreadAccess::render_sessions(Processor); }, [this] { return Processor.DeviceQueuedNanoseconds(); });
+            TimerResolutionScope::Release();
+            return;
+        }
+
         NXLOG_I("AudioRenderer", "Starting audio renderer");
         Processor.Wait();
 
         int stallLogs = 0;
+        const auto threadStart = std::chrono::steady_clock::now();  // ours: audio thread cpu line
+        uint64_t frames = 0;
 
         while (_isRunning.load()) {
+            if (++frames % 12000 == 0) {
+                LogAudioThreadCpu("port manager thread", static_cast<int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(threadStart.time_since_epoch()).count()),
+                                  static_cast<int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()), frames);
+            }
             const auto frameStart = std::chrono::steady_clock::now();
 
             {
@@ -283,6 +310,10 @@ class AudioRendererManager {
             }
         }
 
+        auto ns = [](std::chrono::steady_clock::time_point t) {
+            return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());
+        };
+        LogAudioThreadCpu("port manager thread", ns(threadStart), ns(std::chrono::steady_clock::now()), frames);
         TimerResolutionScope::Release();
     }
 

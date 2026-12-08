@@ -265,6 +265,7 @@ body[data-input="pad"] .key.kbd, body:not([data-input="pad"]) .key.pad { display
 .chip.ok { color: var(--color-ok); }
 .chip.warn { color: var(--color-warn); }
 .chip.danger { color: var(--color-danger); }
+button.chip { cursor: pointer; font: inherit; font-size: var(--font-size-sm); }
 
 .banner {
   display: flex;

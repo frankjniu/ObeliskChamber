@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """End-to-end oracle: C/C++ test programs -> AArch64 ELF (clang) -> lifted by nxrecomp -> x64 exe (clang-cl + Ninja via
 CMake) -> run; compared with Unicorn executing the original AArch64 code. PASS only if, for every case, every register
-(x0..x30, SP, v0..v31, NZCV, TPIDR*) and every writable byte (data, bss, stack, TLS blocks) is identical.
+(x0..x30, SP, v0..v31, NZCV, TPIDR*) and every writable byte (data, bss, stack, TLS blocks) is identical, except what the lifter
+options NXRECOMP_OPT leave undefined (see ABI_DEAD_*). Under 'nvlocal' that is the whole stack below the final SP, which is where
+every test's own frames were: run the default options too, which still compare every stack byte.
 
     python run_e2e.py [--cases 01_int,03_fp] [--opts O2,O0] [--build D:/path/build] [--jobs N]
 
@@ -43,6 +45,8 @@ def read_x64(prefix, img):
     mem, p = {}, 0
     for name, addr, size in unicorn_side.rw_regions(img):
         mem[name] = hashlib.sha256(blob[p:p + size]).hexdigest()
+        if name == 'stack' and 'sp' in regs and addr <= int(regs['sp'], 16) <= addr + size:
+            mem['stack_live'] = hashlib.sha256(blob[p + int(regs['sp'], 16) - addr:p + size]).hexdigest()
         p += size
     return regs, mem
 
@@ -52,6 +56,10 @@ def read_x64(prefix, img):
 _OPT = set((os.environ.get('NXRECOMP_OPT') or '').split(','))
 ABI_DEAD_X = set(range(8, 18)) if 'tregs' in _OPT else set()
 ABI_DEAD_NZCV = 'flags' in _OPT
+# 'nvlocal': a callee saves the context's (innermost plain frame's) x19..x28 into its frame, not its caller's live locals, so the
+# save slots left below the final SP differ from Unicorn's. Memory below SP is dead under the AAPCS64 (no red zone): the stack is
+# then compared from the final SP to its top only.
+ABI_DEAD_STACK = 'nvlocal' in _OPT
 
 
 def compare(uc, regs, mem):
@@ -69,6 +77,10 @@ def compare(uc, regs, mem):
     if not ABI_DEAD_NZCV and uc['nzcv'] != int(regs['nzcv'], 16):
         diffs.append('nzcv uc=%x x64=%s' % (uc['nzcv'], regs['nzcv']))
     for name, h in uc['mem'].items():
+        if name == 'stack' and ABI_DEAD_STACK:
+            if uc.get('mem_stack_live') is None or uc['mem_stack_live'] != mem.get('stack_live'):
+                diffs.append('memory region stack (from SP up) differs')
+            continue
         if h != mem.get(name):
             diffs.append('memory region %s differs' % name)
     return diffs

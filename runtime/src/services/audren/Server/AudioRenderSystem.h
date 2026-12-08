@@ -74,7 +74,16 @@ inline void gauge_set(std::atomic<int64_t>& total, int64_t& mine, int64_t now) {
 
 class AudioRendererManager;
 
+struct AudioRenderSystemTestAccess;  // tests only (tests/test_audio_native_session.cpp): runs GenerateCommandList one frame at a time
+}  // namespace nxrt::audren
+namespace nxrt::audio_native {
+struct PortAccess;  // our addition (not in Ryujinx): [audio] renderer = shadow runs a port session frame by frame (audio_native/port_shadow.h)
+}  // namespace nxrt::audio_native
+namespace nxrt::audren {
+
 class AudioRenderSystem {
+    friend struct AudioRenderSystemTestAccess;
+    friend struct ::nxrt::audio_native::PortAccess;
   private:
     std::mutex _lock;
 
@@ -652,6 +661,12 @@ class AudioRenderSystem {
     ResultCode Update(Span<uint8_t> output, Span<uint8_t> performanceOutput, Span<const uint8_t> input) {
         std::lock_guard<std::mutex> guard(_lock);
 
+        return UpdateLocked(output, performanceOutput, input);
+    }
+
+  private:
+    // C# Update, run with _lock held.
+    ResultCode UpdateLocked(Span<uint8_t> output, Span<uint8_t> performanceOutput, Span<const uint8_t> input) {
         uint64_t updateStartTicks = GetSystemTicks();
 
         output.Clear();
@@ -754,6 +769,8 @@ class AudioRenderSystem {
 
         return result;
     }
+
+  public:
 
     // C# SendCommands: generates the frame's command list and queues it for the AudioProcessor. Defined in AudioRendererManager.h.
     void SendCommands();

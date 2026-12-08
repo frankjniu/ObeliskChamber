@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Port of Ryujinx.Audio/Renderer/Dsp/Command/LimiterCommandVersion2.cs (Ryubing fork, MIT). Scalar path (no SIMD in the C# file).
 #pragma once
+#include <memory>
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -70,7 +71,10 @@ class LimiterCommandVersion2 : public ICommand {
 
         if (IsEffectEnabled) {
             if (_parameter.status == UsageState::Invalid) {
-                state = LimiterState(_parameter, WorkBuffer);
+                // Not `state = LimiterState(...)` as in the C#: the effect's slot starts as zeroed bytes (EffectStateSlot), and assigning onto them
+                // leaves the delay lines' vtable pointers unset (undefined behaviour that only works when the compiler devirtualizes). Build it in place.
+                std::destroy_at(&state);
+                std::construct_at(&state, _parameter, WorkBuffer);
             } else if (_parameter.status == UsageState::New) {
                 LimiterState::UpdateParameter(_parameter);
             }

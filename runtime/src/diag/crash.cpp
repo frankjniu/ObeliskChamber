@@ -4,6 +4,7 @@
 // the unhandled filter like any other exception. The layout of the report follows crash_build_report() in diag.h.
 // Idea from smo-recomp runtime/core/hostrt.c crash_filter; written here from scratch.
 #include "nxrt/diag.h"
+#include "nxrt/experimental.h"
 #include "nxrt/runtime.h"
 
 #include <windows.h>
@@ -205,6 +206,8 @@ std::string build_report(const EXCEPTION_RECORD* rec, const CONTEXT* cx, DWORD t
 
     // A Vulkan call that failed before the exception (gpu_diag.cpp): an out-of-memory error or a lost device can be what led here.
     out += diag_vk_failure_text();
+    // Off-by-default features a player turned on (the Experimental tabs): a crash with one on is reported with it named.
+    out += experimental_report_text();
 
     // Last guest function: the lifted function whose host code contains the faulting instruction.
     if (const uint64_t g = guest_function_of(rip))

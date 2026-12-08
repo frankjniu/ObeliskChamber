@@ -309,7 +309,19 @@ void logv(LogLevel l, const char* tag, const char* fmt, va_list ap) {
     char body[kFormatBuffer];
     body[0] = '\0';
     std::vsnprintf(body, sizeof body, fmt ? fmt : "", ap);
-    std::string msg = body;
+    log_text(l, tag, fmt, body);
+}
+
+void log_text(LogLevel l, const char* tag, const char* site, const char* text) {
+    if (!g_inited.load(std::memory_order_acquire)) {
+        Resolved r = resolve(LogOptions{});  // first use: defaults, plus env and config
+        apply(r, true);
+    }
+    const int li = static_cast<int>(l);
+    if (li < 0 || li >= kLevelCount) return;
+    if (li > g_level.load(std::memory_order_relaxed)) return;  // filtered: not counted, not written
+    const char* fmt = site;  // the repeat limit's key (a format string's address)
+    std::string msg = text ? text : "";
     for (char& c : msg)
         if (c == '\n' || c == '\r') c = ' ';
     if (msg.size() > kMaxMessage) {

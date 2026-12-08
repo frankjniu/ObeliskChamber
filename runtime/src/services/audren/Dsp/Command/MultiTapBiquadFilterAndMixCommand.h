@@ -22,6 +22,9 @@ class MultiTapBiquadFilterAndMixCommand : public ICommand {
     BiquadFilterParameter2 _parameter1{};
 
   public:
+    // Our own (not in the C#): read access for the native DSP bridge (src/services/audio_native/bridge.h).
+    const BiquadFilterParameter2& Filter0() const { return _parameter0; }
+    const BiquadFilterParameter2& Filter1() const { return _parameter1; }
     Span<BiquadFilterState> BiquadFilterState0;
     Span<BiquadFilterState> BiquadFilterState1;
     Span<BiquadFilterState> PreviousBiquadFilterState0;

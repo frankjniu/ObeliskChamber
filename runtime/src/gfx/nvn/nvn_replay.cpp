@@ -14,6 +14,7 @@
 #include <cstring>
 #include <mutex>
 #include <cctype>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <map>
@@ -43,6 +44,7 @@
 #include "nvn_mask_clear.h"
 #include "nvn_gpu_internal.h"
 #include "nvn_texprep.h"
+#include "nvn_verify_key.h"
 #include "nvn_tess_gen.h"
 #include "vk_gauges.h"
 #include "video_alloc_stats.h"
@@ -902,6 +904,7 @@ uint64_t g_split_t0 = 0;
 uint32_t g_split_draws = 0;
 uint64_t split_ticks() {
     static const uint64_t t = [] {
+        if (split_auto_on()) return uint64_t{0};      // "auto" is not a number: not read as one (the effective-config dump keeps "auto")
         const double ms = nxrt::config_get_double("nvn", "split_submit_ms", 0.0);
         if (ms > 0) NXLOG_I(kTag, "split_submit_ms %.2f: long submissions go to the GPU in parts at pass boundaries", ms);
         return ms > 0 ? static_cast<uint64_t>(ms * 1e6) : 0;     // ns
@@ -915,11 +918,17 @@ uint64_t qpc_now() {     // ns, steady
 }
 void maybe_split() {
     const uint64_t ticks = split_ticks();
+    static const bool autom = split_auto_on();      // split_submit_ms = auto: 1 ms parts, only while recent frames waited on the GPU
     static const uint32_t min_draws = static_cast<uint32_t>(std::max<int64_t>(0, nxrt::config_get_int("nvn", "split_min_draws", 16)));   // tests use 0
-    if (!ticks || P.open || g_split_draws < min_draws) return;
+    if ((!ticks && !autom) || P.open || g_split_draws < min_draws) return;
     if (g_occ_active >= 0 || g_cw[0].active >= 0 || g_cw[1].active >= 0 || g_xfb_active || g_xfb_began) return;   // queries, stream-out: one buffer
     const uint64_t now = qpc_now();
-    if (now - g_split_t0 < ticks) return;
+    if (autom) {
+        constexpr uint64_t kMinPartNs = 1000000;    // as split_submit_ms = 1 (desktop 4K Dec 8: 1 and 2 ms both +7-9%, 1 ms a little ahead in the street)
+        if (now - g_split_t0 < kMinPartNs || !split_auto_now()) return;
+    } else if (now - g_split_t0 < ticks) {
+        return;
+    }
     const int labels = g_dbg_depth;
     for (int i = 0; i < labels; ++i) vkCmdEndDebugUtilsLabelEXT(F->cb);     // labels cannot outlive their command buffer (later pops close nothing)
     if (labels) g_dbg_depth = 0;
@@ -927,7 +936,10 @@ void maybe_split() {
     // different command buffer for "a full barrier lies between", which holds for a new submission but not for the second part of a split one.
     cs_close();
     wm_close();
-    if (!split_submission(*F)) return;
+    if (!split_submission(*F)) {
+        if (autom) g_split_t0 = now;     // refused (a pool copy, a foreign buffer): auto asks again a part later, not at every boundary
+        return;
+    }
     // the new command buffer has no state: everything is bound again
     g_bound_pipeline = VK_NULL_HANDLE;
     g_dirty = kAllDirty;
@@ -1245,9 +1257,8 @@ bool reserved_sampler_on() {
     return on;
 }
 
-TexResolved resolve_texture_raw(const BindingDesc& d) {
-    ++g_rs.res_tex;
-    TexResolved r;
+// The texture handle a sampled binding reads (resolve_texture_raw, [nvn] tex_set_memo).
+uint64_t texture_handle_of(const BindingDesc& d) {
     const DescriptorBinding& b = d.shader->refl.bindings[d.index];
     uint64_t handle = 0;
     if (b.nvn.source == NvnSource::SamplerBinding) {
@@ -1259,6 +1270,13 @@ TexResolved resolve_texture_raw(const BindingDesc& d) {
         const int idx = b.nvn.index;
         if (idx >= 0 && idx < 16) handle = S.img[d.nvn_stage][idx];
     }
+    return handle;
+}
+
+TexResolved resolve_texture_raw(const BindingDesc& d) {
+    ++g_rs.res_tex;
+    TexResolved r;
+    const uint64_t handle = texture_handle_of(d);
     const uint32_t tid = handle_texture_id(handle), sid = handle_sampler_id(handle);
     r.sid0 = sid == 0;
     if (S.tpool && static_cast<int>(tid) < S.tpool->count) {
@@ -2547,6 +2565,191 @@ PushSet0 g_push0;
 std::vector<std::unique_ptr<PushSet0>> g_push_stack;   // bind_sets takes set 0's writes out of g_push0 at once, into the one of its depth
 size_t g_bind_depth = 0;
 
+// [nvn] tex_set_memo (default off): a set made only of sampled textures (combined image samplers) is kept across submissions and frames
+// keyed by what the game bound (the texture handles, and the integer sampler variant), with the image infos its bindings got. When the
+// same handles come back, the kept image infos serve if nothing under them moved: the texture and sampler pools hold the same entries at
+// those ids (pool version, or no change to those ids since), the anisotropy and LOD bias settings are the same, and each texture still
+// has the same image record with the same views (tex_view_gen), is not a colour attachment of the pass and is not the upscaled scene. The layout is read again (it moves); the residency marks are left as tex_sampled_view leaves them. That skips
+// the pool lookups under their locks, the view request, tex_sampled_view's checks and sampler_for for every binding of the set. The
+// descriptor set itself is still found or made per submission as before, from the same image infos (the same key). Draws that sample a
+// feedback or 3D copy (g_fb_use, g_vol3d_use) and [nvn] debug_null_format take the full path. With [nvn] rt_check a hit is checked
+// against the full path. A line every 600 presents: hits, misses, and why kept entries did not serve.
+namespace texmemo {
+struct Bind {
+    uint64_t handle = 0;
+    uint32_t tid = 0, sid = 0;
+    uint8_t int_comp = 0;
+    bool fb_check = false;        // a graphics stage: a colour attachment of the pass gets the dummy (checked again on a hit)
+    Texture* tex = nullptr;
+    Ref<Texture> keep;            // tex, held: a texture made at a freed one's address cannot pass for it
+    uint64_t gen = 0;             // tex_view_gen(tex) when kept
+    VkDescriptorImageInfo ii{};
+};
+struct Entry {
+    Ref<TexturePool> tp;          // held: a pool made at a freed one's address cannot pass for it
+    Ref<SamplerPool> sp;
+    uint64_t tv = 0, sv = 0;
+    int aniso = 0;
+    float bias = 0;
+    const ProgLayout* pl = nullptr;
+    uint32_t set = 0;
+    std::vector<Bind> b;
+};
+enum Why { kHit, kNew, kTuning, kPool, kImage, kLayout, kFeedback, kUpscale, kNotKept, kMoved, kWhyN };
+struct St {
+    std::unordered_map<uint64_t, Entry> map;
+    uint64_t n[kWhyN] = {};
+    uint64_t sets = 0, frames = 0, cleared = 0;
+    // the set being made: its key and handles (lookup), the bindings the full path gave (rec)
+    uint64_t key = 0;
+    std::vector<uint64_t> handles;
+    std::vector<uint8_t> int_comps;
+    std::vector<Bind> rec;
+    std::vector<TexResolved> rec_r;   // what each kept binding resolved to (checked against the pools when kept)
+    bool rec_ok = false;
+};
+St& st() {
+    static St s;
+    return s;
+}
+bool on() {
+    static const bool v = [] {
+        const bool o = nxrt::config_get_bool("nvn", "tex_set_memo", false);
+        if (o) NXLOG_I(kTag, "tex_set_memo on: sets of sampled textures kept across frames by their texture handles (a line every 600 presents)");
+        return o;
+    }();
+    return v;
+}
+// The pool still holds what it held at version `ver` for these ids: the same version, or none of them among the registrations since
+// (the pool's change list keeps the latest ones). Moves `ver` up when it serves.
+template <class Pool>
+bool pool_same(Pool& p, uint64_t& ver, const std::vector<Bind>& b, bool tex) {
+    std::shared_lock<std::shared_mutex> lk(p.lock);
+    if (p.version == ver) return true;
+    const uint64_t d = p.version - ver;
+    if (p.version < ver || d > 256 || d > p.changes.size()) return false;
+    for (size_t i = p.changes.size() - static_cast<size_t>(d); i < p.changes.size(); ++i)
+        for (const Bind& x : b)
+            if (p.changes[i] == (tex ? x.tid : x.sid)) return false;
+    ver = p.version;
+    return true;
+}
+// Before the full path: whether this set can be kept at all, its key, and a kept entry that still serves (null: make it).
+Entry* lookup(const ProgLayout& pl, uint32_t set, bool& eligible) {
+    St& c = st();
+    eligible = false;
+    if (!g_fb_use.empty() || !g_vol3d_use.empty() || !S.tpool || !S.spool) return nullptr;
+    static const bool null_fmt = !nxrt::config_get_str("nvn", "debug_null_format", "").empty();
+    if (null_fmt) return nullptr;
+    c.handles.clear();
+    c.int_comps.clear();
+    uint64_t key = (1469598103934665603ull ^ reinterpret_cast<uint64_t>(&pl)) * 1099511628211ull;
+    key = (key ^ set) * 1099511628211ull;
+    key = (key ^ reinterpret_cast<uint64_t>(S.tpool.get())) * 1099511628211ull;   // two pools in turn keep an entry each
+    key = (key ^ reinterpret_cast<uint64_t>(S.spool.get())) * 1099511628211ull;
+    for (const BindingDesc& d : pl.bindings) {
+        if (d.set != set) continue;
+        if (d.type != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) return nullptr;
+        const uint64_t h = texture_handle_of(d);
+        const uint8_t ic = int_sampler_for(pl, d);
+        c.handles.push_back(h);
+        c.int_comps.push_back(ic);
+        key = (key ^ h) * 1099511628211ull;
+        key = (key ^ ic) * 1099511628211ull;
+    }
+    if (c.handles.empty()) return nullptr;
+    eligible = true;
+    ++c.sets;
+    c.key = key;
+    auto it = c.map.find(key);
+    if (it == c.map.end()) { ++c.n[kNew]; return nullptr; }
+    Entry& e = it->second;
+    if (e.pl != &pl || e.set != set || e.b.size() != c.handles.size()) { ++c.n[kNew]; return nullptr; }
+    for (size_t i = 0; i < e.b.size(); ++i)
+        if (e.b[i].handle != c.handles[i] || e.b[i].int_comp != c.int_comps[i]) { ++c.n[kNew]; return nullptr; }
+    if (e.tp.get() != S.tpool.get() || e.sp.get() != S.spool.get()) {   // a key collision across pools (the pools are in the key)
+        ++c.n[kPool];
+        c.map.erase(it);
+        return nullptr;
+    }
+    if (e.aniso != nxrt::gfx::tuning().anisotropy.load(std::memory_order_relaxed) || e.bias != nxrt::gfx::tuning().lod_bias.load(std::memory_order_relaxed)) {
+        ++c.n[kTuning];
+        return nullptr;
+    }
+    if (!pool_same(*e.tp, e.tv, e.b, true) || !pool_same(*e.sp, e.sv, e.b, false)) { ++c.n[kPool]; return nullptr; }
+    for (Bind& x : e.b) {
+        if (tex_view_gen(x.tex) != x.gen) { ++c.n[kImage]; return nullptr; }
+        const VkImageLayout lay = tex_layout(x.tex);
+        if (lay == VK_IMAGE_LAYOUT_UNDEFINED) { ++c.n[kLayout]; return nullptr; }
+        if (x.fb_check && is_color_feedback(x.tex)) { ++c.n[kFeedback]; return nullptr; }
+        if (x.tex == g_su_tex && g_su_view) { ++c.n[kUpscale]; return nullptr; }
+        x.ii.imageLayout = lay == VK_IMAGE_LAYOUT_GENERAL ? VK_IMAGE_LAYOUT_GENERAL : tex_sampled_layout(x.tex);
+    }
+    ++c.n[kHit];
+    return &e;
+}
+// After the full path of an eligible set: keep it when every binding got its texture's own view, and the pools still hold, at those ids,
+// what the bindings resolved to (the game may register between the draw's resolve and here: then the versions read below would cover a
+// change the kept infos do not have, so the set is not kept).
+void store(const ProgLayout& pl, uint32_t set) {
+    St& c = st();
+    if (!c.rec_ok || c.rec.size() != c.handles.size() || c.rec_r.size() != c.rec.size()) { ++c.n[kNotKept]; return; }
+    uint64_t tv = 0, sv = 0;
+    {
+        std::shared_lock<std::shared_mutex> lt(S.tpool->lock);
+        std::shared_lock<std::shared_mutex> ls(S.spool->lock);
+        for (size_t i = 0; i < c.rec.size(); ++i) {
+            const Bind& x = c.rec[i];
+            const TexResolved& r = c.rec_r[i];
+            TexResolved now;
+            now.sid0 = r.sid0;
+            if (static_cast<int>(x.tid) < S.tpool->count) {
+                const TexturePool::Entry& te = S.tpool->entries[x.tid];
+                if (te.used && te.tex) { now.tex = te.tex.get(); now.view = te.view; now.has_view = te.has_view; }
+            }
+            if (static_cast<int>(x.sid) < S.spool->count && S.spool->used[x.sid]) { now.smp = S.spool->entries[x.sid]; now.has_sampler = true; }
+            if (!same_resolved(now, r)) { ++c.n[kMoved]; return; }
+        }
+        tv = S.tpool->version;
+        sv = S.spool->version;
+    }
+    if (c.map.size() >= 16384 && !c.map.count(c.key)) { c.map.clear(); ++c.cleared; }   // bounded: begins again
+    Entry& e = c.map[c.key];
+    e.tp = S.tpool;
+    e.sp = S.spool;
+    e.tv = tv;
+    e.sv = sv;
+    e.aniso = nxrt::gfx::tuning().anisotropy.load(std::memory_order_relaxed);
+    e.bias = nxrt::gfx::tuning().lod_bias.load(std::memory_order_relaxed);
+    e.pl = &pl;
+    e.set = set;
+    e.b = c.rec;
+}
+void present() {
+    St& c = st();
+    if (++c.frames < 600) return;
+    const double n = static_cast<double>(c.frames), m = c.sets ? static_cast<double>(c.sets) : 1.0;
+    NXLOG_I(kTag, "tex_set_memo, per frame over %llu presents: %.1f texture-only sets, %.1f served (%.0f%%); not served: new %.1f, "
+                  "tuning %.1f, pool %.1f, image %.1f, layout %.1f, feedback %.1f, upscale %.1f; not kept %.1f, pool moved before keeping %.1f; %zu kept "
+                  "(cleared %llu times)",
+            static_cast<unsigned long long>(c.frames), c.sets / n, c.n[kHit] / n, 100.0 * c.n[kHit] / m, c.n[kNew] / n, c.n[kTuning] / n,
+            c.n[kPool] / n, c.n[kImage] / n, c.n[kLayout] / n, c.n[kFeedback] / n, c.n[kUpscale] / n, c.n[kNotKept] / n, c.n[kMoved] / n, c.map.size(),
+            static_cast<unsigned long long>(c.cleared));
+    std::fill(std::begin(c.n), std::end(c.n), 0);
+    c.sets = c.frames = 0;
+    // Let go of pools the game has finalized: a pool whose only references are the kept entries' is never bound again, and its entries
+    // would hold its textures until the next clear.
+    std::unordered_map<const Obj*, int> held;
+    for (const auto& kv : c.map) { ++held[kv.second.tp.get()]; ++held[kv.second.sp.get()]; }
+    for (auto it = c.map.begin(); it != c.map.end();) {
+        const Entry& e = it->second;
+        const bool dead = e.tp->refs.load(std::memory_order_relaxed) == held[e.tp.get()] ||
+                          e.sp->refs.load(std::memory_order_relaxed) == held[e.sp.get()];
+        it = dead ? c.map.erase(it) : std::next(it);
+    }
+}
+}  // namespace texmemo
+
 VkDescriptorSet build_set(const ProgLayout& pl, uint32_t set) {
     if (t_set_scratch.size() <= t_set_depth) t_set_scratch.push_back(std::make_unique<SetScratch>());
     SetScratch& sc = *t_set_scratch[t_set_depth];
@@ -2566,7 +2769,38 @@ VkDescriptorSet build_set(const ProgLayout& pl, uint32_t set) {
     uint64_t key = 1469598103934665603ull + set;
     auto mix = [&](uint64_t v) { key = (key ^ v) * 1099511628211ull; };
     mix(reinterpret_cast<uint64_t>(pl.layout));
-    for (const BindingDesc& d : pl.bindings) {
+    // [nvn] tex_set_memo: a set of sampled textures whose handles and everything under them are as when it was kept takes the kept image
+    // infos (the same writes and key as the full path); otherwise the full path, and the set is kept when it can be. Outermost call only
+    // (the scratch is one).
+    bool tm_eligible = false;
+    texmemo::Entry* tm_hit = nullptr;
+    const bool tm = texmemo::on() && t_set_depth == 1 && !(set == 0 && pl.push_set0);
+    if (tm) {
+        tm_hit = texmemo::lookup(pl, set, tm_eligible);
+        texmemo::st().rec.clear();
+        texmemo::st().rec_r.clear();
+        texmemo::st().rec_ok = tm_eligible && !tm_hit;
+    }
+    const bool tm_fast = tm_hit && !rt_check();      // rt_check: the full path runs and is compared with the kept infos
+    if (tm_fast) {
+        size_t i = 0;
+        for (const BindingDesc& d : pl.bindings) {
+            if (d.set != set) continue;
+            const texmemo::Bind& x = tm_hit->b[i++];
+            tex_note_sampled(x.tex);
+            VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            w.dstBinding = d.binding;
+            w.descriptorCount = 1;
+            w.descriptorType = d.type;
+            iinfo.push_back(x.ii);
+            w.pImageInfo = &iinfo.back();
+            mix(reinterpret_cast<uint64_t>(x.ii.imageView));
+            mix(reinterpret_cast<uint64_t>(x.ii.sampler));
+            mix(static_cast<uint64_t>(x.ii.imageLayout));
+            writes.push_back(w);
+        }
+    }
+    if (!tm_fast) for (const BindingDesc& d : pl.bindings) {
         if (d.set != set) continue;
         const DescriptorBinding& b = d.shader->refl.bindings[d.index];
         VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -2762,11 +2996,13 @@ VkDescriptorSet build_set(const ProgLayout& pl, uint32_t set) {
             const bool feedback = r.tex && d.nvn_stage != kCompute && is_color_feedback(r.tex);
             // a first upload held back for a later frame ([nvn] bound_upload_defer): its image holds nothing yet, the dummy stands in
             const bool waiting = r.tex && tex_layout(r.tex) == VK_IMAGE_LAYOUT_UNDEFINED && tex_first_upload_deferrable(r.tex);
+            bool own_view = false;                                 // [nvn] tex_set_memo: the texture's own view (keepable)
             if (r.tex && !waiting && tex_gpu(r.tex) && !feedback) {
                 ViewRequest q = make_request(b, r);
                 if (int_comp) q.component = int_comp;
                 VkImageView v = tex_sampled_view(r.tex, q);
                 if (v) {
+                    own_view = true;
                     ii.imageView = v;
                     // GENERAL: the op also writes it as a storage image (prepare_textures left it there)
                     ii.imageLayout = tex_layout(r.tex) == VK_IMAGE_LAYOUT_GENERAL ? VK_IMAGE_LAYOUT_GENERAL : tex_sampled_layout(r.tex);
@@ -2783,6 +3019,7 @@ VkDescriptorSet build_set(const ProgLayout& pl, uint32_t set) {
                              reserved_sampler_on())
                         ii.sampler = reserved_sampler();
                     if (r.tex == g_su_tex && g_su_view) {            // the upscaled scene replaces the small one for this draw (S14)
+                        own_view = false;
                         ii.imageView = g_su_view;
                         ii.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
                     }
@@ -2803,6 +3040,25 @@ VkDescriptorSet build_set(const ProgLayout& pl, uint32_t set) {
                             b.name.c_str(), S.stage[kVertex] ? S.stage[kVertex]->hash.c_str() : "-", S.stage[kFragment] ? S.stage[kFragment]->hash.c_str() : "-", lvl, lay, nlay,
                             r.has_view && r.view.has_levels ? r.view.min_level : -1, r.has_view && r.view.has_levels ? r.view.num_levels : -1,
                             r.has_view && r.view.has_layers ? r.view.min_layer : -1, r.has_view && r.view.has_layers ? r.view.num_layers : -1);
+                }
+            }
+            if (tm && texmemo::st().rec_ok) {                     // [nvn] tex_set_memo: what this binding got, to keep
+                texmemo::St& c = texmemo::st();
+                const size_t i = c.rec.size();
+                if (!own_view || i >= c.handles.size()) c.rec_ok = false;
+                else {
+                    texmemo::Bind x;
+                    x.handle = c.handles[i];
+                    x.tid = handle_texture_id(x.handle);
+                    x.sid = handle_sampler_id(x.handle);
+                    x.int_comp = int_comp;
+                    x.fb_check = d.nvn_stage != kCompute;
+                    x.tex = r.tex;
+                    x.keep = Ref<Texture>::share(r.tex);
+                    x.gen = tex_view_gen(r.tex);
+                    x.ii = ii;
+                    c.rec.push_back(std::move(x));
+                    c.rec_r.push_back(r);                    // the pool view and sampler it was resolved from (no copy substituted: eligible)
                 }
             }
             iinfo.push_back(ii);
@@ -2880,6 +3136,15 @@ VkDescriptorSet build_set(const ProgLayout& pl, uint32_t set) {
             continue;
         }
         writes.push_back(w);
+    }
+    if (tm_hit && !tm_fast) {   // [nvn] tex_set_memo under rt_check: the kept infos are what the full path gave
+        bool same = iinfo.size() == tm_hit->b.size();
+        for (size_t i = 0; same && i < iinfo.size(); ++i)
+            same = iinfo[i].imageView == tm_hit->b[i].ii.imageView && iinfo[i].sampler == tm_hit->b[i].ii.sampler &&
+                   iinfo[i].imageLayout == tm_hit->b[i].ii.imageLayout;
+        chk(same, "tex_set_memo");
+    } else if (tm_eligible && !tm_hit) {
+        texmemo::store(pl, set);
     }
     ++g_rs.sets;
     if (set == 0 && pl.push_set0) {   // pushed by bind_sets: no set to find or make (every write of set 0 is a buffer, prog_layout)
@@ -5202,6 +5467,97 @@ void note_dispatch(const ShaderInfo* cs, const ProgLayout* pl, uint32_t x, uint3
     nxrt::diag_note_dispatch(n);
 }
 
+// [nvn] verify_capture = "209cda97,3665fe6f": the inputs of the first verify_capture_count dispatches of each compute shader whose hash
+// starts with one of these, for the shader verifier (nxrt_shader_verify --capture): random inputs rarely pass the guards real shaders
+// have (a particle count and each particle's age, a rectangle), so most compute shaders came out "untested" (Dec 6 desktop run).
+// Written to <verify_capture_dir>/<hash>/<n>/: dispatch.txt ("x y z indirect"), bindings.tsv (meaning key, file, bytes) and one .bin per
+// uniform or storage buffer: this dispatch's c[0] as the runtime fills it, uniform blocks, and storage buffers, as the guest memory holds
+// them when the dispatch is recorded (a result an earlier dispatch left only on the GPU is not in it). Textures and images are not
+// captured: the verifier seeds them. Measurement only: the files are written on the render thread (a stutter at each capture), and
+// they hold the game's data, so they stay on the tester's disk and are never committed or shipped.
+void verify_capture_dispatch(const ShaderInfo& cs, const ProgLayout& pl, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
+    struct Cfg { std::vector<std::string> list; std::string dir; int count = 4, skip = 0; };
+    static const Cfg cfg = [] {
+        Cfg c;
+        const std::string s = nxrt::config_get_str("nvn", "verify_capture", "");
+        for (size_t k = 0; k < s.size();) {
+            size_t j = s.find(',', k);
+            if (j == std::string::npos) j = s.size();
+            std::string h = s.substr(k, j - k);
+            h.erase(std::remove_if(h.begin(), h.end(), [](unsigned char ch) { return std::isspace(ch); }), h.end());
+            for (char& ch : h) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));   // the hashes are lower case
+            if (!h.empty()) c.list.push_back(h);
+            k = j + 1;
+        }
+        c.dir = nxrt::config_get_str("nvn", "verify_capture_dir", "verify_capture");
+        c.count = static_cast<int>(std::clamp<int64_t>(nxrt::config_get_int("nvn", "verify_capture_count", 4), 1, 64));
+        c.skip = static_cast<int>(std::clamp<int64_t>(nxrt::config_get_int("nvn", "verify_capture_skip", 0), 0, 1000000));
+        if (!c.list.empty())
+            NXLOG_I("nvn", "verify_capture on: %zu hash prefixes, %d dispatches each after the first %d, into %s", c.list.size(), c.count, c.skip, c.dir.c_str());
+        return c;
+    }();
+    if (cfg.list.empty()) return;
+    bool hit = false;
+    for (const std::string& pre : cfg.list) hit |= cs.hash.compare(0, pre.size(), pre) == 0;
+    if (!hit) return;
+    static std::unordered_map<std::string, int> seen;      // render thread only (S, g_cs_c0 are its globals)
+    const int nth = seen[cs.hash]++;
+    if (nth == 0) NXLOG_I("nvn", "verify_capture: %s first dispatch", cs.hash.c_str());   // which listed shaders ran at all
+    if (nth + 1 == 1000 || nth + 1 == 10000) NXLOG_I("nvn", "verify_capture: %s %d dispatches", cs.hash.c_str(), nth + 1);
+    if (nth < cfg.skip || nth >= cfg.skip + cfg.count) return;
+    const int idx = nth - cfg.skip;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (idx == 0) fs::remove_all(fs::path(cfg.dir) / cs.hash, ec);   // an earlier session's captures (other translation, count) never mix in
+    const fs::path dir = fs::path(cfg.dir) / cs.hash / std::to_string(idx);
+    fs::create_directories(dir, ec);
+    if (ec) { NXLOG_W("nvn", "verify_capture: cannot create %s: %s", dir.string().c_str(), ec.message().c_str()); return; }
+    {
+        std::ofstream f(dir / "dispatch.txt");
+        f << x << ' ' << y << ' ' << z << ' ' << (indirect ? 1 : 0) << '\n';
+    }
+    std::ofstream list(dir / "bindings.tsv.tmp");   // renamed when complete: the verifier skips a capture without bindings.tsv
+    list << "key\tfile\tbytes\n";
+    constexpr uint64_t kMaxBytes = 1u << 20;   // the verifier's storage buffer size
+    int files = 0;
+    for (const BindingDesc& d : pl.bindings) {
+        if (d.type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && d.type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) continue;
+        const DescriptorBinding& b = d.shader->refl.bindings[d.index];
+        const uint8_t* src = nullptr;
+        uint64_t bytes = 0;
+        switch (b.nvn.source) {
+        case NvnSource::DriverConstants:
+            if (g_cs_c0) src = g_cs_c0.ptr, bytes = g_cs_c0.size;
+            break;
+        case NvnSource::UniformBlock:
+        case NvnSource::UniformAsStorage:
+        case NvnSource::StorageBuffer: {
+            const bool ssbo = b.nvn.source == NvnSource::StorageBuffer;
+            const int slot = ssbo ? (b.nvn.index >= 0 ? b.nvn.index : storage_slot_for(d.nvn_stage, b.nvn.c0_offset)) : b.nvn.index;
+            if (slot < 0 || slot >= 16) break;
+            const GState::Bind& bd = ssbo ? S.ssbo[d.nvn_stage][slot] : S.ubo[d.nvn_stage][slot];
+            if (!bd.addr) break;
+            const BufRef br = resolve_buffer(bd.addr, 4);
+            if (!br.ok) break;
+            src = host_ptr(bd.addr);
+            bytes = std::min<uint64_t>(bd.size ? bd.size : br.avail, br.avail);
+            break;
+        }
+        default:   // the support buffer (the verifier writes the runtime's defaults), constant data, unknown
+            break;
+        }
+        if (!src || !bytes) continue;
+        bytes = std::min(bytes, kMaxBytes);
+        const std::string file = "b" + std::to_string(files++) + ".bin";
+        std::ofstream f(dir / file, std::ios::binary);
+        f.write(reinterpret_cast<const char*>(src), static_cast<std::streamsize>(bytes));
+        list << verify_meaning_key(b, false) << '\t' << file << '\t' << bytes << '\n';
+    }
+    list.close();
+    fs::rename(dir / "bindings.tsv.tmp", dir / "bindings.tsv", ec);
+    NXLOG_I("nvn", "verify_capture: %s dispatch %d (%u x %u x %u%s): %d buffers", cs.hash.c_str(), idx, x, y, z, indirect ? ", indirect" : "", files);
+}
+
 void do_dispatch(uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
     const ShaderInfo* cs = S.stage[kCompute];
     TRACE("dispatch %u %u %u indirect %llx cs %s%s%s", x, y, z, static_cast<unsigned long long>(indirect), cs ? cs->hash.c_str() : "-",
@@ -5313,6 +5669,7 @@ void do_dispatch(uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
         }
     }
     bind_sets(*pl, VK_PIPELINE_BIND_POINT_COMPUTE);
+    verify_capture_dispatch(*cs, *pl, x, y, z, indirect);   // [nvn] verify_capture (off: an empty list, one check)
     g_int_pl = nullptr;
     if (g_sh_copied && narrow_shadow_barriers_on()) {
         scoped_barrier(F->cb, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
@@ -6337,9 +6694,10 @@ void run_list(const CmdList& list, int depth) {
             case Op::WaitEvent: note_unsupported("GPU-side WaitEvent"); break;
             case Op::CallCommands: {
                 const auto& p = r.payload<P_CallCommands>();
-                const uint64_t* h = reinterpret_cast<const uint64_t*>(r.blob<P_CallCommands>());
+                const CallEntry* c = reinterpret_cast<const CallEntry*>(r.blob<P_CallCommands>());
                 for (uint32_t i = 0; i < p.count; ++i) {
-                    Ref<CmdList> l = handle_lookup(h[i]);
+                    if (c[i].list) { run_list(*c[i].list, depth + 1); continue; }   // held by this list since the call was recorded
+                    Ref<CmdList> l = handle_lookup(c[i].handle);                    // unknown when recorded: looked up now (as before)
                     if (l) run_list(*l, depth + 1);
                     else NVN_LOG_ONCE("missing-handle", "CallCommands of an unknown handle skipped");
                 }
@@ -6630,6 +6988,7 @@ void replay_request_trace() { g_trace_req.store(true); }
 
 void replay_frame_presented(bool again) {
     if (again) return;   // the same frame shown again: its verdict stands
+    if (texmemo::on()) texmemo::present();                          // [nvn] tex_set_memo
     // The UI's white is ui_nits when the scene got the gain, or when the frame drew no scene (a 2D screen: all of it is UI) in a game whose
     // tone map was recognised. Otherwise (the scene missed the gain: alpha test, no patch, a copy or compute as the last pass) paper white.
     extras::hdr_set_ui_white_frame(g_ui_split && (g_gain_frame || (g_tonemap_seen && !g_tonemap_frame)));

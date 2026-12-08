@@ -30,9 +30,15 @@
 #include "nxrt/diag.h"
 #include "nxrt/log.h"
 
+namespace nxrt::audio_native {
+struct ThreadAccess;  // our audio thread (audio_native/port_thread.h)
+}
+
 namespace nxrt::audren {
 
 class AudioProcessor {
+    friend struct ::nxrt::audio_native::ThreadAccess;  // our addition (not in Ryujinx): renders the sessions on our own thread
+
   private:
     static constexpr int32_t MaxBufferedFrames = 5;
     static constexpr int32_t TargetBufferedFrames = 3;
@@ -88,7 +94,7 @@ class AudioProcessor {
     }
 
     void Work() {
-        BoostAudioThread();
+        BoostAudioThread("port DSP");
         // [prof] sample_hz: the sampling profiler sees this thread too (it is a fifth of a core at any frame rate)
         if (nxrt::config_get_int("prof", "sample_hz", 0) > 0) nxrt::diag_register_thread("audio-dsp", nullptr);
 
@@ -102,6 +108,8 @@ class AudioProcessor {
         NXLOG_I("AudioRenderer", "Starting audio processor");
 
         int slowLogs = 0;
+        const int64_t threadStart = ElapsedNanoseconds();  // ours: audio thread cpu line
+        uint64_t frames = 0;
 
         while (true) {
             MailboxMessage message = _mailbox.ReceiveMessage();
@@ -111,6 +119,7 @@ class AudioProcessor {
             }
 
             if (message == MailboxMessage::RenderStart) {
+                if (++frames % 12000 == 0) LogAudioThreadCpu("port dsp thread", threadStart, ElapsedNanoseconds(), frames);
                 int64_t startTicks = ElapsedNanoseconds();
 
                 std::lock_guard<std::mutex> guard(_slotMutex);
@@ -140,6 +149,7 @@ class AudioProcessor {
             }
         }
 
+        LogAudioThreadCpu("port dsp thread", threadStart, ElapsedNanoseconds(), frames);
         NXLOG_I("AudioRenderer", "Stopping audio processor");
         _mailbox.SendResponse(MailboxMessage::Stop);
     }
@@ -156,8 +166,9 @@ class AudioProcessor {
         }
     }
 
-    // Start the worker thread and open one output device per session (C# Start).
-    void Start(IHardwareDeviceDriver* deviceDriver) {
+    // Start the worker thread and open one output device per session (C# Start). Our addition: with ownThread false, only the devices
+    // and slots are set up, and our audio thread renders the sessions itself ([audio] thread = native, audio_native/port_thread.h).
+    void Start(IHardwareDeviceDriver* deviceDriver, bool ownThread = true) {
         OutputDevices.clear();
         OutputDevices.resize(static_cast<size_t>(Constants::AudioRendererSessionCountMax));
 
@@ -172,6 +183,10 @@ class AudioProcessor {
         _sessionCommandList.resize(static_cast<size_t>(Constants::AudioRendererSessionCountMax));
         _lastTime = ElapsedNanoseconds();
 
+        if (!ownThread) {
+            return;
+        }
+
         StartThread();
 
         _mailbox.SendMessage(MailboxMessage::Start);
@@ -183,13 +198,13 @@ class AudioProcessor {
 
     // Stop the worker thread and release the output devices (C# Stop, plus the join the C++ thread needs).
     void Stop() {
-        _mailbox.SendMessage(MailboxMessage::Stop);
+        if (_workerThread.joinable()) {  // our addition: no worker thread when started without one
+            _mailbox.SendMessage(MailboxMessage::Stop);
 
-        if (_mailbox.ReceiveResponse() != MailboxMessage::Stop) {
-            NXAUDREN_FATAL("Audio Processor Stop response was invalid!");
-        }
+            if (_mailbox.ReceiveResponse() != MailboxMessage::Stop) {
+                NXAUDREN_FATAL("Audio Processor Stop response was invalid!");
+            }
 
-        if (_workerThread.joinable()) {
             _workerThread.join();
         }
 
