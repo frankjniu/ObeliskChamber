@@ -31,7 +31,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## launcher
 
-- `vite.config.js` (15)
+- `vite.config.js` (17)
 
 ## launcher/icon
 
@@ -39,6 +39,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## launcher/src
 
+- `experimental.js` (34) Experimental features: the off-by-default switches of runtime/docs/experimental.json, imported at build time, so the launcher's Settings > Experimental tab, the Play page's chip...
 - `gameart.js` (349) The launcher drawn with the game's own menu art, read from the player's own game files when the launcher starts (Settings, Launcher, "Use the game's assets").
 - `i18n.js` (98)
 - `main.js` (167)
@@ -55,9 +56,9 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `cpu.rs` (167) The CPU features the compiled game needs, and which build of the game code Set up makes for this processor.
 - `dump.rs` (241) Checks the player's own decrypted dump. Read-only: nothing here writes to the dump.
-- `ini.rs` (248) A careful line editor for the runtime's ini files (ObeliskChamber.ini, controls.ini).
+- `ini.rs` (281) A careful line editor for the runtime's ini files (ObeliskChamber.ini, controls.ini).
 - `locale.rs` (112) Language packs: plain data files next to the launcher, `<launcher folder>/locales/<code>.json`.
-- `main.rs` (1122) Launcher for the fefw recomp (ObeliskChamber.exe).
+- `main.rs` (1136) Launcher for the fefw recomp (ObeliskChamber.exe).
 - `mod_browse.rs` (872) The Mods page's Browse tab: mods from GameBanana's public apiv11 for Fire Emblem: Fortune's Weave (game 26274), and optionally a curated JSON list (the launcher's `mods_registry...
 - `mod_install.rs` (1567) Installing a mod from an archive (.zip, .7z) or a folder into mods/, for the Mods page.
 - `mods.rs` (843) The launcher's Mods page: the installed mods as the game finds them, their parts, their RomFS clashes, and the changes a player makes to them (switch a part on or off, change wh...
@@ -66,22 +67,22 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `play.rs` (472) Starts ObeliskChamber.exe in the run folder, watches it, and reports how it ended.
 - `prepare.rs` (267) `ObeliskChamber-launcher.exe --prepare --game <dump folder or .nup>`: Set up without a window, for RecompLauncher (recomplauncher.json at the top of the release;
 - `saves.rs` (567) Save backups: copies of the game's save folder in `save-backups/` of the run folder, made by the launcher before Play when something changed (the first Play, a new launcher vers...
-- `settings.rs` (298) Reads and edits the runtime's ini files in the run folder: ObeliskChamber.ini (every key: runtime/docs/CONFIG.md) and controls.ini (the play-mode file the game writes on its fir...
+- `settings.rs` (356) Reads and edits the runtime's ini files in the run folder: ObeliskChamber.ini (every key: runtime/docs/CONFIG.md) and controls.ini (the play-mode file the game writes on its fir...
 - `setup.rs` (1312) First-run setup from a source checkout. The repository ships no game code: every step runs one of the repository's own scripts on the player's PC, against the player's own dump,...
 - `steam.rs` (534) Linux: adds ObeliskChamber.exe to Steam as a non-Steam game (userdata/<account>/config/shortcuts.vdf), so it can be started from Steam and from the Steam Deck's Game Mode.
 - `update.rs` (589) Updates of the release package from inside the launcher: asks GitHub for the latest release, downloads its package for this platform (the -win64.zip, or the -linux-x64.tar.gz) w...
 
 ## launcher/src/locales
 
-- `en.js` (632) English: the source text. Every key here is the fallback for the other packs.
-- `zh.js` (630) 简体中文。键与 en.js 一一对应；缺的键回退英文，不会显示原始 key。
+- `en.js` (651) English: the source text. Every key here is the fallback for the other packs.
+- `zh.js` (649) 简体中文。键与 en.js 一一对应；缺的键回退英文，不会显示原始 key。
 
 ## launcher/src/pages
 
 - `about.js` (153)
 - `mods.js` (770)
-- `play.js` (200)
-- `settings.js` (621)
+- `play.js` (204)
+- `settings.js` (699)
 - `setup.js` (254)
 
 ## recomp/include/nxrecomp
@@ -140,12 +141,13 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `audio_sink.h` (159) Host audio output for the audio services (S3c).
 - `boot_gpu.h` (15) [boot] gpu_thread (C1, a shorter start): the graphics device, the renderer and the NVN back end are made on their own thread while the main thread loads and links the game's mod...
 - `boot_timeline.h` (13) Start-up timeline (M4): the moments of a start, in seconds since the log began, gathered into one log line at the first presented frame, with the longest step named.
-- `config.h` (63) Configuration: an ini file plus environment-variable switches.
+- `config.h` (70) Configuration: an ini file plus environment-variable switches.
 - `cpu_info.h` (58) The host processor for the F1 menu's Debug page and the log: what it is (read once) and how busy the game keeps it (sampled).
 - `cpu_limit.h` (19) "Potato mode" for performance tests (M5, Road to 0.4.0): [sched] cpu_limit = N holds the whole process to N physical cores, so a fast PC runs the game the way a small one would.
 - `diag.h` (144) Diagnostics: crash report ("HOST EXCEPTION"), thread registry, recent-file ring, freeze watchdog.
 - `dispatch.h` (58) Indirect-call dispatch: guest address -> lifted function (hash table), and HLE thunks (placeholder guest addresses for host functions: imports, run-time handed-out function poin...
 - `eh.h` (160) C++ exception support for lifted code: the unwinder (the runtime IS _Unwind_RaiseException / _Unwind_Resume), Itanium-ABI typeinfo matching (__do_catch semantics) and the catch ...
+- `experimental.h` (54) Experimental features: off-by-default switches offered to players in the launcher's Settings > Experimental tab and the F1 menu's Experimental tab.
 - `extras.h` (205) Display extras (S14): HDR output, upscaling, frame generation and low-latency modes.
 - `frame_limiter.h` (96) Frame limiter for the low-latency design: begin_frame() waits for the frame's scheduled start BEFORE the caller samples input, so input is read as late as possible and the displ...
 - `ftrace.h` (47) Frame trace: a tiny zone recorder for frame-time work.
@@ -215,21 +217,22 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `hooks.cpp` (251) Site hooks (hooks.h): nx_site_inline / nx_site_midhook / nx_hook_entry, the runtime half of the lifter's site lists.
 - `nxmodule.cpp` (299) Registry of lifted modules (nxmodule.h) and import resolution for host_import(c, import_id).
 - `pgo.cpp` (32) Profile-guided builds (docs/PGO.md). See nxrt/pgo.h.
-- `runtime.cpp` (142)
+- `runtime.cpp` (144)
 - `switch2.cpp` (276) Switch 2 platform pieces that replace guest SDK code (game::Platform::Switch2 only).
 
 ## runtime/src/diag
 
 - `boot_timeline.cpp` (65) Start-up timeline (M4, nxrt/boot_timeline.h).
-- `config.cpp` (535)
+- `config.cpp` (581)
 - `cpu_info.cpp` (304) The host processor: what it is and how busy the game keeps it (nxrt/cpu_info.h).
-- `crash.cpp` (585) Crash handler (declared in nxrt/diag.h): an unhandled-exception filter that writes the "HOST EXCEPTION" report, plus a vectored handler that catches stack overflow on a fresh he...
+- `crash.cpp` (588) Crash handler (declared in nxrt/diag.h): an unhandled-exception filter that writes the "HOST EXCEPTION" report, plus a vectored handler that catches stack overflow on a fresh he...
+- `experimental.cpp` (179) Experimental features (nxrt/experimental.h): the table from docs/experimental.json, what is on now, the start-up log line, the freeze dump and crash report lines, and <exe>_gpu....
 - `fault_watch.cpp` (218) [diag] fault_watch: where the process' page faults land and which code takes them (declared in nxrt/gauge.h).
 - `fn_record.cpp` (333) Call recorder for the lifter's whole-function tests (recomp/oracle/fncheck, [diag] fn_record;
 - `ftrace.cpp` (300) Frame trace recorder (include/nxrt/ftrace.h).
 - `gauge.cpp` (1029) Gauges and the soak sampler (declared in nxrt/gauge.h).
 - `gpu_diag.cpp` (271) GPU failure diagnostics (declared in nxrt/diag.h), from metrist38's fefw-recomp #100: - the first unexpected Vulkan result, and apart from it the first VK_ERROR_DEVICE_LOST, so ...
-- `ini_merge.cpp` (226) Writing a player's ini back without losing what they wrote (nxrt/config.h ini_merge;
+- `ini_merge.cpp` (245) Writing a player's ini back without losing what they wrote (nxrt/config.h ini_merge;
 - `log.cpp` (419)
 - `memguard.cpp` (289)
 - `registry.cpp` (130) Thread registry and recent-file ring (declared in nxrt/diag.h).
@@ -271,7 +274,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `submit_timeline.cpp` (195) [prof] submit_timeline: see submit_timeline.h.
 - `submit_timeline.h` (44) [prof] submit_timeline (measurement only, off by default): a per-submission timeline of a window of presents, written to a CSV file, to find where the GPU is idle at 4K (between...
 - `video_alloc_stats.h` (157) What the video memory allocator (VMA) holds against what it has handed out.
-- `vk_device.cpp` (2107) Vulkan device layer (declarations in include/nxrt/gfx.h): instance + validation, GPU choice, logical device, VMA, image-format checks, buffers, one-shot submits.
+- `vk_device.cpp` (2109) Vulkan device layer (declarations in include/nxrt/gfx.h): instance + validation, GPU choice, logical device, VMA, image-format checks, buffers, one-shot submits.
 - `vk_gauges.h` (47) Live-object gauges of the Vulkan layer (leak monitor, see nxrt/gauge.h).
 - `vk_layer_filter.cpp` (275) Overwolf installs Vulkan layers (VK_LAYER_OW_*, ow-graphics-vulkan.dll, ow-graphics-hook64.dll) in the registry.
 - `vk_layer_filter.h` (24) Process-local exclusion of Overwolf's Vulkan layers (see vk_layer_filter.cpp).

@@ -59,5 +59,12 @@ std::string ini_merge(const std::string& base, const std::string& updates, const
 // Writes `key = value` into config_file_path() (merged as ini_merge does; a temp file renamed over it) and config_set()s it so later reads
 // see it (an environment variable still wins). False, with *err, when there is no ini path or the file cannot be written.
 bool config_write(const char* section, const char* key, const std::string& value, std::string* err = nullptr);
+// `base` without the `key` lines of `section` (every occurrence); every other line, comment and line ending stays as it was. Names compare
+// case-insensitively. Lines before the first section header are in section "".
+std::string ini_remove(const std::string& base, const char* section, const char* key);
+// Takes `key` out of config_file_path() (as ini_remove does; a temp file renamed over it) and out of the values read from the ini, so later
+// reads get the key's default again (an environment variable still wins). True when the file holds no such key afterwards, including when
+// it had none; false, with *err, when there is no ini path or the file cannot be written. The Experimental tab's "off" (F1 menu).
+bool config_remove(const char* section, const char* key, std::string* err = nullptr);
 
 }  // namespace nxrt

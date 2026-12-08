@@ -201,11 +201,26 @@ the cache, not a setting to keep. A driver update clears this cache by itself, s
 | `[nvn] replay_batch` | `16` | Calls handed to that worker at a time | Leave it |
 | `[kernel] wait_spin` | `auto` | Game threads `main` and `Basic_Worker` spin 30 µs before sleeping, cutting wake-up delay. `auto`: on with 8 or more physical cores | A laptop on battery: `false` saves a little power. 6 physical cores: try `true` |
 | `[kernel] spin_us`, `lock_spin_us`, `spin_threads`, `lock_spin_threads` | set by `wait_spin` | The spin times and the threads they apply to | Only for testing |
-| `[sched] pool` | `all` | `fast` keeps the game's threads off the E-cores on an Intel CPU with 8 P-cores and E-cores (i7/i9 12th-14th gen desktop); no effect on other CPUs yet. One test batch gained, a second was within noise | Try `fast` on such a CPU; set `all` back if it is no better |
+| `[sched] pool` | `all` | (Experimental tab) `fast` keeps the game's threads off the E-cores on an Intel CPU with 8 P-cores and E-cores (i7/i9 12th-14th gen desktop); no effect on other CPUs yet. One test batch gained, a second was within noise | Try `fast` on such a CPU; set `all` back if it is no better |
 | `[sched] starvation_lean` | `true` | A cheaper guard for starved threads | Leave it |
 | `[gfx] texture_eco` | `true` | Texture conversions off the render thread run in efficiency mode | Leave it |
 | Environment `FEFW_HLE_CULL_SCREEN`, `FEFW_HLE_CULL_LOOPS`, `FEFW_HLE_OBJECT_PASSES`, `FEFW_HLE_PHYSX_RAYCAST`, `FEFW_HLE_PHYSX_SWEEP`, `FEFW_HLE_G3D_BONES` | on | Native versions of some of the game's busiest main-thread code (culling, world object updates, collision queries, bone axes); 1-3 % more fps where the CPU is the limit | Something looks or behaves wrong (objects popping, walking through walls, twisted limbs): set the matching one to `0` before starting the game (Steam: `FEFW_HLE_G3D_BONES=0 %command%`) and report it. A mod that patches one of these functions keeps the game's own code automatically |
 | Environment `FEFW_HLE_SMALL_ALLOC` | on | The game's many tiny memory requests are served by our own code; loads about 5-10 % shorter | The game crashes or behaves wrong after a load: set `FEFW_HLE_SMALL_ALLOC=0` before starting the game (Steam: `FEFW_HLE_SMALL_ALLOC=0 %command%`), and if that helps, report it |
+
+## Experimental features
+
+Some features are finished but not tested widely enough to be on for everyone. They are off by default and listed together in one place:
+**Settings > Experimental** in the launcher and the **Experimental** tab of the F1 menu (the same list, from
+`runtime/docs/experimental.json`). Each row says what it does, how it was tested and which GPUs it is meant for; rows for another GPU maker
+are greyed out in the launcher once the game has run once (it records the GPU in `ObeliskChamber_gpu.json`).
+
+- Turning a row on writes its key into `ObeliskChamber.ini`; turning it off removes the key again, so the normal default applies.
+  **Turn all off** removes every one of them.
+- Most need a restart of the game; the F1 tab says so on the row. `[sched] pool = fast` (performance cores only, hybrid CPUs) is one of them. `[setup] intel_shaders` needs **Set up** run again, so it is shown in
+  the launcher only.
+- When any is on, the log's first lines, the freeze dump and the crash report list them, and the launcher's Play page shows a chip.
+  Turn them off before reporting a bug, unless the bug is about one of them.
+- A feature stays in the list for at most two releases: by then it becomes a normal setting or is removed.
 
 ## GPU work (`[nvn]`)
 
@@ -225,9 +240,9 @@ All of these are on by default on NVIDIA and AMD. On Intel, `[gfx] intel_compat`
 | `int_view_nearest` | `true` | Integer textures get the unfiltered sampler Vulkan requires | Leave it |
 | `camera_patch_cached` | `true` | Faster camera block patching with an upscaler | Leave it |
 | `reaper` | `true` | Vulkan objects are destroyed on a low-priority thread instead of the render thread | Leave it |
-| `split_submit_ms` | `0` (off) | Long submissions go to the GPU in parts, so the GPU starts sooner | A CPU-bound PC with waits on the GPU: try `2` |
+| `split_submit_ms` | `0` (off) | Long submissions go to the GPU in parts, so the GPU starts sooner (Experimental tab) | A CPU-bound PC with waits on the GPU: try `2` |
 | `narrow_pass_conflicts`, `narrow_copy_barriers` | `true` | Barriers between passes on the same target and after texture copies wait only for that kind of work (GPU time -2% at 4K on an RTX 3090 Ti) | Corrupted pictures: `false` and report it |
-| `narrow_transfer_pass_ends`, `narrow_shadow_barriers`, `narrow_update_barriers` | `false` | The same for barriers around copies, clears, compute shadow copies and uniform updates. No gain measured on NVIDIA | AMD or Intel testers: try `true` and compare |
+| `narrow_transfer_pass_ends`, `narrow_shadow_barriers`, `narrow_update_barriers` | `false` | The same for barriers around copies, clears, compute shadow copies and uniform updates. No gain measured on NVIDIA | AMD or Intel testers: turn them on in the Experimental tab and compare |
 | `stat_counters` | `always` | The game's statistics counters are written every time (`once` saved 30 µs a frame but could hang) | Leave it |
 | `shading_rate` | unset | Coarser shading for chosen draws | Expert use; see CONFIG.md |
 
@@ -237,11 +252,11 @@ All of these are on by default on NVIDIA and AMD. On Intel, `[gfx] intel_compat`
 |---|---|---|---|
 | `[gfx] intel_compat` | `auto` | On every Intel GPU: turns off `lean_draws`, `residency`, `batch_ubo_updates`, `feedback_levels` and `depth_ro_sticky`, and uses full barriers. These lost the GPU at the title screen on Arc (issue #81) | Only to test on Intel: `0`. Any of those keys set by hand still wins |
 | `[nvn] pool_slabs` | `auto` | Small memory pools share one 16 MiB import. Off on Intel | Leave it |
-| `[setup] intel_shaders` | `false` | Set up translates the shaders the way Ryujinx does for Intel GPUs: 64-bit float math done in 32-bit, no barriers inside branches (issue #81) | Intel Arc or iGPU testers only: set `true` in `ObeliskChamber.ini`, then press **Set up** (it translates every shader again). Report whether the game gets further than before |
+| `[setup] intel_shaders` | `false` | Set up translates the shaders the way Ryujinx does for Intel GPUs: 64-bit float math done in 32-bit, no barriers inside branches (issue #81) | Intel Arc or iGPU testers only: turn it on in the launcher's Experimental tab (or set `true` in `ObeliskChamber.ini`), then press **Set up** (it translates every shader again). Report whether the game gets further than before |
 
 ## AMD testing (`[gfx]`)
 
-Both keys are off by default and meant for testing on AMD Radeon cards. Turn on one at a time and compare the frame rate and the picture
+Both keys are off by default, listed in the Experimental tab, and meant for testing on AMD Radeon cards. Turn on one at a time and compare the frame rate and the picture
 (an A/B with `tools/perf/ab_run.ps1` if you can), then report it.
 
 | Key | Default | What it does | Change it if... |
