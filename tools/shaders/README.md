@@ -225,6 +225,7 @@ treat any NaN as equal to any NaN. Output, one line per shader:
 |---|---|
 | `pass` | every output word equal for every seed, and the shader wrote something (the detail counts the words; "native subgroup size" means the GPU could not run it 32 lanes wide) |
 | `fail` | the first differing word, with the seed and how many words differ |
+| `close` | only with `--tol-ulp`: not bit-equal, but every differing float word within the tolerance (the detail counts them, with the largest ulp and abs differences and how many were +0 against -0) |
 | `untested` | no output word changed in any seed: the inputs never reached a store, so nothing was proven |
 | `nondeterministic` | two runs of the same module differ (atomics, races): not comparable |
 | `unsupported` | a shape this stage does not handle, or input bindings that do not match between A and B |
@@ -249,6 +250,12 @@ run: 3 of 3,688 shaders). The verifier gives every invocation one budget of loop
 be (those can still hang). When A and B have different loop shapes the shader is reported `unsupported`, because their loops would stop
 at different points. A pass under a cap that was reached covers only the capped run of the loop. The tool does not report whether the
 budget ran out.
+
+Tolerance (`--tol-ulp N [--tol-abs X]`): for a candidate that rounds differently on purpose (a rewrite that orders its maths its own
+way), float words of storage images, colour targets and vertex outputs may differ by up to N ulps, or by up to X in value where at least
+one side is a normal float (so small integers bitcast into float slots are not waved through). Inf and NaN never match a finite value.
+Buffers stay exact, and so does the A-against-A determinism check. Such a shader reads `close`, never `pass`; whether the difference is
+visible is for the screenshot comparison in game.
 
 Shaders the port never runs (`--not-used list.txt`, one hash prefix per line, `#` starts a comment): reported `not-used` and not run.
 The console's NVIDIA DLSS module (subsdk0) carries 121 CUDA kernels that the translator turns into compute shaders. Our runtime

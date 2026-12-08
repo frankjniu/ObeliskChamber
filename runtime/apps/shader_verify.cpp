@@ -75,6 +75,8 @@ struct Args {
     uint32_t loop_cap = 262144;   // loop-header passes per invocation, all loops together (verify_loopcap.h); 0: off
     bool finite = false;          // --finite: seeded words are never inf/NaN or huge as floats (an edit exact only on finite inputs)
     bool stats = false;           // --stats: the driver's register count and binary size of A and B (VK_KHR_pipeline_executable_properties)
+    uint32_t tol_ulp = 0;         // --tol-ulp N: A and B float words may differ by up to N ulps (a rewrite that rounds differently); 0: exact
+    float tol_abs = 0.0f;         // --tol-abs X: ... or by up to X in value (near zero, where ulps say little); only with --tol-ulp
 };
 
 bool g_finite = false;   // Args::finite, read by fill()
@@ -171,6 +173,25 @@ uint32_t fnv(const std::string& s) {
     uint32_t h = 2166136261u;
     for (const unsigned char c : s) h = (h ^ c) * 16777619u;
     return h;
+}
+
+// --tol-ulp / --tol-abs: how far two float words are apart, for the A-against-B comparison only (never the determinism runs)
+struct Tolerance {
+    uint32_t ulp = 0;      // 0: off, words must be equal
+    float abs = 0.0f;
+    uint64_t max_ulp = 0;  // the largest distance accepted by the ulp rule
+    double max_abs = 0.0;  // the largest difference accepted by the abs rule alone
+    size_t close = 0;      // words accepted that were not bit-equal
+    size_t by_abs = 0;     // ... of them accepted only by the abs rule
+    size_t zero_sign = 0;  // ... of them +0 against -0 (a later 1/x, sign() or atan2 can tell them apart)
+};
+
+// ulps between two finite floats of any sign (distance on the ordered integer line), or UINT64_MAX when either is inf/NaN
+uint64_t ulp_distance(uint32_t a, uint32_t b) {
+    if ((a & 0x7f800000u) == 0x7f800000u || (b & 0x7f800000u) == 0x7f800000u) return UINT64_MAX;
+    auto ordered = [](uint32_t x) -> int64_t { return (x & 0x80000000u) ? -static_cast<int64_t>(x & 0x7fffffffu) : static_cast<int64_t>(x); };
+    const int64_t d = ordered(a) - ordered(b);
+    return static_cast<uint64_t>(d < 0 ? -d : d);
 }
 
 bool words_equal(uint32_t a, uint32_t b, bool nan_ok) {
@@ -1281,7 +1302,8 @@ private:
 };
 
 // First difference between two output sets, or empty when equal; *differing counts the differing words (a size or key mismatch counts).
-std::string first_difference(const Outputs& a, const Outputs& b, size_t* differing) {
+// With tol (A against B under --tol-ulp), a float word within the tolerance counts as equal and is tallied in tol.
+std::string first_difference(const Outputs& a, const Outputs& b, size_t* differing, Tolerance* tol = nullptr) {
     std::string first;
     *differing = 0;
     auto note = [&](const std::string& t, size_t n) { if (first.empty()) first = t; *differing += n; };
@@ -1292,13 +1314,34 @@ std::string first_difference(const Outputs& a, const Outputs& b, size_t* differi
         const auto& wb = it->second.words;
         if (wa.size() != wb.size())
             note(key + ": " + std::to_string(wa.size()) + " words in A, " + std::to_string(wb.size()) + " in B", 1);
-        for (size_t i = 0; i < std::min(wa.size(), wb.size()); ++i)
-            if (!words_equal(wa[i], wb[i], i < oa.nan_words.size() ? oa.nan_words[i] != 0 : oa.nan_ok)) {
+        for (size_t i = 0; i < std::min(wa.size(), wb.size()); ++i) {
+            const bool is_float = i < oa.nan_words.size() ? oa.nan_words[i] != 0 : oa.nan_ok;   // float words are the NaN-tolerant ones
+            if (words_equal(wa[i], wb[i], is_float)) continue;
+            if (tol && tol->ulp && is_float) {
+                const uint64_t u = ulp_distance(wa[i], wb[i]);
+                float fa, fb;
+                std::memcpy(&fa, &wa[i], 4);
+                std::memcpy(&fb, &wb[i], 4);
+                const double ad = u == UINT64_MAX ? 0.0 : std::fabs(static_cast<double>(fa) - static_cast<double>(fb));
+                // the abs rule only where a side is a normal float: integer data bitcast into float slots is denormal (or 0) as a
+                // float, and an abs tolerance would accept any two small integers
+                auto denormal_or_zero = [](uint32_t x) { return (x & 0x7f800000u) == 0; };
+                const bool abs_ok = u != UINT64_MAX && ad <= tol->abs && !(denormal_or_zero(wa[i]) && denormal_or_zero(wb[i]));
+                if (u <= tol->ulp || abs_ok) {
+                    ++tol->close;
+                    if (u <= tol->ulp) tol->max_ulp = std::max(tol->max_ulp, u);
+                    else { ++tol->by_abs; tol->max_abs = std::max(tol->max_abs, ad); }
+                    if (((wa[i] | wb[i]) & 0x7fffffffu) == 0) ++tol->zero_sign;
+                    continue;
+                }
+            }
+            {
                 if (!first.empty()) { ++*differing; continue; }   // only the first difference is spelt out
                 char t[160];
                 std::snprintf(t, sizeof t, "%s word %zu: A 0x%08x B 0x%08x", key.c_str(), i, wa[i], wb[i]);
                 note(t, 1);
             }
+        }
     }
     for (const auto& kv : b)
         if (!a.count(kv.first)) note(kv.first + ": not written by A", 1);
@@ -1442,6 +1485,9 @@ Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string
     // textures, images, buffers the capture lacks)
     const std::vector<Capture> caps = args.capture.empty() ? std::vector<Capture>{} : load_captures(args.capture, hash);
     size_t missed = 0;
+    Tolerance tol;
+    tol.ulp = args.tol_ulp;
+    tol.abs = args.tol_abs;
     const int runs = caps.empty() ? args.seeds : args.seeds * static_cast<int>(caps.size());
     for (int s = 0; s < runs; ++s) {
         const Capture* cap = caps.empty() ? nullptr : &caps[static_cast<size_t>(s) / static_cast<size_t>(args.seeds)];
@@ -1461,10 +1507,10 @@ Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string
         if (v.stats_b.empty()) v.stats_b = v.last_stats;
         d = first_difference(ob, ob2, &n);
         if (!d.empty()) { r.status = "nondeterministic"; r.detail = "B: " + where + ": " + d; return r; }
-        d = first_difference(oa, ob, &n);
+        d = first_difference(oa, ob, &n, &tol);
         if (!d.empty()) {
             r.status = "fail";
-            r.detail = where + ": " + std::to_string(n) + " words differ; first " + d + loop_note + cbuf_note;
+            r.detail = where + ": " + std::to_string(n) + " words differ" + (tol.ulp ? " beyond the tolerance" : "") + "; first " + d + loop_note + cbuf_note;
             return r;
         }
     }
@@ -1474,10 +1520,15 @@ Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string
                    (missed ? "; " + std::to_string(missed) + " captured buffers matched no binding" : "") + loop_note;
         return r;
     }
-    r.status = "pass";
+    // within tolerance but not bit-equal: "close", never "pass", so an exact check still reads as exact
+    r.status = tol.close ? "close" : "pass";
+    char tnote[224] = "";
+    if (tol.close)
+        std::snprintf(tnote, sizeof tnote, "; %zu float words not bit-equal, within tolerance (max %llu ulp; %zu by abs only, max %.3g; %zu +0/-0)",
+                      tol.close, static_cast<unsigned long long>(tol.max_ulp), tol.by_abs, tol.max_abs, tol.zero_sign);
     r.detail = std::to_string(args.seeds) + " seeds" + (caps.empty() ? std::string() : " x " + std::to_string(caps.size()) + " captures") + ", " + std::to_string(changed) + " output words written" + (by_slot ? ", buffers matched by slot" : "") +
                (native ? ", native subgroup size (not 32)" : "") + loop_note +
-               (missed ? "; " + std::to_string(missed) + " captured buffers matched no binding" : "") + cbuf_note;
+               (missed ? "; " + std::to_string(missed) + " captured buffers matched no binding" : "") + cbuf_note + tnote;
     return r;
 }
 
@@ -1495,6 +1546,8 @@ bool parse(int argc, char** argv, Args& a) {
         else if (s == "--gpu") a.gpu = std::atoi(next().c_str());
         else if (s == "--finite") a.finite = true;
         else if (s == "--stats") a.stats = true;
+        else if (s == "--tol-ulp") a.tol_ulp = static_cast<uint32_t>(std::max(0, std::atoi(next().c_str())));
+        else if (s == "--tol-abs") a.tol_abs = static_cast<float>(std::max(0.0, std::atof(next().c_str())));
         else if (s == "--loop-cap") a.loop_cap = static_cast<uint32_t>(std::max(0, std::atoi(next().c_str())));
         else if (s == "--groups") a.groups = static_cast<uint32_t>(std::max(1, std::atoi(next().c_str())));
         else if (s == "--not-used") {   // one hash prefix per line; text after it (or a line starting with #) is a comment
@@ -1525,9 +1578,14 @@ bool parse(int argc, char** argv, Args& a) {
 int main(int argc, char** argv) {
     Args args;
     if (!parse(argc, argv, args)) {
-        std::fprintf(stderr, "usage: nxrt_shader_verify --a <spirv dir> [--b <spirv dir>] (--hashes h1,h2 | --all | --capture dir) [--skip h1,h2] [--not-used list.txt] [--may-vary h1,h2] [--seeds 8] [--groups 2] [--loop-cap 262144 (0: off)] [--finite] [--stats] [--cbuf-values file.tsv|dir] [--gpu N] [--out report.tsv]\n");
+        std::fprintf(stderr, "usage: nxrt_shader_verify --a <spirv dir> [--b <spirv dir>] (--hashes h1,h2 | --all | --capture dir) [--skip h1,h2] [--not-used list.txt] [--may-vary h1,h2] [--seeds 8] [--groups 2] [--loop-cap 262144 (0: off)] [--finite] [--stats] [--tol-ulp N [--tol-abs X]] [--cbuf-values file.tsv|dir] [--gpu N] [--out report.tsv]\n");
         return 2;
     }
+    if (args.tol_abs > 0.0f && !args.tol_ulp) { std::fprintf(stderr, "--tol-abs needs --tol-ulp (give --tol-ulp 0 is exact; use 1 or more)\n"); return 2; }
+    if (args.tol_ulp && args.b.empty()) std::fprintf(stderr, "--tol-ulp has no effect without --b: A against itself is always compared exactly\n");
+    if (args.tol_ulp)
+        std::fprintf(stderr, "tolerance: float words of images, colour targets and vertex outputs within %u ulp or %g; buffers stay exact\n",
+                     args.tol_ulp, static_cast<double>(args.tol_abs));
     g_finite = args.finite;
     g_stats = args.stats;
     Folder fa, fb;
