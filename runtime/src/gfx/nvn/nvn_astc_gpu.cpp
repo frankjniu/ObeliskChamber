@@ -281,7 +281,7 @@ bool scratch_fit(Scratch& sc, const std::vector<Chunk>& chunks, const std::funct
     in = round_up(std::max<VkDeviceSize>(in, 16), al);
     out = round_up(std::max<VkDeviceSize>(out, 16), al);
     bc = round_up(std::max<VkDeviceSize>(bc, 16), al);
-    VkDeviceSize h = round_up(std::max<VkDeviceSize>(in / 4, 16), al);   // [gfx] astc_gpu_hints: 4 bytes for each 16-byte block
+    VkDeviceSize h = round_up(std::max<VkDeviceSize>(S().hints ? in / 4 : 0, 16), al);   // [gfx] astc_gpu_hints: 4 bytes for each 16-byte block (off: a stub)
     if (sc.buf && sc.cap_in >= in && sc.cap_out >= out && sc.cap_bc >= bc && sc.cap_h >= h) return true;
     in = std::max(in, sc.cap_in);
     out = std::max(out, sc.cap_out);
