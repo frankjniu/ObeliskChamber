@@ -209,7 +209,7 @@ class ShadowSession : public Renderable {
     static void log_locked(ShadowStats& s) {
         static ShadowStats last;
         if (s.frames - last.frames < 2000) return;  // 10 s of 5 ms frames
-        nxrt::logf(nxrt::LogLevel::Info, "audren",
+        audio_logf(nxrt::LogLevel::Info, "audren",
                    "shadow: %llu updates (%llu result codes, %llu replies differed), %llu frames (%llu device outputs, %llu game-memory writes "
                    "differed, %llu with one side stopped); since start %llu of %llu updates and %llu of %llu frames differed",
                    static_cast<unsigned long long>(s.updates - last.updates), static_cast<unsigned long long>(s.results - last.results),
