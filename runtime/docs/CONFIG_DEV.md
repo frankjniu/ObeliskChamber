@@ -5,7 +5,7 @@ Keys for logging, profiling, measuring, debugging and testing the runtime. Playe
 ## Topics
 
 - [Logs, hitch reports and the watchdog](#logs-hitch-reports-and-the-watchdog) (53)
-- [Profiling and GPU timing](#profiling-and-gpu-timing) (18)
+- [Profiling and GPU timing](#profiling-and-gpu-timing) (21)
 - [Measurement switches](#measurement-switches) (10)
 - [Frame traces, dumps and picture debugging](#frame-traces-dumps-and-picture-debugging) (53)
 - [Test aids and fault injection](#test-aids-and-fault-injection) (32)
