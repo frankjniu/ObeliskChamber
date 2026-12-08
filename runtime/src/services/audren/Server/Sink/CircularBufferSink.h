@@ -9,9 +9,15 @@
 #include "../MemoryPool/AddressInfo.h"
 #include "BaseSink.h"
 
+namespace nxrt::audio_native {
+struct SinkAccess;  // our update reader (audio_native/updater.h)
+}
+
 namespace nxrt::audren {
 
 class CircularBufferSink : public BaseSink {
+    friend struct ::nxrt::audio_native::SinkAccess;  // our addition (not in Ryujinx): reads the last written offset
+
   public:
     // The circular buffer parameter.
     CircularBufferParameter Parameter{};

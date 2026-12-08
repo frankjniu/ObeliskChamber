@@ -36,6 +36,7 @@
 #include "vk_gauges.h"
 #include "vk_layer_filter.h"
 #include "video_alloc_stats.h"
+#include "submit_timeline.h"
 #include "extras/framegen.h"
 #include "extras/framegen_ffx.h"
 #include "extras/temporal.h"
@@ -664,6 +665,15 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
         return false;
     };
 
+    if (want_validation && has_layer(kValidationLayer)) {
+        // the layer's own instance extensions (VK_EXT_validation_features: SyncVal below) are listed only when asked by layer name
+        uint32_t ln = 0;
+        vkEnumerateInstanceExtensionProperties(kValidationLayer, &ln, nullptr);
+        std::vector<VkExtensionProperties> lexts(ln);
+        vkEnumerateInstanceExtensionProperties(kValidationLayer, &ln, lexts.data());
+        lexts.resize(ln);
+        iexts.insert(iexts.end(), lexts.begin(), lexts.end());
+    }
     nxrt::gpu_capture::layer_check(has_layer("VK_LAYER_RENDERDOC_Capture"));   // [gfx] renderdoc: no layer, no captures
     std::vector<const char*> inst_layers, inst_exts;
     if (want_validation) {
@@ -698,6 +708,10 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     vfeat.pEnabledValidationFeatures = enables;
     const bool vfeat_ok = validation_ && has_iext(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
     if (vfeat_ok) inst_exts.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+    // the validation suite (tools/test/suites/validation.json) checks for this line: without the extension the layer runs without SyncVal.
+    // SyncVal over the extra queues (async compute, frame generation): idea from Dark-Emblem's v1.2.0 release notes (closed source:
+    // the idea only)
+    if (validation_) NXLOG_I(kTag, "validation: synchronization validation %s", vfeat_ok ? "on" : "off (no VK_EXT_validation_features)");
     extras::xess_instance_setup(iexts, inst_exts);   // XeSS's instance extensions, when it is chosen (temporal_xess.cpp)
 
     VkDebugUtilsMessengerCreateInfoEXT dbg = {VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
@@ -894,6 +908,24 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     // after a device loss, what the driver knows about the fault (faulting address, the vendor's fault code) for the report (#121).
     // [gfx] device_fault = false: not enabled.
     const bool x_fault = config_get_bool("gfx", "device_fault", true) && add_ext(VK_EXT_DEVICE_FAULT_EXTENSION_NAME, &afault);
+    // [prof] submit_timeline (measurement only): GPU timestamps related to QueryPerformanceCounter (submit_timeline.h). Not asked for otherwise.
+    bool x_cal = false;
+    if (timeline::wanted() && has_dext(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) && vkGetPhysicalDeviceCalibrateableTimeDomainsEXT) {
+        uint32_t nd = 0;
+        vkGetPhysicalDeviceCalibrateableTimeDomainsEXT(physical_, &nd, nullptr);
+        std::vector<VkTimeDomainEXT> doms(nd);
+        if (nd) vkGetPhysicalDeviceCalibrateableTimeDomainsEXT(physical_, &nd, doms.data());
+        bool has_dev = false, has_qpc = false;
+        for (uint32_t i = 0; i < nd; i++) {
+            has_dev = has_dev || doms[i] == VK_TIME_DOMAIN_DEVICE_EXT;
+            has_qpc = has_qpc || doms[i] == VK_TIME_DOMAIN_QUERY_PERFORMANCE_COUNTER_EXT;
+        }
+        if (has_dev && has_qpc) {
+            dev_exts.push_back(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+            x_cal = true;
+        }
+        if (!x_cal) NXLOG_W(kTag, "submit timeline: no QPC/device calibrated time domains: CPU and GPU times will not line up");
+    }
     // [gfx] gpu_checkpoints (default off; #121): NVIDIA's diagnostic checkpoints, a marker before every draw and dispatch; after a device loss
     // the driver says which marker the GPU last reached, and the report names those shaders. It costs some GPU time: for test builds.
     bool x_ckpt = false, x_amdmark = false;
@@ -1190,6 +1222,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
         vkGetDeviceProcAddr = sl_gdpa;
     }
     volkLoadDevice(device_);
+    timeline::set_qpc_domain(x_cal);
     driver_allocate_memory = vkAllocateMemory;
     driver_free_memory = vkFreeMemory;
     vkAllocateMemory = counted_allocate_memory;
@@ -2042,10 +2075,11 @@ bool Device::submit_once(const std::function<void(VkCommandBuffer)>& fn) {
     return ok;
 }
 
-void Device::wait_idle() {
+VkResult Device::wait_idle() {
     std::lock_guard<std::mutex> ql(queue_mutex_);
     const VkResult r = vkDeviceWaitIdle(device_);
     if (r != VK_SUCCESS) diag_vk_note(static_cast<int>(r), "vkDeviceWaitIdle", __FILE__, __LINE__);
+    return r;
 }
 
 Device::MemoryStats Device::memory_stats() {
