@@ -144,7 +144,8 @@ namespace Ryujinx.Graphics.Shader.Translation
 
         /// <summary>
         /// The index'th user attribute location (from 0) that the next stage (isOutput) or this stage does not read, or -1
-        /// if there are not that many. Fixed function attributes are put there.
+        /// if there are not that many (kept from upstream: when the search fills the last free bit it returns that bit, e.g. mask
+        /// 0x7FFFFFFF and index 1 gives 31). Fixed function attributes are put there.
         /// </summary>
         public int GetFreeUserAttribute(bool isOutput, int index)
         {

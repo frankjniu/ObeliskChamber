@@ -35,7 +35,7 @@ build no longer clone Ryujinx and patch it at build time. This is the first step
   passthrough shaders, transform feedback native and emulated, alpha test, alpha to coverage, BGRA swap, viewport and depth
   modes, tessellation, OpenGL and GLSL, vertex and geometry as compute; 510 runs), on every emitter helper called through
   reflection (161 overloads, 210 calls), and again on the earlier scratch sets (also with an extra descriptor set for arrays),
-  since the sample corpus reaches few of these paths. (Game corpus check on a PC pending for this one.)
+  since the sample corpus reaches few of these paths.
 
 Each replacement writes byte-identical output to the code it replaced, checked on the game corpus on a PC (12,009 of 12,009 modules
 identical in a byte comparison of the two `spirv` folders, also with `--debug-mode` for the structurizer) and in any build on the 45 synthetic programs of `--warp-tests` and the 222 code blocks of `corpus/sascha_dksh`
