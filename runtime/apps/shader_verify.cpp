@@ -24,16 +24,11 @@
 // update-after-bind) descriptor limits apply, which some drivers (Mesa ANV) may set below 65536.
 // Every loop runs under one budget of header passes per invocation (verify_loopcap.h, --loop-cap), so seeded counts cannot hang the GPU.
 // --capture (buffers a game session wrote, [nvn] verify_capture) replaces the seeds for compute shaders.
-// --cbuf-values (a constant-buffer bake's <hash>.baked.tsv, or an [nvn] cbuf_census TSV: tools/shaders/cbuf_bake.py) writes the listed words
-// of each constant bank over the seeded contents in A and B, so a module with those words baked in as constants gets the same inputs. A
-// folder gives each shader its own file; a single file applies only to the shader its name holds (refused with several shaders when its
-// name holds no hash).
 // Not yet: geometry and tessellation shaders, depth-only fragment shaders, input/output arrays, depth and multisampled textures, texel
 // buffers, descriptor arrays other than the pools (reported "unsupported"). Nothing from the game is written by this tool except the report (hashes and counts).
 #include <volk.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -65,7 +60,6 @@ namespace {
 
 struct Args {
     std::string a, b, out, capture;   // capture: [nvn] verify_capture's folder
-    std::string cbuf_values;          // --cbuf-values: a TSV of constant-bank words (bank, word, first[, constant]), or a folder of them
     std::vector<std::string> hashes, skip;   // hash prefixes to run / to leave out
     std::vector<std::string> not_used;       // --not-used file: hash prefixes the port never runs (reported "not-used", not run)
     std::vector<std::string> may_vary;       // --may-vary: hash prefixes whose results legitimately vary run to run ("varies")
@@ -524,8 +518,6 @@ public:
     }
 
     std::string last_stats;          // --stats: the statistics of the pipeline made last ("regs N, binary B")
-    // --cbuf-values of the shader being verified: meaning key ("cb3") -> (word, value), written over the seeded and captured contents
-    std::map<std::string, std::vector<std::pair<uint32_t, uint32_t>>> cbuf_vals;
     std::string stats_a, stats_b;    // per shader: A's and B's (main resets them)
 
     // The executable of the shader under test (fragment, compute, or the vertex shader when it is alone): register count, binary size.
@@ -675,12 +667,6 @@ public:
                         std::memcpy(r.init.data(), it->second.data(), std::min<size_t>(it->second.size() & ~size_t{3}, static_cast<size_t>(bytes)));
                         ++cap_used;
                     }
-                }
-                if (b.type == DescriptorType::UniformBuffer) {   // --cbuf-values: the words a bake made constant, the same in A and B
-                    const auto cv = cbuf_vals.find(r.key);
-                    if (cv != cbuf_vals.end())
-                        for (const auto& [w, val] : cv->second)
-                            if (w < r.init.size()) r.init[w] = val;
                 }
                 std::memcpy(r.buf.map, r.init.data(), bytes);
             } else if (b.type == DescriptorType::Sampler) {
@@ -1356,69 +1342,8 @@ size_t changed_words(const Outputs& o) {
     return n;
 }
 
-// --cbuf-values: the shader hash a values file is named for (<hash>.baked.tsv, cbuf_census_<hash>.tsv, <hash>.tsv), or empty when the name
-// is not a hex hash. The files hold no hash column: the name is how a single file given with several shaders is matched to one.
-std::string cbuf_file_hash(const fs::path& p) {
-    std::string n = p.filename().string();
-    if (n.compare(0, 12, "cbuf_census_") == 0) n = n.substr(12);
-    for (const char* suf : {".tsv", ".baked"})
-        if (n.size() > std::strlen(suf) && n.compare(n.size() - std::strlen(suf), std::string::npos, suf) == 0) n.resize(n.size() - std::strlen(suf));
-    if (n.size() < 6) return std::string();
-    for (char& c : n) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (!std::isxdigit(static_cast<unsigned char>(c))) return std::string();
-    }
-    return n;
-}
-
-// --cbuf-values: the file for `hash` (a file as given; in a folder <hash>.baked.tsv, else cbuf_census_<hash>.tsv), read by its header:
-// bank, word, first (hex) and, when there, constant (only "yes" rows: a census lists changing words too). Empty when there is none, and
-// when a single file is named for another shader (its rows belong to that shader only; main refuses a file whose name holds no hash when
-// several shaders are verified).
-std::map<std::string, std::vector<std::pair<uint32_t, uint32_t>>> load_cbuf_values(const std::string& where, const std::string& hash, std::string& file) {
-    std::map<std::string, std::vector<std::pair<uint32_t, uint32_t>>> out;
-    std::error_code ec;
-    fs::path p = where;
-    if (fs::is_directory(p, ec)) {
-        p = fs::path(where) / (hash + ".baked.tsv");
-        if (!fs::exists(p, ec)) p = fs::path(where) / ("cbuf_census_" + hash + ".tsv");
-    } else if (const std::string fh = cbuf_file_hash(p); !fh.empty() && hash.compare(0, fh.size(), fh) != 0) {
-        return out;   // named for another shader
-    }
-    if (!fs::exists(p, ec)) return out;
-    file = p.filename().string();
-    std::istringstream in(read_text(p));
-    std::string line;
-    if (!std::getline(in, line)) return out;
-    auto split = [](const std::string& l) {
-        std::vector<std::string> f;
-        size_t k = 0;
-        for (size_t j; (j = l.find('\t', k)) != std::string::npos; k = j + 1) f.push_back(l.substr(k, j - k));
-        f.push_back(l.substr(k));
-        for (std::string& x : f) while (!x.empty() && (x.back() == '\r' || x.back() == '\n')) x.pop_back();
-        return f;
-    };
-    const std::vector<std::string> head = split(line);
-    auto col = [&](const char* name) { for (size_t i = 0; i < head.size(); ++i) if (head[i] == name) return static_cast<int>(i); return -1; };
-    const int cb = col("bank"), cw = col("word"), cf = col("first"), cc = col("constant");
-    if (cb < 0 || cw < 0 || cf < 0) { std::fprintf(stderr, "--cbuf-values: %s has no bank, word and first columns\n", p.string().c_str()); return out; }
-    while (std::getline(in, line)) {
-        const std::vector<std::string> f = split(line);
-        if (static_cast<int>(f.size()) <= std::max({cb, cw, cf, cc})) continue;
-        if (cc >= 0 && f[cc] != "yes") continue;
-        out["cb" + f[cb]].emplace_back(static_cast<uint32_t>(std::strtoul(f[cw].c_str(), nullptr, 10)),
-                                       static_cast<uint32_t>(std::strtoul(f[cf].c_str(), nullptr, 16)));
-    }
-    return out;
-}
-
 Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string& hash, const Args& args) {
     Result r;
-    std::string cbuf_file;
-    v.cbuf_vals = args.cbuf_values.empty() ? decltype(v.cbuf_vals){} : load_cbuf_values(args.cbuf_values, hash, cbuf_file);
-    size_t cbuf_words = 0;
-    for (const auto& kv : v.cbuf_vals) cbuf_words += kv.second.size();
-    const std::string cbuf_note = cbuf_words ? "; " + std::to_string(cbuf_words) + " constant-bank words from " + cbuf_file : std::string();
     Module a = load_module(fa, hash);
     if (!a.error.empty()) { r.detail = "A: " + a.error; return r; }
     Module b;
@@ -1510,7 +1435,7 @@ Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string
         d = first_difference(oa, ob, &n, &tol);
         if (!d.empty()) {
             r.status = "fail";
-            r.detail = where + ": " + std::to_string(n) + " words differ" + (tol.ulp ? " beyond the tolerance" : "") + "; first " + d + loop_note + cbuf_note;
+            r.detail = where + ": " + std::to_string(n) + " words differ" + (tol.ulp ? " beyond the tolerance" : "") + "; first " + d + loop_note;
             return r;
         }
     }
@@ -1528,7 +1453,7 @@ Result verify(Verifier& v, const Folder& fa, const Folder* fb, const std::string
                       tol.close, static_cast<unsigned long long>(tol.max_ulp), tol.by_abs, tol.max_abs, tol.zero_sign);
     r.detail = std::to_string(args.seeds) + " seeds" + (caps.empty() ? std::string() : " x " + std::to_string(caps.size()) + " captures") + ", " + std::to_string(changed) + " output words written" + (by_slot ? ", buffers matched by slot" : "") +
                (native ? ", native subgroup size (not 32)" : "") + loop_note +
-               (missed ? "; " + std::to_string(missed) + " captured buffers matched no binding" : "") + cbuf_note + tnote;
+               (missed ? "; " + std::to_string(missed) + " captured buffers matched no binding" : "") + tnote;
     return r;
 }
 
@@ -1540,7 +1465,6 @@ bool parse(int argc, char** argv, Args& a) {
         else if (s == "--b") a.b = next();
         else if (s == "--out") a.out = next();
         else if (s == "--capture") a.capture = next();
-        else if (s == "--cbuf-values") a.cbuf_values = next();
         else if (s == "--all") a.all = true;
         else if (s == "--seeds") a.seeds = std::max(1, std::atoi(next().c_str()));
         else if (s == "--gpu") a.gpu = std::atoi(next().c_str());
@@ -1578,7 +1502,7 @@ bool parse(int argc, char** argv, Args& a) {
 int main(int argc, char** argv) {
     Args args;
     if (!parse(argc, argv, args)) {
-        std::fprintf(stderr, "usage: nxrt_shader_verify --a <spirv dir> [--b <spirv dir>] (--hashes h1,h2 | --all | --capture dir) [--skip h1,h2] [--not-used list.txt] [--may-vary h1,h2] [--seeds 8] [--groups 2] [--loop-cap 262144 (0: off)] [--finite] [--stats] [--tol-ulp N [--tol-abs X]] [--cbuf-values file.tsv|dir] [--gpu N] [--out report.tsv]\n");
+        std::fprintf(stderr, "usage: nxrt_shader_verify --a <spirv dir> [--b <spirv dir>] (--hashes h1,h2 | --all | --capture dir) [--skip h1,h2] [--not-used list.txt] [--may-vary h1,h2] [--seeds 8] [--groups 2] [--loop-cap 262144 (0: off)] [--finite] [--stats] [--tol-ulp N [--tol-abs X]] [--gpu N] [--out report.tsv]\n");
         return 2;
     }
     if (args.tol_abs > 0.0f && !args.tol_ulp) { std::fprintf(stderr, "--tol-abs needs --tol-ulp (give --tol-ulp 0 is exact; use 1 or more)\n"); return 2; }
@@ -1603,23 +1527,6 @@ int main(int argc, char** argv) {
         if (want) hashes.push_back(h);
     }
     std::sort(hashes.begin(), hashes.end());
-    if (!args.cbuf_values.empty()) {   // a single values file applies to the shader it is named for; one with no hash in its name to one shader only
-        std::error_code cec;
-        const fs::path cp = args.cbuf_values;
-        if (!fs::is_directory(cp, cec)) {
-            if (!fs::exists(cp, cec)) { std::fprintf(stderr, "--cbuf-values: %s does not exist\n", args.cbuf_values.c_str()); return 2; }
-            if (hashes.size() > 1 && cbuf_file_hash(cp).empty()) {
-                std::fprintf(stderr, "--cbuf-values: %s is one file and %zu shaders are verified, but its name holds no shader hash "
-                             "(<hash>.baked.tsv or cbuf_census_<hash>.tsv): give one shader, or a folder of per-shader files\n",
-                             args.cbuf_values.c_str(), hashes.size());
-                return 2;
-            }
-            const std::string fh = cbuf_file_hash(cp);
-            if (!fh.empty() && std::none_of(hashes.begin(), hashes.end(), [&](const std::string& h) { return h.compare(0, fh.size(), fh) == 0; }))
-                std::fprintf(stderr, "--cbuf-values: %s is named for shader %s, which is not among those verified: its values are not used\n",
-                             args.cbuf_values.c_str(), fh.c_str());
-        }
-    }
     Verifier v;
     if (!v.init(args.gpu)) return 1;
     std::fprintf(stderr, "GPU: %s; %zu shaders; %s\n", v.g.name.c_str(), hashes.size(), args.b.empty() ? "A against itself (determinism)" : "A against B");

@@ -36,7 +36,6 @@
 #include "nxrt/log.h"
 #include "api_dlss.h"
 #include "nvn_astc_gpu.h"
-#include "nvn_cbuf_census.h"
 #include "nvn_checkpoints.h"
 #include "nvn_decoded.h"
 #include "nvn_enums.h"
@@ -374,7 +373,6 @@ bool gw_settled(uint64_t addr, uint64_t size) {
 
 void gpu_wrote(uint64_t addr, uint64_t size, int use) {
     note_gw(addr, size);
-    cbuf_census_gpu_write(addr, size, use == kWriteUpdate);   // [nvn] cbuf_census: uniform-block words this may change unseen (off: one check)
     if (note_gpu_write(addr, size, use)) {
         g_dirty |= kVb | kDesc;
         g_mirror_stale = true;
@@ -3642,8 +3640,6 @@ bool depth_ro_for_draw() {
     return !writes_depth && !writes_stencil;
 }
 
-void cbuf_census_note(const ProgLayout& pl);   // [nvn] cbuf_census (below, beside verify_capture_dispatch)
-
 bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* topo_out) {
     rs_start();
     const ShaderInfo* vs = S.stage[kVertex];
@@ -3949,7 +3945,6 @@ bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* top
         g_sets_cb = F->cb;
     }
     rs_mark(kRsSets);
-    cbuf_census_note(*pl);   // [nvn] cbuf_census (off: one check)
     if (g_alpha_draw) vkCmdPushConstants(F->cb, pl->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof S.alpha_ref, &S.alpha_ref);
     if (g_gain_draw) {   // [hdr] ui_nits: the scene keeps paper white while the output pass maps 1.0 to the UI's white
         vkCmdPushConstants(F->cb, pl->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof g_ui_gain, &g_ui_gain);
@@ -5209,46 +5204,6 @@ void note_dispatch(const ShaderInfo* cs, const ProgLayout* pl, uint32_t x, uint3
     nxrt::diag_note_dispatch(n);
 }
 
-// [nvn] cbuf_census (nvn_cbuf_census.h): the constant banks of each listed shader of this draw or dispatch, as the replay reads them
-// (uniform blocks from guest memory, as verify_capture_dispatch, with their bound address for the GPU-write check; push constants from the
-// replay's copy; c[1] from the block; compute c[0] from this dispatch's buffer). A bank not bound or not resolvable is recorded with no
-// data (counted unbound). Graphics c[0] (the runtime's fixed buffer), the support buffer and unknown banks are not tracked. Off: one check.
-void cbuf_census_note(const ProgLayout& pl) {
-    if (!cbuf_census_on()) return;
-    for (const BindingDesc& d : pl.bindings) {
-        if (d.type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || !cbuf_census_listed(d.shader)) continue;
-        const DescriptorBinding& b = d.shader->refl.bindings[d.index];
-        const uint8_t* src = nullptr;
-        uint64_t bytes = 0, addr = 0;
-        switch (b.nvn.source) {
-        case NvnSource::DriverConstants:
-            if (d.nvn_stage == kCompute && g_cs_c0) src = g_cs_c0.ptr, bytes = g_cs_c0.size;
-            break;
-        case NvnSource::ConstantData:
-            src = d.shader->constants.data(), bytes = d.shader->constants.size();
-            break;
-        case NvnSource::PushConstants:
-            if (b.nvn.index >= 0 && b.nvn.index < 8) src = S.push_gfx[b.nvn.index], bytes = sizeof S.push_gfx[0];
-            break;
-        case NvnSource::UniformBlock: {
-            const int slot = b.nvn.index;
-            if (slot < 0 || slot >= 16) break;
-            const GState::Bind& bd = S.ubo[d.nvn_stage][slot];
-            if (!bd.addr) break;
-            const BufRef br = resolve_buffer(bd.addr, 4);
-            if (!br.ok) break;
-            src = static_cast<const uint8_t*>(host_ptr(bd.addr));
-            bytes = std::min<uint64_t>(bd.size ? bd.size : br.avail, br.avail);
-            addr = bd.addr;
-            break;
-        }
-        default:
-            continue;   // support buffer, unknown banks: not tracked (no bank for them is made either)
-        }
-        cbuf_census_record(*d.shader, b, src, bytes, addr);
-    }
-}
-
 // [nvn] verify_capture = "209cda97,3665fe6f": the inputs of the first verify_capture_count dispatches of each compute shader whose hash
 // starts with one of these, for the shader verifier (nxrt_shader_verify --capture): random inputs rarely pass the guards real shaders
 // have (a particle count and each particle's age, a rectangle), so most compute shaders came out "untested" (Dec 6 desktop run).
@@ -5306,7 +5261,7 @@ void verify_capture_dispatch(const ShaderInfo& cs, const ProgLayout& pl, uint32_
         if (d.type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && d.type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) continue;
         const DescriptorBinding& b = d.shader->refl.bindings[d.index];
         const uint8_t* src = nullptr;
-        uint64_t bytes = 0, addr = 0;
+        uint64_t bytes = 0;
         switch (b.nvn.source) {
         case NvnSource::DriverConstants:
             if (g_cs_c0) src = g_cs_c0.ptr, bytes = g_cs_c0.size;
@@ -5452,7 +5407,6 @@ void do_dispatch(uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
     }
     bind_sets(*pl, VK_PIPELINE_BIND_POINT_COMPUTE);
     verify_capture_dispatch(*cs, *pl, x, y, z, indirect);   // [nvn] verify_capture (off: an empty list, one check)
-    cbuf_census_note(*pl);                                   // [nvn] cbuf_census (off: one check)
     g_int_pl = nullptr;
     if (g_sh_copied && narrow_shadow_barriers_on()) {
         scoped_barrier(F->cb, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
@@ -6761,7 +6715,6 @@ void replay_request_trace() { g_trace_req.store(true); }
 
 void replay_frame_presented(bool again) {
     if (again) return;   // the same frame shown again: its verdict stands
-    cbuf_census_frame();   // [nvn] cbuf_census: ends the windows that are complete
     // The UI's white is ui_nits when the scene got the gain, or when the frame drew no scene (a 2D screen: all of it is UI) in a game whose
     // tone map was recognised. Otherwise (the scene missed the gain: alpha test, no patch, a copy or compute as the last pass) paper white.
     extras::hdr_set_ui_white_frame(g_ui_split && (g_gain_frame || (g_tonemap_seen && !g_tonemap_frame)));
@@ -6853,7 +6806,6 @@ void replay_abort_submit() {
 }
 
 void replay_shutdown() {
-    cbuf_census_flush();   // [nvn] cbuf_census: the windows still open
     if (g_xfb_counter) device().destroy_buffer(g_xfb_counter);
     g_xfb_counter = gfx::Buffer();
     g_xfb_began = g_xfb_active = g_xfb_have_counter = false;

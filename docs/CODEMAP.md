@@ -340,8 +340,6 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_astc_gpu.cpp` (1974) GPU ASTC transcode. See nvn_astc_gpu.h for the design.
 - `nvn_astc_gpu.h` (139) [gfx] astc_gpu: ASTC textures the GPU cannot sample are decoded and encoded on the GPU instead of by the CPU transcoder (#122, #128, #133: a new area kept six to eight cores bus...
 - `nvn_bc1.cpp` (89) BC1 encoding for [gfx] astc_bc = bc1 (nvn_texdata.h): opaque ASTC textures are stored as BC1 (4 bits a texel) instead of BC7 (8 bits).
-- `nvn_cbuf_census.cpp` (486) [nvn] cbuf_census = "6385c299,ee541a5d": which constant-buffer words chosen shaders read and whether they change during play (declarations and the scheme in nvn_cbuf_census.h).
-- `nvn_cbuf_census.h` (32) Constant-buffer census of chosen shaders ([nvn] cbuf_census, src/gfx/nvn/nvn_cbuf_census.cpp): for each listed shader, each constant bank it reads (uniform blocks c[3+n], push c...
 - `nvn_checkpoints.cpp` (348) [gfx] gpu_checkpoints (default off): NVIDIA's diagnostic checkpoints (VK_NV_device_diagnostic_checkpoints) for device losses.
 - `nvn_checkpoints.h` (20)
 - `nvn_cmd.h` (275) Recorded commands (S4d). A command buffer appends records to a CmdList;
@@ -379,7 +377,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_present_pass.h` (56) Present pass of the NVN-on-Vulkan back end: draws a game's window texture (a VkImageView in SHADER_READ_ONLY_OPTIMAL) onto a destination image (the swapchain image or the headle...
 - `nvn_prewarm.cpp` (1280) Pipeline prewarm (S10). A graphics pipeline is created the first time a draw needs its combination of shaders and baked state, and on the real GPU that costs from a few to a few...
 - `nvn_register.cpp` (32)
-- `nvn_replay.cpp` (6914) The command list interpreter of the NVN back end (render thread).
+- `nvn_replay.cpp` (6866) The command list interpreter of the NVN back end (render thread).
 - `nvn_residency.cpp` (237) Texture residency: the pool feedback marks (nvn_residency.h).
 - `nvn_residency.h` (79) Texture residency ([gfx] residency, #133, #116, #123, #137): which textures the shaders still sample, and the video memory of the ones they stopped sampling given back while thi...
 - `nvn_shaders.cpp` (1964) Also: the reflection of Wonder's runtime/src/nvn/nvn_spirv_reflect.cpp is in this file too (one source file builds it).
@@ -758,7 +756,6 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## tools/shaders
 
-- `cbuf_bake.py` (643)
 - `fp16_census.py` (167)
 - `frag_to_compute.py` (277)
 - `inspect_subgroups.py` (64) Count subgroup-dependent modules in a translated shader cache.
