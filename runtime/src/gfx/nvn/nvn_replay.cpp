@@ -902,6 +902,7 @@ uint64_t g_split_t0 = 0;
 uint32_t g_split_draws = 0;
 uint64_t split_ticks() {
     static const uint64_t t = [] {
+        if (split_auto_on()) return uint64_t{0};      // "auto" is not a number: not read as one (the effective-config dump keeps "auto")
         const double ms = nxrt::config_get_double("nvn", "split_submit_ms", 0.0);
         if (ms > 0) NXLOG_I(kTag, "split_submit_ms %.2f: long submissions go to the GPU in parts at pass boundaries", ms);
         return ms > 0 ? static_cast<uint64_t>(ms * 1e6) : 0;     // ns
@@ -915,11 +916,17 @@ uint64_t qpc_now() {     // ns, steady
 }
 void maybe_split() {
     const uint64_t ticks = split_ticks();
+    static const bool autom = split_auto_on();      // split_submit_ms = auto: 1 ms parts, only while recent frames waited on the GPU
     static const uint32_t min_draws = static_cast<uint32_t>(std::max<int64_t>(0, nxrt::config_get_int("nvn", "split_min_draws", 16)));   // tests use 0
-    if (!ticks || P.open || g_split_draws < min_draws) return;
+    if ((!ticks && !autom) || P.open || g_split_draws < min_draws) return;
     if (g_occ_active >= 0 || g_cw[0].active >= 0 || g_cw[1].active >= 0 || g_xfb_active || g_xfb_began) return;   // queries, stream-out: one buffer
     const uint64_t now = qpc_now();
-    if (now - g_split_t0 < ticks) return;
+    if (autom) {
+        constexpr uint64_t kMinPartNs = 1000000;    // as split_submit_ms = 1 (desktop 4K Dec 8: 1 and 2 ms both +7-9%, 1 ms a little ahead in the street)
+        if (now - g_split_t0 < kMinPartNs || !split_auto_now()) return;
+    } else if (now - g_split_t0 < ticks) {
+        return;
+    }
     const int labels = g_dbg_depth;
     for (int i = 0; i < labels; ++i) vkCmdEndDebugUtilsLabelEXT(F->cb);     // labels cannot outlive their command buffer (later pops close nothing)
     if (labels) g_dbg_depth = 0;
@@ -927,7 +934,10 @@ void maybe_split() {
     // different command buffer for "a full barrier lies between", which holds for a new submission but not for the second part of a split one.
     cs_close();
     wm_close();
-    if (!split_submission(*F)) return;
+    if (!split_submission(*F)) {
+        if (autom) g_split_t0 = now;     // refused (a pool copy, a foreign buffer): auto asks again a part later, not at every boundary
+        return;
+    }
     // the new command buffer has no state: everything is bound again
     g_bound_pipeline = VK_NULL_HANDLE;
     g_dirty = kAllDirty;
