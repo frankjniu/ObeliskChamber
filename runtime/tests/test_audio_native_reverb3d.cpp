@@ -167,7 +167,7 @@ NXTEST(fast_reverb3d_matches_plain) {
         p.channel_count = counts[effect % 4];
         p.sample_rate = r() % 2 ? 48000u : 32000u;
         rnd_params(r, p);
-        if (effect % 5 == 0) p.reflection_delay = static_cast<float>(r() % 4) * 0.00002f;  // 0-2 samples: per-sample fallback
+        if (effect % 5 == 0) p.reflection_delay = static_cast<float>(r() % 4) * 0.00002f;  // 0-2 samples: taps read the block's own writes
         else if (effect % 5 == 1) p.reflection_delay = static_cast<float>(r() % 200) * 0.00002f;  // shortened blocks
         else if (effect % 5 == 2) {
             // Longest early tap (time 0.8595) just under the 400 ms line: reads that wrap to slots the block writes later.

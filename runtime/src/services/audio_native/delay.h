@@ -8,6 +8,7 @@
 //  - mono and the LFE row of 5.1 use the raw feedback gain, the other paths the stored one (raw * 0.98).
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -16,6 +17,9 @@
 namespace nxrt::audio_native {
 
 inline uint32_t delay_samples(uint32_t rate_khz, float ms) { return static_cast<uint32_t>(std::nearbyint(static_cast<float>(rate_khz) * ms)); }
+
+// [audio] profile: DelayEffect::process_fast() calls that skipped the work vs ran it, since the last read.
+inline std::atomic<uint64_t> g_delay_skipped_calls{0}, g_delay_run_calls{0};
 
 inline float q14(uint32_t v) { return static_cast<float>(static_cast<int64_t>(v)) / 16384.0f; }
 
@@ -149,6 +153,7 @@ class DelayEffect {
     void process_fast(const DelayParams& cur, float* const* out, const float* const* in, uint32_t n) {
         const uint16_t c = cur.channels;
         if (n < 2 || c > lines_.size() || c > lp_z_.size() || !inputs_zero(c, in, n) || !state_zero(c)) {
+            g_delay_run_calls.fetch_add(1, std::memory_order_relaxed);
             process(cur, out, in, n);
             return;
         }
@@ -157,6 +162,7 @@ class DelayEffect {
             uint32_t u;
             std::memcpy(&u, &lp_z_[k], 4);
             if (u) {
+                g_delay_run_calls.fetch_add(1, std::memory_order_relaxed);
                 float* o[6];
                 const float* i[6];
                 for (uint16_t j = 0; j < c; j++) o[j] = out[j] + 1, i[j] = in[j] + 1;
@@ -171,8 +177,10 @@ class DelayEffect {
         for (uint16_t k = 0; k < c; k++) lines_[k].advance(n - 1);
         quiet_ = true;
         skipped_++;
+        g_delay_skipped_calls.fetch_add(1, std::memory_order_relaxed);
     }
-    // Calls of process_fast() that copied the first sample's output instead of running the rest (tests and [audio] profile).
+    // Calls of process_fast() that copied the first sample's output instead of running the rest (tests; [audio] profile counts all
+    // effects in g_delay_skipped_calls).
     uint64_t skipped() const { return skipped_; }
 
   private:
@@ -185,7 +193,8 @@ class DelayEffect {
             }
         return true;
     }
-    // Known all +0.0 since the last check, or checked now (at most every 16th silent call while a tail rings out).
+    // Known all +0.0 since the last check, or checked now (at most every 65th silent call while a tail rings out: a tail can also
+    // settle on the smallest denormal and never reach +0.0, and long lines cost a scan).
     bool state_zero(uint16_t c) {
         if (quiet_) return true;
         if (scan_wait_ > 0) {
@@ -196,7 +205,7 @@ class DelayEffect {
             uint32_t u;
             std::memcpy(&u, &lp_z_[k], 4);
             if (u || !lines_[k].reachable_all_zero()) {
-                scan_wait_ = 16;
+                scan_wait_ = 64;
                 return false;
             }
         }

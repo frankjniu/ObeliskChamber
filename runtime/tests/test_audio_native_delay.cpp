@@ -148,7 +148,7 @@ NXTEST(native_delay_matches_the_port) {
 NXTEST(fast_delay_matches_plain_and_skips_silence) {
     std::mt19937 r(5);
     const uint16_t counts[4] = {1, 2, 4, 6};
-    uint64_t skipped = 0;
+    uint64_t skipped = 0, skipped_after_sound = 0;
     int frames_checked = 0;
     for (int effect = 0; effect < 120; effect++) {
         ar::DelayParameter p{};
@@ -207,8 +207,11 @@ NXTEST(fast_delay_matches_plain_and_skips_silence) {
             frames_checked++;
         }
         skipped += b.skipped();
+        if (loud_until > 0) skipped_after_sound += b.skipped();
     }
     CHECK_EQ(frames_checked, 120 * 60);
     CHECK_MSG(skipped > 1000, "the silent skip never ran");
-    std::printf("  delay: %llu of %d frames skipped\n", static_cast<unsigned long long>(skipped), frames_checked);
+    // Not asserted: a tail can settle on the smallest denormal and never reach +0.0.
+    std::printf("  delay: %llu of %d frames skipped (%llu in effects that had sound)\n", static_cast<unsigned long long>(skipped), frames_checked,
+                static_cast<unsigned long long>(skipped_after_sound));
 }

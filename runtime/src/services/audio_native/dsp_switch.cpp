@@ -233,6 +233,10 @@ void log_profile() {
                           static_cast<unsigned long long>(fast + plain));
         NXLOG_I("AudioRenderer", "audio profile: reverb3d fast blocks %s;%s", share, line.c_str());
     }
+    const uint64_t skipped = g_delay_skipped_calls.exchange(0), ran = g_delay_run_calls.exchange(0);
+    if (skipped + ran)
+        NXLOG_I("AudioRenderer", "audio profile: delay silent skip %.1f%% of %llu calls", 100.0 * static_cast<double>(skipped) / static_cast<double>(skipped + ran),
+                static_cast<unsigned long long>(skipped + ran));
     g_prof = NativeDsp::Profile{};
 }
 
