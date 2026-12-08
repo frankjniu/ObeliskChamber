@@ -514,7 +514,8 @@ NXTEST(native_generator_and_dsp_match_the_port_on_game_shaped_updates) {
     }
 }
 
-// [audio] profile (with fast_dsp): the timing, silence and Reverb3d counters only watch; the output stays the port's.
+// [audio] profile (with fast_dsp): the timing and silence counters only watch; the output stays the port's. (This session has no
+// Reverb3d; its fast path is checked in test_audio_native_reverb3d.cpp and test_audio_native_bridge.cpp.)
 NXTEST(native_generator_with_profile_matches_the_port) {
     std::vector<int16_t> out[2];
     for (int pass = 0; pass < 2; pass++) {

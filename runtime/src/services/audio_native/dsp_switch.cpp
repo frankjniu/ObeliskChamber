@@ -227,9 +227,11 @@ void log_profile() {
                           e.min_tap, e.max_tap, e.reflection_tap, e.line_max, static_cast<double>(e.runs) / frames);
             line += part;
         }
-        NXLOG_I("AudioRenderer", "audio profile: reverb3d fast blocks %.1f%% of %llu samples;%s",
-                fast + plain ? 100.0 * static_cast<double>(fast) / static_cast<double>(fast + plain) : 0.0,
-                static_cast<unsigned long long>(fast + plain), line.c_str());
+        char share[64] = "n/a (fast_dsp off)";
+        if (fast + plain)
+            std::snprintf(share, sizeof(share), "%.1f%% of %llu samples", 100.0 * static_cast<double>(fast) / static_cast<double>(fast + plain),
+                          static_cast<unsigned long long>(fast + plain));
+        NXLOG_I("AudioRenderer", "audio profile: reverb3d fast blocks %s;%s", share, line.c_str());
     }
     g_prof = NativeDsp::Profile{};
 }
