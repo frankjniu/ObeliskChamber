@@ -2042,10 +2042,11 @@ bool Device::submit_once(const std::function<void(VkCommandBuffer)>& fn) {
     return ok;
 }
 
-void Device::wait_idle() {
+VkResult Device::wait_idle() {
     std::lock_guard<std::mutex> ql(queue_mutex_);
     const VkResult r = vkDeviceWaitIdle(device_);
     if (r != VK_SUCCESS) diag_vk_note(static_cast<int>(r), "vkDeviceWaitIdle", __FILE__, __LINE__);
+    return r;
 }
 
 Device::MemoryStats Device::memory_stats() {

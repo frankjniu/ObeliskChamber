@@ -168,6 +168,7 @@ public:
     uint64_t hw_bytes = 0;                // command memory the console would have used for it (the model's estimate)
     CommandBuffer* meter = nullptr;       // the buffer recording it (charged per record), null once recorded and for host-made lists
     std::atomic<uint64_t> calls{0};
+    std::vector<Sync*> fenced;            // syncs its FenceSync records fence (held in `held`); log only, see nvnSyncWait
 
     // Appends one record. `blob` (may be null) is copied after the payload.
     template <class P>
@@ -177,7 +178,7 @@ public:
     }
     void emit_empty(Op op) { append(op, nullptr, 0, nullptr, 0); }
     void hold(Obj* o) { if (o) { o->ref(); held.emplace_back(o); } }
-    void reset() { bytes.clear(); held.clear(); record_count = draw_count = 0; handle = 0; }
+    void reset() { bytes.clear(); held.clear(); fenced.clear(); record_count = draw_count = 0; handle = 0; }
 
 private:
     void append(Op op, const void* payload, uint32_t payload_size, const void* blob, uint32_t blob_size) {

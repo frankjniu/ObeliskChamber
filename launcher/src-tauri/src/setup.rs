@@ -630,19 +630,29 @@ pub(crate) fn host_env(cmd: &mut Command) {
 
 /// What host_env changes in `vars` (an environment with an AppImage's APPDIR in it): (name, new value), None removes it.
 pub(crate) fn appimage_fixes(vars: &[(String, String)]) -> Vec<(String, Option<String>)> {
-    // only an AppImage's AppRun: on Windows (';' lists) or with an APPDIR some other program set, nothing is touched
-    if !cfg!(target_os = "linux") || !vars.iter().any(|(k, v)| k == "APPIMAGE" && !v.is_empty()) {
+    // only an AppImage's AppRun: on Windows (';' lists) or with an APPDIR some other program set, nothing is touched. RecompLauncher
+    // starts an AppImage's AppRun unpacked, without APPIMAGE (it sets RECOMPLAUNCHER=1): its APPDIR is the game's folder, and the
+    // AppRun's library and Python paths into it are dropped the same way
+    let has = |name: &str, f: &dyn Fn(&str) -> bool| vars.iter().any(|(k, v)| k == name && f(v));
+    let mounted = has("APPIMAGE", &|v| !v.is_empty());
+    let unpacked = !mounted && has("RECOMPLAUNCHER", &|v| v.trim() == "1");
+    if !cfg!(target_os = "linux") || !(mounted || unpacked) {
         return vec![];
     }
     let Some(appdir) = vars.iter().find(|(k, _)| k == "APPDIR").map(|(_, d)| d.trim_end_matches('/').to_string()).filter(|d| d.len() > 1) else {
         return vec![];
     };
+    // unpacked, APPDIR is the game's folder, which RecompLauncher's own variables (RECOMPLAUNCHER_DATA, the setup step's TMPDIR, TEMP
+    // and TMP) and the player's launch options also point into: only the AppRun's entries go, by whole path, and those stay
+    let mine = |p: &str| if unpacked { p == appdir || p.starts_with(&format!("{appdir}/")) } else { p.contains(&appdir) };
     let mut out = vec![];
     for (k, v) in vars {
         if matches!(k.as_str(), "APPDIR" | "APPIMAGE" | "ARGV0" | "OWD" | "PYTHONHOME" | "PYTHONPATH" | "PYTHONDONTWRITEBYTECODE" | "PERLLIB") {
             out.push((k.clone(), None));
-        } else if v.contains(&appdir) {
-            let kept: Vec<&str> = v.split(':').filter(|p| !p.is_empty() && !p.contains(&appdir)).collect();
+        } else if unpacked && (k.starts_with("RECOMPLAUNCHER") || matches!(k.as_str(), "TMPDIR" | "TEMP" | "TMP")) {
+            continue;
+        } else if v.split(':').any(&mine) {
+            let kept: Vec<&str> = v.split(':').filter(|p| !p.is_empty() && !mine(p)).collect();
             out.push((k.clone(), (!kept.is_empty()).then(|| kept.join(":"))));
         }
     }
@@ -660,8 +670,11 @@ pub(crate) fn quiet(cmd: &mut Command) {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        // its own process group, so kill_tree ends everything it starts (the lifter's workers, the compilers)
-        cmd.process_group(0);
+        // its own process group, so kill_tree ends everything it starts (the lifter's workers, the compilers). Not under RecompLauncher
+        // (`--prepare`, nothing here cancels): its Cancel ends the setup step's process group, which then takes these along
+        if !std::env::var("RECOMPLAUNCHER").is_ok_and(|v| v.trim() == "1") {
+            cmd.process_group(0);
+        }
     }
 }
 
