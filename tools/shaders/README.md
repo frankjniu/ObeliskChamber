@@ -199,6 +199,16 @@ one side is a normal float (so small integers bitcast into float slots are not w
 Buffers stay exact, and so does the A-against-A determinism check. Such a shader reads `close`, never `pass`; whether the difference is
 visible is for the screenshot comparison in game.
 
+Chosen constants (`--cbuf-values file.tsv|dir`): writes listed constant-bank words over the seeded uniform buffers of A and B, so a check
+can steer a shader down one path (a light kind, a cascade count, a box count within the game's limit) instead of whatever random words
+pick. The TSV (tab-separated, UTF-8 with or without a byte-order mark) has a header with at least `bank` (the constant bank number, `3`, `c3`
+or `cb3`), `word` (32-bit word index, decimal) and `first` (the value, hex); with a `constant` column only `yes` rows are used. A header
+without those columns is an `error` for that shader, not a run on seeds alone. A folder holds `<hash>.tsv` (or `<hash>.baked.tsv`,
+`cbuf_census_<hash>.tsv`) per shader, named with the full hash of the `.spv` file; a single file applies only to the
+shader its name holds, and one whose name holds no hash is refused when several shaders are checked. The result's detail says how many
+of the listed words were written into a bound bank; a word for a bank the shader doesn't bind, or past the bank's size, is not. The files hold values from the game
+or chosen for it: they stay on the tester's disk.
+
 Shaders the port never runs (`--not-used list.txt`, one hash prefix per line, `#` starts a comment): reported `not-used` and not run.
 The console's NVIDIA DLSS module (subsdk0) carries 121 CUDA kernels that the translator turns into compute shaders. Our runtime
 replaces that module, so none of them run in the port. Make the list on the tester's PC from the corpus (`cuda_kernels.tsv`) and keep
