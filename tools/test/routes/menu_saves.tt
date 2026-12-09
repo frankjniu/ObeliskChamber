@@ -1,6 +1,6 @@
 # Feature (#277, #295): the + menu's save list. Opens it, shows the Save tab and the Load tab, backs out without changing anything.
 # The checks are the log line the options code writes when a pick list opens (pick list "..." is open) and an unchanged save folder.
-# The presses are a first guess at the menu's layout: check 02-05 the first time on a PC and adjust.
+# The Base Menu's order was checked on the desktop (Dec 9); the Save list's own layout (02-05) is still unconfirmed.
 @timeout 0
 @at 10200
 press A
@@ -15,6 +15,16 @@ press PLUS
 @sleep 2500
 @shot 01_menu
 # Save is the + menu entry the list hangs off
+# the Base Menu opens on Inventory; Save is its 5th entry (Inventory, Information, Map, Navigate, Save: desktop shots, Dec 9)
+press DOWN
+@sleep 400
+press DOWN
+@sleep 400
+press DOWN
+@sleep 400
+press DOWN
+@sleep 800
+@shot 01b_on_save
 press A
 @sleep 2500
 @shot 02_save_tab
