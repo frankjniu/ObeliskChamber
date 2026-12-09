@@ -35,6 +35,7 @@ bool is_annotation(uint32_t op) {
 }
 
 std::atomic<bool> g_unmarked{false};
+constexpr uint64_t kResidencyOffBudget = 20ull << 30;   // [gfx] residency = auto: off from this OS video memory budget up
 
 // [gfx] residency_parts (A/B, measurement only): turns single parts of residency off to see which one costs GPU time (the 4K DLAA burst in
 // area 2 goes away with [gfx] residency = 0, Dec 7). Words, any order: `nomarks` (the pool shaders get no stores and no early fragment
@@ -78,8 +79,18 @@ bool residency_on() {
         std::string v = config_get_str("gfx", "residency", "auto");
         std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         const bool auto_v = v == "auto" || v.empty();
-        const bool r = auto_v ? !nxrt::gfx::gpu_quirks().intel_compat : config_get_bool("gfx", "residency", true);   // [gfx] intel_compat: off
-        NXLOG_I(kTag, "texture residency ([gfx] residency = %s%s): %s", v.c_str(), auto_v && !r ? ", intel_compat" : "", r ? "the pool shaders mark what they sample; idle textures are demoted near the budget" : "off");
+        // auto: off under [gfx] intel_compat, and off when the OS gives this process kResidencyOffBudget or more of video memory (24 GB
+        // cards): the marks cost GPU time in every pool shader (desktop 3090 Ti, 4K DLAA, Dec 9: area 2 mean +0.9% apart and the lighting
+        // pass peak 1.77 -> 1.55 ms with residency_parts = nomarks noreadback; residency = 0 Dec 7: area 2 1% low +11.6% apart), and the
+        // demotion they feed has room to spare there (a 4K DLAA run used 7.7 of 23 GB; long sessions filled 12
+        // and 16 GB cards). 0 (no device yet): the budget is not known, residency stays on.
+        const uint64_t budget = auto_v ? nxrt::gfx::video_budget_bytes() : 0;
+        const bool big = budget >= kResidencyOffBudget;
+        const bool intel = nxrt::gfx::gpu_quirks().intel_compat;
+        const bool r = auto_v ? !intel && !big : config_get_bool("gfx", "residency", true);
+        const char* why = !auto_v || r ? "" : intel ? ", intel_compat" : ", 20 GiB or more of video memory";
+        NXLOG_I(kTag, "texture residency ([gfx] residency = %s%s, budget %.1f GiB): %s", v.c_str(), why, static_cast<double>(budget) / (1024.0 * 1024.0 * 1024.0),
+                r ? "the pool shaders mark what they sample; idle textures are demoted near the budget" : "off");
         if (r) parts();   // [gfx] residency_parts, logged and applied before the first shader
         return r;
     }();
