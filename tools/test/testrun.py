@@ -424,6 +424,9 @@ def cmd_ab(cfg, a):
                 why = 'window lost the focus %d times (%.0f s)' % (res.get('focus_losses', 0), res['focus_lost_s'])
             elif used:
                 why = ''
+            elif res['exit'] == 0 and not ctx.rec.present and not ctx.crash_text:
+                why = ('no run record (a build from before 0.4.0 writes none; else the record path or the disk)%s: nothing to measure'
+                       % ('' if done else '; ' + done_why))
             elif res['exit'] == 0 and ctx.rec.present and not ctx.crash_text:
                 why = done_why
             else:
@@ -463,14 +466,20 @@ def cmd_ab(cfg, a):
     head['stopped'] = stopped
     # like against like: the sides may differ only in what the A/B is about (their own variables, or the exe)
     about = set(env_a) | set(env_b)
-    unlike = runfacts.settings_mismatch(recs[0], recs[1], about)
+    # a side with no used runs has no settings to compare: its runs' reasons say why (an old build writes no run record)
+    unlike = runfacts.settings_mismatch(recs[0], recs[1], about) if recs[0] and recs[1] else []
     # the display may differ on purpose (an A/B of the upscaler, render size or present mode, or another build): named, not judged
     shown = runfacts.display_mismatch(facts[0], facts[1])
     head['unlike'] = unlike
     head['display_differs'] = shown
     head['vsync_held'] = held
     head['proof'] = proof
-    if unlike:
+    if not recs[0] or not recs[1]:
+        empty = [names[i] for i in (0, 1) if not recs[i]]
+        word = 'no runs'
+        reasons = ['%s %s no used runs (%s)' % (' and '.join(empty), 'have' if len(empty) > 1 else 'has',
+                                                 'stopped: ' + stopped if stopped and not runs else 'each run\'s reason is in the table')]
+    elif unlike:
         word = 'invalid'
         reasons = ['the sides ran with other settings besides the ones compared: %s' % '; '.join(unlike[:6])] + reasons
     if shown:
@@ -508,6 +517,9 @@ def combine_batches(batches):
         return 'invalid batch', lines + ['- a batch ran its sides with other settings besides the ones compared: rerun it']
     if any(w in ('worse', 'not exact') for w in words):
         return 'no merge', lines + ['- part 1 fails: a batch is worse beyond noise or its pictures differ']
+    if 'no runs' in words:
+        return 'invalid batch', lines + ['- a batch has a side with no used runs: read its runs\' reasons (crashes, a missing --a-log/--b-log '
+                                         'line, a build without a run record) before reading anything else']
     if 'too few runs' in words:
         return 'too few runs', lines + ['- a batch has fewer than %d used runs a side: rerun it with more runs' % abstats.MIN_RUNS]
     if 'check' in words:

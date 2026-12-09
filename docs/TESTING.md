@@ -44,6 +44,14 @@ space, the GPU driver is the one the last run of the suite used), then a sandbox
 case's ini edits, and a copy of the test saves with `[fs] save_dir` pointing at it. The PC's real ini and saves are never touched, and no
 run leaves a setting behind for the next (`[fefw] save_slot` is set per case, never left on 004).
 
+**Each run gets its own play settings** (`controls.ini`, `[play] controls`): a copy of the run folder's with `[mouse] menu_cursor = 0`.
+In a scripted run the game's menu pointer stays live without focus and follows the real mouse, so a mouse moved over the window (someone
+using the PC during a suite) moved the menu's selection and a scripted A picked the wrong entry (laptop, Dec 9). A case that sets
+`play.controls` in its ini keeps its own file (`NXRT_PLAY_CONTROLS` in an environment would win over the copy: don't set it). For the
+same reason the sandbox ini has `[play] capture_mouse = false`, so a real mouse doesn't turn the camera during a walk. Players have the
+pointer on, so a regression in the menu pointer itself doesn't show in these suites. `tools/perf/ab_run.ps1` still uses the run folder's
+file.
+
 **Tests never load mods** (Kai, Dec 5): the test saves need none, and a mod changes what is measured. Every launch (and every
 `tools/perf/ab_run.ps1` run) points `[fs] mods` at an empty folder of its own, so the run folder's `mods\` (RomFS, exefs and DLL code
 mods) is never read; the environment wins over the base ini. A case or A/B side that sets `NXRT_FS_MODS` or `fs.mods` (any letter
@@ -64,7 +72,7 @@ Then the case's checks read what the run left behind, the result is compared wit
 when it fails: passing on a rerun is "flaky", not "pass".
 
 Output: `work\tests\runs\<time>_<suite>\` (under machine.json `out_root` when set) with `report.md` (read this), `summary.json` (for tools) and one folder per case: the log,
-`run_events.jsonl`, `frames.csv`, `prof_samples.folded` (when the sampling profiler is on; the runner sets `[prof] sample_out` there over the base ini unless the case sets it), `env.txt` (every variable the run had), the ini copy, the save copy, the screenshots and the script's
+`run_events.jsonl`, `frames.csv`, `prof_samples.folded` (when the sampling profiler is on; the runner sets `[prof] sample_out` there over the base ini unless the case sets it), `env.txt` (every variable the run had), the ini copy, the controls.ini copy, the save copy, the screenshots and the script's
 `tt\result.json`.
 
 ## Suites
@@ -157,11 +165,14 @@ Four more checks keep unlike runs out (Dec 9: each comes from a run that "passed
 - **Enough runs.** A batch with fewer than 3 used runs on a side gets the verdict `too few runs`, with the word it would have had in
   the reasons: with 2 a side, one slow run makes a 1% low "apart" and one odd screenshot makes it "not exact" (Dec 9, an A-against-A
   check on the desktop). An early stop on `worse` keeps its verdict. `summary.json` keeps the numbers' own word as `verdict_numbers`.
+- **Runs on both sides.** A side with no used runs gets the verdict `no runs` (not `invalid`), and each run's reason is in the table.
+  Builds from before 0.4.0 (0.3.6 and older) write no run record, so the runner can't measure them: read such a cross-version A/B
+  from the logs (`tools/perf/perf_report.py`).
 
 `testrun.py combine <ab folder> <ab folder> ...` reads several batches (one PC or several; it needs no machine file) and gives the
 merge rule's answer over them: `no merge` (a batch worse or not exact), `run again` (a batch with one scene worse), `merges on a clear
 gain`, `merges on a consistent lean, if the PR shows a measured benefit besides fps` (every batch `leans`, two or more; it says when
-they all came from one PC), `needs a second batch`, `invalid batch`, `too few runs` (a batch under 3 runs a side), or `unlike batches` (other sides or builds). Each A/B's
+they all came from one PC), `needs a second batch`, `invalid batch`, `too few runs` (a batch under 3 runs a side), `invalid batch` also for a batch with `no runs` on a side, or `unlike batches` (other sides or builds). Each A/B's
 `summary.json` now keeps the comparison rows too.
 
 Each row also has statistics, for reading: a two-sided Mann-Whitney `p` (exact over every split of the runs up to 8 + 8 runs, sampled with a fixed seed
