@@ -761,7 +761,7 @@ mod tests {
         println!("done: {} rebuild {:?} ({})", st.message, st.rebuild, st.rebuild_reason);
         assert!(install.join("fefw_rt.dll").is_file() && install.join("tools/build/fefw_build.py").is_file());
         assert!(install.join("update/old/fefw_rt.dll").is_file());
-        cleanup(&install);
+        cleanup(&install).unwrap();
         assert!(!install.join("update/old").exists());
     }
 }
