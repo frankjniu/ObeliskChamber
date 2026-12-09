@@ -477,6 +477,12 @@ mod tests {
         fs::write(p, text).unwrap();
     }
 
+    /// restore and import share one process-wide guard (REPLACING): tests that run them must not overlap, or one is refused
+    fn one_replace_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        ONE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn stamps_are_utc_dates() {
         assert_eq!(stamp(0), "1970-01-01_00-00-00");
@@ -530,6 +536,7 @@ mod tests {
 
     #[test]
     fn restore_keeps_a_safety_copy_and_replaces_the_whole_folder() {
+        let _one = one_replace_at_a_time();
         let g = tmp("restore");
         put(&g.join("ObeliskChamber.ini"), "[fs]\nsave_dir = save\n");
         let user = g.join("save/account").join(DEFAULT_USER);
@@ -548,6 +555,7 @@ mod tests {
 
     #[test]
     fn import_finds_the_save_folder_and_checks_the_user() {
+        let _one = one_replace_at_a_time();
         let g = tmp("import");
         put(&g.join("ObeliskChamber.ini"), "[fs]\nsave_dir = save\n");
         let other = tmp("import-src");
