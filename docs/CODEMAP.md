@@ -236,7 +236,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `log.cpp` (419)
 - `memguard.cpp` (289)
 - `registry.cpp` (130) Thread registry and recent-file ring (declared in nxrt/diag.h).
-- `runlog.cpp` (739) Run record for tests (include/nxrt/runlog.h, docs/TESTING.md): the event file, the in-memory ring of the last events, the exit summary, machine telemetry, hitch stack captures a...
+- `runlog.cpp` (741) Run record for tests (include/nxrt/runlog.h, docs/TESTING.md): the event file, the in-memory ring of the last events, the exit summary, machine telemetry, hitch stack captures a...
 - `sampler.cpp` (290) In-process sampling profiler (S34), for machines where no profiler can run without administrator rights.
 - `stackwalk.cpp` (123) Pattern from smo-recomp runtime/core/hostrt.c crash_filter (RtlVirtualUnwind loop).
 - `stackwalk.h` (22) Internal: host stack capture without allocation (safe to call while another thread is suspended).
@@ -382,7 +382,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_present_pass.h` (56) Present pass of the NVN-on-Vulkan back end: draws a game's window texture (a VkImageView in SHADER_READ_ONLY_OPTIMAL) onto a destination image (the swapchain image or the headle...
 - `nvn_prewarm.cpp` (1280) Pipeline prewarm (S10). A graphics pipeline is created the first time a draw needs its combination of shaders and baked state, and on the real GPU that costs from a few to a few...
 - `nvn_register.cpp` (32)
-- `nvn_replay.cpp` (7140) The command list interpreter of the NVN back end (render thread).
+- `nvn_replay.cpp` (7141) The command list interpreter of the NVN back end (render thread).
 - `nvn_residency.cpp` (237) Texture residency: the pool feedback marks (nvn_residency.h).
 - `nvn_residency.h` (79) Texture residency ([gfx] residency, #133, #116, #123, #137): which textures the shaders still sample, and the video memory of the ones they stopped sampling given back while thi...
 - `nvn_shaders.cpp` (1964) Also: the reflection of Wonder's runtime/src/nvn/nvn_spirv_reflect.cpp is in this file too (one source file builds it).
@@ -1018,8 +1018,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## tools/test
 
 - `run_suite.ps1` (20) Runs tools/test/testrun.py with the repository's Python (tools\.venv when it exists, else py -3 / python), passing every argument on.
-- `test_testlib.py` (388) Unit tests of the test runner's own pieces that need no game: the A/B statistics and the route and reference screenshot checks.
-- `testrun.py` (567) One command for the game's test suites, A/B runs and the overnight queue (docs/TESTING.md).
+- `test_testlib.py` (506) Unit tests of the test runner's own pieces that need no game: the A/B statistics and the route and reference screenshot checks.
+- `testrun.py` (659) One command for the game's test suites, A/B runs and the overnight queue (docs/TESTING.md).
 
 ## tools/test/routes
 
@@ -1030,7 +1030,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `__init__.py` (2) The test runner's parts (docs/TESTING.md).
 - `abstats.py` (256) A against B from run records: per-scene medians and ranges, the merge rule's verdict (CLAUDE.md section 1), and early stopping.
 - `builds.py` (77) A cache of built game folders by commit, so an A/B of two builds never rebuilds the release or run folder (Kai, Dec 2).
-- `checks.py` (393) The checks a case can ask for (its "expect" block, docs/TESTING.md).
+- `checks.py` (411) The checks a case can ask for (its "expect" block, docs/TESTING.md).
 - `history.py` (83) work/tests/history.jsonl: one line per case run, so a run can be read against the last good run of the same case on the same PC.
 - `launch.py` (221) Starts the game for one run and waits for it, with everything a run needs set through the environment.
 - `machine.py` (75) The PC's own settings for test runs: work/tests/machine.json (not in the repo;

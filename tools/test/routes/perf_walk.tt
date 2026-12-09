@@ -7,6 +7,10 @@
 press A
 @at 19900
 press A
+# the title screen, Continue selected: a change that breaks the front end (a baked constant at another render size, Dec 7) shows here,
+# where every in-game picture can still look right
+@at 24300
+@shot 00_title
 @at 24400
 press A
 @loaded 2000 draws=100 timeout=240000
