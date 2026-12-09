@@ -2565,7 +2565,7 @@ PushSet0 g_push0;
 std::vector<std::unique_ptr<PushSet0>> g_push_stack;   // bind_sets takes set 0's writes out of g_push0 at once, into the one of its depth
 size_t g_bind_depth = 0;
 
-// [nvn] tex_set_memo (default off): a set made only of sampled textures (combined image samplers) is kept across submissions and frames
+// [nvn] tex_set_memo (default on; false: the full path for every set): a set made only of sampled textures (combined image samplers) is kept across submissions and frames
 // keyed by what the game bound (the texture handles, and the integer sampler variant), with the image infos its bindings got. When the
 // same handles come back, the kept image infos serve if nothing under them moved: the texture and sampler pools hold the same entries at
 // those ids (pool version, or no change to those ids since), the anisotropy and LOD bias settings are the same, and each texture still
@@ -2614,7 +2614,7 @@ St& st() {
 }
 bool on() {
     static const bool v = [] {
-        const bool o = nxrt::config_get_bool("nvn", "tex_set_memo", false);
+        const bool o = nxrt::config_get_bool("nvn", "tex_set_memo", true);
         if (o) NXLOG_I(kTag, "tex_set_memo on: sets of sampled textures kept across frames by their texture handles (a line every 600 presents)");
         return o;
     }();
@@ -7119,6 +7119,7 @@ void replay_shutdown() {
     }
     g_shadows.clear();
     g_set_cache.clear();
+    texmemo::st() = texmemo::St();   // [nvn] tex_set_memo: its kept textures and pools let go while the back end is still up
     g_fb_use.clear();
     g_fb_clone.clear();
     g_vol3d_use.clear();
