@@ -9,7 +9,7 @@ import fnmatch
 import os
 import re
 
-from . import routelint
+from . import routelint, runfacts
 import struct
 import subprocess
 import sys
@@ -351,6 +351,22 @@ def c_shots_match_ref(ctx, _):
     return not bad, '; '.join(bad) if bad else '%d shot(s) match the reference within its noise (ref_diff.txt)' % compared
 
 
+def c_reached_play(ctx, want):
+    """The run got into play, not only the title or a loading screen: some telemetry sample with `want` draws in a frame (true: the
+    default, runfacts.PLAY_DRAWS). A record without the draws figure (an older build) fails: it can't show it."""
+    if want is None or want is False:
+        return True, 'not checked'
+    n = runfacts.PLAY_DRAWS if want is True else int(want)
+    ok, detail = runfacts.reached_play(ctx.rec, n)
+    return bool(ok), detail
+
+
+def c_not_vsync_held(ctx, _):
+    """No vsync cap on the frame rate (the play settings' vsync wins over the ini): for timing cases meant to run uncapped."""
+    why = runfacts.vsync_held(ctx.log_text(), ctx.rec)
+    return not why, why or 'no vsync cap warning in the log'
+
+
 CHECKS = {
     'exit': c_exit,
     'record': c_record,
@@ -371,6 +387,8 @@ CHECKS = {
     'route_complete': c_route_complete,
     'route_waits_for_load': c_route_waits_for_load,
     'shots_match_ref': c_shots_match_ref,
+    'reached_play': c_reached_play,
+    'not_vsync_held': c_not_vsync_held,
 }
 
 

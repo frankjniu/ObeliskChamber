@@ -11,7 +11,8 @@
    },
    "log_contains": [
     "synchronization validation on"
-   ]
+   ],
+   "reached_play": true
   }
  },
  "cases": [

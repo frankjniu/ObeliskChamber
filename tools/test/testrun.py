@@ -24,7 +24,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves the script's folder out of the path
 
-from testlib import abstats, builds, checks, history, launch, machine, preflight, queue, report, routelint, runrecord, sandbox  # noqa: E402
+from testlib import abstats, builds, checks, history, launch, machine, preflight, queue, report, routelint, runfacts, runrecord, sandbox  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUITES = os.path.join(HERE, 'suites')
@@ -125,6 +125,9 @@ def one_launch(cfg, case, case_dir, exe, run_tag):
         # next night is cold again) and a pipeline cache file of the run's own, so the run folder's cache gets nothing from it
         env['NXRT_NVN_SPIRV_SALT'] = '{run}_' + stamp()
         env['NXRT_NVN_PIPELINE_CACHE'] = os.path.join(case_dir, 'pipeline_cache.bin')
+        # the prewarm's pipeline key file too, of the run's own: a first start has none, and the run folder's file gets nothing from the
+        # run. (The ASTC to BC7 transcodes stay shared: a cache of its own per run would take gigabytes each.)
+        env['NXRT_NVN_PIPELINE_KEYS'] = os.path.join(case_dir, 'pipeline_keys.bin')
     if 'PROF.SAMPLE_OUT' not in [str(k).strip().upper() for k in case.get('ini', {})]:   # the runtime ignores case and spaces in keys
         # the sampling profiler's stacks ([prof] sample_hz / hitch_ms) into the case folder (launch.py); it writes nothing when off
         env['NXRT_PROF_SAMPLE_OUT'] = 'prof_samples.folded'
@@ -383,6 +386,9 @@ def cmd_ab(cfg, a):
     sides = [(names[0], env_a, exe_a), (names[1], env_b, exe_b)]
     recs = {0: [], 1: []}
     shots = {0: [], 1: []}
+    facts = {0: [], 1: []}
+    proof = [list(a.a_log or []), list(a.b_log or [])]   # log lines that show each side's own setting took effect
+    held = []
     runs, stopped, n = [], '', 0
     head = {'names': names, 'a': a.a, 'b': a.b, 'exe_a': exe_a, 'exe_b': exe_b, 'route': a.route, 'save_slot': a.save_slot,
             'machine': cfg['name'], 'time': now().strftime('%Y-%m-%d %H:%M %Z')}
@@ -422,6 +428,21 @@ def cmd_ab(cfg, a):
                 why = done_why
             else:
                 why = 'exit %s%s' % (res['exit'], '' if done else ': ' + done_why)
+            if used and proof[side]:
+                # the side's own setting must show in its log (an "on" line): a side whose switch never ran is not that side
+                ok, detail = checks.c_log_contains(ctx, proof[side])
+                if not ok:
+                    used, why = False, 'its setting did not show: %s' % detail
+            if used and a.min_draws > 0:
+                # a route that ends with exit 0 on the title screen (presses lost, a load missed) never measured play
+                ok, detail = runfacts.reached_play(ctx.rec, a.min_draws)
+                if ok is False:
+                    used, why = False, detail
+            if used:
+                facts[side].append(runfacts.display(ctx.log_text()))
+                h = runfacts.vsync_held(ctx.log_text(), ctx.rec)
+                if h and h not in held:
+                    held.append(h)
             runs.append({'n': n, 'side': names[side], 'exit': res['exit'], 'used': used, 'why': why, 'dir': os.path.join(out, label)})
             print('%s: exit %s%s' % (label, res['exit'], '' if used else ' (left out: %s)' % why), flush=True)
             if used:
@@ -437,10 +458,78 @@ def cmd_ab(cfg, a):
     shot_text, differ = shot_compare(shots[0], shots[1], names, out)
     word, reasons = abstats.verdict(rows, differ)
     head['stopped'] = stopped
+    # like against like: the sides may differ only in what the A/B is about (their own variables, or the exe)
+    about = set(env_a) | set(env_b)
+    unlike = runfacts.settings_mismatch(recs[0], recs[1], about)
+    # the display may differ on purpose (an A/B of the upscaler, render size or present mode, or another build): named, not judged
+    shown = runfacts.display_mismatch(facts[0], facts[1])
+    head['unlike'] = unlike
+    head['display_differs'] = shown
+    head['vsync_held'] = held
+    head['proof'] = proof
+    if unlike:
+        word = 'invalid'
+        reasons = ['the sides ran with other settings besides the ones compared: %s' % '; '.join(unlike[:6])] + reasons
+    if shown:
+        reasons.append('the sides showed a different display (fine only when that is what the A/B is about): %s' % '; '.join(shown))
+    if held:
+        reasons.append('frame rate held by vsync in some runs (play settings): %s' % held[0])
+    if not proof[0] and not proof[1] and (env_a or env_b):
+        reasons.append('no --a-log/--b-log line was given, so nothing showed that each side\'s setting took effect')
     stats = abstats.stats_summary(rows)
+    head['rows'] = rows
     path = report.write_ab(out, head, abstats.markdown(rows, tuple(names)), word, reasons, runs, shot_text, stats)
     print('\n%s\nverdict: %s. %s\n%s' % (path, word, ' '.join(reasons), ' '.join(stats)))
     return 0 if recs[0] and recs[1] else 1
+
+
+def combine_batches(batches):
+    """The merge rule (CLAUDE.md section 1) over several A/B batches: [(summary dict, folder)] -> (word, lines).
+
+    Part 1: no batch worse or not exact on any machine. Part 2: a clear gain in some batch, or every batch leaning the same way, on
+    two machines where possible, plus a measured benefit besides fps (the tool can't see that: the PR has to name it)."""
+    lines, words, machines, sides = [], [], set(), set()
+    for summ, folder in batches:
+        head = summ.get('head', {})
+        word = summ.get('verdict', '?')
+        words.append(word)
+        machines.add(head.get('machine', '?'))
+        sides.add((head.get('a', ''), head.get('b', ''), head.get('exe_a', '') != head.get('exe_b', '')))
+        used = sum(1 for r in summ.get('runs', []) if r.get('used'))
+        lines.append('- %s, %s: **%s** (%d used runs) %s  `%s`' % (head.get('machine', '?'), head.get('time', ''), word, used,
+                                                                   ' '.join(summ.get('reasons', [])[:2]), folder))
+    if len(sides) > 1:
+        lines.append('- the batches did not compare the same sides (other --a/--b or builds): read them separately')
+        return 'unlike batches', lines
+    if 'invalid' in words:
+        return 'invalid batch', lines + ['- a batch ran its sides with other settings besides the ones compared: rerun it']
+    if any(w in ('worse', 'not exact') for w in words):
+        return 'no merge', lines + ['- part 1 fails: a batch is worse beyond noise or its pictures differ']
+    if 'check' in words:
+        return 'run again', lines + ['- a batch has one scene worse with the ranges apart: run that batch again before reading it']
+    if 'gain' in words:
+        return 'merges on a clear gain', lines + ['- part 2: a clear gain (ranges apart) with no batch worse; say so in the PR']
+    if len(words) >= 2 and all(w == 'leans' for w in words):
+        where = 'on %d machines' % len(machines) if len(machines) > 1 else 'on one machine only (two where possible)'
+        return ('merges on a consistent lean, if the PR shows a measured benefit besides fps',
+                lines + ['- part 2: every batch leans B %s; the PR must name fewer copies, barriers or dispatches, less video memory, '
+                         'fewer registers or a larger gain on weaker hardware' % where])
+    if len(words) < 2 and words == ['leans']:
+        return 'needs a second batch', lines + ['- one batch leaning is not enough: run another batch or the other machine']
+    return 'no merge', lines + ['- neither a clear gain nor the same lean in every batch: the switch should be removed']
+
+
+def cmd_combine(cfg, a):
+    """The merge rule's reading of several A/B batches (testrun.py ab output folders, from one PC or several)."""
+    batches = []
+    for d in a.folders:
+        path = os.path.join(d, 'summary.json') if os.path.isdir(d) else d
+        with open(path, encoding='utf-8') as f:
+            batches.append((json.load(f), os.path.dirname(os.path.abspath(path))))
+    word, lines = combine_batches(batches)
+    print('\n'.join(lines))
+    print('\nmerge rule over %d batch(es): %s' % (len(batches), word))
+    return 0
 
 
 def cmd_lint(cfg, a):
@@ -541,9 +630,16 @@ def main(argv=None):
     b.add_argument('--timeout-s', type=int, default=900)
     b.add_argument('--out', default='')
     b.add_argument('--no-preflight', action='store_true')
+    b.add_argument('--a-log', action='append', default=[],
+                   help='a log text every used run of side A must contain: its setting\'s "on" (or "off") line (repeatable)')
+    b.add_argument('--b-log', action='append', default=[], help='the same for side B')
+    b.add_argument('--min-draws', type=int, default=runfacts.PLAY_DRAWS,
+                   help='a used run must reach this many draws in a frame (play; the title screen draws a few dozen); 0: no check')
     q = sub.add_parser('queue', help='the overnight queue')
     q.add_argument('qcmd', choices=['add', 'run', 'list'])
     q.add_argument('rest', nargs=argparse.REMAINDER, help='for add: the testrun.py arguments of the job')
+    cb = sub.add_parser('combine', help='the merge rule over several A/B batches (their output folders, any PCs)')
+    cb.add_argument('folders', nargs='+')
     sub.add_parser('preflight', help='is this PC ready for a run, and is machine.json right')
     lr = sub.add_parser('lint', help='routes whose timing only works on a warm boot (moves before @loaded, @at timed from launch)')
     lr.add_argument('routes', nargs='+')
@@ -553,9 +649,9 @@ def main(argv=None):
     bc.add_argument('src', nargs='?', default='')
     bc.add_argument('--name', default='')
     a = ap.parse_args(argv)
-    cfg = machine.load(a.machine)
+    cfg = {} if a.cmd == 'combine' else machine.load(a.machine)   # combine only reads result folders: any PC, no machine file
     fn = {'run': cmd_run, 'ab': cmd_ab, 'queue': cmd_queue, 'preflight': cmd_preflight, 'list': cmd_list, 'lint': cmd_lint,
-          'build-cache': cmd_build_cache}[a.cmd]
+          'build-cache': cmd_build_cache, 'combine': cmd_combine}[a.cmd]
     try:
         return fn(cfg, a)
     except (FileNotFoundError, FileExistsError, ValueError) as e:

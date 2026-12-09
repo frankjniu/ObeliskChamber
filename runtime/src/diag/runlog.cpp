@@ -442,6 +442,8 @@ void telemetry_loop(double period_s) {
             int ps = -1;
             if (nv.pstate && nv.pstate(nv.dev, &ps) == 0) appendf(f, ",\"gpu_pstate\":%d", ps);
         }
+        // the draws of the last frame: a run that sat on the title screen (or a loading screen) shows far fewer than one in play
+        appendf(f, ",\"draws\":%u", load_info().last_draws);
         runlog_event("tel", f);
     }
 }
@@ -687,7 +689,7 @@ void runlog_note_frame() {
         const double fms = static_cast<double>(now - g_csv_prev_qpc) * 1000.0 / static_cast<double>(g_qpf.QuadPart ? g_qpf.QuadPart : 1);
         std::fprintf(g_csv, "%llu,%.4f,%.3f,%u,%.3f,%.3f,%.3f,%.3f,%.3f\n", static_cast<unsigned long long>(g_csv_n), now_s(), fms, load_info().last_draws,
                      cur[0] - g_csv_prev[0], cur[1] - g_csv_prev[1], cur[2] - g_csv_prev[2], cur[3] - g_csv_prev[3], cur[4] - g_csv_prev[4]);
-        if (g_csv_n % 600 == 0) std::fflush(g_csv);
+        if (g_csv_n % 60 == 0) std::fflush(g_csv);   // about once a second: a crash (no flush at the end) loses at most that much
     }
     g_csv_n++;
     g_csv_prev_qpc = now;

@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from testlib import abstats, checks, launch, routelint  # noqa: E402
+from testlib import abstats, checks, launch, routelint, runfacts  # noqa: E402
 
 
 class FakeRec:
@@ -382,6 +382,135 @@ class FocusKeeperTest(unittest.TestCase):
             self.assertEqual(raised, [0, 3, 5, 6, 7])
         finally:
             shutil.rmtree(d)
+
+
+class Rec:
+    """A run record from a list of events (manifest first when given)."""
+    def __init__(self, events, manifest=None):
+        self.events = events
+        self.manifest = manifest
+        self.end = {}
+        self.present = True
+
+    def of(self, kind):
+        return [e for e in self.events if e.get('k') == kind]
+
+
+class RunFacts(unittest.TestCase):
+    LOG = ('[1.0 I t1 -] vulkan: swapchain 3840x2160, 3 images, format 44, color space 0 (sdr), present mode FIFO\n'
+           '[2.0 I t1 -] extras.temporal: dlss: render 3840x2160 -> 3840x2160, depth reversed, near 0.100 far 1000.0, ...\n')
+
+    def test_reached_play(self):
+        self.assertIs(runfacts.reached_play(Rec([{'k': 'tel'}]))[0], None)            # an older build: unknown
+        title = Rec([{'k': 'tel', 'draws': 36}] * 20)
+        self.assertIs(runfacts.reached_play(title)[0], False)
+        self.assertIs(runfacts.reached_play(Rec([{'k': 'tel', 'draws': 36}, {'k': 'tel', 'draws': 1800}]))[0], True)
+        c = checks.Context({'exit': 0}, title, '')
+        self.assertFalse(checks.c_reached_play(c, True)[0])
+        self.assertTrue(checks.c_reached_play(c, None)[0])
+        self.assertTrue(checks.c_reached_play(c, 30)[0])
+
+    def test_display_and_mismatch(self):
+        d = runfacts.display(self.LOG)
+        self.assertEqual(d, {'swapchain': '3840x2160', 'present': 'FIFO', 'upscaler': 'dlss', 'render': '3840x2160',
+                             'output': '3840x2160'})
+        other = dict(d, render='3264x1836')
+        self.assertEqual(runfacts.display_mismatch([d, d], [d]), [])
+        self.assertEqual(runfacts.display_mismatch([d], [other]), ['render: 3840x2160 vs 3264x1836'])
+
+    def test_vsync_held(self):
+        log = 'play: the game runs at 240 fps but vsync is on and the display refreshes at 120 Hz: at most 120 fps are shown (turn'
+        held = Rec([{'k': 'fps', 'median_ms': 8.33}, {'k': 'fps', 'median_ms': 8.34}])
+        free = Rec([{'k': 'fps', 'median_ms': 5.1}])
+        self.assertIn('held at the 120 Hz', runfacts.vsync_held(log, held))
+        self.assertIn('vsync is on', runfacts.vsync_held(log, free))
+        self.assertEqual(runfacts.vsync_held('nothing', held), '')
+
+    def test_settings_mismatch(self):
+        def man(*kv):
+            return {'k': 'manifest', 'settings': [{'s': s, 'k': k, 'v': v, 'src': 'x'} for s, k, v in kv]}
+        a = Rec([], man(('env', 'NXRT_GFX_X', '0'), ('env', 'NXRT_LOG', 'a.log'), ('gfx', 'render_scale', '1.0')))
+        b = Rec([], man(('env', 'NXRT_GFX_X', '1'), ('env', 'NXRT_LOG', 'b.log'), ('gfx', 'render_scale', '1.0')))
+        self.assertEqual(runfacts.settings_mismatch([a], [b], about={'NXRT_GFX_X'}), [])   # the A/B's own key and per-run paths
+        c = Rec([], man(('env', 'NXRT_GFX_X', '1'), ('gfx', 'render_scale', '0.85')))
+        self.assertEqual(runfacts.settings_mismatch([a], [c], about={'NXRT_GFX_X'}), ['gfx.render_scale: 1.0 vs 0.85'])
+        # the sandbox's own save folder per run, and profile values, are never a difference; an old build isn't compared
+        d = Rec([], man(('env', 'NXRT_GFX_X', '0'), ('fs', 'save_dir', 'x/1/save'), ('gfx', 'render_scale', '1.0')))
+        e = Rec([], {'k': 'manifest', 'settings': [{'s': 'env', 'k': 'NXRT_GFX_X', 'v': '1', 'src': 'env'},
+                                                   {'s': 'fs', 'k': 'save_dir', 'v': 'x/2/save', 'src': 'ini'},
+                                                   {'s': 'gfx', 'k': 'render_scale', 'v': '1.0', 'src': 'ini'},
+                                                   {'s': 'diag', 'k': 'event_ring', 'v': '256', 'src': 'profile'}]})
+        self.assertEqual(runfacts.settings_mismatch([d], [e], about={'NXRT_GFX_X'}), [])
+        self.assertEqual(runfacts.settings_mismatch([d], [Rec([], {'k': 'manifest'})], about=()), [])
+
+    def test_zero_draws_is_unknown(self):
+        self.assertIs(runfacts.reached_play(Rec([{'k': 'tel', 'draws': 0}] * 5))[0], None)
+
+
+class Combine(unittest.TestCase):
+    def b(self, word, machine='laptop', a='', bb='NXRT_X=1'):
+        return ({'head': {'machine': machine, 'a': a, 'b': bb, 'exe_a': 'e', 'exe_b': 'e'}, 'verdict': word, 'runs': []}, 'f')
+
+    def test_merge_rule(self):
+        import testrun
+        self.assertEqual(testrun.combine_batches([self.b('gain'), self.b('noise')])[0], 'merges on a clear gain')
+        self.assertEqual(testrun.combine_batches([self.b('gain'), self.b('worse', 'desktop')])[0], 'no merge')
+        self.assertTrue(testrun.combine_batches([self.b('leans'), self.b('leans', 'desktop')])[0].startswith('merges on a consistent'))
+        self.assertEqual(testrun.combine_batches([self.b('leans')])[0], 'needs a second batch')
+        self.assertEqual(testrun.combine_batches([self.b('leans'), self.b('noise')])[0], 'no merge')
+        self.assertEqual(testrun.combine_batches([self.b('invalid'), self.b('gain')])[0], 'invalid batch')
+        self.assertEqual(testrun.combine_batches([self.b('gain'), self.b('gain', bb='NXRT_Y=1')])[0], 'unlike batches')
+        self.assertEqual(testrun.combine_batches([self.b('not exact'), self.b('gain')])[0], 'no merge')
+
+
+class AbProof(unittest.TestCase):
+    def test_runs_without_proof_or_play_are_left_out(self):
+        import json
+        import testrun
+        d = tempfile.mkdtemp()
+        real = testrun.one_launch
+        n = [0]
+
+        def fake(cfg, case, case_dir, exe, tag):
+            os.makedirs(case_dir, exist_ok=True)
+            n[0] += 1
+            on = case['env'].get('NXRT_X') == '1'
+            stuck = n[0] == 5                                   # run 5 (A) never left the title screen
+            log = os.path.join(case_dir, 'run.log')
+            with open(log, 'w') as f:
+                f.write('x: switch %s\n' % ('on' if on and n[0] != 3 else 'off'))   # run 3 (B): the switch did not take effect
+            ev = os.path.join(case_dir, 'run_events.jsonl')
+            with open(ev, 'w') as f:
+                for e in ({'k': 'manifest', 'settings': []}, {'k': 'tel', 'draws': 40 if stuck else 1500},
+                          {'k': 'fps', 'median_ms': 6.0}, {'k': 'end', 'gauges': {}}):
+                    f.write(json.dumps(e) + '\n')
+            from testlib import runrecord
+            rec = runrecord.RunRecord(ev)
+            c = checks.Context({'exit': 0, 'log': log, 'shots': ''}, rec, case_dir)
+            return c, {'exit': 0, 'shots': ''}
+        testrun.one_launch = fake
+        try:
+            rc = testrun.main(['--machine', self.machine(d), 'ab', '--a', 'NXRT_X=0', '--b', 'NXRT_X=1', '--route', '',
+                               '--runs', '3', '--warmup', '0', '--no-preflight', '--out', os.path.join(d, 'out'),
+                               '--a-log', 'switch off', '--b-log', 'switch on'])
+            summ = json.load(open(os.path.join(d, 'out', 'summary.json')))
+            why = {r['n']: r['why'] for r in summ['runs'] if not r['used']}
+            self.assertIn('did not show', why.get(3, ''))
+            self.assertIn('never reached play', why.get(5, ''))
+            self.assertEqual(sum(1 for r in summ['runs'] if r['used']), 4)
+            self.assertIn('rows', summ['head'])
+            self.assertEqual(rc, 0)
+        finally:
+            testrun.one_launch = real
+            shutil.rmtree(d)
+
+    def machine(self, d):
+        import json
+        p = os.path.join(d, 'machine.json')
+        with open(p, 'w') as f:
+            json.dump({'name': 't', 'exe': os.path.join(d, 'x.exe'), 'run_dir': d}, f)
+        open(os.path.join(d, 'x.exe'), 'w').close()
+        return p
 
 
 if __name__ == '__main__':
