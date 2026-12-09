@@ -465,6 +465,7 @@
     "settings.srTier.quality": "",
     "settings.srTier.ultraQuality": "",
     "settings.srTier.highQuality": "",
+    "settings.srTier.nearNative": "",
     "settings.srTier.dlaa": "",
     "settings.upscaler.label": "",
     "settings.upscaler.hint": "",
