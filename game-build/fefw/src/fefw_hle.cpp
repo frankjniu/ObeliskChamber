@@ -2,6 +2,7 @@
 // Native routines that the lifted game code calls in place of a lifted guest function (GameConfig.inline_replace bodies; see
 // recomp/games/fefw/config.py). Linked into fefw.exe with the lifted libraries (tools/build/fefw_build.py), so no runtime change is
 // needed. Each one keeps the guest function's results exactly or hands the call back to the lifted original (`orig`).
+#include <float.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -9,6 +10,9 @@
 #include <string.h>
 #include <chrono>
 #include <emmintrin.h>
+#if defined(__SSE4_1__)
+#include <smmintrin.h>   // _mm_round_ps (g3d Euler rows)
+#endif
 #if defined(__FMA__)
 #include <immintrin.h>
 #endif
@@ -1090,6 +1094,366 @@ void g3d_bone_axes(Ctx* c) {
 extern "C" void nx_hle_g3d_bone_axes(Ctx* c, void (*orig)(Ctx*)) {
     if (!g3d_bones_mode()) return orig(c);
     g3d_bone_axes(c);
+}
+
+// ---- LOD level pick (FEFW_HLE_LOD_PICK) ---------------------------------------------------------------------------------------------------
+// The game's per-group LOD update, which the main thread runs over every LOD group each frame, alone or from a parallel-for job (about
+// 0.75 % of its non-wait time in the profile of Dec 1 2026). For one group it grows the group's box from its parts (or sets it from the
+// model's own extent), then for each LOD user picks a level: in screen mode it projects the box's eight corners, takes the height they
+// cover on screen and walks the model's size thresholds; in distance mode it walks distance thresholds from the camera to the box. It
+// writes the level, and whether it changed, to each user's state. Lifted, the eight projections and divisions go through the scalar
+// helpers one lane at a time; this is our own C++ with the same operations in the same order and precision (fused where the game fuses
+// them: cull_fma) and AArch64's comparison rules for NaN (a64_min / a64_max, and the conditions written out below). The game aborts on a
+// model mode or state mode it does not know: such a group goes to the game's own code before anything is written. Checked against the lifted function on 30,000 random groups
+// (parts, both modes, NaN, infinities and w = 0 corners, thresholds equal to the size or distance) in each of the three ways the game
+// code is built (with flag bytes and unknown modes too): every byte written matched, except NaN bits, and the groups the game aborts on
+// went to the game in both; 16 planted mistakes were each caught. Microbenchmark (g++ -O2 -mfma,
+// 4 parts, 3 users): 85 -> 31 ns a group in screen mode, 2.6x in distance mode. FEFW_HLE_LOD_PICK=1 turns it on (off by default).
+namespace {
+
+int lod_pick_mode() {
+    static int mode = -1;
+    int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char* e = getenv("FEFW_HLE_LOD_PICK");
+        v = e && e[0] == '1' ? 1 : 0;   // off by default; 1 = native
+        __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
+        if (v) fprintf(stderr, "fefw_hle: FEFW_HLE_LOD_PICK: native LOD level pick on\n");
+    }
+    return v;
+}
+
+constexpr uint64_t kLodModels = 0x71021703f0ull;   // the address of the pointer to the models' LOD records (112 bytes each)
+
+[[noreturn]] void lod_unknown(const char* what, uint32_t v) {
+    fprintf(stderr, "fefw_hle: LOD level pick: unknown %s %u (the game aborts here too)\n", what, v);
+    fflush(stderr);
+    abort();
+}
+
+// The camera record the manager uses: the first of its two pointers that is set.
+inline uint64_t lod_camera(uint64_t mgr) {
+    const uint64_t a = gld<uint64_t>(mgr + 16616);
+    return a ? a : gld<uint64_t>(mgr + 16632);
+}
+
+struct LodBox { __m128 mn, mx; };
+
+// AArch64 FMIN / FMAX on four lanes (see a64_min / a64_max): -0 below +0; the default NaN (0x7fc00000) if either is NaN (the game
+// keeps an input NaN's payload, so only the bits of a NaN may differ).
+inline __m128 v_nan_to_default(__m128 r, __m128 a, __m128 b) {
+    const __m128 nan = _mm_cmpunord_ps(a, b);
+    return _mm_or_ps(_mm_andnot_ps(nan, r), _mm_and_ps(nan, _mm_castsi128_ps(_mm_set1_epi32(0x7fc00000))));
+}
+inline __m128 v_a64_min(__m128 a, __m128 b) { return v_nan_to_default(_mm_or_ps(_mm_min_ps(a, b), _mm_min_ps(b, a)), a, b); }
+inline __m128 v_a64_max(__m128 a, __m128 b) { return v_nan_to_default(_mm_and_ps(_mm_max_ps(a, b), _mm_max_ps(b, a)), a, b); }
+inline float lane(__m128 v, int i) { alignas(16) float f[4]; _mm_store_ps(f, v); return f[i]; }
+
+// Screen height of the box, as the game measures it: each corner through the four columns c[0..3] (x, y, z, 1), y / w, the spread of
+// those over all eight corners, halved and clamped to [0, 1]. The four corners of a face go in the four lanes.
+float lod_screen_size(const LodBox& b, const __m128 c[4]) {
+    alignas(16) float mn[4], mx[4], cy[4], cw[4];
+    _mm_store_ps(mn, b.mn), _mm_store_ps(mx, b.mx);
+    for (int k = 0; k < 4; ++k) cy[k] = lane(c[k], 1), cw[k] = lane(c[k], 3);
+    const __m128 x = _mm_setr_ps(mx[0], mn[0], mn[0], mx[0]), y = _mm_setr_ps(mx[1], mx[1], mn[1], mn[1]);
+    const __m128 part_y = v_fma(_mm_set1_ps(cy[1]), y, _mm_mul_ps(_mm_set1_ps(cy[0]), x));
+    const __m128 part_w = v_fma(_mm_set1_ps(cw[1]), y, _mm_mul_ps(_mm_set1_ps(cw[0]), x));
+    const __m128 one = _mm_set1_ps(1.0f);
+    alignas(16) float sy[8];
+    for (int f = 0; f < 2; ++f) {
+        const __m128 z = _mm_set1_ps(f ? mx[2] : mn[2]);
+        const __m128 yy = v_fma(_mm_set1_ps(cy[3]), one, v_fma(_mm_set1_ps(cy[2]), z, part_y));
+        const __m128 ww = v_fma(_mm_set1_ps(cw[3]), one, v_fma(_mm_set1_ps(cw[2]), z, part_w));
+        _mm_store_ps(sy + 4 * f, _mm_mul_ps(_mm_div_ps(one, ww), yy));
+    }
+    float lo = sy[0] > FLT_MAX ? FLT_MAX : sy[0], hi = sy[0] < -FLT_MAX ? -FLT_MAX : sy[0];
+    for (int k = 1; k < 8; ++k) {   // FCSEL on MI: false for NaN, which then wins
+        const float v = sy[k];
+        lo = lo < v ? lo : v, hi = v < hi ? hi : v;
+    }
+    const float s = fabsf(hi - lo) * 0.5f;
+    const float t = s > 1.0f ? 1.0f : s;
+    return s < 0.0f ? 0.0f : t;
+}
+
+// Distance from the point p to the box (0 inside), all four lanes as the game sums them.
+float lod_distance(const LodBox& b, uint64_t p) {
+    const __m128 center = _mm_mul_ps(_mm_add_ps(b.mx, b.mn), _mm_set1_ps(0.5f)), half = _mm_sub_ps(b.mx, center);
+    const __m128 e = _mm_sub_ps(v_a64_max(v_abs(_mm_sub_ps(_mm_loadu_ps(reinterpret_cast<const float*>(p)), center)), half), half);
+    alignas(16) float d[4];
+    _mm_store_ps(d, _mm_mul_ps(e, e));
+    return cull_sqrt((d[2] + d[0]) + (d[3] + d[1]));
+}
+
+inline __m128 lod_load4(uint64_t a) { return _mm_loadu_ps(reinterpret_cast<const float*>(a)); }
+inline void lod_store4(uint64_t a, __m128 v) { _mm_storeu_ps(reinterpret_cast<float*>(a), v); }
+
+// Writes level lvl to a user's state (current at +0, new at +4, state at +8: 1 settled, 2 changing).
+inline void lod_set_state(uint64_t st, uint32_t mode, uint32_t lvl, bool immediate) {
+    if (immediate || mode == 0) {
+        gst<uint32_t>(st, lvl), gst<uint32_t>(st + 4, lvl), gst<uint32_t>(st + 8, 1);
+        return;
+    }
+    const uint32_t cur = gld<uint32_t>(st);
+    gst<uint32_t>(st + 4, lvl);
+    if (mode == 1) {
+        if (cur != lvl) gst<uint32_t>(st + 8, 2);
+    } else if (mode == 2) {
+        if (cur == lvl) gst<uint32_t>(st + 8, 1);
+    } else {
+        lod_unknown("state mode", mode);
+    }
+}
+
+inline bool lod_state_skipped(uint64_t st) {
+    return (gld<uint8_t>(st + 20) & 1) || (gld<uint8_t>(st + 21) & 1) || (gld<uint8_t>(st + 22) & 1) || gld<uint32_t>(st + 8) == 3;
+}
+
+// True when the game would abort on this group: a model mode other than 0 / 1 (screen / distance) reached by a user, or a state mode
+// other than 0..3 that is not written immediately. Checked before anything is written, so the caller can hand the call to the game.
+bool lod_would_abort(uint64_t self, uint64_t cam, uint64_t grp, uint64_t mdl) {
+    const bool immediate = gld<uint8_t>(cam + 58) != 1 || gld<uint8_t>(mdl + 97) != 1;
+    const uint64_t states = gld<uint64_t>(grp + 192);
+    const bool bad_kind = gld<uint32_t>(mdl + 32) > 1;
+    for (uint64_t u = gld<uint64_t>(self + 104), e = gld<uint64_t>(self + 112); u != e; u += 96) {
+        const uint64_t st = states + static_cast<int64_t>(gld<int32_t>(u + 80)) * 24;
+        if (lod_state_skipped(st)) continue;
+        if (bad_kind && gld<uint8_t>(lod_camera(gld<uint64_t>(self)) + 56) == 1) return true;
+        if (!immediate && gld<uint32_t>(st + 8) > 3) return true;
+    }
+    for (uint64_t p = gld<uint64_t>(self + 128), e = gld<uint64_t>(self + 136); p != e; p += 8) {
+        const uint64_t st = states + static_cast<int64_t>(gld<int32_t>(p + 4)) * 24;
+        if (!lod_state_skipped(st) && !immediate && gld<uint32_t>(st + 8) > 3) return true;
+    }
+    return false;
+}
+
+// x0 = the LOD manager, x1 = the group's index (groups of 224 bytes at [x0 + 56]).
+// Group: +0 up to four parts of 32 bytes (handle, then a range of s32 sub-box indices), +128 part count, +144 / +160 box min / max,
+// +176 model index, +180 camera slot, +184..186 flags (+185 cleared on return), +192 user states (24 bytes each).
+// Manager: +104 / +112 LOD users (96 bytes: 4 x 4 projection at +0, point at +64, state index at +80), +128 / +136 pairs of state
+// indices (s32 source, s32 target) that copy a level, +8 the parts' handle table.
+void lod_pick(Ctx* c, void (*orig)(Ctx*)) {
+    const uint64_t self = c->x[0];
+    const uint64_t cam = lod_camera(gld<uint64_t>(self));
+    const uint64_t grp = gld<uint64_t>(self + 56) + c->x[1] * 224;
+    if (gld<uint8_t>(grp + 185) == 1 && !(gld<uint8_t>(grp + 186) & 1) && gld<uint8_t>(grp + 184) == 1) {
+        const uint64_t models = gld<uint64_t>(kLodModels);
+        const uint64_t mdl = gld<uint64_t>(models) + static_cast<int64_t>(gld<int32_t>(grp + 176)) * 112;
+        if (lod_would_abort(self, cam, grp, mdl)) return orig(c);   // nothing written yet: the game's own code aborts its way
+        const __m128 ext = lod_load4(mdl + 80);
+        const bool from_model = gld<uint8_t>(mdl + 96) & 1;
+        LodBox box = {_mm_setr_ps(FLT_MAX, FLT_MAX, FLT_MAX, 0.0f), _mm_setr_ps(-FLT_MAX, -FLT_MAX, -FLT_MAX, 0.0f)};
+        auto grow = [&](uint64_t mn, uint64_t mx) {
+            box.mn = v_a64_min(box.mn, lod_load4(mn));
+            box.mx = v_a64_max(box.mx, lod_load4(mx));
+        };
+        const uint64_t parts = gld<uint64_t>(grp + 128);
+        for (uint64_t i = 0; i < parts; ++i) {
+            const uint64_t part = grp + (i << 5), handles = gld<uint64_t>(self + 8), key = gld<uint64_t>(part);
+            uint64_t obj = 0;
+            if (gld<uint16_t>(handles + 50) == static_cast<uint16_t>(key >> 48)) {
+                const uint64_t slot = gld<uint64_t>(handles + 88) + (static_cast<uint64_t>(static_cast<uint32_t>(key)) << 4);
+                if (gld<uint16_t>(slot + 8) == static_cast<uint16_t>(key >> 32)) obj = gld<uint64_t>(slot);
+            }
+            uint64_t p = gld<uint64_t>(part + 8);
+            const uint64_t end = gld<uint64_t>(part + 16);
+            if (p == end) {
+                grow(obj + 48, obj + 64);
+            } else {
+                do {
+                    const uint64_t sub = gld<uint64_t>(obj + 80) + static_cast<int64_t>(gld<int32_t>(p)) * 32;
+                    p += 4;
+                    grow(sub, sub + 16);
+                } while (p != end);
+            }
+        }
+        if (from_model) {
+            const __m128 center = _mm_mul_ps(_mm_add_ps(box.mx, box.mn), _mm_set1_ps(0.5f)), half = _mm_mul_ps(ext, _mm_set1_ps(0.5f));
+            box = {_mm_sub_ps(center, half), _mm_add_ps(half, center)};
+        }
+        lod_store4(grp + 144, box.mn), lod_store4(grp + 160, box.mx);
+
+        const bool immediate = gld<uint8_t>(cam + 58) != 1 || gld<uint8_t>(mdl + 97) != 1;
+        const uint64_t users_end = gld<uint64_t>(self + 112);
+        for (uint64_t u = gld<uint64_t>(self + 104); u != users_end; u += 96) {
+            const uint64_t st = gld<uint64_t>(grp + 192) + static_cast<int64_t>(gld<int32_t>(u + 80)) * 24;
+            if (lod_state_skipped(st)) continue;
+            const uint32_t mode = gld<uint32_t>(st + 8);
+            const uint64_t cam2 = lod_camera(gld<uint64_t>(self));
+            int32_t lvl = 0;
+            if (gld<uint8_t>(cam2 + 56) == 1) {
+                const uint64_t slot = cam2 + static_cast<int64_t>(gld<int32_t>(grp + 180)) * 12;
+                const float scale = gld<float>(cam2 + 64) * gld<float>(slot + 76);
+                const int32_t levels = gld<int32_t>(mdl + 64), start = gld<int32_t>(slot + 68);
+                const int32_t cap = levels < gld<int32_t>(slot + 72) ? levels : gld<int32_t>(slot + 72);
+                const int32_t top = start > cap ? start : cap;
+                uint64_t thr = mdl + 36 + (static_cast<uint64_t>(static_cast<int64_t>(start)) << 2);
+                const uint32_t kind = gld<uint32_t>(mdl + 32);
+                bool found = false;
+                uint32_t l = static_cast<uint32_t>(start) - 1;
+                if (kind == 1) {
+                    const float dist = lod_distance(box, u + 64);
+                    for (int64_t n = static_cast<int64_t>(top) - start; n; --n, thr += 4) {
+                        ++l;
+                        if (dist <= scale * gld<float>(thr)) { found = true; break; }   // the game goes on while HI: also for NaN
+                    }
+                    if (!found) l = static_cast<uint32_t>(top);
+                    lvl = static_cast<int32_t>(l);
+                    if (!(lvl < levels)) lvl = gld<uint8_t>(cam2 + 57) != 0 ? -2 : levels - 1;
+                } else if (kind == 0) {
+                    __m128 cols[4];
+                    for (int k = 0; k < 4; ++k) cols[k] = lod_load4(u + 16 * k);
+                    const float size = lod_screen_size(box, cols), inv = 1.0f / scale;
+                    for (int64_t n = static_cast<int64_t>(top) - start; n; --n, thr += 4) {
+                        ++l;
+                        if (size >= inv * gld<float>(thr)) { found = true; break; }   // the game goes on while LT: also for NaN
+                    }
+                    if (!found) l = static_cast<uint32_t>(top);
+                    lvl = static_cast<int32_t>(l);
+                    if (!(lvl < levels)) {
+                        lvl = levels - 1;
+                        if (gld<uint8_t>(cam2 + 57) == 1) {
+                            const float far = gld<float>(mdl + 68);
+                            if (far <= 0.0f || far <= lod_distance(box, u + 64)) lvl = -2;
+                        }
+                    }
+                } else {
+                    lod_unknown("model mode", kind);
+                }
+            }
+            lod_set_state(st, mode, static_cast<uint32_t>(lvl), immediate);
+        }
+
+        const uint64_t pairs_end = gld<uint64_t>(self + 136);
+        for (uint64_t p = gld<uint64_t>(self + 128); p != pairs_end; p += 8) {
+            const uint64_t states = gld<uint64_t>(grp + 192);
+            const uint64_t st = states + static_cast<int64_t>(gld<int32_t>(p + 4)) * 24;
+            if (lod_state_skipped(st)) continue;
+            const uint32_t mode = gld<uint32_t>(st + 8);
+            const uint32_t lvl = gld<uint32_t>(states + static_cast<int64_t>(gld<int32_t>(p)) * 24 + 4);
+            lod_set_state(st, mode, lvl, immediate);
+        }
+    }
+    gst<uint8_t>(grp + 185, 0);
+}
+
+}  // namespace
+
+extern "C" void nx_hle_lod_pick(Ctx* c, void (*orig)(Ctx*)) {
+    if (!lod_pick_mode()) return orig(c);
+    lod_pick(c, orig);
+}
+
+// ---- nn::g3d per-bone rotation from Euler angles (FEFW_HLE_G3D_EULER) ---------------------------------------------------------------------
+// Another nn::g3d loop that the worker threads run inside the per-frame object update job the main thread waits for (about 3.5 % of that
+// job in the profile of Dec 1 2026): for each bone that has one, it copies the bone's scale and translation to the output and builds the
+// 3 x 3 rotation rows from three Euler angles, with the library's own sine and cosine (range reduced to [-pi, pi], folded into
+// [-pi/2, pi/2], then two polynomials whose coefficients it reads from the library's tables). The game's build does this four lanes at a
+// time; lifted, each lane operation goes through the scalar helpers. This is our own C++ of the same operations in the same order and
+// precision (fused where the game fuses them: v_fma). Checked against the lifted function on 20,000 random bone sets (up to 60 bones;
+// angles at the fold points, exact zeros and multiples of 2 pi, huge, NaN and infinite; skipped and out-of-range indices; random coefficient tables) in each of the three
+// ways the game code is built and with SSE4.1: every byte written matched, except that where a result is NaN only its NaN bits may
+// differ; 10 planted mistakes were each caught (two more were equivalent rewrites). Microbenchmark (g++ -O2 -mfma, 60 bones): 102 ns a
+// bone lifted, 6.9 ns native. FEFW_HLE_G3D_EULER=1 turns it on (off by default).
+namespace {
+
+int g3d_euler_mode() {
+    static int mode = -1;
+    int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char* e = getenv("FEFW_HLE_G3D_EULER");
+        v = e && e[0] == '1' ? 1 : 0;   // off by default; 1 = native
+        __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
+        if (v) fprintf(stderr, "fefw_hle: FEFW_HLE_G3D_EULER: native g3d Euler rotation on\n");
+    }
+    return v;
+}
+
+constexpr uint64_t kG3dCosTable = 0x710216a1c8ull, kG3dSinTable = 0x710216a1d0ull;   // addresses of the pointers to the two tables
+
+// FRINTN on four lanes (to nearest, ties to even; NaN stays NaN).
+inline __m128 v_rint(__m128 x) {
+#if defined(__SSE4_1__)
+    return _mm_round_ps(x, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+#else
+    const __m128 sign = _mm_set1_ps(-0.0f), big = _mm_set1_ps(8388608.0f);
+    const __m128 ax = _mm_andnot_ps(sign, x);
+    const __m128 r = _mm_or_ps(_mm_sub_ps(_mm_add_ps(ax, big), big), _mm_and_ps(sign, x));
+    return _mm_or_ps(_mm_and_ps(_mm_cmplt_ps(ax, big), r), _mm_andnot_ps(_mm_cmplt_ps(ax, big), x));   // |x| >= 2^23 and NaN: unchanged
+#endif
+}
+inline __m128 v_sel(__m128 m, __m128 a, __m128 b) { return _mm_or_ps(_mm_and_ps(m, a), _mm_andnot_ps(m, b)); }
+
+// x0 = the skeleton (bone count u16 at +100, indices u32 at [+88] with bit 31 = none, sources of 48 bytes at [+72]), x1 = the output
+// (bones of 96 bytes at [+24]). Source: +0 flags (bits 23-27 used), +4 three floats copied to +16, +16 three copied to +80, +32 the angles.
+void g3d_euler_rows(Ctx* c) {
+    const uint64_t skel = c->x[0];
+    const uint64_t n = static_cast<uint64_t>(gld<uint16_t>(skel + 100)) << 2;
+    if (!n) return;
+    const uint64_t ts = gld<uint64_t>(kG3dSinTable), tc = gld<uint64_t>(kG3dCosTable);
+    float ks[5], kc[5];
+    for (int k = 0; k < 5; ++k) ks[k] = gld<float>(ts + 4 * k), kc[k] = gld<float>(tc + 4 * k);
+    const __m128 one = _mm_set1_ps(1.0f);
+    const __m128 inv_2pi = _mm_castsi128_ps(_mm_set1_epi32(0x3e22f983)), neg_2pi = _mm_castsi128_ps(_mm_set1_epi32(static_cast<int>(0xc0c90fdbu)));
+    const __m128 half_pi = _mm_castsi128_ps(_mm_set1_epi32(0x3fc90fdb)), pi = _mm_castsi128_ps(_mm_set1_epi32(0x40490fdb));
+    const __m128 neg_half_pi = _mm_castsi128_ps(_mm_set1_epi32(static_cast<int>(0xbfc90fdbu)));
+    const __m128 neg_pi = _mm_castsi128_ps(_mm_set1_epi32(static_cast<int>(0xc0490fdbu)));
+    const uint64_t idx_base = gld<uint64_t>(skel + 88), out_base = gld<uint64_t>(c->x[1] + 24);
+    uint64_t src = gld<uint64_t>(skel + 72);
+    for (uint64_t off = 0; off != n; off += 4, src += 48) {
+        uint32_t idx = gld<uint32_t>(idx_base + off);
+        if (idx >> 31) continue;
+        idx &= 0x7fff;
+        if (idx == 0x7fff) continue;
+        const uint64_t dst = out_base + static_cast<uint64_t>(idx) * 96;
+        const uint32_t head = gld<uint32_t>(dst);
+        const __m128 scale = _mm_setr_ps(gld<float>(src + 4), gld<float>(src + 8), gld<float>(src + 12), 0.0f);
+        const __m128 trans = _mm_setr_ps(gld<float>(src + 16), gld<float>(src + 20), gld<float>(src + 24), 0.0f);
+        const uint32_t flags = gld<uint32_t>(src);
+        _mm_storeu_ps(reinterpret_cast<float*>(dst + 16), scale);
+        gst<uint32_t>(dst, (head & ~0x0f800000u) | (flags & 0x0f800000u));
+        _mm_storeu_ps(reinterpret_cast<float*>(dst + 80), trans);
+
+        __m128 a = _mm_setr_ps(gld<float>(src + 32), gld<float>(src + 36), gld<float>(src + 40), 0.0f);
+        a = v_fma(neg_2pi, v_rint(_mm_mul_ps(a, inv_2pi)), a);
+        const __m128 over = _mm_cmpgt_ps(a, half_pi);
+        a = v_sel(over, _mm_sub_ps(pi, a), a);
+        const __m128 under = _mm_cmpgt_ps(neg_half_pi, a);
+        a = v_sel(under, _mm_sub_ps(neg_pi, a), a);
+        const __m128 keep_cos = _mm_andnot_ps(under, _mm_xor_ps(over, _mm_castsi128_ps(_mm_set1_epi32(-1))));
+        const __m128 a2 = _mm_mul_ps(a, a);
+        __m128 p = v_fma(a2, _mm_set1_ps(-ks[0]), _mm_set1_ps(ks[1]));
+        p = v_fma(a2, p, _mm_set1_ps(-ks[2]));
+        p = v_fma(a2, p, _mm_set1_ps(ks[3]));
+        p = v_fma(a2, p, _mm_set1_ps(-ks[4]));
+        p = v_fma(a2, p, one);
+        const __m128 sn = _mm_mul_ps(a, p);
+        __m128 q = v_fma(a2, _mm_set1_ps(-kc[0]), _mm_set1_ps(kc[1]));
+        q = v_fma(a2, q, _mm_set1_ps(-kc[2]));
+        q = v_fma(a2, q, _mm_set1_ps(kc[3]));
+        q = v_fma(a2, q, _mm_set1_ps(-kc[4]));
+        q = v_fma(a2, q, one);
+        const __m128 cs = v_sel(keep_cos, q, _mm_xor_ps(q, _mm_set1_ps(-0.0f)));
+        alignas(16) float s[4], co[4];
+        _mm_store_ps(s, sn), _mm_store_ps(co, cs);
+        const float sx = s[0], sy = s[1], sz = s[2], cx = co[0], cy = co[1], cz = co[2];
+        const __m128 row0 = _mm_mul_ps(_mm_setr_ps(cy, cy, sy, 0.0f), _mm_setr_ps(cz, sz, -1.0f, 0.0f));
+        const __m128 t = _mm_mul_ps(_mm_setr_ps(sy, sy, cy, 0.0f), _mm_setr_ps(cz, sz, 1.0f, 0.0f));
+        const __m128 u = _mm_setr_ps(sz, cz, 0.0f, 0.0f);
+        const __m128 row1 = _mm_add_ps(_mm_mul_ps(t, _mm_set1_ps(sx)), _mm_mul_ps(_mm_mul_ps(u, _mm_set1_ps(cx)), _mm_setr_ps(-1.0f, 1.0f, 0.0f, 0.0f)));
+        const __m128 row2 = _mm_add_ps(_mm_mul_ps(t, _mm_set1_ps(cx)), _mm_mul_ps(_mm_mul_ps(u, _mm_set1_ps(sx)), _mm_setr_ps(1.0f, -1.0f, 0.0f, 0.0f)));
+        _mm_storeu_ps(reinterpret_cast<float*>(dst + 32), row0);
+        _mm_storeu_ps(reinterpret_cast<float*>(dst + 48), row1);
+        _mm_storeu_ps(reinterpret_cast<float*>(dst + 64), row2);
+    }
+}
+
+}  // namespace
+
+extern "C" void nx_hle_g3d_euler_rows(Ctx* c, void (*orig)(Ctx*)) {
+    if (!g3d_euler_mode()) return orig(c);
+    g3d_euler_rows(c);
 }
 
 // ---- Small allocations: nn::mem::StandardAllocator ----------------------------------------------------------------------------------------

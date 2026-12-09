@@ -52,6 +52,12 @@ void nx_hle_physx_raycast_inflated(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 #ifndef FNC_REAL_nx_hle_g3d_bone_axes
 void nx_hle_g3d_bone_axes(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 #endif
+#ifndef FNC_REAL_nx_hle_lod_pick
+void nx_hle_lod_pick(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+#endif
+#ifndef FNC_REAL_nx_hle_g3d_euler_rows
+void nx_hle_g3d_euler_rows(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+#endif
 #ifndef FNC_REAL_nx_hle_sa_allocate_aligned
 void nx_hle_sa_allocate_aligned(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 #endif
