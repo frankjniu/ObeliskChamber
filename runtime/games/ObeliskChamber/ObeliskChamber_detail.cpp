@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "nxrt/config.h"
@@ -205,16 +206,15 @@ void edit_set(const NxModFile* file, void*) {
         return;
     }
     bool changed = false;
-    size_t half_at = 0;   // motion_blur = reduced: the Alpha value written again as a float (after the loop: it moves the bytes behind it)
-    uint8_t half_of = 0;
+    std::vector<std::pair<size_t, uint8_t>> halves;   // motion_blur = reduced: Alpha values written again as floats (after the loop, from the back)
     for (const Scalar& s : all) {
         uint8_t& t = b[s.at];
         if (g_detail.motion_blur != 0 && is_setting(s, "MotionBlur", "Alpha") && t >= 1 && t <= 0x7f) {
             if (g_detail.motion_blur == 2) {
                 t = 0;   // positive fixint 0: no motion blur
                 ++g_counts.blur, changed = true;
-            } else if (!half_at) {
-                half_at = s.at, half_of = t;
+            } else {
+                halves.emplace_back(s.at, t);
             }
             continue;
         }
@@ -229,8 +229,9 @@ void edit_set(const NxModFile* file, void*) {
             ++g_counts.ao_off, changed = true;
         }
     }
-    if (half_at) {   // fixint n -> float32 n / 2 (0xca + 4 bytes, big-endian), the rest of the file moved along by 4 bytes
-        const float v = static_cast<float>(half_of) * 0.5f;
+    for (auto it = halves.rbegin(); it != halves.rend(); ++it) {   // fixint n -> float32 n / 2 (0xca + 4 bytes, big-endian), the rest moved by 4
+        const size_t half_at = it->first;
+        const float v = static_cast<float>(it->second) * 0.5f;
         uint32_t raw;
         std::memcpy(&raw, &v, 4);
         const uint8_t f[5] = {0xca, static_cast<uint8_t>(raw >> 24), static_cast<uint8_t>(raw >> 16), static_cast<uint8_t>(raw >> 8),
@@ -309,7 +310,7 @@ std::string detail_summary() {
     if (!g_detail.any()) return "";
     char b[256];
     std::snprintf(b, sizeof b, "graphics detail: %d files changed (reflections off in %d, 8 rays in %d, ambient occlusion off in %d, motion blur "
-                               "changed in %d, %d crowd and %d scenery thresholds)%s",
+                               "values changed %d, %d crowd and %d scenery thresholds)%s",
                   g_counts.files, g_counts.ssr_off, g_counts.ssr_rays, g_counts.ao_off, g_counts.blur, g_counts.crowd, g_counts.scenery,
                   g_counts.unparsed ? ", some files did not parse" : "");
     return b;

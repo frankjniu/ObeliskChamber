@@ -139,9 +139,13 @@ void pass(::Ctx* c, uint64_t fn) {
 // the tabs are narrowed so five take the width four did (narrow_tabs). Off: its rows sit at the end of Graphics, four tabs as before.
 enum { kPageDisplay, kPageGraphics, kPageFrameRate, kPageAudio, kPageAccess, kPages };
 constexpr const char* kTabNames[kPages] = {"Display", "Graphics", "Frame Rate", "Audio", "Accessibility"};
+// narrow_tabs failed (the tab bar was not as expected): the next openings use four tabs, the rows in Graphics. Read once per opening
+// (g_four_tabs, set in menu_init) so the page count never changes while a menu is open.
+bool g_narrow_failed = false;
+bool g_four_tabs = false;
 bool five_tabs() {
     static const bool on = config_get_bool("fefw", "options_accessibility_tab", true);
-    return on;
+    return on && !g_four_tabs;
 }
 int pages() { return five_tabs() ? kPages : kPages - 1; }
 
@@ -1165,7 +1169,8 @@ void narrow_tabs(::Ctx* c, uint64_t menu) {
     static char path[] = "L_PageTab/A_Tab";
     const uint64_t align = call(c, g_base + kFindAlign, {menu + kMenuLayout, ptr(path)});
     if (!align || !pane_named(align, "A_Tab")) {
-        NXLOG_W(kTag, "options_accessibility_tab: the tab bar's A_Tab was not found; the tabs keep their width");
+        NXLOG_W(kTag, "options_accessibility_tab: the tab bar's A_Tab was not found; four tabs from the next opening");
+        g_narrow_failed = true;
         return;
     }
     // Every pane is found first; nothing is written unless each tab has its Bg and its T_Txt.
@@ -1183,8 +1188,9 @@ void narrow_tabs(::Ctx* c, uint64_t menu) {
         tabs.push_back(t);
     });
     if (children < 0 || tabs.empty() || !complete) {
-        NXLOG_W(kTag, "options_accessibility_tab: the tab bar's panes were not as expected (%d children, %zu tabs%s); the tabs keep their width",
+        NXLOG_W(kTag, "options_accessibility_tab: the tab bar's panes were not as expected (%d children, %zu tabs%s); four tabs from the next opening",
                 children, tabs.size(), complete ? "" : ", a tab without Bg or T_Txt");
+        g_narrow_failed = true;
         return;
     }
     const float w = std::floor(kTabPitch / static_cast<float>(pages())) - 8.0f;
@@ -1211,6 +1217,7 @@ void narrow_tabs(::Ctx* c, uint64_t menu) {
 // slot 84, the game's OnInit with our label function (its own reads a table of three message ids)
 void menu_init(::Ctx* c) {
     const uint64_t menu = c->x[0];
+    if (!is_list_menu(menu)) g_four_tabs = g_narrow_failed;
     uint64_t weak[2] = {0, 0};
     // the label function: an object whose first word is its vtable; the list's lives in g_list, so tab_label can tell the two apart
     uint64_t fn_local[5] = {ptr(&g_fvt[2]), 0, 0, 0, 0};

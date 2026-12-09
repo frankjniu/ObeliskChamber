@@ -46,7 +46,8 @@ layout(push_constant) uniform PushConstants {
 // The picture is simulated as the player sees it, with the full-severity matrices of Machado, Oliveira and Fernandes ("A Physiologically-
 // based Model for Simulation of Color Vision Deficiency", IEEE TVCG 2009, published numbers). The part they cannot see (original -
 // simulated) is moved into channels they can: red's error into green and blue for protanopia and deuteranopia, blue's into red and green
-// for tritanopia; scaled by strength. Greys and white stay as they are.
+// for tritanopia (the tritan mirror of Fidaner's shift is our own choice, not from the paper); scaled by strength. Greys and white stay as
+// they are.
 vec3 colour_assist(vec3 rgb) {
     int t = int(pc.cb.x + 0.5);
     if (t < 1 || t > 3) return rgb;

@@ -438,6 +438,7 @@ uint32_t XAudio2Sink::write(const int16_t* pcm, uint32_t frames) {
             std::lock_guard<std::mutex> lk(mu_);
             apply_boost(boosted_in_.data(), frames, channels_, effective_volume(), rate_, boost_);
         }
+        if (mono()) apply_mono(boosted_in_.data(), frames, channels_);   // before the hold, so a faded tail is mono too
         const uint32_t ready = fade_.push(boosted_in_.data(), frames, staged_);
         const uint32_t sent = ready ? submit(staged_.data(), ready, true) : 0;
         accepted = frames - std::min(frames, ready - sent);  // what didn't fit in the voice counts as dropped
@@ -481,7 +482,7 @@ uint32_t XAudio2Sink::submit(const int16_t* pcm, uint32_t frames, bool boosted) 
             s.frames = n;
             std::memcpy(s.pcm.data(), pcm + static_cast<size_t>(accepted) * ch, static_cast<size_t>(n) * ch * sizeof(int16_t));
             if (!boosted) apply_boost(s.pcm.data(), n, static_cast<uint32_t>(ch), boost, rate_, boost_);
-            if (mono()) apply_mono(s.pcm.data(), n, static_cast<uint32_t>(ch));   // [audio] mono (live)
+            if (!boosted && mono()) apply_mono(s.pcm.data(), n, static_cast<uint32_t>(ch));   // [audio] mono (live); write() did it on the fade path
         }
 
         XAUDIO2_BUFFER buf{};
