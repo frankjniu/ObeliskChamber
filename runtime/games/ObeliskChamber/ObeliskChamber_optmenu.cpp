@@ -272,8 +272,8 @@ int aniso_get() {
 }
 constexpr const char* kWideNames[] = {"Auto", "Off"};
 constexpr const char* kWideVals[] = {"auto", "off"};
-constexpr const char* kRatioNames[] = {"Game default", "33%", "50%", "59%", "67%", "75%", "85%", "100%"};
-constexpr const char* kRatioVals[] = {"0", "0.33", "0.5", "0.59", "0.67", "0.75", "0.85", "1.0"};
+constexpr const char* kRatioNames[] = {"Game default", "33%", "50%", "59%", "67%", "75%", "85%", "98%", "100%"};
+constexpr const char* kRatioVals[] = {"0", "0.33", "0.5", "0.59", "0.67", "0.75", "0.85", "0.98", "1.0"};
 constexpr const char* kReflNames[] = {"Full", "Reduced", "Off"};   // also Motion Blur
 constexpr const char* kReflVals[] = {"full", "reduced", "off"};
 // Accessibility
