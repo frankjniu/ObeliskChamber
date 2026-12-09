@@ -44,6 +44,11 @@ space, the GPU driver is the one the last run of the suite used), then a sandbox
 case's ini edits, and a copy of the test saves with `[fs] save_dir` pointing at it. The PC's real ini and saves are never touched, and no
 run leaves a setting behind for the next (`[fefw] save_slot` is set per case, never left on 004).
 
+**Each run gets its own play settings** (`controls.ini`, `[play] controls`): a copy of the run folder's with `[mouse] menu_cursor = 0`.
+In a scripted run the game's menu pointer stays live without focus and follows the real mouse, so a mouse moved over the window (someone
+using the PC during a suite) moved the menu's selection and a scripted A picked the wrong entry (laptop, Dec 9). A case that sets
+`play.controls` in its ini keeps its own file.
+
 **Tests never load mods** (Kai, Dec 5): the test saves need none, and a mod changes what is measured. Every launch (and every
 `tools/perf/ab_run.ps1` run) points `[fs] mods` at an empty folder of its own, so the run folder's `mods\` (RomFS, exefs and DLL code
 mods) is never read; the environment wins over the base ini. A case or A/B side that sets `NXRT_FS_MODS` or `fs.mods` (any letter
@@ -64,7 +69,7 @@ Then the case's checks read what the run left behind, the result is compared wit
 when it fails: passing on a rerun is "flaky", not "pass".
 
 Output: `work\tests\runs\<time>_<suite>\` (under machine.json `out_root` when set) with `report.md` (read this), `summary.json` (for tools) and one folder per case: the log,
-`run_events.jsonl`, `frames.csv`, `prof_samples.folded` (when the sampling profiler is on; the runner sets `[prof] sample_out` there over the base ini unless the case sets it), `env.txt` (every variable the run had), the ini copy, the save copy, the screenshots and the script's
+`run_events.jsonl`, `frames.csv`, `prof_samples.folded` (when the sampling profiler is on; the runner sets `[prof] sample_out` there over the base ini unless the case sets it), `env.txt` (every variable the run had), the ini copy, the controls.ini copy, the save copy, the screenshots and the script's
 `tt\result.json`.
 
 ## Suites

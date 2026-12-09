@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""One run's own copy of everything the game may change: the ini and the save folder.
+"""One run's own copy of everything the game may change: the ini, the play settings (controls.ini) and the save folder.
 
 The game writes into the ini it was given (`[fefw] save_slot` after every load, the F1 menu's settings) and into its save folder (saves,
 New Game, notes). A run here gets copies of both inside its output folder, so the PC's real ini and saves are never touched and no run
@@ -38,6 +38,37 @@ def ini_set(text, section, key, value):
     return '\n'.join(lines) + '\n'
 
 
+def _ini_get(text, section, key):
+    cur = None
+    for line in text.splitlines():
+        m = re.match(r'^\s*\[([^\]]+)\]', line)
+        if m:
+            cur = m.group(1).strip().lower()
+        elif cur == section.lower():
+            m = re.match(r'^\s*' + re.escape(key) + r'\s*=\s*(.*?)\s*$', line, re.I)
+            if m:
+                return m.group(1)
+    return None
+
+
+def controls_copy(cfg, ini_text, case_dir):
+    """A copy of the run folder's play settings (controls.ini, [play] controls) in case_dir with the mouse menu pointer off: in a test
+    run the pointer is live without focus and follows the real mouse, so a mouse moved over the window (someone using the PC) moves the
+    menu's selection and a scripted A picks the wrong entry (laptop, Dec 9: a save load not started in 6 of 24 runs). The game also writes
+    this file (F1 menu), so the PC's own copy is never touched. Returns the copy's path."""
+    run_dir = cfg.get('run_dir') or os.path.dirname(cfg['base_ini'])
+    rel = _ini_get(ini_text, 'play', 'controls') or 'controls.ini'
+    src = rel if os.path.isabs(rel) else os.path.join(run_dir, rel)
+    dst = os.path.join(case_dir, 'controls.ini')
+    text = ''
+    if os.path.exists(src):
+        with open(src, encoding='utf-8', errors='replace') as f:
+            text = f.read()
+    with open(dst, 'w', encoding='utf-8') as f:
+        f.write(ini_set(text, 'mouse', 'menu_cursor', '0'))
+    return dst
+
+
 def make(cfg, case_dir, ini_edits=None, saves=True):
     """Copies the base ini (with `ini_edits`: {"section.key": value}) and the test saves into case_dir. Returns (ini path, save dir)."""
     os.makedirs(case_dir, exist_ok=True)
@@ -59,6 +90,8 @@ def make(cfg, case_dir, ini_edits=None, saves=True):
         os.makedirs(save_dir)
     # the game's ini names the save folder too: the environment wins over it, and the ini copy says the same
     text = ini_set(text, 'fs', 'save_dir', save_dir.replace('\\', '/'))
+    if 'play.controls' not in (ini_edits or {}):
+        text = ini_set(text, 'play', 'controls', controls_copy(cfg, text, case_dir).replace('\\', '/'))
     ini = os.path.join(case_dir, 'ObeliskChamber.ini')
     with open(ini, 'w', encoding='utf-8') as f:
         f.write(text)
