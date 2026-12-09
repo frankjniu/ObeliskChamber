@@ -152,7 +152,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `frame_limiter.h` (96) Frame limiter for the low-latency design: begin_frame() waits for the frame's scheduled start BEFORE the caller samples input, so input is read as late as possible and the displ...
 - `ftrace.h` (47) Frame trace: a tiny zone recorder for frame-time work.
 - `game.h` (93) The game boundary (docs/GAME_BOUNDARY.md): everything one title supplies to the game-independent base.
-- `gauge.h` (158) Gauges for long-session monitoring (S34).
+- `gauge.h` (159) Gauges for long-session monitoring (S34).
 - `gfx.h` (450) Vulkan 1.3 device layer of the graphics shell (S4b).
 - `gfx_tuning.h` (23) Display tuning that the NVN back end reads on the render thread (S10): texture filtering overrides.
 - `gpu_capture.h` (35) [gfx] renderdoc: one-frame GPU captures through RenderDoc's in-application API (src/gfx/gpu_capture.cpp).
@@ -230,7 +230,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `fault_watch.cpp` (218) [diag] fault_watch: where the process' page faults land and which code takes them (declared in nxrt/gauge.h).
 - `fn_record.cpp` (333) Call recorder for the lifter's whole-function tests (recomp/oracle/fncheck, [diag] fn_record;
 - `ftrace.cpp` (300) Frame trace recorder (include/nxrt/ftrace.h).
-- `gauge.cpp` (1029) Gauges and the soak sampler (declared in nxrt/gauge.h).
+- `gauge.cpp` (1030) Gauges and the soak sampler (declared in nxrt/gauge.h).
 - `gpu_diag.cpp` (271) GPU failure diagnostics (declared in nxrt/diag.h), from metrist38's fefw-recomp #100: - the first unexpected Vulkan result, and apart from it the first VK_ERROR_DEVICE_LOST, so ...
 - `ini_merge.cpp` (245) Writing a player's ini back without losing what they wrote (nxrt/config.h ini_merge;
 - `log.cpp` (419)
@@ -342,7 +342,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_abi.cpp` (45)
 - `nvn_abi.h` (232) Typed entry points for the NVN back end (S4d).
 - `nvn_astc_alpha.cpp` (347) ASTC alpha scan for [gfx] astc_bc = bc1 (nvn_texdata.h): can any texel of a raw ASTC storage decode to an alpha other than 255? parts the scan needs are kept (block mode, colour...
-- `nvn_astc_gpu.cpp` (1974) GPU ASTC transcode. See nvn_astc_gpu.h for the design.
+- `nvn_astc_gpu.cpp` (1990) GPU ASTC transcode. See nvn_astc_gpu.h for the design.
 - `nvn_astc_gpu.h` (139) [gfx] astc_gpu: ASTC textures the GPU cannot sample are decoded and encoded on the GPU instead of by the CPU transcoder (#122, #128, #133: a new area kept six to eight cores bus...
 - `nvn_bc1.cpp` (89) BC1 encoding for [gfx] astc_bc = bc1 (nvn_texdata.h): opaque ASTC textures are stored as BC1 (4 bits a texel) instead of BC7 (8 bits).
 - `nvn_checkpoints.cpp` (348) [gfx] gpu_checkpoints (default off): NVIDIA's diagnostic checkpoints (VK_NV_device_diagnostic_checkpoints) for device losses.
@@ -361,7 +361,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_framegen.h` (35) The HUD-less colour of frame generation (FSR 3 and DLSS-G;
 - `nvn_framegen_select.h` (123) The rule that picks the HUD-less capture target of frame generation (nvn_framegen.cpp): what makes a colour target a candidate, and which of the frame's candidates the capture k...
 - `nvn_gpl.cpp` (1399) Pipelines linked from separately compiled parts (S24, VK_EXT_graphics_pipeline_library).
-- `nvn_gpu.cpp` (2119) The Vulkan side of the NVN back end: the render thread, submission slots (command buffer, descriptor pools, upload memory), the timeline semaphore, deferred destruction, barrier...
+- `nvn_gpu.cpp` (2120) The Vulkan side of the NVN back end: the render thread, submission slots (command buffer, descriptor pools, upload memory), the timeline semaphore, deferred destruction, barrier...
 - `nvn_gpu.h` (74) The boundary between the NVN entry points (host side, api_*.cpp) and the GPU back end (render thread, nvn_gpu*.cpp, nvn_replay.cpp).
 - `nvn_gpu_internal.h` (464) Internal interfaces of the Vulkan side of the NVN back end (render thread only).
 - `nvn_gpu_pool.cpp` (2492) Memory pools as Vulkan memory. A pool's storage is the game's own memory (a view of the runtime's pagefile-backed heap);
@@ -499,12 +499,13 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `am.cpp` (1459) appletOE and appletAE (S3c): the applet manager as the one application sees it.
 - `audio.cpp` (643) audren:u (S3c): the audio renderer service.
 - `audio_devices.cpp` (112) Lists the active render endpoints (IMMDeviceEnumerator) for [audio] device and for the start-up log of the XAudio2 sink.
+- `audio_gap_fade.h` (76) Fades over gaps in the output ([audio] gap_fades, off by default;
 - `audio_out.cpp` (745) audout:u and audin:u (S3c): the output and capture devices an application opens for PCM streams.
 - `audio_paced.cpp` (129) The paced sink: a simulated output device.
-- `audio_sink.cpp` (259) The active host audio sink (include/nxrt/audio_sink.h): a NullSink until replaced.
+- `audio_sink.cpp` (266) The active host audio sink (include/nxrt/audio_sink.h): a NullSink until replaced.
 - `audio_spatial.cpp` (441) Spatial audio sink ([audio] spatial = true, off by default): plays the game's mix through the Windows spatial audio API (ISpatialAudioClient), so the spatial sound format the pl...
 - `audio_wav.cpp` (290) 16-bit PCM WAV writer (WavWriter) and the tee sink behind [audio] wav_dump (include/nxrt/audio_sink.h).
-- `audio_xaudio2.cpp` (532) XAudio2 host sink (S3c): an AudioSink that plays the guest's interleaved int16 PCM on the output device chosen by [audio] device (the default device unless it names another one).
+- `audio_xaudio2.cpp` (610) XAudio2 host sink (S3c): an AudioSink that plays the guest's interleaved int16 PCM on the output device chosen by [audio] device (the default device unless it names another one).
 - `common.cpp` (552) Shared pieces of the service library: registration, events, shared memory, the title profile and the host folders.
 - `fs.cpp` (1044) fsp-srv (S3c): the file system service of the application.
 - `fs_romfs.cpp` (1072) Adapted from yuzu src/core/file_sys/fsmitm_romfsbuild.cpp (GPL-2.0-or-later;
