@@ -83,6 +83,12 @@ class Config(GameConfig):
         # nn::g3d linked into main: each bone's axes from two of them (cross product, normalised): native behind FEFW_HLE_G3D_BONES (unset / 1; 0:
         # the lifted original; game-build/fefw/src/fefw_hle.cpp)
         0x71005f4620: ('nx_hle_g3d_bone_axes(c, NX_ORIG);', (0x79401408, 0x34001488, 0xd503237f, 0xd10203ff)),
+        # nn::g3d linked into main: each bone's rotation rows from Euler angles (the library's sine and cosine): native behind
+        # FEFW_HLE_G3D_EULER (unset / 1; 0: the lifted original; game-build/fefw/src/fefw_hle.cpp)
+        0x71005f0bc0: ('nx_hle_g3d_euler_rows(c, NX_ORIG);', (0x7940c80a, 0xb400148a, 0x6dbe2beb, 0x6d0123e9)),
+        # Per-group LOD level pick (box from parts, screen height of its corners or distance, threshold walk): native behind
+        # FEFW_HLE_LOD_PICK (unset / 1; 0: the lifted original). Callers: the serial update and its parallel-for job.
+        0x7100aadbe0: ('nx_hle_lod_pick(c, NX_ORIG);', (0xd503237f, 0xa9ba7bfd, 0xf9000bfb, 0xa90267fa)),
         # nnSdk's nn::mem::StandardAllocator: requests of 64 bytes or less from native slots (FEFW_HLE_SMALL_ALLOC=0: off), the rest
         # to the lifted originals (game-build/fefw/src/fefw_hle.cpp). Allocate(size) is two instructions (alignment 16, then a branch to
         # Allocate(size, alignment)), so it needs no entry of its own.
@@ -90,8 +96,8 @@ class Config(GameConfig):
         0x750015d480: ('nx_hle_sa_free(c, NX_ORIG);', (0xd503237f, 0xd100c3ff, 0xa9017bfd, 0xa9024ff4)),               # Free
         0x750015d520: ('nx_hle_sa_reallocate(c, NX_ORIG);', (0xb7f80882, 0xd503237f, 0xd10103ff, 0xa9017bfd)),         # Reallocate
         0x750015d810: ('nx_hle_sa_get_size_of(c, NX_ORIG);', (0xd503237f, 0xa9bd7bfd, 0xf9000bf5, 0xa9024ff4)),        # GetSizeOf
-        # the world job system (game-build/fefw/src/fefw_hle.cpp): the group job's claim loop natively behind FEFW_HLE_JOB_GROUPS (unset / 0: the
-        # lifted original; 1: same claims; 2: one component per claim), and Drain / Wait timed (lifted originals) behind FEFW_HLE_JOB_STATS
+        # the world job system (game-build/fefw/src/fefw_hle.cpp): the group job's claim loop natively behind FEFW_HLE_JOB_GROUPS (0: the
+        # lifted original; 1: same claims; unset / 2: one component per claim), and Drain / Wait timed (lifted originals) behind FEFW_HLE_JOB_STATS
         0x7100a9bb60: ('nx_hle_job_group_invoke(c, NX_ORIG);', (0xd503237f, 0xa9bc7bfd, 0xa9015ff8, 0xa90257f6)),   # GroupCallable::Invoke
         0x710197e6e0: ('nx_hle_job_drain(c, NX_ORIG);', (0xd503237f, 0xa9bc7bfd, 0xf9000bf7, 0xa90257f6)),          # JobContext::Drain
         0x710197e800: ('nx_hle_job_wait(c, NX_ORIG);', (0xd503237f, 0xa9bb7bfd, 0xf9000bf9, 0xa9025ff8)),           # JobContext::Wait
