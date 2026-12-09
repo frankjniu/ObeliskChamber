@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Fire Emblem: Fortune's Weave: the recomp's settings as a screen of the game's own ([fefw] native_options, default on). "Recomp Options"
 // under + > System (ObeliskChamber_sysmenu.cpp) opens a second copy of the game's Options screen whose rows and tabs are ours: Display, Graphics,
-// Frame Rate, Audio (the tab bar has room for four). No lifted-code site is needed: everything goes through the game's vtables.
+// Frame Rate, Audio, and Upscaling with [fefw] options_upscaling_tab (the game's tab bar has room for four; narrow_tabs makes five fit).
+// No lifted-code site is needed: everything goes through the game's vtables.
 //
 // The game's Options screen (main of update 131072; names after the community decompilation's, addresses are this build's):
 //   create                0x16a3f80(parent, 0, flag)  allocates the menu (0x440 bytes, class ProcConfigMenu, vtable 0x20ba658, 143 slots), sets its
@@ -21,7 +22,7 @@
 //   text                  0x1594ed0(layout, pane, utf8) sets a text box to a plain string (0x1594de0 is the same by message id)
 //
 // So: slot 128 of the game's menu vtable points at a thunk. Opened from our entry, it gives the new menu a vtable of ours (a copy with slots
-// 84, 88, 114 and 142 replaced), a fourth tab, and one ListMenuItem per row below with a vtable of ours (a copy with slots 2, 39, 40 and 70
+// 84, 88, 114 and 142 replaced), its tabs past the game's three, and one ListMenuItem per row below with a vtable of ours (a copy with slots 2, 39, 40 and 70
 // replaced), so labels, values and help are plain strings and the values are the recomp's. Opened by the game, the thunk runs the game's.
 // Every row is a choice row: numbers step through fixed values.
 #include <algorithm>
@@ -1114,7 +1115,7 @@ void menu_close(::Ctx* c) {
 
 // Five tabs in the width of four ([fefw] options_upscaling_tab). The tab bar part's alignment pane A_Tab lines up its visible children
 // (L_ArrowL, L_Tab00..12, L_ArrowR) by their widths, 8 apart: each tab part (214), its window Bg (214) and its text box T_Txt (174)
-// become kTabPitch / n - 8, T_Txt keeping its 40 of padding but no less than the label room it needs, and A_Tab is marked for layout
+// become kTabPitch / n - 8, T_Txt keeping the layout's padding (214 - 174) but no narrower than 120, and A_Tab is marked for layout
 // again. nn::ui2d::Pane: +0x8 its node in the parent's child list (prev, next), +0x20 its own child list's root node, +0x50 the size
 // (w, h), +0xb0 the name (as ObeliskChamber_wide.cpp reads them). Every pane is checked by name; anything unexpected leaves the bar as
 // the game made it, with a log line.
@@ -1146,36 +1147,43 @@ void narrow_tabs(::Ctx* c, uint64_t menu) {
         NXLOG_W(kTag, "options_upscaling_tab: the tab bar's A_Tab was not found; the tabs keep their width");
         return;
     }
-    const float w = std::floor(kTabPitch / static_cast<float>(pages())) - 8.0f;
-    int tabs = 0, parts = 0;
-    const int children = each_child(align, [&](uint64_t tab) {
-        char n[25] = {};
-        std::memcpy(n, reinterpret_cast<const void*>(tab + kPaneNameAt), 24);
-        if (std::strncmp(n, "L_Tab", 5) != 0) return;
-        ++tabs;
-        wr<float>(tab + kPaneSizeW, w);
-        each_child(tab, [&](uint64_t p) {
-            if (pane_named(p, "Bg")) wr<float>(p + kPaneSizeW, w), ++parts;
-            else if (pane_named(p, "T_Txt")) wr<float>(p + kPaneSizeW, std::max(w - 40.0f, 120.0f)), ++parts;
+    // Every pane is found first; nothing is written unless each tab has its Bg and its T_Txt.
+    struct Tab { uint64_t part = 0, bg = 0, txt = 0; };
+    std::vector<Tab> tabs;
+    bool complete = true;
+    const int children = each_child(align, [&](uint64_t pane) {
+        if (std::strncmp(reinterpret_cast<const char*>(pane + kPaneNameAt), "L_Tab", 5) != 0) return;
+        Tab t{pane};
+        each_child(pane, [&](uint64_t p) {
+            if (pane_named(p, "Bg")) t.bg = p;
+            else if (pane_named(p, "T_Txt")) t.txt = p;
         });
+        complete = complete && t.bg && t.txt;
+        tabs.push_back(t);
     });
-    if (children >= 0 && tabs > 0 && parts == 0) {   // the tab parts' own panes were not found: wide windows on narrow slots would overlap
-        each_child(align, [&](uint64_t tab) {
-            if (std::strncmp(reinterpret_cast<const char*>(tab + kPaneNameAt), "L_Tab", 5) == 0)
-                wr<float>(tab + kPaneSizeW, 214.0f);
-        });
-        tabs = 0;
-    }
-    if (children < 0 || tabs == 0) {
-        NXLOG_W(kTag, "options_upscaling_tab: the tab bar's panes were not as expected (%d children, %d tabs); the tabs keep their width",
-                children, tabs);
+    if (children < 0 || tabs.empty() || !complete) {
+        NXLOG_W(kTag, "options_upscaling_tab: the tab bar's panes were not as expected (%d children, %zu tabs%s); the tabs keep their width",
+                children, tabs.size(), complete ? "" : ", a tab without Bg or T_Txt");
         return;
+    }
+    const float w = std::floor(kTabPitch / static_cast<float>(pages())) - 8.0f;
+    float bg_w = 0, txt_w = 0;
+    for (const Tab& t : tabs) {
+        float tw = 0, tx = 0;
+        rd(t.bg + kPaneSizeW, &tw);
+        rd(t.txt + kPaneSizeW, &tx);
+        const float pad = std::max(tw - tx, 0.0f);   // the layout's room between the window and its text (214 - 174)
+        wr<float>(t.part + kPaneSizeW, w);
+        wr<float>(t.bg + kPaneSizeW, w);
+        wr<float>(t.txt + kPaneSizeW, std::max(w - pad, std::min(tx, 120.0f)));
+        bg_w = tw, txt_w = tx;
     }
     call(c, g_base + kAlignUpdate, {align});
     static bool logged = false;
     if (!logged) {
         logged = true;
-        NXLOG_I(kTag, "options_upscaling_tab: %d tabs narrowed to %.0f (%d of their Bg / T_Txt panes); %d children in A_Tab", tabs, w, parts, children);
+        NXLOG_I(kTag, "options_upscaling_tab: %zu tabs narrowed from %.0f to %.0f (text box from %.0f); %d children in A_Tab", tabs.size(), bg_w, w,
+                txt_w, children);
     }
 }
 
