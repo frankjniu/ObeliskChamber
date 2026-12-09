@@ -77,6 +77,9 @@ pub struct Status {
 pub struct Shared {
     pub status: Mutex<Status>,
     pub cancel: AtomicBool,
+    /// An update that never ended could not be undone at start (cleanup): the package's files are a mix of two versions, so Play
+    /// and Set up refuse until the launcher starts again with nothing holding them.
+    pub unfinished: Mutex<Option<String>>,
 }
 
 /// "v1.2.3" or "1.2.3-x" -> (1, 2, 3)
@@ -378,7 +381,8 @@ fn rename_retry(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut wait = 100;
     loop {
         match fs::rename(from, to) {
-            Err(e) if wait <= 1600 && e.kind() == std::io::ErrorKind::PermissionDenied => {
+            // an antivirus scan or a sync client holding the file: access denied (5), sharing violation (32) or lock violation (33)
+            Err(e) if wait <= 1600 && (e.kind() == std::io::ErrorKind::PermissionDenied || (cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33)))) => {
                 std::thread::sleep(Duration::from_millis(wait));
                 wait *= 2;
             }
@@ -422,6 +426,7 @@ pub fn install(install: &Path, top: &Path, old: &Path) -> Result<(), String> {
     let tables: std::collections::HashMap<PathBuf, String> = new_files
         .iter()
         .filter(|r| r.components().count() == 2 && r.components().next().is_some_and(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case("locales")))
+        .filter(|r| r.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("ini") || x.eq_ignore_ascii_case("json")))
         .filter_map(|r| sha256_file(&top.join(r)).ok().map(|h| (r.clone(), h)))
         .collect();
     // The journal names the files this install adds (nothing of theirs is in old/). While it exists the install has not ended:
@@ -521,6 +526,17 @@ pub fn rebuild_needed(install: &Path, game_dir: &Path) -> (Option<bool>, String)
     }
 }
 
+/// trash/<n> that is not taken yet (a file moved there by an earlier recover in this session may still be the running launcher).
+fn free_name(trash: &Path, n: &mut u32) -> PathBuf {
+    loop {
+        let t = trash.join(format!("{n}"));
+        *n += 1;
+        if fs::symlink_metadata(&t).is_err() {
+            return t;
+        }
+    }
+}
+
 fn journal_of(old: &Path) -> PathBuf {
     old.with_file_name("installing")
 }
@@ -538,8 +554,7 @@ fn recover(install: &Path, old: &Path) -> Result<(), String> {
     for rel in walk(old) {
         let target = install.join(&rel);
         if fs::symlink_metadata(&target).is_ok() {
-            let t = trash.join(format!("{n}"));
-            n += 1;
+            let t = free_name(&trash, &mut n);
             let _ = fs::create_dir_all(&trash);
             if rename_retry(&target, &t).is_err() {
                 failed += 1;
@@ -556,8 +571,7 @@ fn recover(install: &Path, old: &Path) -> Result<(), String> {
     for rel in added.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let target = install.join(rel);
         if target.starts_with(install) && !rel.contains("..") && fs::symlink_metadata(&target).is_ok() {
-            let t = trash.join(format!("{n}"));
-            n += 1;
+            let t = free_name(&trash, &mut n);
             let _ = fs::create_dir_all(&trash);
             let _ = rename_retry(&target, &t);
         }

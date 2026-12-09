@@ -55,11 +55,17 @@ own, and a table the player edited since keeps winning over the shipped one.
 Tables the player wrote themselves (names the package does not ship) are never
 touched.
 
-Installs from before the record (0.3.6 and older) have no `.shipped` file. The
-first update from inside the launcher then replaces the shipped tables and
-keeps the previous copy next to them as `<name>.ini.bak`, in case the player
-had edited it. To keep an edited table without the record, copy it back from
-the `.bak`.
+Copies from before the record (0.3.6 and older) have no `.shipped` line. The
+first time the launcher meets one, it replaces it with the shipped table and
+keeps the previous copy next to it as `<name>.ini.bak`, in case the player had
+edited it. To keep an edited table, copy it back from the `.bak`: from then on
+the record tells it apart.
+
+Two limits. An update from 0.3.6 itself runs 0.3.6's installer, which still
+skips existing tables, so the first shipped table to arrive this way comes with
+the update after that one. And a newer package unzipped over the install by
+hand replaces the table without updating the record, so the launcher then takes
+it for the player's own; delete `locales/.shipped` to start the record again.
 
 ## Two kinds of language packs
 

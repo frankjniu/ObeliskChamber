@@ -201,7 +201,7 @@ pub fn install_locales(dir: &Path, p: &Paths) {
             if to.exists() {
                 // the player's own copy stays; one this put there (locales/.shipped, update.rs) gives way to a newer shipped table
                 let same = fs::canonicalize(&from).ok().is_some_and(|f| fs::canonicalize(&to).ok() == Some(f));
-                if same || !record.get(&name.to_string_lossy().to_ascii_lowercase()).is_some_and(|_| crate::update::shipped_replaceable(&to, &record, &hash)) {
+                if same || !crate::update::shipped_replaceable(&to, &record, &hash) {
                     continue;
                 }
             }
