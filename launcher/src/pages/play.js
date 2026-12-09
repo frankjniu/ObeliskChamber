@@ -116,6 +116,7 @@ export async function render(el, ctx) {
     if (!ov.repo_ok) problems.push(t('play.problemRepo'));
     else if (!cfg.dump_dir) problems.push(t('play.problemNoDump'));
     else if (!chosen) problems.push(t('play.problemBadDump', { path: cfg.dump_dir, errors: report.errors.join(' ') }));
+    else if (!setup.complete && ov.exe_gone && setup.progress.state !== 'running') problems.push(t('play.exeGone'));
     else if (!setup.complete) problems.push(t(setup.progress.state === 'running' ? 'play.problemSetupRunning' : 'play.problemSetupUnfinished'));
     const ready = problems.length === 0;
     const left = setup ? setup.steps.filter((x) => x.state !== 'done').map((x) => stepTitle(x)) : [];

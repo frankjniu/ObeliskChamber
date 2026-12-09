@@ -2,8 +2,9 @@
 //! Bug report: one .zip the player attaches to a GitHub issue, made on their request (About page, the Play page's report card) and
 //! saved in `<run folder>/bug-reports/`. Nothing is uploaded. It holds the game's log and crash files, both ini files, the runtime's
 //! mod and GPU status files, the launcher's own settings, the tail of setup.log and an info.txt (versions, system, CPU, GPU, Set up
-//! steps, mods). No saves, no dump, nothing from the game. The player's home folder, user name and PC name are replaced in every
-//! file (`<home>`, `<user>`, `<pc>`), so paths stay readable without naming them.
+//! steps, mods). No saves and no game files; the log can hold file names and debug messages the game prints, as any log does. The
+//! player's home folder (in each spelling), user name and PC name are replaced in every file (`<home>`, `<user>`, `<pc>`), so
+//! paths stay readable without naming them.
 //! The idea of a diagnostics package made inside the launcher is Playnite's ("About Playnite... > Create diagnostics package").
 
 use serde::Serialize;
@@ -28,54 +29,100 @@ pub struct Part {
     pub path: PathBuf,
 }
 
-/// What to replace in every file: the longest first, so a home folder goes before the user name inside it.
-pub fn private_words() -> Vec<(String, &'static str)> {
-    let mut out: Vec<(String, &'static str)> = Vec::new();
-    for (var, with) in [("USERPROFILE", "<home>"), ("HOME", "<home>")] {
-        if let Some(v) = std::env::var_os(var).map(|v| v.to_string_lossy().trim_end_matches(['/', '\\']).to_string()) {
-            if v.len() >= 4 {
-                out.push((v.replace('\\', "/"), with));
-                out.push((v.replace('/', "\\"), with));
-                out.push((v.replace('\\', "\\\\"), with)); // as JSON writes it
+/// A private word to replace: `whole` ones (names) only where no letter or digit touches them, so a user called "Ray" leaves
+/// "array" alone and one called "user" leaves "user32.dll" alone.
+pub struct Word {
+    pub text: String,
+    pub with: &'static str,
+    pub whole: bool,
+}
+
+fn add_path(out: &mut Vec<Word>, v: &str, with: &'static str) {
+    let v = v.trim_end_matches(['/', '\\']);
+    if v.chars().count() < 4 {
+        return;
+    }
+    for form in [v.replace('\\', "/"), v.replace('/', "\\"), v.replace('/', "\\").replace('\\', "\\\\")] {
+        out.push(Word { text: form, with, whole: false });
+    }
+}
+
+/// The 8.3 form of a path (C:\Users\KIMLEE~1), which tools put in TEMP paths. None when it has none or cannot be told.
+#[cfg(windows)]
+fn short_path(p: &str) -> Option<String> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let wide: Vec<u16> = std::ffi::OsStr::new(p).encode_wide().chain(std::iter::once(0)).collect();
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: wide is NUL-terminated; buf has the length passed
+    let n = unsafe { windows_sys::Win32::Storage::FileSystem::GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    (n > 0 && n < buf.len()).then(|| std::ffi::OsString::from_wide(&buf[..n]).to_string_lossy().into_owned()).filter(|s| s != p)
+}
+
+/// What to replace in every file: the home folder in each spelling (both slashes, JSON-escaped, 8.3), then the user and PC names.
+pub fn private_words() -> Vec<Word> {
+    let mut out: Vec<Word> = Vec::new();
+    for var in ["USERPROFILE", "HOME"] {
+        if let Some(v) = std::env::var_os(var).map(|v| v.to_string_lossy().into_owned()) {
+            add_path(&mut out, &v, "<home>");
+            #[cfg(windows)]
+            if let Some(short) = short_path(&v) {
+                add_path(&mut out, &short, "<home>");
             }
         }
     }
+    let mut names: Vec<(String, &'static str)> = Vec::new();
     for (var, with) in [("USERNAME", "<user>"), ("USER", "<user>"), ("COMPUTERNAME", "<pc>"), ("HOSTNAME", "<pc>")] {
-        if let Some(v) = std::env::var_os(var).map(|v| v.to_string_lossy().trim().to_string()) {
-            // a very short name would match inside ordinary words
-            if v.chars().count() >= 3 {
-                out.push((v, with));
-            }
+        if let Some(v) = std::env::var_os(var) {
+            names.push((v.to_string_lossy().trim().to_string(), with));
         }
     }
-    out.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-    out.dedup_by(|a, b| a.0 == b.0);
+    // Linux rarely exports HOSTNAME
+    if let Ok(h) = fs::read_to_string("/etc/hostname") {
+        names.push((h.trim().to_string(), "<pc>"));
+    }
+    for (v, with) in names {
+        // a name in Latin letters needs 3, one in other scripts (most Chinese names are 2 characters) needs 2
+        let min = if v.is_ascii() { 3 } else { 2 };
+        if v.chars().count() >= min {
+            out.push(Word { text: v, with, whole: true });
+        }
+    }
+    out.sort_by(|a, b| b.text.len().cmp(&a.text.len()));
+    out.dedup_by(|a, b| a.text.eq_ignore_ascii_case(&b.text));
     out
 }
 
-/// Replaces each word, ignoring ASCII case (Windows paths are not case-sensitive, and a user name shows up in either case).
-pub fn scrub(text: &str, words: &[(String, &'static str)]) -> String {
-    let mut s = text.to_string();
-    for (w, with) in words {
-        if w.is_empty() {
+/// Replaces every private word in one pass (a replacement is never searched again), the longest match first at each place,
+/// ignoring ASCII case: Windows paths are not case-sensitive.
+pub fn scrub(text: &str, words: &[Word]) -> String {
+    let lower = text.to_ascii_lowercase(); // same byte offsets as text
+    let lw: Vec<String> = words.iter().map(|w| w.text.to_ascii_lowercase()).collect();
+    let bytes = text.as_bytes();
+    let word_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    let mut last = 0;
+    while i < text.len() {
+        if !text.is_char_boundary(i) {
+            i += 1;
             continue;
         }
-        let lower = s.to_ascii_lowercase();
-        let lw = w.to_ascii_lowercase();
-        let mut out = String::with_capacity(s.len());
-        let mut last = 0;
-        let mut from = 0;
-        while let Some(i) = lower[from..].find(&lw).map(|i| i + from) {
-            // ascii lowercasing keeps byte offsets, so i is a char boundary of s too
-            out.push_str(&s[last..i]);
-            out.push_str(with);
-            last = i + lw.len();
-            from = last;
+        let hit = words.iter().zip(&lw).find(|(w, l)| {
+            !l.is_empty()
+                && lower[i..].starts_with(l.as_str())
+                && (!w.whole || ((i == 0 || !word_byte(bytes[i - 1])) && bytes.get(i + l.len()).map_or(true, |b| !word_byte(*b))))
+        });
+        if let Some((w, l)) = hit {
+            out.push_str(&text[last..i]);
+            out.push_str(w.with);
+            i += l.len();
+            last = i;
+        } else {
+            i += 1;
         }
-        out.push_str(&s[last..]);
-        s = out;
     }
-    s
+    out.push_str(&text[last..]);
+    out
 }
 
 /// The file's text, or its last TAIL bytes (from the next line start) with a note that the start was left out.
@@ -113,10 +160,18 @@ pub fn stamp(secs: u64) -> String {
 }
 
 /// Writes the zip into `<game_dir>/bug-reports/`: `info` as info.txt, then each part that exists. Every text is scrubbed.
-pub fn make(game_dir: &Path, parts: &[Part], info: &str) -> Result<Report, String> {
+/// One report at a time: two in the same second would share a file name.
+static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn make(game_dir: &Path, parts: &[Part], info: &str, fallback: &Path) -> Result<Report, String> {
+    let _one = MAKING.lock().unwrap_or_else(|e| e.into_inner());
     let words = private_words();
-    let dir = game_dir.join(DIR);
-    fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    // a run folder that cannot be written (Program Files) is often why a report is needed: the launcher's own folder then
+    let mut dir = game_dir.join(DIR);
+    if fs::create_dir_all(&dir).is_err() || !crate::diskspace::writable(&dir) {
+        dir = fallback.join(DIR);
+        fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    }
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let mut path = dir.join(format!("ObeliskChamber-report-{}.zip", stamp(secs)));
     let mut n = 2;
@@ -159,11 +214,23 @@ mod tests {
 
     #[test]
     fn scrub_replaces_paths_and_names_in_any_case() {
-        let words = vec![("C:\\Users\\Kim Lee".to_string(), "<home>"), ("C:/Users/Kim Lee".to_string(), "<home>"), ("Kim Lee".to_string(), "<user>")];
-        let t = "dir c:\\users\\KIM LEE\\Games and C:/Users/Kim Lee/x, by kim lee";
-        assert_eq!(scrub(t, &words), "dir <home>\\Games and <home>/x, by <user>");
-        // nothing else changes, other scripts included
-        assert_eq!(scrub("存档 save/000", &words), "存档 save/000");
+        let mut words = Vec::new();
+        add_path(&mut words, "C:\\Users\\Kim Lee", "<home>");
+        words.push(Word { text: "Kim Lee".into(), with: "<user>", whole: true });
+        words.push(Word { text: "Ray".into(), with: "<user>", whole: true });
+        words.push(Word { text: "home".into(), with: "<pc>", whole: true });
+        words.push(Word { text: "李明".into(), with: "<user>", whole: true });
+        words.sort_by(|a, b| b.text.len().cmp(&a.text.len()));
+        let t = "dir c:\\users\\KIM LEE\\Games and C:/Users/Kim Lee/x, \"C:\\\\Users\\\\Kim Lee\\\\y\", by kim lee";
+        assert_eq!(scrub(t, &words), "dir <home>\\Games and <home>/x, \"<home>\\\\y\", by <user>");
+        // names only as whole words; a replacement is not searched again
+        assert_eq!(scrub("array of Ray, ray.txt, x86_ray", &words), "array of <user>, <user>.txt, x86_ray");
+        let mut w2 = Vec::new();
+        add_path(&mut w2, "/home/ray", "<home>");
+        w2.push(Word { text: "home".into(), with: "<pc>", whole: true });
+        assert_eq!(scrub("/home/ray/x on home", &w2), "<home>/x on <pc>");
+        // other scripts
+        assert_eq!(scrub("存档 李明 save/000", &words), "存档 <user> save/000");
     }
 
     #[test]
@@ -185,7 +252,7 @@ mod tests {
             Part { name: "missing.txt".into(), path: d.join("missing.txt") },
             Part { name: "big.log".into(), path: d.join("big.log") },
         ];
-        let r = make(&d, &parts, "launcher 0.0.0").unwrap();
+        let r = make(&d, &parts, "launcher 0.0.0", &d).unwrap();
         assert_eq!(r.files, vec!["info.txt", "a.ini", "big.log"]);
         let mut z = zip::ZipArchive::new(fs::File::open(&r.path).unwrap()).unwrap();
         let mut log = String::new();

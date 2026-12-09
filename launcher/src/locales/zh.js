@@ -195,8 +195,9 @@ export const zh = {
     'common.todo': '待完成：{list}',
 
     // ----- 游玩 -----
+    'play.exeGone': "ObeliskChamber.exe 已构建但现在不见了。可能被杀毒软件删除了（它是在本机构建的，没有签名）：请从杀毒软件的隔离区恢复它并允许游戏文件夹，或打开安装页面并按“安装”重新构建。",
     'play.dllMissing': "ObeliskChamber.exe 无法启动：缺少它需要的文件（同目录下的 fefw_rt.dll）。可能被杀毒软件删除了：请从杀毒软件的隔离区恢复它并允许游戏文件夹，或重新解压发布包。",
-    'play.dllMismatch': "ObeliskChamber.exe 无法启动：fefw_rt.dll 与游戏版本不一致。请打开安装页面并重新构建游戏代码。",
+    'play.dllMismatch': "ObeliskChamber.exe 无法启动：它与 fefw_rt.dll 来自不同版本。请打开安装页面：如果要求构建，请按“安装”；否则请重新解压发布包。",
     'play.title': '游玩',
     'play.intro': '本机原生 PC 版本，由你自己的 dump 在这台电脑上重新编译而成。',
     'play.ready': '就绪',
@@ -288,10 +289,10 @@ export const zh = {
 
     // ----- 构建 -----
     'setup.encryptedHint': "此游戏代码仍是加密的。请用能输出解密文件的工具重新转储游戏（exefs 文件夹中的 main 文件应以 NSO0 开头）。",
-    'setup.lowSpace': "{path} 所在的磁盘只剩 {free} GB。首次安装大约需要 30 GB：请先腾出空间，否则可能中途停止。",
+    'setup.lowSpace': "{path} 所在的磁盘只剩 {free} GB。首次安装最多需要约 30 GB：请先腾出空间，否则可能中途停止。",
     'setup.rebuild': "重新构建游戏代码",
-    'setup.rebuildHint': "用你的转储重新构建 ObeliskChamber.exe。当游戏文件被杀毒软件删除或似乎已损坏时使用。未改变的部分会被复用，所以比第一次安装快。",
-    'setup.rebuildAsk': "现在重新构建 ObeliskChamber.exe 吗？安装完成前无法开始游戏。未改变的部分会被复用，所以比第一次安装快。",
+    'setup.rebuildHint': "用你的转储重新构建 ObeliskChamber.exe，适用于游戏文件似乎已损坏或想要全新构建的情况。未改变的部分会被复用，所以比第一次安装快。如果中途停止，原有的游戏仍可游玩。",
+    'setup.rebuildAsk': "现在重新构建 ObeliskChamber.exe 吗？未改变的部分会被复用，所以比第一次安装快。如果暂停或失败，原有的游戏仍可游玩。",
     'setup.reason.notBuilt': "原因：游戏尚未构建。",
     'setup.reason.noRecord': "原因：上次构建没有完成，或已被重置。",
     'setup.reason.olderRelease': "原因：游戏是由旧版本构建的。",
@@ -356,7 +357,7 @@ export const zh = {
     'setup.err.differentVersion': '这些游戏文件与本重编译支持的版本不同。请 dump 受支持的那个更新。',
     'setup.err.noUsableFiles': '没有找到可用的游戏文件。该文件夹需要 exefs/（main、sdk、subsdk0、subsdk1、subsdk2、rtld，且已解密）与 romfs/。',
     'about.report.title': "错误报告",
-    'about.report.text': "生成一个用于 GitHub 问题的 .zip：游戏日志和崩溃文件、两个 ini 文件、模组和 GPU 状态、setup.log 以及启动器设置。你的用户名、电脑名和主目录会被替换。不会发送任何内容：请自己把文件附到问题中。",
+    'about.report.text': "生成一个用于 GitHub 问题的 .zip：游戏日志和崩溃文件、两个 ini 文件、模组和 GPU 状态、setup.log 以及启动器设置。你的用户名、电脑名和主目录会被替换。不包含存档或游戏文件，但日志中可能出现文件名和游戏输出的信息。不会发送任何内容：请自己把文件附到问题中。",
     'about.report.make': "生成错误报告",
     'about.report.made': "错误报告已保存：{path}",
     'about.step.installing': '正在安装',

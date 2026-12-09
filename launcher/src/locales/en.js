@@ -197,8 +197,9 @@ export const en = {
     'common.todo': 'to do: {list}',
 
     // ----- play -----
+    'play.exeGone': "ObeliskChamber.exe was built but is no longer there. An antivirus may have removed it (it is built on this PC, so it is not signed): restore it from the antivirus's quarantine and allow the game's folder, or open Setup and press Set up to build it again.",
     'play.dllMissing': "ObeliskChamber.exe could not start: a file it needs (fefw_rt.dll next to it) is missing. An antivirus may have removed it: restore it from the antivirus's quarantine and allow the game's folder, or unpack the release package again.",
-    'play.dllMismatch': "ObeliskChamber.exe could not start: fefw_rt.dll is from another version than the game. Open Setup and rebuild the game code.",
+    'play.dllMismatch': "ObeliskChamber.exe could not start: it and fefw_rt.dll are from different versions. Open Setup: if it asks for a build, press Set up; if not, unpack the release package again.",
     'play.title': 'Play',
     'play.intro': 'A native PC build of the game, recompiled on this PC from your own dump.',
     'play.ready': 'Ready',
@@ -290,10 +291,10 @@ export const en = {
 
     // ----- setup -----
     'setup.encryptedHint': "This game code is still encrypted. Dump the game again with a dumping tool that writes decrypted files (an exefs folder whose main file starts with NSO0).",
-    'setup.lowSpace': "Only {free} GB is free on the drive of {path}. The first Set up needs about 30 GB: free some space first, or it may stop part way.",
+    'setup.lowSpace': "Only {free} GB is free on the drive of {path}. Set up needs up to about 30 GB the first time: free some space first, or it may stop part way.",
     'setup.rebuild': "Rebuild the game code",
-    'setup.rebuildHint': "Builds ObeliskChamber.exe again from your dump. Use it when the game file was removed by an antivirus or seems damaged. Unchanged parts are reused, so it is quicker than the first Set up.",
-    'setup.rebuildAsk': "Build ObeliskChamber.exe again now? You can't play until Set up finishes. Unchanged parts are reused, so it is quicker than the first Set up.",
+    'setup.rebuildHint': "Builds ObeliskChamber.exe again from your dump, for a game file that seems damaged or when you want a fresh build. Unchanged parts are reused, so it is quicker than the first Set up. If it stops part way, the game you had stays playable.",
+    'setup.rebuildAsk': "Build ObeliskChamber.exe again now? Unchanged parts are reused, so it is quicker than the first Set up. If you pause it or it fails, the game you had stays playable.",
     'setup.reason.notBuilt': "Why: the game is not built yet.",
     'setup.reason.noRecord': "Why: the last build did not finish, or it was reset.",
     'setup.reason.olderRelease': "Why: the game was built by an older release.",
@@ -360,7 +361,7 @@ export const en = {
     'setup.err.differentVersion': 'These game files are a different version from the one this recomp supports. Dump the supported update.',
     'setup.err.noUsableFiles': 'No usable game files found. The folder needs exefs/ (main, sdk, subsdk0, subsdk1, subsdk2, rtld, decrypted) and romfs/.',
     'about.report.title': "Bug report",
-    'about.report.text': "Makes one .zip for a GitHub issue: the game's log and crash files, both ini files, the mod and GPU status, setup.log and the launcher's settings. Your user name, PC name and home folder are replaced. Nothing is sent: attach the file to the issue yourself.",
+    'about.report.text': "Makes one .zip for a GitHub issue: the game's log and crash files, both ini files, the mod and GPU status, setup.log and the launcher's settings. Your user name, PC name and home folder are replaced. No saves or game files are included, but logs can name files and show messages from the game. Nothing is sent: attach the file to the issue yourself.",
     'about.report.make': "Make a bug report",
     'about.report.made': "Bug report saved: {path}",
     'about.step.installing': 'Installing',

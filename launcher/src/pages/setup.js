@@ -156,6 +156,7 @@ export async function render(el, ctx) {
           <h1>${esc(ctx.firstRun ? t('setup.titleFirstRun') : t('setup.title'))}</h1>
           <p class="dim">${esc(t('setup.intro'))}</p>
         </div>
+        ${ov.exe_gone && status && !status.complete ? `<div class="banner warn">${icon('triangle-alert')}<div>${esc(t('play.exeGone'))}</div></div>` : ''}
         ${ov.not_writable ? `<div class="banner danger">${icon('circle-x')}<div>${esc(t('common.notWritable', { path: ov.game_dir }))}</div></div>` : ''}
         ${status && !status.complete && ov.free_bytes != null && ov.free_bytes < LOW_SPACE ? `<div class="banner warn">${icon('triangle-alert')}<div>${esc(t('setup.lowSpace', { free: Math.floor(ov.free_bytes / 1e9), path: ov.game_dir }))}</div></div>` : ''}
 

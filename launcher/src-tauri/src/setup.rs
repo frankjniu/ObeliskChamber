@@ -406,9 +406,31 @@ fn package_build_ok(p: &Paths) -> bool {
     ok
 }
 
-/// Why the package build is not current, from the last check ("" when it is, or before a check).
-fn build_reason() -> String {
+/// Why the package build is not current ("" when it is): the same first two reasons as fefw_build.py check(), else the last check's.
+fn build_reason(p: &Paths) -> String {
+    if !p.exe().is_file() {
+        return "ObeliskChamber.exe is not built yet".into();
+    }
+    if !p.in_game(&["build", "done.json"]).is_file() {
+        return "ObeliskChamber.exe has no finished build record".into();
+    }
     BUILD_CHECK.lock().unwrap().as_ref().filter(|(_, ok, _)| !ok).map(|(_, _, r)| r.clone()).unwrap_or_default()
+}
+
+/// After a Set up that a Rebuild started (forget_build) ends without a new build record, or when the launcher starts after one was
+/// closed: the old record goes back, so a working ObeliskChamber.exe is playable again (fefw_build.py links to a temporary file
+/// first, so a build that stopped leaves the old exe as it was). A new record makes the old one go.
+pub fn settle_rebuild(p: &Paths) {
+    let done = p.in_game(&["build", "done.json"]);
+    let prev = p.in_game(&["build", "done.json.prev"]);
+    if !prev.is_file() {
+        return;
+    }
+    if done.is_file() {
+        let _ = fs::remove_file(&prev);
+    } else if fs::rename(&prev, &done).is_ok() {
+        forget_build_check();
+    }
 }
 
 /// The Setup page's "Rebuild the game code": moves build/done.json aside, so the next Set up lifts and links ObeliskChamber.exe again
@@ -626,8 +648,8 @@ pub fn steps(p: &Paths, running: Option<&str>) -> Vec<StepState> {
             state: if running == Some(*id) { "running".into() } else if done(id) { "done".into() } else { "todo".into() },
             detail: if *id == "lift" && p.package.is_none() {
                 missing_sites_detail(p)
-            } else if *id == "build" && p.package.is_some() {
-                build_reason()
+            } else if *id == "build" && p.package.is_some() && !done(id) {
+                build_reason(p)
             } else {
                 String::new()
             },
@@ -1232,6 +1254,9 @@ pub fn run(shared: &Arc<Shared>, p: &Paths, jobs: usize, emit: &(dyn Fn(Progress
             Progress { state: "error".into(), message: e, ..Default::default() }
         }
     };
+    if p.package.is_some() {
+        settle_rebuild(p);
+    }
     *shared.progress.lock().unwrap() = end.clone();
     end
 }

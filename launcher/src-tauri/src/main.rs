@@ -208,6 +208,8 @@ struct Overview {
     not_writable: bool,
     /// Free space on the run folder's drive, in bytes (None: cannot tell).
     free_bytes: Option<u64>,
+    /// A finished build whose ObeliskChamber.exe is gone: most often an antivirus quarantined it (EXE_GONE).
+    exe_gone: bool,
 }
 
 #[tauri::command]
@@ -267,9 +269,27 @@ fn read_game_layout(app: AppHandle, name: String) -> Result<tauri::ipc::Response
     Err(format!("{name} is not in the chosen game files"))
 }
 
+/// Async, so the disk checks (a sleeping external or network drive) never hold the window.
 #[tauri::command]
-fn get_overview(app: AppHandle) -> Overview {
-    let cfg = load_config(&app);
+async fn get_overview(app: AppHandle) -> Overview {
+    tauri::async_runtime::spawn_blocking(move || overview(&app)).await.unwrap_or_else(|_| overview_none(""))
+}
+
+fn overview_none(repo_dir: &str) -> Overview {
+    Overview {
+        repo_dir: repo_dir.to_string(),
+        repo_ok: false,
+        game_dir: String::new(),
+        exe: String::new(),
+        exe_exists: false,
+        not_writable: false,
+        free_bytes: None,
+        exe_gone: false,
+    }
+}
+
+fn overview(app: &AppHandle) -> Overview {
+    let cfg = load_config(app);
     match repo_of(&cfg) {
         Some(repo) => {
             let exe = if package_tools().is_some() { game_dir_of(&cfg, &repo).join("ObeliskChamber.exe") } else { setup::exe_path(&repo) };
@@ -282,17 +302,10 @@ fn get_overview(app: AppHandle) -> Overview {
                 exe: dump::fwd(&exe),
                 not_writable: !diskspace::writable(&game_dir),
                 free_bytes: diskspace::free_bytes(&game_dir),
+                exe_gone: package_tools().is_some() && !exe.is_file() && game_dir.join("build").join("done.json").is_file(),
             }
         }
-        None => Overview {
-            repo_dir: cfg.repo_dir.clone(),
-            repo_ok: false,
-            game_dir: String::new(),
-            exe: String::new(),
-            exe_exists: false,
-            not_writable: false,
-            free_bytes: None,
-        },
+        None => overview_none(&cfg.repo_dir),
     }
 }
 
@@ -766,6 +779,8 @@ async fn make_bug_report(app: AppHandle) -> Result<diag::Report, String> {
     let game_dir = game_dir_of(&cfg, &repo);
     let setup_log = if package_tools().is_some() { game_dir.join("setup.log") } else { repo.join("work").join("setup.log") };
     let launcher_json = config_path(&app).ok();
+    // where the report goes when the run folder cannot be written: the launcher's own settings folder, else the temp folder
+    let fallback = launcher_json.as_ref().and_then(|j| j.parent().map(Path::to_path_buf)).unwrap_or_else(std::env::temp_dir);
     let paths = paths(&cfg).ok();
     let report = tauri::async_runtime::spawn_blocking(move || {
         let mut parts: Vec<diag::Part> = Vec::new();
@@ -781,7 +796,7 @@ async fn make_bug_report(app: AppHandle) -> Result<diag::Report, String> {
         if let Some(j) = launcher_json {
             add("launcher.json", j);
         }
-        diag::make(&game_dir, &parts, &report_info(&game_dir, paths.as_ref()))
+        diag::make(&game_dir, &parts, &report_info(&game_dir, paths.as_ref()), &fallback)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -1267,6 +1282,10 @@ fn main() {
         // (update::cleanup). When that fails, Play and Set up refuse with its message (unfinished_update) and About shows it.
         .setup(|app| {
             if package_tools().is_some() {
+                // a Rebuild whose Set up was ended by closing the launcher: the old build record goes back (setup::settle_rebuild)
+                if let Ok(p) = paths(&load_config(app.handle())) {
+                    setup::settle_rebuild(&p);
+                }
                 if let Err(e) = update::cleanup(&exe_dir()) {
                     let st = app.state::<Arc<update::Shared>>();
                     *st.status.lock().unwrap() = update::Status { state: "error".into(), message: e.clone(), ..Default::default() };

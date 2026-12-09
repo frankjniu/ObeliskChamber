@@ -9,9 +9,10 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 use tauri::{AppHandle, Emitter, Manager};
 
-/// Files the launcher may open for the player, by name, inside the run folder (the runtime writes the reports next to the log).
+/// Play's explanations of the exit codes for a DLL the game could not load (rusttext.js translates them).
 pub const DLL_MISSING: &str = "ObeliskChamber.exe could not start: a file it needs (fefw_rt.dll next to it) is missing. An antivirus may have removed it: restore it from the antivirus's quarantine and allow the game's folder, or unpack the release package again.";
-pub const DLL_MISMATCH: &str = "ObeliskChamber.exe could not start: fefw_rt.dll is from another version than the game. Open Setup and rebuild the game code.";
+pub const DLL_MISMATCH: &str = "ObeliskChamber.exe could not start: it and fefw_rt.dll are from different versions. Open Setup: if it asks for a build, press Set up; if not, unpack the release package again.";
+/// Files the launcher may open for the player, by name, inside the run folder (the runtime writes the reports next to the log).
 pub const REPORT_FILES: [&str; 4] = ["ObeliskChamber_crash.txt", "ObeliskChamber_freeze.txt", "ObeliskChamber_fatal.txt", "ObeliskChamber.log"];
 
 #[derive(Serialize, Clone, Default)]

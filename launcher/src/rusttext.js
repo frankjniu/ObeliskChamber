@@ -85,7 +85,7 @@ export function statusText(s) {
   x = /^Lost track of ObeliskChamber\.exe: (.+)$/.exec(m);
   if (x) return t('play.lostTrack', { error: x[1] });
   if (m.startsWith('ObeliskChamber.exe could not start: a file it needs (fefw_rt.dll')) return t('play.dllMissing');
-  if (m.startsWith('ObeliskChamber.exe could not start: fefw_rt.dll is from another version')) return t('play.dllMismatch');
+  if (m.startsWith('ObeliskChamber.exe could not start: it and fefw_rt.dll are from different versions')) return t('play.dllMismatch');
   x = /^ObeliskChamber\.exe exited with code (-?\d+) \(0x([0-9A-Fa-f]+)\)\.$/.exec(m);
   if (x) return t('play.exitedCode', { code: x[1], hex: x[2].toUpperCase() });
   x = /^The game stopped inside the code mod (.+) \((.+)\)\. Switch its exefs part off on the Mods page and play again; if the game then runs, the mod may not work with this version\.$/.exec(m);
