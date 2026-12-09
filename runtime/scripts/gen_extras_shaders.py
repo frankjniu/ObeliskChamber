@@ -39,7 +39,8 @@ layout(push_constant) uniform PushConstants {
     vec4 g;      // x: the SDR display gamma for HDR output ([hdr] sdr_gamma; 0 = the sRGB curve, unchanged), y: the scene gain G of this
                  // frame (paper white / output white, 1 without [hdr] ui_nits), z: gamut expansion 0..1 ([hdr] gamut_expand; 0 = off),
                  // w: dither step = one code value of the target (1/1023 for 10-bit, 1/255 for 8-bit; 0 = no dither)
-    vec4 cb;     // colour-blind filter ([picture] colour_blind): x type (0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia), y strength 0..1
+    vec4 cb;     // colour-blind filter ([picture] colour_blind): x type (0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia), y strength 0..1,
+                 // z: 1 = the source is the game's own PQ picture (BT.2020, [hdr] mode = native), filtered on its decoded light
 } pc;
 
 // Colour-blind filter on linear BT.709 RGB: daltonization (Fidaner, Lin and Ozguven, "Analysis of Color Blindness", 2005; technique only).
@@ -48,16 +49,21 @@ layout(push_constant) uniform PushConstants {
 // simulated) is moved into channels they can: red's error into green and blue for protanopia and deuteranopia, blue's into red and green
 // for tritanopia (the tritan mirror of Fidaner's shift is our own choice, not from the paper); scaled by strength. Greys and white stay as
 // they are.
+vec3 colour_shift(vec3 rgb, mat3 sim, int t) {
+    vec3 err = rgb - sim * rgb;
+    vec3 shift = t < 3 ? vec3(0.0, 0.7 * err.r + err.g, 0.7 * err.r + err.b) : vec3(err.r + 0.7 * err.b, err.g + 0.7 * err.b, 0.0);
+    return shift * clamp(pc.cb.y, 0.0, 1.0);
+}
+mat3 colour_sim(int t) {   // rows as in the paper; mat3(a, b, c) takes columns, so transposed
+    if (t == 1) return transpose(mat3(vec3(0.152286, 1.052583, -0.204868), vec3(0.114503, 0.786281, 0.099216), vec3(-0.003882, -0.048116, 1.051998)));
+    if (t == 2) return transpose(mat3(vec3(0.367322, 0.860646, -0.227968), vec3(0.280085, 0.672501, 0.047413), vec3(-0.011820, 0.042940, 0.968881)));
+    return transpose(mat3(vec3(1.255528, -0.076749, -0.178779), vec3(-0.078411, 0.930809, 0.147602), vec3(0.004733, 0.691367, 0.303900)));
+}
 vec3 colour_assist(vec3 rgb) {
     int t = int(pc.cb.x + 0.5);
     if (t < 1 || t > 3) return rgb;
-    mat3 sim;   // rows as in the paper; mat3(a, b, c) takes columns, so transposed
-    if (t == 1) sim = transpose(mat3(vec3(0.152286, 1.052583, -0.204868), vec3(0.114503, 0.786281, 0.099216), vec3(-0.003882, -0.048116, 1.051998)));
-    else if (t == 2) sim = transpose(mat3(vec3(0.367322, 0.860646, -0.227968), vec3(0.280085, 0.672501, 0.047413), vec3(-0.011820, 0.042940, 0.968881)));
-    else sim = transpose(mat3(vec3(1.255528, -0.076749, -0.178779), vec3(-0.078411, 0.930809, 0.147602), vec3(0.004733, 0.691367, 0.303900)));
-    vec3 err = rgb - sim * rgb;
-    vec3 shift = t < 3 ? vec3(0.0, 0.7 * err.r + err.g, 0.7 * err.r + err.b) : vec3(err.r + 0.7 * err.b, err.g + 0.7 * err.b, 0.0);
-    return max(rgb + shift * clamp(pc.cb.y, 0.0, 1.0), vec3(0.0));
+    mat3 sim = colour_sim(t);
+    return max(rgb + colour_shift(rgb, sim, t), vec3(0.0));
 }
 
 // IEC 61966-2-1 sRGB EOTF (encoded to linear) of clamp(x, 0, 1).
@@ -97,6 +103,27 @@ vec3 pq_encode(vec3 nits) {
     vec3 y = clamp(nits / 10000.0, 0.0, 1.0);
     vec3 ym = pow(y, vec3(PQ_M1));
     return pow((vec3(PQ_C1) + PQ_C2 * ym) / (vec3(1.0) + PQ_C3 * ym), vec3(PQ_M2));
+}
+
+// SMPTE ST 2084 (PQ) EOTF: the 0..1 signal to nits.
+vec3 pq_decode(vec3 e) {
+    vec3 p = pow(clamp(e, 0.0, 1.0), vec3(1.0 / PQ_M2));
+    return 10000.0 * pow(max(p - vec3(PQ_C1), vec3(0.0)) / (vec3(PQ_C2) - PQ_C3 * p), vec3(1.0 / PQ_M1));
+}
+
+// The colour-blind filter on the game's own PQ picture (BT.2020): decoded to light, the shift worked out on BT.709 primaries (the
+// matrices' space) and added back in BT.2020, so colours past BT.709 the filter does not move are kept. The filter is linear, so
+// working in nits instead of 0..1 changes nothing.
+vec3 colour_assist_pq(vec3 pq) {
+    int t = int(pc.cb.x + 0.5);
+    if (t < 1 || t > 3) return pq;
+    vec3 n = pq_decode(pq);
+    vec3 l709 = vec3(dot(vec3(1.660491, -0.587641, -0.072850), n),
+                     dot(vec3(-0.124550, 1.132900, -0.008349), n),
+                     dot(vec3(-0.018151, -0.100579, 1.118730), n));
+    vec3 d = colour_shift(l709, colour_sim(t), t);
+    vec3 d2020 = vec3(dot(vec3(0.6274, 0.3293, 0.0433), d), dot(vec3(0.0691, 0.9195, 0.0114), d), dot(vec3(0.0164, 0.0880, 0.8956), d));
+    return pq_encode(max(n + d2020, vec3(0.0)));
 }
 
 // HDR output: the game's colour targets decode with the sRGB curve, but on the console its picture is shown by a TV, which displays the
@@ -157,7 +184,8 @@ void main() {
     int mode = int(pc.p.x + 0.5);
     bool adjust = pc.p.w > 0.5;
     if (mode >= 2) rgb = display_gamma(rgb);
-    if (adjust && pc.cb.x > 0.5) rgb = mode == 0 ? srgb_oetf(colour_assist(srgb_eotf_cb(rgb))) : colour_assist(rgb);   // mode 0: sRGB-encoded bytes
+    if (pc.cb.x > 0.5 && pc.cb.z > 0.5) rgb = colour_assist_pq(rgb);   // the game's own PQ picture, copied (mode 0)
+    else if (adjust && pc.cb.x > 0.5) rgb = mode == 0 ? srgb_oetf(colour_assist(srgb_eotf_cb(rgb))) : colour_assist(rgb);   // mode 0: sRGB bytes
     if (adjust && mode >= 2) rgb = pow(picture(pow(max(rgb, vec3(0.0)), vec3(1.0 / 2.2))), vec3(2.2));   // HDR: on a 2.2 power curve
     vec3 outc;
     if (mode == 1) {
@@ -406,7 +434,7 @@ HEADER = """// GENERATED by scripts/gen_extras_shaders.py: do not edit
 //                             re-decoded with this power instead of the sRGB curve (0 = unchanged); y: scene gain (1);
 //                             z: gamut expansion (0 = the exact BT.709 to BT.2020 conversion); w: dither step (0 = off).
 //                             By moistman7 in fefw-recomp (27d07ad, GPL-3.0); this runtime sets only x.
-//     offset 96  vec4 cb    colour-blind filter, with p.w = 1: x type (0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia), y strength
+//     offset 96  vec4 cb    colour-blind filter: x type (0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia), y strength, z PQ source
 //                           0..1; on linear RGB (mode 0: sRGB-decoded first, encoded again after), before the picture controls:
 //                           daltonization (Fidaner, Lin and Ozguven 2005) with the Machado et al. 2009 simulation matrices,
 //                           rgb += strength * shift(rgb - simulated(rgb)).

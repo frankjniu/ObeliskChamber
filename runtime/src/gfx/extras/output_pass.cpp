@@ -192,7 +192,7 @@ VkPipeline OutputPass::encode_pipeline(VkFormat fmt) {
 
 void OutputPass::encode(VkCommandBuffer cb, VkImageView dst_view, VkFormat dst_format, VkExtent2D dst_extent, VkImageView src, VkExtent2D src_extent, const int32_t crop_in[4],
                         bool keep_aspect, bool flip_y, int mode, float paper, float peak, VkImageLayout src_layout, const float* pic, float sdr_gamma, float gain,
-                        int colour_blind, float colour_blind_strength) {
+                        int colour_blind, bool colour_blind_pq, float colour_blind_strength) {
     VkPipeline pipe = encode_pipeline(dst_format);
     if (!pipe) return;
     const int32_t sw = static_cast<int32_t>(src_extent.width), sh = static_cast<int32_t>(src_extent.height);
@@ -242,8 +242,9 @@ void OutputPass::encode(VkCommandBuffer cb, VkImageView dst_view, VkFormat dst_f
     pc.g[1] = gain;
     pc.g[2] = 0.0f;
     pc.g[3] = 0.0f;
-    pc.cb[0] = pic ? static_cast<float>(colour_blind) : 0.0f;
+    pc.cb[0] = static_cast<float>(colour_blind);   // 0 unless the run asked for it (the picture is active)
     pc.cb[1] = colour_blind_strength;
+    pc.cb[2] = colour_blind_pq ? 1.0f : 0.0f;
 
     VkDescriptorSet set = enc_sets_[next_enc_];
     next_enc_ = (next_enc_ + 1) % kSetRing;
@@ -290,6 +291,8 @@ int OutputPass::record(VkCommandBuffer cb, VkImageView dst_view, VkFormat dst_fo
     // the picture controls work on display-referred SDR values, not on PQ code values: off for the game's own PQ picture
     const bool pq_copy = p.src_pq && p.out == OutputKind::Hdr10;
     const float* pic = p.picture && !pq_copy ? p.pic : nullptr;
+    // the colour-blind filter works on light, so it also runs on the game's own PQ picture (decoded in the shader, cb.z)
+    const int colour_blind = p.picture ? p.colour_blind : 0;
 
     // FSR 1: only when the picture on screen is larger than the source crop and the crop starts at the origin
     const int32_t sw = static_cast<int32_t>(p.src_extent.width), sh = static_cast<int32_t>(p.src_extent.height);
@@ -316,12 +319,12 @@ int OutputPass::record(VkCommandBuffer cb, VkImageView dst_view, VkFormat dst_fo
         // display-referred picture: the HDR window texture is 1.0 = paper white, so no pre-scale; SDR bytes are already [0,1]
         if (VkImageView up = su ? su->upscale(cb, p.src, in_view, p.src_extent, out, p.src_linear, 1.0f, p.sharpness) : VK_NULL_HANDLE) {
             const int32_t whole[4] = {0, 0, 0, 0};
-            encode(cb, dst_view, dst_format, dst_extent, up, VkExtent2D{upw, uph}, whole, p.keep_aspect, p.flip_y, mode, p.paper_white_nits, p.peak_nits, VK_IMAGE_LAYOUT_GENERAL, pic, p.sdr_gamma, p.scene_gain, p.colour_blind,
+            encode(cb, dst_view, dst_format, dst_extent, up, VkExtent2D{upw, uph}, whole, p.keep_aspect, p.flip_y, mode, p.paper_white_nits, p.peak_nits, VK_IMAGE_LAYOUT_GENERAL, pic, p.sdr_gamma, p.scene_gain, colour_blind, pq_copy,
                    p.colour_blind_strength);
             return mode;
         }
     }
-    encode(cb, dst_view, dst_format, dst_extent, p.src, p.src_extent, p.crop, p.keep_aspect, p.flip_y, mode, p.paper_white_nits, p.peak_nits, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, pic, p.sdr_gamma, p.scene_gain, p.colour_blind,
+    encode(cb, dst_view, dst_format, dst_extent, p.src, p.src_extent, p.crop, p.keep_aspect, p.flip_y, mode, p.paper_white_nits, p.peak_nits, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, pic, p.sdr_gamma, p.scene_gain, colour_blind, pq_copy,
                    p.colour_blind_strength);
     return mode;
 }
