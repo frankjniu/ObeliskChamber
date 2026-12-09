@@ -187,6 +187,28 @@ impl Ini {
         }
     }
 
+    /// Drops every line that sets `section.key` (both case-blind), keeping all other lines as they are. The runtime then uses the
+    /// key's default again. The settings Experimental tab turns a feature off this way (runtime twin: ini_remove in ini_merge.cpp).
+    /// A comment on the same line (`key = 2 ; note`) goes with it; comment lines of their own stay.
+    pub fn remove(&mut self, section: &str, key: &str) {
+        let section = section.to_ascii_lowercase();
+        let key = key.to_ascii_lowercase();
+        let mut cur = String::new();
+        self.lines.retain(|line| {
+            if let Some(s) = section_name(line) {
+                cur = s;
+                return true;
+            }
+            if cur != section {
+                return true;
+            }
+            match key_eq(line) {
+                Some(eq) => line[..eq].trim().to_ascii_lowercase() != key,
+                None => true,
+            }
+        });
+    }
+
     pub fn to_text(&self) -> String {
         let mut s = self.lines.join(self.eol);
         if self.final_eol {
@@ -225,6 +247,17 @@ mod tests {
         assert!(out.contains("UnknownKey = 5\r\nfps_limit = auto\r\n\r\n[mouse]"));
         assert!(out.ends_with("[audio]\r\nvolume = 0.5\r\n"));
         assert_eq!(Ini::parse(&out).get("audio", "volume").as_deref(), Some("0.5"));
+    }
+
+    #[test]
+    fn remove_drops_only_that_key() {
+        let mut ini = Ini::parse("[nvn]\r\nShadow_Lean = true ; mine\r\nother = 1\r\nshadow_lean=false\r\n\r\n[gfx]\r\nshadow_lean = true\r\n");
+        ini.remove("NVN", "shadow_lean");
+        assert_eq!(ini.to_text(), "[nvn]\r\nother = 1\r\n\r\n[gfx]\r\nshadow_lean = true\r\n");
+        ini.remove("audio", "volume");
+        ini.remove("gfx", "missing");
+        assert_eq!(ini.get("gfx", "shadow_lean").as_deref(), Some("true"));
+        assert_eq!(ini.get("nvn", "shadow_lean"), None);
     }
 
     #[test]

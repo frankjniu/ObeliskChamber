@@ -3,6 +3,7 @@
 // surround paths (the C# System.Numerics vector code is written out as scalar float arithmetic in the same operation order).
 // Ryujinx's `Vector2/Vector4/Matrix4x4` come from Utils/Math/MatrixHelper.h (Numerics::).
 #pragma once
+#include <memory>
 #include <vector>
 
 #include "../../Constants.h"
@@ -78,7 +79,10 @@ class DelayCommand : public ICommand {
 
         if (IsEffectEnabled) {
             if (_parameter.status == UsageState::Invalid) {
-                state = DelayState(_parameter, WorkBuffer);
+                // Not `state = DelayState(...)` as in the C#: the effect's slot starts as zeroed bytes (EffectStateSlot), and assigning onto them
+                // leaves the delay lines' vtable pointers unset (undefined behaviour that only works when the compiler devirtualizes). Build it in place.
+                std::destroy_at(&state);
+                std::construct_at(&state, _parameter, WorkBuffer);
             } else if (_parameter.status == UsageState::New) {
                 state.UpdateParameter(_parameter);
             }

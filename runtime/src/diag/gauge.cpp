@@ -230,6 +230,7 @@ std::string format_event(const HitchEvent& ev, size_t others) {
     part(any_thr, "write-fault handler", kHpFaults);
     part(any_thr, "write-watch arming", kHpWwArm);
     part(any_thr, "memory pool imports", kHpPoolImport);
+    part(any_thr, "deferred destruction on the render thread", kHpRenderRetire);
     if (!any_thr.empty()) out += "; any thread ms: " + any_thr;
     if (others) {
         snprintf(b, sizeof b, " (+%zu more slow frames in the last second)", others);

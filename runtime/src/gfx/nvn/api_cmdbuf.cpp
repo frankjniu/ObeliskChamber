@@ -437,7 +437,18 @@ void nvnCommandBufferCallCommands(NVNcommandBuffer* c, int count, const NVNcomma
     std::lock_guard<CmdLock> lk(cb->lock);
     if (!cb->recording || !cb->rec) return;
     P_CallCommands p{static_cast<uint32_t>(count), 0};
-    cb->rec->emit(Op::CallCommands, p, handles, static_cast<uint32_t>(count) * 8u);
+    // The lists are taken now, not when the render thread replays the call: the game may finalize a handle (some games do at every
+    // BeginRecording) or record over its memory once this call is recorded, and the replay's look-up then skipped the call's draws.
+    // A list can only call lists that ended before it, so holding them makes no cycle.
+    // [nvn] call_hold (A/B, off): false keeps the look-up at replay (list null here), as before.
+    static const bool hold = config_get_bool("nvn", "call_hold", false);
+    std::vector<CallEntry> calls(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        Ref<CmdList> l = hold ? handle_lookup(handles[i]) : Ref<CmdList>();
+        calls[static_cast<size_t>(i)] = CallEntry{handles[i], l.get()};
+        cb->rec->hold(l.get());
+    }
+    cb->rec->emit(Op::CallCommands, p, calls.data(), static_cast<uint32_t>(calls.size() * sizeof(CallEntry)));
 }
 
 // CopyCommands: the other lists' records are copied into this one now (the console copies the command words).

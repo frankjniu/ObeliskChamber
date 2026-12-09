@@ -2,6 +2,7 @@
 // Port of Ryujinx.Audio/Renderer/Dsp/Command/CompressorCommand.cs (Ryubing fork, MIT). Scalar path only (no SIMD in the C# file).
 // The C# `unsafe` pointer loops become float* arithmetic on the command buffers; channel arrays are fixed (at most 6 channels).
 #pragma once
+#include <memory>
 #include <cmath>
 #include <vector>
 
@@ -72,7 +73,10 @@ class CompressorCommand : public ICommand {
 
         if (IsEffectEnabled) {
             if (_parameter.status == UsageState::Invalid) {
-                state = CompressorState(_parameter);
+                // Not `state = CompressorState(...)` as in the C#: the effect's slot starts as zeroed bytes (EffectStateSlot), and assigning onto them
+                // leaves the delay lines' vtable pointers unset (undefined behaviour that only works when the compiler devirtualizes). Build it in place.
+                std::destroy_at(&state);
+                std::construct_at(&state, _parameter);
             } else if (_parameter.status == UsageState::New) {
                 state.UpdateParameter(_parameter);
             }

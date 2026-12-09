@@ -84,6 +84,15 @@ foreach(dll ${NXRT_A2B_DLLS})
     add_custom_command(TARGET nxrt_gfx_demo POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${dll}" "$<TARGET_FILE_DIR:nxrt_gfx_demo>")
 endforeach()
 
+# Shader verifier (apps/shader_verify.cpp): two translations of a shader run on the GPU with the same inputs, every output word compared.
+add_executable(nxrt_shader_verify apps/shader_verify.cpp)
+target_include_directories(nxrt_shader_verify PRIVATE src/gfx src/gfx/nvn)
+target_link_libraries(nxrt_shader_verify PRIVATE nxrt_gfx)
+target_link_options(nxrt_shader_verify PRIVATE /DEBUG)
+foreach(dll ${NXRT_A2B_DLLS})
+    add_custom_command(TARGET nxrt_shader_verify POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${dll}" "$<TARGET_FILE_DIR:nxrt_shader_verify>")
+endforeach()
+
 if(NXRT_BUILD_TESTS)
     file(GLOB_RECURSE NXRT_GFX_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/gfx/*.cpp")
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/games/mpr")   # the prompt icon test reads Metroid's paks through games/mpr's pak reader

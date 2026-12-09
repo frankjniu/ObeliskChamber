@@ -6,7 +6,8 @@
 // shared that state and its loads crashed at a different place every run).
 // Measured in smo-recomp (runtime/os/os_threads.c): free scheduling failed 4 of 6 boots in sead heap code, the console model 0 of 6.
 // Config: [sched] console_cores (default 1; env NXRT_SCHED_CONSOLE_CORES), [sched] host_cpus = hexadecimal mask of host processors to use,
-// [sched] pick = auto (the three fastest free physical cores, one hardware thread each) | top (the old rule: every second processor from the top of the mask).
+// [sched] pick = auto (the three fastest free physical cores, one hardware thread each) | top (the old rule: every second processor from the top of the mask),
+// [sched] pool = all (default) | fast (soft affinity: every usable processor, or only a hybrid CPU's performance cores).
 // [sched] affinity = soft (default) | strict. strict pins each thread to its core's processor (the model above). soft makes that processor the
 // thread's ideal processor and lets it run on any processor of a wide pool (every usable processor except the physical core of processor 0, where
 // most DPC and interrupt work lands): the p2 soak's 100+ ms stalls were ready threads pinned to one busy processor while the machine sat idle
@@ -76,6 +77,32 @@ uint64_t cpu0_core_mask() {
     }
     return 1;
 }
+
+// The processors of `proc` (group 0) that belong to the physical cores of the highest EfficiencyClass among them: the performance cores of a
+// hybrid CPU (Intel 12th gen and later). Every processor of `proc` on a CPU whose cores all share one class; `proc` when the call fails.
+uint64_t fastest_class_mask(uint64_t proc) {
+    DWORD len = 0;
+    GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &len);
+    if (!len) return proc;
+    std::vector<uint8_t> buf(len);
+    if (!GetLogicalProcessorInformationEx(RelationProcessorCore, reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.data()), &len)) return proc;
+    int best = -1;
+    uint64_t mask = 0;
+    for (DWORD off = 0; off < len;) {
+        auto* e = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.data() + off);
+        if (e->Size == 0) break;
+        if (e->Relationship == RelationProcessorCore && e->Processor.GroupCount >= 1 && e->Processor.GroupMask[0].Group == 0) {
+            const uint64_t m = static_cast<uint64_t>(e->Processor.GroupMask[0].Mask) & proc;
+            if (m && e->Processor.EfficiencyClass > best) best = e->Processor.EfficiencyClass, mask = m;
+            else if (m && e->Processor.EfficiencyClass == best) mask |= m;
+        }
+        off += e->Size;
+    }
+    return mask ? mask : proc;
+}
+
+// [sched] pool = fast: the fewest physical fast cores, besides processor 0's, it needs to act (the measured i7-13700K has 7).
+constexpr int kPoolFastMinCores = 7;
 
 int lowest_bit(uint64_t m) {
     for (int b = 0; b < 64; b++)
@@ -167,7 +194,39 @@ void init_locked() {
         uint64_t want = _strtoui64(cpus.c_str(), nullptr, 16);
         if (want & usable) usable &= want;
         NXLOG_I("sched", "host_cpus %s: using processors %llx of %llx", cpus.c_str(), (unsigned long long)usable, (unsigned long long)proc);
-    } else if (g_info.soft) {                   // soft: leave the physical core of processor 0 (DPCs, interrupts) out when enough remain
+    } else if (g_info.soft) {
+        // [sched] pool (default all; fast is an option players can turn on): `fast` keeps only the performance cores of a hybrid CPU in the
+        // pool (its E-cores out), `all` every usable processor as before.
+        // Desktop i7-13700K, 1440p from 720p uncapped, 5 runs a side (Dec 7 2026): area 5 1% low 131.6 -> 135.1 (+2.7%,
+        // ranges apart), mean fps area 1 +1.2%, area 5 +1.0% (ranges overlap); host_cpus = FFFF (P-cores only) gained in that batch and
+        // the one before (area 1 +1.6%, area 5 +1.3% mean fps, ranges apart, Dec 6). Moving the ideal processors as well (pick = top) adds
+        // nothing (noise against fast). Unchanged when every core shares one efficiency class (non-hybrid Intel, AMD, the Steam Deck), or
+        // when fewer than 2 * cores + 2 processors or kPoolFastMinCores physical cores would remain besides processor 0's core: measured only
+        // with 8 P-cores with SMT (7 left), so CPUs with fewer P-cores (i5 parts, most laptops) or P-cores without SMT (Core Ultra 200,
+        // Lunar Lake) keep the old pool until they are measured. A second batch (Dec 8, 5 a side) was noise, leaning to `all` (area 4
+        // 1% low -1.7%, area 5 -1.1%, ranges overlap), so `all` stays the default (Kai, Dec 8).
+        std::string pm = config_get_str("sched", "pool", "all");
+        for (char& ch : pm) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (pm != "all" && pm != "fast") {
+            NXLOG_W("sched", "[sched] pool = %s is not all or fast: all", pm.c_str());
+            pm = "all";
+        }
+        if (pm == "fast") {
+            const uint64_t fast = fastest_class_mask(usable);
+            const uint64_t rest = fast & ~cpu0_core_mask();
+            const int keep = __builtin_popcountll(rest);
+            const int keep_cores = static_cast<int>(cores_fastest_first(rest).size());
+            if (fast == usable)
+                NXLOG_I("sched", "[sched] pool = fast: processors %llx are all of the fastest class: no change", (unsigned long long)usable);
+            else if (keep < 2 * nc + 2 || keep_cores < kPoolFastMinCores)
+                NXLOG_I("sched", "[sched] pool = fast: only %d processors on %d cores of the fastest class besides processor 0's core (needs %d and %d): no change",
+                        keep, keep_cores, 2 * nc + 2, kPoolFastMinCores);
+            else {
+                NXLOG_I("sched", "[sched] pool = fast: processors %llx of %llx (the fastest cores)", (unsigned long long)fast, (unsigned long long)usable);
+                usable = fast;
+            }
+        }
+        // soft: leave the physical core of processor 0 (DPCs, interrupts) out when enough remain
         const uint64_t trimmed = usable & ~cpu0_core_mask();
         if (cores_fastest_first(trimmed).size() >= static_cast<size_t>(nc)) usable = trimmed;
     }

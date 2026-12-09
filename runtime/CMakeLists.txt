@@ -74,6 +74,17 @@ add_custom_command(OUTPUT "${NXRT_CONFIG_KEYS}"
     COMMENT "Listing the known ini keys" VERBATIM)
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/diag/config.cpp" PROPERTIES OBJECT_DEPENDS "${NXRT_CONFIG_KEYS}")
 target_sources(nxrt PRIVATE "${NXRT_CONFIG_KEYS}")
+# The experimental features (src/diag/experimental.cpp, the F1 menu's Experimental tab) from docs/experimental.json, which the launcher
+# imports too; the step also stops the build when that list and CONFIG.md's Kind "Experimental" rows differ.
+set(NXRT_EXPERIMENTAL_INC "${CMAKE_CURRENT_BINARY_DIR}/generated/experimental.inc")
+add_custom_command(OUTPUT "${NXRT_EXPERIMENTAL_INC}"
+    COMMAND "${CMAKE_COMMAND}" "-DJSON=${CMAKE_CURRENT_SOURCE_DIR}/docs/experimental.json" "-DDOC=${CMAKE_CURRENT_SOURCE_DIR}/docs/CONFIG.md"
+            "-DOUT=${NXRT_EXPERIMENTAL_INC}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/experimental.cmake"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/docs/experimental.json" "${CMAKE_CURRENT_SOURCE_DIR}/docs/CONFIG.md"
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/experimental.cmake"
+    COMMENT "Listing the experimental features" VERBATIM)
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/diag/experimental.cpp" PROPERTIES OBJECT_DEPENDS "${NXRT_EXPERIMENTAL_INC}")
+target_sources(nxrt PRIVATE "${NXRT_EXPERIMENTAL_INC}")
 target_include_directories(nxrt PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 include(cmake/media_deps.cmake)   # libvpx for the Switch 2 video decoders (optional)
 

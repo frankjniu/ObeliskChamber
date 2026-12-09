@@ -43,6 +43,7 @@ class PerformanceManager {
     virtual bool GetNextEntry(PerformanceEntryAddresses& performanceEntry, PerformanceDetailType detailType, PerformanceEntryType entryType,
                               int32_t nodeId) = 0;
 
+
     // Finalize the current performance frame.
     virtual void TapFrame(bool dspRunningBehind, uint32_t voiceDropCount, uint64_t startRenderingTicks) = 0;
 

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Our SPIR-V module writer (namespace Nx.Shaders.Spirv): the translator's back end emits through it. It replaces Ryujinx's
+       Spv.Generator; Khronos/spirv.cs is the Khronos SPIR-V header (MIT, its licence at the top of the file). See README.md. -->
+
+  <PropertyGroup>
+    <AssemblyName>NxSpirv</AssemblyName>
+    <RootNamespace>Nx.Shaders.Spirv</RootNamespace>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+
+</Project>
