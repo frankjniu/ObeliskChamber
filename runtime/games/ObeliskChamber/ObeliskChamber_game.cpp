@@ -13,7 +13,7 @@ namespace nxrt::games::ObeliskChamber {
 
 namespace {
 
-// ---- factory keyboard bindings (play_types.h settings file; README "Keyboard and controller", runtime/docs/CONFIG.md) ----------------------
+// ---- factory keyboard bindings (play_types.h settings file; docs/PLAYING.md "Keyboard and controller", runtime/docs/CONFIG.md) ----------------------
 // The game reads only the Switch pad, so every key presses a Switch button or pushes a stick (a key pushes it all the way). The game module
 // has no menu or play detection, so play mode's context stays `menu` (play.cpp: no ProcessInput hook) and every binding is in
 // [bindings.all], which works in menus and in the plaza alike. Clear of the runtime's own keys: F1 (this menu), F2 (frame rate counter),
