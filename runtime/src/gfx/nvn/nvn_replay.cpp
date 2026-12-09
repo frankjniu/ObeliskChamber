@@ -7119,6 +7119,7 @@ void replay_shutdown() {
     }
     g_shadows.clear();
     g_set_cache.clear();
+    texmemo::st() = texmemo::St();   // [nvn] tex_set_memo: its kept textures and pools let go while the back end is still up
     g_fb_use.clear();
     g_fb_clone.clear();
     g_vol3d_use.clear();
