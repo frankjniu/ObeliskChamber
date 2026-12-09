@@ -47,7 +47,10 @@ run leaves a setting behind for the next (`[fefw] save_slot` is set per case, ne
 **Each run gets its own play settings** (`controls.ini`, `[play] controls`): a copy of the run folder's with `[mouse] menu_cursor = 0`.
 In a scripted run the game's menu pointer stays live without focus and follows the real mouse, so a mouse moved over the window (someone
 using the PC during a suite) moved the menu's selection and a scripted A picked the wrong entry (laptop, Dec 9). A case that sets
-`play.controls` in its ini keeps its own file.
+`play.controls` in its ini keeps its own file (`NXRT_PLAY_CONTROLS` in an environment would win over the copy: don't set it). For the
+same reason the sandbox ini has `[play] capture_mouse = false`, so a real mouse doesn't turn the camera during a walk. Players have the
+pointer on, so a regression in the menu pointer itself doesn't show in these suites. `tools/perf/ab_run.ps1` still uses the run folder's
+file.
 
 **Tests never load mods** (Kai, Dec 5): the test saves need none, and a mod changes what is measured. Every launch (and every
 `tools/perf/ab_run.ps1` run) points `[fs] mods` at an empty folder of its own, so the run folder's `mods\` (RomFS, exefs and DLL code

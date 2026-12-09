@@ -45,9 +45,12 @@ def _ini_get(text, section, key):
         if m:
             cur = m.group(1).strip().lower()
         elif cur == section.lower():
-            m = re.match(r'^\s*' + re.escape(key) + r'\s*=\s*(.*?)\s*$', line, re.I)
-            if m:
-                return m.group(1)
+            m = re.match(r'^\s*' + re.escape(key) + r'\s*=(.*)$', line, re.I)
+            if m:   # as diag/config.cpp reads it: a quoted value verbatim, else up to a ';' or '#' after whitespace
+                v = m.group(1).strip()
+                if v.startswith('"'):
+                    return v[1:].split('"', 1)[0]
+                return re.split(r'\s[;#]', ' ' + v, 1)[0].strip()
     return None
 
 
@@ -64,6 +67,8 @@ def controls_copy(cfg, ini_text, case_dir):
     if os.path.exists(src):
         with open(src, encoding='utf-8', errors='replace') as f:
             text = f.read()
+    else:
+        print('note: no play settings at %s: the run starts from the factory settings (and the menu pointer off)' % src, flush=True)
     with open(dst, 'w', encoding='utf-8') as f:
         f.write(ini_set(text, 'mouse', 'menu_cursor', '0'))
     return dst
@@ -92,6 +97,8 @@ def make(cfg, case_dir, ini_edits=None, saves=True):
     text = ini_set(text, 'fs', 'save_dir', save_dir.replace('\\', '/'))
     if 'play.controls' not in (ini_edits or {}):
         text = ini_set(text, 'play', 'controls', controls_copy(cfg, text, case_dir).replace('\\', '/'))
+    if 'play.capture_mouse' not in (ini_edits or {}):   # the same for the camera: a real mouse moved during a walk would turn it
+        text = ini_set(text, 'play', 'capture_mouse', 'false')
     ini = os.path.join(case_dir, 'ObeliskChamber.ini')
     with open(ini, 'w', encoding='utf-8') as f:
         f.write(text)

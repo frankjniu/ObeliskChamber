@@ -478,13 +478,18 @@ class Combine(unittest.TestCase):
         cfg = {'base_ini': os.path.join(run, 'ObeliskChamber.ini'), 'saves': os.path.join(d, 'saves'), 'run_dir': run}
         ini, _ = sandbox.make(cfg, os.path.join(d, 'case'))
         with open(ini) as f:
-            self.assertIn('controls = ' + os.path.join(d, 'case', 'controls.ini').replace('\\', '/'), f.read())
+            itext = f.read()
+        self.assertIn('controls = ' + os.path.join(d, 'case', 'controls.ini').replace('\\', '/'), itext)
+        self.assertIn('capture_mouse = false', itext)
+        self.assertEqual(sandbox._ini_get('[play]\ncontrols = "D:/x y/c.ini" ; n\n', 'play', 'controls'), 'D:/x y/c.ini')
+        self.assertEqual(sandbox._ini_get('[play]\ncontrols = c.ini   ; note\n', 'play', 'controls'), 'c.ini')
         with open(os.path.join(d, 'case', 'controls.ini')) as f:
             text = f.read()
         self.assertIn('menu_cursor = 0', text)
         self.assertIn('vsync = 0', text)
         with open(os.path.join(run, 'controls.ini')) as f:
             self.assertIn('menu_cursor = 1', f.read())
+        shutil.rmtree(d)
 
     def test_too_few_runs(self):
         from testlib import abstats
