@@ -1718,7 +1718,7 @@ extern "C" void nx_hle_sa_get_size_of(Ctx* c, void (*orig)(Ctx*)) {
 // takes any run), but the original always updates each run's neighbours one after another on one thread (with count >= 2 (W + 1), for
 // example, components 0 and 1 always share the first run); mode 2 can update such neighbours at the same time. A hidden dependency between
 // neighbours would show as a picture or behaviour difference, so mode 2 needs its own screenshot check.
-// FEFW_HLE_JOB_STATS (off by default; needs FEFW_HLE_JOB_GROUPS): every 5 s job_stats.log (next to NXRT_LOG's file when set, else the working folder) gets one line: groups,
+// FEFW_HLE_JOB_STATS (off by default; does nothing with FEFW_HLE_JOB_GROUPS=0): every 5 s job_stats.log (next to NXRT_LOG's file when set, else the working folder) gets one line: groups,
 // components and time run by the main thread and by the workers, Drain and Wait time on the main thread, and (FEFW_HLE_JOB_STATS=2)
 // the heaviest single component of each main-thread run. Drain and Wait keep the lifted originals; the switch only times them.
 namespace {
