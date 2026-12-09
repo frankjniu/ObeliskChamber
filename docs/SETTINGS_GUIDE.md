@@ -102,7 +102,7 @@ Texture filtering (anisotropic filtering) is `[display] anisotropy` in `controls
 | `astc_quality` | `high` | `high` sharpens textures in the background after first use and caches them | `fast` on a weak CPU to skip the background re-encode |
 | `astc_gpu` | `auto` | Textures are converted on the GPU, except on integrated GPUs (on the CPU there) | Leave it. `off` only to troubleshoot |
 | `astc_gpu_load_ms` / `astc_gpu_load_s` | `8` / `3` | For 3 s after a load, the texture queue gets at least 8 ms of GPU a frame, so textures pop in sooner | A weak GPU and the seconds after a load feel slow: `astc_gpu_load_ms = 0` restores the old behaviour |
-| `residency` | `auto` | Gives back video memory of textures no longer drawn when near the budget. Off on Intel | Leave it |
+| `residency` | `auto` | Gives back video memory of textures no longer drawn when near the budget. Off on Intel, and on NVIDIA cards with 24 GB or more (it costs some GPU time there and isn't needed). If a very long session on such a card gets slower, set it to `1` | Leave it |
 | `amd_overallocation` | `true` | On AMD, lets the game allocate past the video memory size (Windows moves the rest to system memory) | Leave it |
 
 ## Frame rate and timing

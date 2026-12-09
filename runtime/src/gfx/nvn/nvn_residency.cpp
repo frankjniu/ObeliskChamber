@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -33,6 +34,45 @@ enum : uint32_t {
 bool is_annotation(uint32_t op) {
     return (op >= OpDecorate && op <= OpGroupMemberDecorate) || op == OpDecorateId || op == OpDecorateString || op == OpMemberDecorateString;
 }
+
+std::atomic<bool> g_unmarked{false};
+constexpr uint64_t kResidencyOffBudget = 20ull << 30;   // [gfx] residency = auto: off from this OS video memory budget up
+
+// [gfx] residency_parts (A/B, measurement only): turns single parts of residency off to see which one costs GPU time (the 4K DLAA burst in
+// area 2 goes away with [gfx] residency = 0, Dec 7). Words, any order: `nomarks` (the pool shaders get no stores and no early fragment
+// tests), `noearly` (stores, but no EarlyFragmentTests added), `noreadback` (stores, but the marks are never copied back or cleared).
+// `nomarks` and `noreadback` leave nothing to see what is sampled, so they also stop demotion as an unmarked shader does; `nomarks` alone
+// still copies and clears the (empty) marks, so `nomarks noreadback` is the whole of the shader and readback cost. Read once.
+struct Parts {
+    bool marks = true, early = true, readback = true;
+};
+const Parts& parts() {
+    static const Parts p = [] {
+        Parts r;
+        std::string v = config_get_str("gfx", "residency_parts", "all");
+        std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        for (char& ch : v)
+            if (ch == ',' || ch == ';' || ch == '+') ch = ' ';
+        std::string unknown;
+        for (size_t i = 0; i < v.size();) {   // whole words only, so a typo is logged instead of giving an unchanged side
+            const size_t e = std::min(v.find(' ', i), v.size());
+            const std::string word = v.substr(i, e - i);
+            if (word == "nomarks") r.marks = false;
+            else if (word == "noearly") r.early = false;
+            else if (word == "noreadback") r.readback = false;
+            else if (!word.empty() && word != "all") unknown += (unknown.empty() ? "" : " ") + word;
+            i = e + 1;
+        }
+        if (!unknown.empty()) NXLOG_W(kTag, "[gfx] residency_parts: unknown word(s) \"%s\" ignored (nomarks, noearly, noreadback)", unknown.c_str());
+        if (!r.marks || !r.early || !r.readback) {
+            NXLOG_I(kTag, "[gfx] residency_parts = %s: shader marks %s, early fragment tests %s, readback %s%s", v.c_str(), r.marks ? "on" : "off",
+                    r.marks && r.early ? "added" : "not added", r.readback ? "on" : "off", !r.marks || !r.readback ? "; nothing is demoted" : "");
+            if (!r.marks || !r.readback) g_unmarked.store(true);
+        }
+        return r;
+    }();
+    return p;
+}
 }  // namespace
 
 bool residency_on() {
@@ -40,14 +80,32 @@ bool residency_on() {
         std::string v = config_get_str("gfx", "residency", "auto");
         std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         const bool auto_v = v == "auto" || v.empty();
-        const bool r = auto_v ? !nxrt::gfx::gpu_quirks().intel_compat : config_get_bool("gfx", "residency", true);   // [gfx] intel_compat: off
-        NXLOG_I(kTag, "texture residency ([gfx] residency = %s%s): %s", v.c_str(), auto_v && !r ? ", intel_compat" : "", r ? "the pool shaders mark what they sample; idle textures are demoted near the budget" : "off");
+        // auto: off under [gfx] intel_compat, and off on a discrete NVIDIA GPU whose OS video memory budget is kResidencyOffBudget or more
+        // (24 GB cards): the marks cost GPU time in every pool shader (desktop 3090 Ti, 4K DLAA, Dec 9: area 2 mean +0.9% apart and the
+        // lighting pass peak 1.77 -> 1.55 ms with residency_parts = nomarks noreadback; residency = 0 Dec 7: area 2 1% low +11.6% apart),
+        // and the demotion they feed has room there (a 4K DLAA run used 7.7 of 23 GB; long sessions filled 12 and 16 GB cards). Measured on
+        // NVIDIA only, so AMD keeps it; integrated GPUs (unified memory: their budget counts system RAM) keep it; so does a run with the
+        // [gfx] residency_test_budget_mb test aid (a smaller card's pressure). 0 (no device yet): the budget is not known, it stays on.
+        const VkPhysicalDeviceProperties& pp = device().properties();
+        const bool nv_discrete = pp.vendorID == 0x10de && pp.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+        const bool test_budget = config_get_int("gfx", "residency_test_budget_mb", 0) > 0;
+        const uint64_t budget = auto_v && nv_discrete && !test_budget ? nxrt::gfx::video_budget_bytes() : 0;
+        const bool big = budget >= kResidencyOffBudget;
+        const bool intel = nxrt::gfx::gpu_quirks().intel_compat;
+        const bool r = auto_v ? !intel && !big : config_get_bool("gfx", "residency", true);
+        char why[64] = "";
+        if (auto_v && intel) std::snprintf(why, sizeof why, ", intel_compat");
+        else if (auto_v && !r) std::snprintf(why, sizeof why, ", NVIDIA with a %.1f GiB budget", static_cast<double>(budget) / (1024.0 * 1024.0 * 1024.0));
+        NXLOG_I(kTag, "texture residency ([gfx] residency = %s%s): %s", v.c_str(), why,
+                r ? "the pool shaders mark what they sample; idle textures are demoted near the budget" : "off");
+        if (r) parts();   // [gfx] residency_parts, logged and applied before the first shader
         return r;
     }();
     return on;
 }
 
 bool spirv_pool_feedback(std::vector<uint32_t>& w) {
+    if (!parts().marks) return true;   // [gfx] residency_parts = nomarks: the module keeps its words
     if (w.size() < 5 || w[0] != 0x07230203u || w[1] < 0x10300u) return false;
     const uint32_t version = w[1];
     struct I { size_t at; uint32_t op, wc; };
@@ -101,7 +159,7 @@ bool spirv_pool_feedback(std::vector<uint32_t>& w) {
     const bool new_ptr_u = ptr_u == 0;
     if (new_ptr_u) ptr_u = bound++;
     const uint32_t rta = bound++, st = bound++, ptr_st = bound++, var = bound++, c0 = bound++, c1 = bound++;
-    const bool add_early = fragment && !kills && !depth_or_mask && !early;
+    const bool add_early = fragment && !kills && !depth_or_mask && !early && parts().early;   // [gfx] residency_parts = noearly: not added
 
     std::vector<uint32_t> out;
     out.reserve(w.size() + 64);
@@ -154,7 +212,6 @@ bool spirv_pool_feedback(std::vector<uint32_t>& w) {
 thread_local bool g_resid_pool_view = false;
 
 namespace {
-std::atomic<bool> g_unmarked{false};
 constexpr VkDeviceSize kFbBytes = sizeof(uint32_t) * kPoolTextureCount;
 }  // namespace
 
@@ -221,7 +278,7 @@ void residency_begin_submit(Frame& f) {
     const uint32_t now = static_cast<uint32_t>(counters().presents.load(std::memory_order_relaxed));
     if (now - last >= kResidencyPeriod) {
         last = now;
-        if (residency_on()) pool_feedback_tick(f);   // nvn_pipeline.cpp: readbacks done stamp their textures; every pool pair's marks copied and cleared
+        if (residency_on() && parts().readback) pool_feedback_tick(f);   // [gfx] residency_parts = noreadback: never   // nvn_pipeline.cpp: readbacks done stamp their textures; every pool pair's marks copied and cleared
         tex_residency_tick(f);   // nvn_gpu_texture.cpp: failed images retried; demote idle ones under pressure
     }
     // the first submission of each present (a frame has several): restore the demoted textures seen again, within the budget
