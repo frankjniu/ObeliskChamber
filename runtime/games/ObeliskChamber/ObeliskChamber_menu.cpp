@@ -628,7 +628,7 @@ const OutputList& output_list() {
 constexpr const char* kWideNames[] = {"Auto (outputs wider than 16:9)", "Off (16:9, stretched)"};
 constexpr const char* kWideVals[] = {"auto", "off"};
 constexpr const char* kRatioNames[] = {"Game default (half per side)", "33% (ultra performance)", "50% (performance)", "59% (balanced)",
-                                       "67% (quality)", "75%", "85%", "98% (near native: DLSS scaling mode)", "100% (native: anti-aliasing only)"};
+                                       "67% (quality)", "75%", "85%", "98% (near native)", "100% (native: anti-aliasing only)"};
 constexpr const char* kRatioVals[] = {"0", "0.33", "0.5", "0.59", "0.67", "0.75", "0.85", "0.98", "1.0"};
 constexpr const char* kShadowNames[] = {"Game default (2048 docked)", "1024", "1536", "2048", "3072", "4096", "6144", "8192"};
 constexpr const char* kShadowVals[] = {"0", "1024", "1536", "2048", "3072", "4096", "6144", "8192"};
@@ -1034,6 +1034,7 @@ void picture_group(UiHost& host, Menu& m) {
 const char* live_tier_name(int percent) {
     if (percent <= 0) return "unknown";
     if (percent >= 99) return "native (DLAA)";
+    if (percent >= 95) return "near native";
     if (percent >= 67) return "quality";
     if (percent >= 59) return "balanced";
     if (percent >= 50) return "performance";
