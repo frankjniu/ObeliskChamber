@@ -70,10 +70,10 @@ commits, so the history shows them as the author:
 
 ## [Stephen Jayakar's fork](https://github.com/stephenjayakar/fefw-recomp) by Stephen Jayakar
 
-Stephen Jayakar measured and fixed the original's hitches and slow frames in a performance fork of his own (GPL-3.0). His changes
-are brought in here with his commits, so the history shows him as the author, and each commit names the commit it came from:
+Stephen Jayakar measured and fixed the original's hitches and slow frames in a performance fork of their own (GPL-3.0). Those changes
+are brought in here with Stephen Jayakar's commits, so the history shows Stephen Jayakar as the author, and each commit names the commit it came from:
 <details>
-<summary>What was brought in from his fork</summary>
+<summary>What was brought in from Stephen Jayakar's fork</summary>
 
 - An import freeze finds its pages from the heap's page table instead of VirtualQuery, which held the write tracker's lock for up
   to 85 ms: the 140 to 500 ms gameplay hitches next to a memory pool import (`[memory] freeze_table`).
@@ -83,32 +83,32 @@ are brought in here with his commits, so the history shows him as the author, an
 - A GPU untile of a first upload no longer imports a 64 MiB pool chunk on the render thread (`[nvn] untile_import`), and texture
   stand-ins encode fewer levels (`[nvn] standin_encode_px`).
 - The render thread's Vulkan calls made by a second thread (`[nvn] replay_threads`; on here with 6 or more CPU cores), handed over in batches,
-  and a small cache of pipeline layouts (`[nvn] layout_cache`). On his PC the busiest street's render-thread work went from 16.8 to
+  and a small cache of pipeline layouts (`[nvn] layout_cache`). On Stephen Jayakar's PC the busiest street's render-thread work went from 16.8 to
   about 14 ms a frame.
 - Fewer GPU barriers, each behind its own setting (on here by default; full barriers on Intel): dispatches that share nothing run side by side
   (`[nvn] dispatch_barriers`), the game's own barriers kept only where they guard something (`[nvn] game_barriers`), runs of
   uniform-buffer updates with two barriers instead of two each (`[nvn] batch_ubo_updates`), feedback copies of only the sampled
   levels (`[nvn] feedback_levels`) and a read-only depth pass kept open (`[nvn] depth_ro_sticky`), with `[prof] gpu_stats` to
-  measure them. On his PC at 4K the GPU time per frame went from 15.1 to 10.9 ms with all five on.
+  measure them. On Stephen Jayakar's PC at 4K the GPU time per frame went from 15.1 to 10.9 ms with all five on.
 - Less CPU spent between threads: the system-call counters kept per thread instead of in shared memory every thread writes,
   imports resolved in one lookup, command lists that reserve their size up front, a cheaper starvation guard
   (`[sched] starvation_lean`) and short spins before sleeping for chosen game threads only (`[kernel] spin_threads`).
 - Texture streaming for area loads: textures without their data yet are drawn with quick stand-ins while background jobs read or
   make the real data (`[nvn] tex_async = standin`; the render thread opens no cache file), the stand-ins are cheaper and smaller
   (`standin_copy`, `standin_rows`), uploads go through a persistent staging ring (`staging_ring_mb`), and an area's first uploads
-  are spread over frames (`pool_upload_ms`, 24 ms a frame while a backlog streams in). On his PC the load-in frame after a menu
+  are spread over frames (`pool_upload_ms`, 24 ms a frame while a backlog streams in). On Stephen Jayakar's PC the load-in frame after a menu
   went from 3.8 s to about 0.3 s.
 - Fewer first-use stalls from shaders: the whole shader pack is kept in memory so no shader file is read during play
   (`[nvn] shader_pack_all`, `shader_pack_resident`), compute pipelines are built ahead on background threads
   (`compute_async = prebuild`), draws no longer wait for a pipeline still being built (`prewarm_wait = false`), two extra threads
-  take urgent jobs (`gpl_burst_threads`), and the background build threads scale with the CPU. On his PC, with empty shader
+  take urgent jobs (`gpl_burst_threads`), and the background build threads scale with the CPU. On Stephen Jayakar's PC, with empty shader
   caches, the worst battle frame went from 142 to 44 ms.
 - Faster translated game code (takes effect at the next Set up): the condition flags kept in a local of each function and
   tested from the compared values, native versions of the game's memcpy / memset / strlen and similar routines, the hottest
   functions packed together and small hot functions copied into their callers, the game's zstd decoder run natively (zstd 1.5.7,
   BSD licence), the translated code told that the guest context does not escape (so the compiler keeps its values in
-  registers), whole-register vector writes, and temporary guest registers in locals. On his PC the game's main thread used
-  about 25% less CPU time and arrival frames after fast travel dropped from 485 to about 320 ms. His profile-guided build
+  registers), whole-register vector writes, and temporary guest registers in locals. On Stephen Jayakar's PC the game's main thread used
+  about 25% less CPU time and arrival frames after fast travel dropped from 485 to about 320 ms. Stephen Jayakar's profile-guided build
   options (`fefw_build.py --pgo-gen` / `--pgo-use`) are there for developers; releases do not use them.
 - Long submissions handed to the GPU in parts at render pass boundaries, so the GPU starts on a frame while the render thread
   still records the rest (`[nvn] split_submit_ms`, off by default), with the GPU's busy time per frame in `[prof] gpu_stats`.
@@ -133,8 +133,12 @@ The idea and its findings; our own code, written here.
   warns when a runtime profile is out of date.
 - **Eglantine** by Duck912: tagging the game's own images for DLSS, the idea behind DLSS direct output.
 - **y9999** (#281) and **moistman7** (fefw-recomp): the extended HDR tone curve (`[hdr] gt_tonemap`).
-- metrist38's **fefw-recomp**: the Steam Deck, integrated-GPU and Proton fixes of 0.3.5 (#307), and the launcher's mod manager,
-  installer and mod browser (their #272, #273, #275, #289, #291).
+- metrist38's **fefw-recomp**: the Steam Deck, integrated-GPU and Proton fixes and two texture fixes of 0.3.5 (#307); the launcher's
+  mod manager, installer and mod browser (their #272, #273, #275, #286, #287, #289, #291); the RomFS check, the texture leak fix,
+  Windows N support, the out-of-memory report, small fixes and native culling on by default (0.3.4).
+- **EmblemWeave** by XiØN: mod API version 6's `get_interface`; and EmblemWeave PR #146 by moistman7: the build's transcoder check.
+- **Eden** (GPL-3.0): how unmapped memory, RomFS clashes and code patches are handled.
+- **TCMalloc**: the design idea behind the small-allocation slots (no code).
 - The Intel players on issue #81, whose logs and test runs made the Intel fixes possible.
 - **Mi-Kel** ([EmblemWeave #71](https://github.com/XiONDiGiTaL/EmblemWeave/pull/71)): the code mods' panels (the Mods window on
   F8 and the menu's Mods tab, `add_panel`, `panel_visible`, the `NxModUi` widgets). Ported from that pull request (GPL-3.0, as here)
@@ -179,6 +183,7 @@ The idea and its findings; our own code, written here.
   (MIT or public domain), ISPC (BSD-3-Clause).
 - AMD FidelityFX / FSR SDK headers (MIT), NVIDIA Image Scaling (MIT), NVIDIA Streamline headers (MIT). No AMD or NVIDIA binaries
   are included; FSR and DLSS files are not distributed.
+- [RenHDrum](https://github.com/trzz1214/RenHDrum) (MIT or Apache-2.0): the DualSense haptics library (`renhdrum.dll`).
 - [Kenney input prompts](https://kenney.nl/assets/input-prompts) (CC0), DejaVu fonts, [Tauri](https://tauri.app), [Lucide](https://lucide.dev) icons (ISC).
 
 Licence texts: `runtime/THIRD_PARTY_NOTICES.md`, `recomp/THIRD_PARTY.md`, `tools/*/licenses/`, `tools/textures/THIRD_PARTY.md` and the

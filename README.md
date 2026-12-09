@@ -20,7 +20,7 @@ the game.
 ### Smooth and sharp
 - **60 or 120 fps**, at any resolution and render scale, with dynamic resolution if you want it.
 - **DLSS, FSR 3 and XeSS** upscaling, and **DLSS or FSR 3 frame generation**.
-- **HDR**, using the game's own HDR picture.
+- **HDR**, including the game's own HDR picture.
 - **Graphics presets from Low to Ultra**, plus fine control over shadows, reflections, ambient occlusion, crowds and scenery, and
   the console's Docked or Handheld quality.
 - **Shaders built ahead of time** and textures streamed in the background, for smooth play and short loads.
@@ -31,7 +31,7 @@ the game.
 
 ### Play your way
 - **Keyboard and mouse** through the game's own mouse controls (made for the Switch 2's mouse mode), with keys you can remap.
-- **Any controller**, with button prompts that match the one in your hands, and DualSense haptics.
+- **Any controller**, with button prompts that match the one in your hands, and DualSense haptics (wired).
 - **5.1 surround** or stereo, and volume up to 200%.
 - Every language the game ships with, your DLC, and the game's photos saved to a folder.
 
@@ -49,21 +49,27 @@ the game.
 
 ### A launcher that does the work
 - **Point it at your dump and press Set up.** It checks your files, builds the game for your processor and prepares the shaders.
-  Nothing else to install.
-- **Updates itself,** keeping your saves, settings and mods.
+  Nothing else to install on Windows.
+- **Updates itself** when installed from GitHub, keeping your saves, settings and mods (RecompLauncher keeps its installs up to
+  date itself).
 - **Styled after the game's menus,** and fully usable with a controller.
-- **Linux and Steam Deck** through Proton, with **Add to Steam** for Game Mode.
+- **Linux and Steam Deck** through Proton, with **Add to Steam** for Game Mode (the Steam Deck fixes are new and still being
+  tested).
 
 ## Get started
 
 **You need:**
 - Windows 10 or 11 (64-bit), or Linux / Steam Deck
-- An Intel Core i3 / i5 / i7 or AMD FX / Ryzen processor (2008 or newer), and a graphics card with Vulkan 1.3
+- A 64-bit processor with SSE4.2 and POPCNT: an Intel Core from 2008 on, or an AMD FX or Ryzen
+  ([details](https://github.com/xinthefreefallxai/ObeliskChamber/blob/master/docs/PLAYING.md#requirements))
+- A graphics card with Vulkan 1.3 and an up-to-date driver (on NVIDIA, 621.47 or newer)
 - 16 GB of RAM and about 30 GB of free disk space
-- Your own dump of the game at update **131072** (a folder or a `.nup` file)
+- Your own decrypted dump of the game at update **131072** (a folder or a `.nup` file)
+- On Linux: Steam with Proton, umu-launcher or Wine to run the game
 
-**With RecompLauncher:** open [Obelisk Chamber on RecompLauncher](https://recomplauncher.com/game/obeliskchamber), install it,
-pick your dump, and play. RecompLauncher builds the game for you the first time.
+**With RecompLauncher** (from the next release): open
+[Obelisk Chamber on RecompLauncher](https://recomplauncher.com/game/obeliskchamber), install it, pick your dump, and play.
+RecompLauncher builds the game for you the first time.
 
 **From GitHub:**
 1. Download the latest release's Windows `.zip` (or the Linux `.tar.gz`) from
@@ -72,11 +78,11 @@ pick your dump, and play. RecompLauncher builds the game for you the first time.
 3. On **Setup**, choose your dump and press **Set up**. The first build takes a while; you can pause it and carry on later.
 4. Press **Play**.
 
-DLSS, FSR 3 and XeSS need files from NVIDIA, AMD or Intel that we can't include. The
+DLSS, FSR 3 and XeSS need files from NVIDIA, AMD or Intel that we don't include. The
 [player guide](https://github.com/xinthefreefallxai/ObeliskChamber/blob/master/docs/PLAYING.md#upscalers) shows where to get them
 and where they go.
 
-> **No game files are included or downloadable here.** You need your own legally dumped copy of the game; everything that reads it
+> **No game files are included or downloadable here:** this project contains only its own tools and runtime. You need your own legally dumped copy of the game; everything that reads it
 > happens on your PC. See [LEGAL.md](https://github.com/xinthefreefallxai/ObeliskChamber/blob/master/LEGAL.md). Not affiliated
 > with or endorsed by Nintendo or Intelligent Systems.
 
@@ -93,10 +99,12 @@ built on. It brought the game to PC natively, with its frame rate, resolution, u
 launcher that sets it all up. With the last release, Goldoire wrote that anyone is free to continue the work, and Obelisk Chamber
 does that.
 
-With thanks to fefw-recomp's contributors (Stellarznith, Aidan Kinzett, Paulius (Kompas9), Abubakar-ux and rushodian-jpg),
-[Stephen Jayakar](https://github.com/stephenjayakar/fefw-recomp) and [Paulius](https://github.com/Kompas9/fefw-recomp), whose forks
-brought speed-ups and fixes, ranbinrang-rgb, Mi-Kel and metrist38, and the many ports, mods and libraries this project learns from
-and builds on. The full credits, licences and who wrote what are in
+Thanks also to fefw-recomp's contributors (Stellarznith, Aidan Kinzett, Paulius (Kompas9), Abubakar-ux and rushodian-jpg), and
+to [Stephen Jayakar's](https://github.com/stephenjayakar/fefw-recomp) and [Paulius's](https://github.com/Kompas9/fefw-recomp) forks
+for their speed-ups and fixes. Contributors to Obelisk Chamber include ranbinrang-rgb and Mi-Kel, and metrist38's fefw-recomp lent
+the mod manager and Steam Deck fixes. The port is built with [nxrecomp](https://github.com/drakolordx7/nxrecomp) by drakolordx7 and
+started from pokopia-recomp, among the many ports, mods and libraries it learns from. The full credits, licences and who wrote what
+are in
 [CREDITS.md](https://github.com/xinthefreefallxai/ObeliskChamber/blob/master/docs/CREDITS.md).
 
 ## For developers
