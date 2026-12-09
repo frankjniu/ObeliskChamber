@@ -16,6 +16,7 @@ DEFAULTS = {
     'run_dir': '',                    # the game's working folder (caches, mods); default: the base ini's folder
     'base_ini': r'C:\ObeliskChamber-run\ObeliskChamber.ini',
     'saves': os.path.join(WORK, 'saves', 'test_build'),   # a whole [fs] save_dir: account\<title>.meta and the slot folders
+    'out_root': '',                   # where runs\ and ab\ output folders go (default work\tests); a drive with room for screenshots
     'routes': [],                     # more folders searched for a case's route (.tt), after tools/test/routes and tools/perf/routes
     'python': '',                     # empty: this interpreter
     'timeout_s': 900,                 # a run still going after this is stopped (exit "timeout")
@@ -56,6 +57,12 @@ def load(path=None):
     if not cfg['name']:
         cfg['name'] = os.environ.get('COMPUTERNAME', 'pc').lower()
     return cfg
+
+
+def out_root(cfg):
+    """The folder runs\\ and ab\\ output goes under: machine.json "out_root", else work\\tests (references and the queue stay there)."""
+    root = cfg.get('out_root')
+    return os.path.join(REPO, root) if root and not os.path.isabs(root) else (root or WORK)
 
 
 def route_dirs(cfg):

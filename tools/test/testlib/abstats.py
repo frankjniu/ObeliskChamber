@@ -143,6 +143,7 @@ def compare(recs_a, recs_b):
     return rows
 
 
+MIN_RUNS = 3      # used runs a side before a batch gets a verdict: with 2, one slow run or one odd picture decides it
 PRIMARY = ('fps', 'low1')          # the merge rule's numbers per scene; the rest of the table is shown, not judged
 RUN_PRIMARY = ('loads_s', 'hitches')
 
@@ -196,6 +197,14 @@ def verdict(rows, shots_differ=None):
     if len(reasons) > 8:
         reasons = reasons[:8] + ['and %d more (the table below)' % (len(reasons) - 8)]
     return word, reasons
+
+
+def too_few(word, reasons, n_a, n_b, min_runs=MIN_RUNS):
+    """(word, reasons) of a batch with fewer than min_runs used runs on a side: "too few runs", with what it would have read."""
+    if min(n_a, n_b) >= min_runs:
+        return word, reasons
+    return 'too few runs', ['%d and %d used runs a side; a verdict needs %d a side (it would read "%s", which one run can decide)' %
+                            (n_a, n_b, min_runs, word)] + reasons
 
 
 def should_stop(rows, pairs, min_pairs=3, stop_on_gain=False):

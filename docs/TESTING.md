@@ -26,7 +26,8 @@ everything passed (a flaky case counts as passed and is marked), 1 something fai
    desktop has no set yet: copy the laptop's folder over. Game data, so it stays in `work\` (git-ignored) and never in the repository.
 2. **machine.json.** Copy `tools\test\machine.example.json` to `work\tests\machine.json` and set the paths: the exe, the base ini (each run
    starts from a copy of it), the run folder, the saves. `budgets` holds this PC's own limits (frame rates differ between the PCs).
-   `routes` can add folders with more `.tt` routes, such as Kai's `my_route.tt`.
+   `routes` can add folders with more `.tt` routes, such as Kai's `my_route.tt`. `out_root` puts the `runs\` and `ab\` output
+   folders on another drive (default `work\tests`; the free-disk check reads that drive), for a PC whose system drive is short of room.
 3. `run_suite.ps1 preflight` says whether everything is found and the PC is quiet enough to measure.
 
 ## What a run does
@@ -62,7 +63,7 @@ Then the case's checks read what the run left behind, the result is compared wit
 (`work\tests\history.jsonl`: new error lines, first frame, load time, frame rates, the driver), and a case with `reruns` is tried again
 when it fails: passing on a rerun is "flaky", not "pass".
 
-Output: `work\tests\runs\<time>_<suite>\` with `report.md` (read this), `summary.json` (for tools) and one folder per case: the log,
+Output: `work\tests\runs\<time>_<suite>\` (under machine.json `out_root` when set) with `report.md` (read this), `summary.json` (for tools) and one folder per case: the log,
 `run_events.jsonl`, `frames.csv`, `prof_samples.folded` (when the sampling profiler is on; the runner sets `[prof] sample_out` there over the base ini unless the case sets it), `env.txt` (every variable the run had), the ini copy, the save copy, the screenshots and the script's
 `tt\result.json`.
 
@@ -138,7 +139,7 @@ ranges are apart is a difference, overlapping ranges are noise. A run counts onl
 exit 0 alone also comes from a window closed by hand, and such a run is left out with the reason. A run whose window lost the
 foreground after it first had it is left out too, with the count and seconds.
 
-Three more checks keep unlike runs out (Dec 9: each comes from a run that "passed" without testing what it was meant to):
+Four more checks keep unlike runs out (Dec 9: each comes from a run that "passed" without testing what it was meant to):
 
 - **Each side shows its setting.** `--a-log TEXT` and `--b-log TEXT` (repeatable) name log lines every used run of that side must
   contain: the switch's own "on" line for B, its "off" line (or the default's) for A. A run without them is left out ("its setting did
@@ -153,11 +154,14 @@ Three more checks keep unlike runs out (Dec 9: each comes from a run that "passe
   the A/B is about one of them, or about another build. A run held at
   the display's refresh by vsync (the runtime's "at most N fps are shown" warning, median frame at the refresh interval) is named
   in the reasons: an uncapped A/B then measures the cap.
+- **Enough runs.** A batch with fewer than 3 used runs on a side gets the verdict `too few runs`, with the word it would have had in
+  the reasons: with 2 a side, one slow run makes a 1% low "apart" and one odd screenshot makes it "not exact" (Dec 9, an A-against-A
+  check on the desktop). An early stop on `worse` keeps its verdict. `summary.json` keeps the numbers' own word as `verdict_numbers`.
 
 `testrun.py combine <ab folder> <ab folder> ...` reads several batches (one PC or several; it needs no machine file) and gives the
 merge rule's answer over them: `no merge` (a batch worse or not exact), `run again` (a batch with one scene worse), `merges on a clear
 gain`, `merges on a consistent lean, if the PR shows a measured benefit besides fps` (every batch `leans`, two or more; it says when
-they all came from one PC), `needs a second batch`, `invalid batch`, or `unlike batches` (other sides or builds). Each A/B's
+they all came from one PC), `needs a second batch`, `invalid batch`, `too few runs` (a batch under 3 runs a side), or `unlike batches` (other sides or builds). Each A/B's
 `summary.json` now keeps the comparison rows too.
 
 Each row also has statistics, for reading: a two-sided Mann-Whitney `p` (exact over every split of the runs up to 8 + 8 runs, sampled with a fixed seed

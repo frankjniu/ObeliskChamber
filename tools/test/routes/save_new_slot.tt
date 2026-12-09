@@ -1,5 +1,5 @@
 # Feature (#277): Save to New Slot from the + menu. Expect a new numbered folder in the save folder and the log line
-# "Save: saved to slot ...". The presses are a first guess: check the screenshots the first time on a PC.
+# "Save: saved to slot ...". The Base Menu's order was checked on the desktop (Dec 9); the list's presses are unconfirmed.
 @timeout 0
 @at 10200
 press A
@@ -12,6 +12,16 @@ press A
 
 press PLUS
 @sleep 2500
+# the Base Menu opens on Inventory; Save is its 5th entry (Inventory, Information, Map, Navigate, Save: desktop shots, Dec 9)
+press DOWN
+@sleep 400
+press DOWN
+@sleep 400
+press DOWN
+@sleep 400
+press DOWN
+@sleep 800
+@shot 01b_on_save
 press A
 @sleep 2500
 @shot 01_save_list

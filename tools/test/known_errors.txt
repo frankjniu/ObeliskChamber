@@ -3,4 +3,9 @@
 #
 # Fault cases inject errors on purpose; their suite turns the check off instead of listing them here.
 #
-# (none yet: the first nightly run on each PC shows which error lines a normal run has; add them here with a reason)
+# Add the lines a normal run shows on a PC here, each with a reason.
+
+# Streamline's own error line (temporal_dlss.cpp on_log, tag "dlss") on every desktop start with DLSS frame generation off: the
+# DLSS-G plugin is loaded but no frame generation context is made, and Streamline reports the missing context once. Seen on the
+# desktop RC run of master d973e9b (Dec 9); frame generation itself has its own checks (validation suite, framegen lines).
+^dlss: streamline: (?=.*kFeatureDLSS_G).*context is missing
