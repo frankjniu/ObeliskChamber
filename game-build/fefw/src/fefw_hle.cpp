@@ -1396,22 +1396,18 @@ inline void js_max(uint64_t& field, uint64_t v) {
     while (v > cur && !__atomic_compare_exchange_n(&field, &cur, v, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
 }
 
-int g_js_logger = 0;              // set once by the first thread that joins a job (the main thread): only it writes the log
-thread_local bool t_js_logger = false;
+// Any thread that calls Wait may write the next line: the one that moves g_js_since forward (compare-exchange) writes it, so the log
+// keeps going whichever threads keep waiting.
 void js_maybe_log(uint64_t t) {
-    if (!t_js_logger) {
-        int expect = 0;
-        if (!__atomic_compare_exchange_n(&g_js_logger, &expect, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return;
-        t_js_logger = true;
-    }
-    if (!g_js_since) { g_js_since = t; return; }
-    if (t - g_js_since < 5000000000ull) return;
+    uint64_t since = __atomic_load_n(&g_js_since, __ATOMIC_ACQUIRE);
+    if (!since) { __atomic_compare_exchange_n(&g_js_since, &since, t, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED); return; }
+    if (t < since || t - since < 5000000000ull) return;
+    if (!__atomic_compare_exchange_n(&g_js_since, &since, t, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return;
     JobStats s;
     uint64_t* from = reinterpret_cast<uint64_t*>(&g_js);
     uint64_t* to = reinterpret_cast<uint64_t*>(&s);
     for (size_t i = 0; i < sizeof s / 8; ++i) to[i] = __atomic_exchange_n(&from[i], 0, __ATOMIC_RELAXED);   // no add lost between read and reset
-    const double secs = double(t - g_js_since) / 1e9, ms = 1e-6;
-    g_js_since = t;
+    const double secs = double(t - since) / 1e9, ms = 1e-6;
     static char path[1024];
     if (!path[0]) {   // next to NXRT_LOG's file when it is set (test runs keep logs out of the run folder), else the working folder
         const char* e = getenv("NXRT_LOG");
