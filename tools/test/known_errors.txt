@@ -9,3 +9,9 @@
 # DLSS-G plugin is loaded but no frame generation context is made, and Streamline reports the missing context once. Seen on the
 # desktop RC run of master d973e9b (Dec 9); frame generation itself has its own checks (validation suite, framegen lines).
 ^dlss: streamline: (?=.*kFeatureDLSS_G).*context is missing
+
+# One 8 MiB Vulkan allocation that fails with VK_ERROR_OUT_OF_DEVICE_MEMORY (-2) about 9 allocations into start-up on the laptop
+# (RTX 3070 Laptop), on every run since Dec 5, with the game running on normally: likely VMA trying the small host-visible
+# device-local heap (no resizable BAR) and falling back to another memory type. Kai OK'd hiding it (Dec 9). Only that size is
+# hidden; any other failed allocation still counts. Worth a later look at which allocation it is.
+^vk\.memory: allocation failed \(-2\), bytes 8388608, live \d+
