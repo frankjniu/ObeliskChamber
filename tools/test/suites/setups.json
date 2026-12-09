@@ -12,7 +12,8 @@
     "smoke_walk"
    ],
    "shots_not_blank": true,
-   "end_reason": "script pass"
+   "end_reason": "script pass",
+   "reached_play": true
   }
  },
  "cases": [

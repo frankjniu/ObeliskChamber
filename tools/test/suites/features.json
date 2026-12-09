@@ -13,10 +13,10 @@
  "cases": [
   {
    "name": "slot_in_use_000",
-   "route": "boot_title.tt",
+   "route": "title_menu.tt",
    "save_slot": "000",
    "timeout_s": 240,
-   "about": "[fefw] save_slot 000 is the slot the title offers",
+   "about": "[fefw] save_slot 000 is the slot the title offers, and the title menu's cursor starts on Continue",
    "expect": {
     "log_contains": [
      "slot 000 in use",
@@ -29,10 +29,10 @@
   },
   {
    "name": "slot_in_use_001",
-   "route": "boot_title.tt",
+   "route": "title_menu.tt",
    "save_slot": "001",
    "timeout_s": 240,
-   "about": "[fefw] save_slot 001 is the slot the title offers",
+   "about": "[fefw] save_slot 001 is the slot the title offers, and the title menu's cursor starts on Continue",
    "expect": {
     "log_contains": [
      "slot 001 in use",
@@ -45,10 +45,10 @@
   },
   {
    "name": "slot_in_use_002",
-   "route": "boot_title.tt",
+   "route": "title_menu.tt",
    "save_slot": "002",
    "timeout_s": 240,
-   "about": "[fefw] save_slot 002 is the slot the title offers",
+   "about": "[fefw] save_slot 002 is the slot the title offers, and the title menu's cursor starts on Continue",
    "expect": {
     "log_contains": [
      "slot 002 in use",
@@ -61,10 +61,10 @@
   },
   {
    "name": "slot_in_use_003",
-   "route": "boot_title.tt",
+   "route": "title_menu.tt",
    "save_slot": "003",
    "timeout_s": 240,
-   "about": "[fefw] save_slot 003 is the slot the title offers",
+   "about": "[fefw] save_slot 003 is the slot the title offers, and the title menu's cursor starts on Continue",
    "expect": {
     "log_contains": [
      "slot 003 in use",
@@ -77,10 +77,10 @@
   },
   {
    "name": "slot_in_use_004",
-   "route": "boot_title.tt",
+   "route": "title_menu.tt",
    "save_slot": "004",
    "timeout_s": 240,
-   "about": "[fefw] save_slot 004 is the slot the title offers",
+   "about": "[fefw] save_slot 004 is the slot the title offers, and the title menu's cursor starts on Continue",
    "expect": {
     "log_contains": [
      "slot 004 in use",

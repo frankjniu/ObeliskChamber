@@ -5,6 +5,7 @@
  "base_ini": "D:\\ObeliskChamber-run\\ObeliskChamber.ini",
  "run_dir": "D:\\ObeliskChamber-run",
  "saves": "D:\\ObeliskChamber-src\\work\\tests\\saves\\test_build",
+ "out_root": "",
  "routes": ["D:\\ObeliskChamber-src\\work\\perf\\routes"],
  "timeout_s": 900,
  "env": {},

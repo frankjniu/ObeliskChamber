@@ -70,4 +70,13 @@ void nx_hle_sa_reallocate(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 #ifndef FNC_REAL_nx_hle_sa_get_size_of
 void nx_hle_sa_get_size_of(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 #endif
+#ifndef FNC_REAL_nx_hle_job_group_invoke
+void nx_hle_job_group_invoke(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+#endif
+#ifndef FNC_REAL_nx_hle_job_drain
+void nx_hle_job_drain(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+#endif
+#ifndef FNC_REAL_nx_hle_job_wait
+void nx_hle_job_wait(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+#endif
 }

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Fire Emblem: Fortune's Weave: the recomp's settings as a screen of the game's own ([fefw] native_options, default on). "Recomp Options"
 // under + > System (ObeliskChamber_sysmenu.cpp) opens a second copy of the game's Options screen whose rows and tabs are ours: Display, Graphics,
-// Frame Rate, Audio (the tab bar has room for four). No lifted-code site is needed: everything goes through the game's vtables.
+// Frame Rate, Audio, Accessibility ([fefw] options_accessibility_tab; the game's tab bar has room for four, narrow_tabs makes five fit).
+// No lifted-code site is needed: everything goes through the game's vtables.
 //
 // The game's Options screen (main of update 131072; names after the community decompilation's, addresses are this build's):
 //   create                0x16a3f80(parent, 0, flag)  allocates the menu (0x440 bytes, class ProcConfigMenu, vtable 0x20ba658, 143 slots), sets its
@@ -21,7 +22,7 @@
 //   text                  0x1594ed0(layout, pane, utf8) sets a text box to a plain string (0x1594de0 is the same by message id)
 //
 // So: slot 128 of the game's menu vtable points at a thunk. Opened from our entry, it gives the new menu a vtable of ours (a copy with slots
-// 84, 88, 114 and 142 replaced), a fourth tab, and one ListMenuItem per row below with a vtable of ours (a copy with slots 2, 39, 40 and 70
+// 84, 88, 114 and 142 replaced), its tabs past the game's three, and one ListMenuItem per row below with a vtable of ours (a copy with slots 2, 39, 40 and 70
 // replaced), so labels, values and help are plain strings and the values are the recomp's. Opened by the game, the thunk runs the game's.
 // Every row is a choice row: numbers step through fixed values.
 #include <algorithm>
@@ -133,11 +134,23 @@ void pass(::Ctx* c, uint64_t fn) {
 // ---- the rows ---------------------------------------------------------------------------------------------------------------------------
 // A row is a list of values: count(), the current one (get(), -1 when the setting holds something else), set(i) and name(i) (i = -1: what
 // the setting holds now). The value box is narrow: names are short, the help line says the rest.
-enum { kPageDisplay, kPageGraphics, kPageFrameRate, kPageAudio, kPages };   // the game's tab bar fits four tabs
-constexpr const char* kTabNames[kPages] = {"Display", "Graphics", "Frame Rate", "Audio"};
+// The game's tab bar (Common_PageTabTxt) has 13 tab slots, 214 wide and 222 apart, centred by its alignment pane A_Tab: four fit the
+// Options window (932 wide), a fifth ran past it (Kai, Dec 5). [fefw] options_accessibility_tab (on): Accessibility is a fifth tab and
+// the tabs are narrowed so five take the width four did (narrow_tabs). Off: its rows sit at the end of Graphics, four tabs as before.
+enum { kPageDisplay, kPageGraphics, kPageFrameRate, kPageAudio, kPageAccess, kPages };
+constexpr const char* kTabNames[kPages] = {"Display", "Graphics", "Frame Rate", "Audio", "Accessibility"};
+// narrow_tabs failed (the tab bar was not as expected): the next openings use four tabs, the rows in Graphics. Read once per opening
+// (g_four_tabs, set in menu_init) so the page count never changes while a menu is open.
+bool g_narrow_failed = false;
+bool g_four_tabs = false;
+bool five_tabs() {
+    static const bool on = config_get_bool("fefw", "options_accessibility_tab", true);
+    return on && !g_four_tabs;
+}
+int pages() { return five_tabs() ? kPages : kPages - 1; }
 
 struct Row {
-    int page;
+    int page;   // read through page_of()
     const char* label;
     const char* help;
     // a ObeliskChamber.ini key with fixed values
@@ -259,10 +272,20 @@ int aniso_get() {
 }
 constexpr const char* kWideNames[] = {"Auto", "Off"};
 constexpr const char* kWideVals[] = {"auto", "off"};
-constexpr const char* kRatioNames[] = {"Game default", "33%", "50%", "59%", "67%", "75%", "85%", "100%"};
-constexpr const char* kRatioVals[] = {"0", "0.33", "0.5", "0.59", "0.67", "0.75", "0.85", "1.0"};
-constexpr const char* kReflNames[] = {"Full", "Reduced", "Off"};
+constexpr const char* kRatioNames[] = {"Game default", "33%", "50%", "59%", "67%", "75%", "85%", "98%", "100%"};
+constexpr const char* kRatioVals[] = {"0", "0.33", "0.5", "0.59", "0.67", "0.75", "0.85", "0.98", "1.0"};
+constexpr const char* kReflNames[] = {"Full", "Reduced", "Off"};   // also Motion Blur
 constexpr const char* kReflVals[] = {"full", "reduced", "off"};
+// Accessibility
+constexpr const char* kColourBlindNames[] = {"Off", "Protanopia", "Deuteranopia", "Tritanopia"};
+constexpr double kStrengths[] = {0.25, 0.5, 0.75, 1.0};
+constexpr const char* kStrengthNames[] = {"25%", "50%", "75%", "100%"};
+int strength_get() {
+    const double v = settings().extras.picture.colour_blind_strength;
+    for (int i = 0; i < 4; ++i)
+        if (std::fabs(v - kStrengths[i]) < 0.01) return i;
+    return -1;
+}
 constexpr const char* kOnOffAoNames[] = {"On", "Off"};
 constexpr const char* kOnOffAoVals[] = {"1", "0"};
 constexpr const char* kDetailNames[] = {"Full", "Reduced"};
@@ -489,7 +512,7 @@ const Row kRows[] = {
            [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i >= 0 && i < 5 ? kAnisoNames[i] : "Other"); }),
     INI_ROW(kPageGraphics, "Scene Shading Rate", "Shades 3D surfaces once per 2 or 4 pixels. Edges and the UI stay sharp.", "nvn", "shading_rate", "off",
             kRateNames, kRateVals, rate_after),
-    // Upscaling (end of Graphics: the tab bar has no room for a fifth tab)
+    // Upscaling (end of Graphics)
     INI_ROW(kPageGraphics, "Upscaler", "Applies at once. DLSS and XeSS only when the game started with them; otherwise TAAU until the next start.", "dlss",
             "upscaler", "taau", kUpscalerNames, kUpscalerVals, upscaler_after),
     INI_ROW(kPageGraphics, "DLSS Model", "K, J, L and M are the transformer models. E and F are older and lighter. Used with DLSS.", "dlss", "preset", "default",
@@ -526,14 +549,27 @@ const Row kRows[] = {
     FN_ROW(kPageAudio, "Master Volume", "Everything the game plays. Above 100% is a boost with a limiter.", volume_count, volume_get, volume_set, volume_name),
     FN_ROW(kPageAudio, "Mute in Background", "Silent while the window is not in focus.", two, [] { return settings().audio.mute_unfocused ? 1 : 0; },
            [](int i) { edit([i](play::Settings& s) { s.audio.mute_unfocused = i == 1; }); }, onoff),
+    FN_ROW(kPageAudio, "Mono Audio", "The same sound on every speaker, for players who hear on one side only. Applies at once.", two,
+           [] { return settings().audio.mono ? 1 : 0; }, [](int i) { edit([i](play::Settings& s) { s.audio.mono = i == 1; }); }, onoff),
     FN_ROW(kPageAudio, "Output Device", "Where the sound plays. A change opens the new device within a second.", device_count, device_get,
            [](int i) { edit([i](play::Settings& s) { s.audio.device = i == 0 ? std::string("default") : devices()[static_cast<size_t>(i - 1)]; }); },
            device_name),
     FN_ROW(kPageAudio, "Speakers", "Stereo, or 5.1 surround for a receiver or surround headset. Applies on restart.", two,
            [] { return settings().audio.channels == 6 ? 1 : 0; }, [](int i) { edit([i](play::Settings& s) { s.audio.channels = i == 1 ? 6 : 2; }); },
            [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i == 1 ? "5.1 Surround" : "Stereo"); }),
+    // Accessibility (its own tab with [fefw] options_accessibility_tab, else the end of Graphics: page_of)
+    FN_ROW(kPageAccess, "Colour Blind Filter", "Moves the colour differences you can't see into ones you can. Pick your type. Applies at once.",
+           [] { return 4; }, [] { return std::clamp(settings().extras.picture.colour_blind, 0, 3); },
+           [](int i) { edit([i](play::Settings& s) { s.extras.picture.colour_blind = i; }); },
+           [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i >= 0 && i < 4 ? kColourBlindNames[i] : "Other"); }),
+    FN_ROW(kPageAccess, "Filter Strength", "How strongly the Colour Blind Filter shifts colours. Applies at once.", [] { return 4; }, strength_get,
+           [](int i) { edit([i](play::Settings& s) { s.extras.picture.colour_blind_strength = kStrengths[i]; }); },
+           [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i >= 0 && i < 4 ? kStrengthNames[i] : "Other"); }),
+    INI_ROW(kPageAccess, "Motion Blur", "Camera blur on fast moves. The game's own is already subtle and only in towns. Off can help with motion sickness. Applies on restart.", "fefw",
+            "motion_blur", "full", kReflNames, kReflVals, nullptr),
 };
 constexpr int kRowCount = static_cast<int>(std::size(kRows));
+int page_of(const Row& r) { return r.page == kPageAccess && !five_tabs() ? kPageGraphics : r.page; }
 
 int row_count(const Row& r) { return r.sec ? r.n : r.count(); }
 int row_get(const Row& r) {
@@ -1056,7 +1092,7 @@ void tab_label(::Ctx* c) {
     int32_t page = 0;
     const uint64_t out = c->x[8];
     rd(c->x[1], &page);
-    const char* name = c->x[0] == ptr(g_list.fn) ? (page >= 0 && page < kListPages && g_list.titles[page] ? g_list.titles[page] : kEmpty) : page >= 0 && page < kPages ? kTabNames[page] : kEmpty;
+    const char* name = c->x[0] == ptr(g_list.fn) ? (page >= 0 && page < kListPages && g_list.titles[page] ? g_list.titles[page] : kEmpty) : page >= 0 && page < pages() ? kTabNames[page] : kEmpty;
     const size_t len = std::min<size_t>(std::strlen(name), 22);
     uint8_t s[24] = {};
     s[0] = static_cast<uint8_t>(len * 2);
@@ -1103,9 +1139,85 @@ void menu_close(::Ctx* c) {
     if (released && after < before && rd(g_base + kUiCount, &fh) && fh) wr<int32_t>(fh + 0xfc, before);
 }
 
+// Five tabs in the width of four ([fefw] options_accessibility_tab). The tab bar part's alignment pane A_Tab lines up its visible children
+// (L_ArrowL, L_Tab00..12, L_ArrowR) by their widths, 8 apart: each tab part (214), its window Bg (214) and its text box T_Txt (174)
+// become kTabPitch / n - 8 (T_Txt 10 narrower than its tab, so "Accessibility" still fits), and A_Tab is marked for layout again. nn::ui2d::Pane: +0x8 its node in the parent's child list (prev, next), +0x20 its own child list's root node, +0x50 the size
+// (w, h), +0xb0 the name (as ObeliskChamber_wide.cpp reads them). Every pane is checked by name; anything unexpected leaves the bar as
+// the game made it, with a log line.
+constexpr float kTabPitch = 888.0f;   // what four tabs take: 4 x 222
+constexpr uint64_t kPaneNode = 0x8, kPaneChildren = 0x20, kPaneSizeW = 0x50, kPaneNameAt = 0xb0;
+bool pane_named(uint64_t pane, const char* name) {
+    char n[25] = {};
+    if (!pane || !mem::is_mapped(pane + kPaneNameAt, 24)) return false;
+    std::memcpy(n, reinterpret_cast<const void*>(pane + kPaneNameAt), 24);
+    return std::strcmp(n, name) == 0;
+}
+template <class F> int each_child(uint64_t pane, F&& f) {
+    const uint64_t root = pane + kPaneChildren;
+    uint64_t node = 0;
+    if (!rd(root + 8, &node)) return -1;
+    int n = 0;
+    for (; node && node != root && n < 64; ++n) {
+        const uint64_t child = node - kPaneNode;
+        if (!mem::is_mapped(child, kPaneNameAt + 24)) return -1;
+        f(child);
+        if (!rd(node + 8, &node)) return -1;
+    }
+    return node == root ? n : -1;
+}
+void narrow_tabs(::Ctx* c, uint64_t menu) {
+    static char path[] = "L_PageTab/A_Tab";
+    const uint64_t align = call(c, g_base + kFindAlign, {menu + kMenuLayout, ptr(path)});
+    if (!align || !pane_named(align, "A_Tab")) {
+        NXLOG_W(kTag, "options_accessibility_tab: the tab bar's A_Tab was not found; four tabs from the next opening");
+        g_narrow_failed = true;
+        return;
+    }
+    // Every pane is found first; nothing is written unless each tab has its Bg and its T_Txt.
+    struct Tab { uint64_t part = 0, bg = 0, txt = 0; };
+    std::vector<Tab> tabs;
+    bool complete = true;
+    const int children = each_child(align, [&](uint64_t pane) {
+        if (std::strncmp(reinterpret_cast<const char*>(pane + kPaneNameAt), "L_Tab", 5) != 0) return;
+        Tab t{pane};
+        each_child(pane, [&](uint64_t p) {
+            if (pane_named(p, "Bg")) t.bg = p;
+            else if (pane_named(p, "T_Txt")) t.txt = p;
+        });
+        complete = complete && t.bg && t.txt;
+        tabs.push_back(t);
+    });
+    if (children < 0 || tabs.empty() || !complete) {
+        NXLOG_W(kTag, "options_accessibility_tab: the tab bar's panes were not as expected (%d children, %zu tabs%s); four tabs from the next opening",
+                children, tabs.size(), complete ? "" : ", a tab without Bg or T_Txt");
+        g_narrow_failed = true;
+        return;
+    }
+    const float w = std::floor(kTabPitch / static_cast<float>(pages())) - 8.0f;
+    float bg_w = 0, txt_w = 0;
+    for (const Tab& t : tabs) {
+        float tw = 0, tx = 0;
+        rd(t.bg + kPaneSizeW, &tw);
+        rd(t.txt + kPaneSizeW, &tx);
+        const float pad = std::max(tw - tx, 0.0f);   // the layout's room between the window and its text (214 - 174)
+        wr<float>(t.part + kPaneSizeW, w);
+        wr<float>(t.bg + kPaneSizeW, w);
+        wr<float>(t.txt + kPaneSizeW, std::min(tx, w - std::min(pad, 10.0f)));   // the label may use the tab's width but its 5-unit edges
+        bg_w = tw, txt_w = tx;
+    }
+    call(c, g_base + kAlignUpdate, {align});
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        NXLOG_I(kTag, "options_accessibility_tab: %zu tabs narrowed from %.0f to %.0f (text box from %.0f); %d children in A_Tab", tabs.size(), bg_w, w,
+                txt_w, children);
+    }
+}
+
 // slot 84, the game's OnInit with our label function (its own reads a table of three message ids)
 void menu_init(::Ctx* c) {
     const uint64_t menu = c->x[0];
+    if (!is_list_menu(menu)) g_four_tabs = g_narrow_failed;
     uint64_t weak[2] = {0, 0};
     // the label function: an object whose first word is its vtable; the list's lives in g_list, so tab_label can tell the two apart
     uint64_t fn_local[5] = {ptr(&g_fvt[2]), 0, 0, 0, 0};
@@ -1119,6 +1231,7 @@ void menu_init(::Ctx* c) {
     const uint64_t layer = call(c, g_mvt[2 + kMSlotLayer], {menu}) & 0xffffffffull;
     call(c, g_base + kSetupText, {menu + kMenuTab, ptr(weak), ptr(fn), layer, 4, 5});
     if (weak[1]) call(c, g_base + kReleaseWeak, {weak[1]});
+    if (five_tabs() && !is_list_menu(menu)) narrow_tabs(c, menu);
     uint64_t info = 0, counter = 0;
     if (rd(g_base + kMapInfo, &info) && info) call(c, g_base + kMapNotify, {info, 15});
     int32_t count = 0;
@@ -1413,13 +1526,13 @@ void build_ours(::Ctx* c, uint64_t menu, int screen) {
         g_list_pos.menu = 0, g_list_pos.pos.clear(), g_list_pos_at = {};          // the old list's rows are gone: positions read again
         g_list_opened_at = std::chrono::steady_clock::now();
     } else
-        for (int i = 0; i < kRowCount; ++i) g_entries[i].page = row_shown(kRows[i]) ? static_cast<uint8_t>(kRows[i].page) : 0xff;   // 0xff: on no tab
+        for (int i = 0; i < kRowCount; ++i) g_entries[i].page = row_shown(kRows[i]) ? static_cast<uint8_t>(page_of(kRows[i])) : 0xff;   // 0xff: on no tab
     wr<uint64_t>(menu, ptr(list ? &g_mvt2[2] : &g_mvt[2]));
-    wr<int32_t>(menu + kMenuTab, list ? std::clamp(g_list.pages, 1, kListPages) - 1 : kPages - 1);   // the last tab's index
+    wr<int32_t>(menu + kMenuTab, list ? std::clamp(g_list.pages, 1, kListPages) - 1 : pages() - 1);   // the last tab's index
     wr<int32_t>(menu + kMenuCount, 0);                     // no entries of the game's table
     if (!list) {
         int32_t zero = 0;                                  // a cursor slot for each tab past the game's three
-        for (int t = 3; t < kPages; ++t) {
+        for (int t = 3; t < pages(); ++t) {
             call(c, g_base + kVecAppend, {menu + kMenuCursorA, 1, ptr(&zero)});
             call(c, g_base + kVecAppend, {menu + kMenuCursorB, 1, ptr(&zero)});
         }
@@ -1438,7 +1551,7 @@ void build_ours(::Ctx* c, uint64_t menu, int screen) {
         call(c, g_base + kAddItem, {menu, item});
     }
     if (list) NXLOG_I(kTag, "pick list \"%s\" is open: %d rows on %d tab(s)", g_list.titles[0] ? g_list.titles[0] : "", rows, std::clamp(g_list.pages, 1, kListPages));
-    else if (g_opened.fetch_add(1) == 0) NXLOG_I(kTag, "the native Recomp Options screen is open: %d rows on %d tabs", kRowCount, kPages);
+    else if (g_opened.fetch_add(1) == 0) NXLOG_I(kTag, "the native Recomp Options screen is open: %d rows on %d tabs", kRowCount, pages());
 }
 // slot 128 of the game's Options menu: its rows, or ours
 void menu_build(::Ctx* c) {
@@ -1516,7 +1629,7 @@ void optmenu_frame() {
         g_list_entry[i].label_mid = g_list_entry[i].help_mid = ptr(kEmpty);
     }
     for (int i = 0; i < kRowCount; ++i) {
-        g_entries[i].page = static_cast<uint8_t>(kRows[i].page);
+        g_entries[i].page = static_cast<uint8_t>(page_of(kRows[i]));
         g_entries[i].type = 1;
         g_entries[i].label_mid = g_entries[i].help_mid = ptr(kEmpty);
     }

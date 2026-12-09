@@ -38,7 +38,12 @@ class Config(GameConfig):
     # returns). tregs changes the control flow clang sees in ~40 % of the functions it touches: build PGO with a profile of tregs code.
     # 'loopbar': a compiler memory barrier on every loop back edge (lift/a64.py Fn.jump), so a polling loop re-reads guest memory each pass
     # once flags and temporaries live in locals (big win #7, after Savage Wind's boot hang). No instruction is emitted.
-    opt = ('flags', 'vstore', 'tregs', 'loopbar')
+    # 'nvlocal': x19..x28 in function locals, never synced with the context at calls (opt.callee_saved_local; PR 331: laptop two
+    # batches areas 1 / 3 / 5 +2.8..+4.4 %, desktop area 1 +2.5 %, ranges apart; exe -6 %). NXRECOMP_OPT without it turns it off.
+    opt = ('flags', 'vstore', 'tregs', 'loopbar', 'nvlocal')
+    # the two callers of the region attachment's getRTTI (main 0x1b450) that portrait_full's full_rtti_wrap (runtime
+    # ObeliskChamber_wide.cpp, through the function table) reads x19 / x24 of: the capture setup and the per-frame corner read
+    nvlocal_plain = (0x71019434a0, 0x710194acc0)
     # nnSdk 22.2.0's C string routines run natively (cxx.h hle_*; same results, checked against the lifted routines by
     # recomp/tests/hle_libc_test.cpp). Address: (body, the routine's first instruction words).
     inline_replace = {
@@ -91,6 +96,11 @@ class Config(GameConfig):
         0x750015d480: ('nx_hle_sa_free(c, NX_ORIG);', (0xd503237f, 0xd100c3ff, 0xa9017bfd, 0xa9024ff4)),               # Free
         0x750015d520: ('nx_hle_sa_reallocate(c, NX_ORIG);', (0xb7f80882, 0xd503237f, 0xd10103ff, 0xa9017bfd)),         # Reallocate
         0x750015d810: ('nx_hle_sa_get_size_of(c, NX_ORIG);', (0xd503237f, 0xa9bd7bfd, 0xf9000bf5, 0xa9024ff4)),        # GetSizeOf
+        # the world job system (game-build/fefw/src/fefw_hle.cpp): the group job's claim loop natively behind FEFW_HLE_JOB_GROUPS (unset / 0: the
+        # lifted original; 1: same claims; 2: one component per claim), and Drain / Wait timed (lifted originals) behind FEFW_HLE_JOB_STATS
+        0x7100a9bb60: ('nx_hle_job_group_invoke(c, NX_ORIG);', (0xd503237f, 0xa9bc7bfd, 0xa9015ff8, 0xa90257f6)),   # GroupCallable::Invoke
+        0x710197e6e0: ('nx_hle_job_drain(c, NX_ORIG);', (0xd503237f, 0xa9bc7bfd, 0xf9000bf7, 0xa90257f6)),          # JobContext::Drain
+        0x710197e800: ('nx_hle_job_wait(c, NX_ORIG);', (0xd503237f, 0xa9bb7bfd, 0xf9000bf9, 0xa9025ff8)),           # JobContext::Wait
     }
     # hot code packed together (guest entries from the perf push's profiles, hottest first; see hot.txt's header)
     hot_order = 'hot.txt'

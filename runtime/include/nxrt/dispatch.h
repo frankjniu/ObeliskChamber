@@ -14,6 +14,9 @@ namespace nxrt {
 
 // ---- lifted functions ----------------------------------------------------------------------------------------------
 // Registration may happen at any time (module load); lookups are lock free and safe against concurrent registration.
+// A native function registered over a guest one sees its caller's x19..x28 in the context only where the caller keeps the plain code:
+// under the lifter mode 'nvlocal' (on for fefw) most lifted functions keep them in locals. One that reads them (outside the
+// AAPCS64) needs its callers in the game config's nvlocal_plain.
 void fn_register(uint64_t guest_addr, GuestFn fn);
 GuestFn fn_lookup(uint64_t guest_addr);
 size_t fn_count();

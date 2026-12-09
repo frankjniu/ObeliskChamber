@@ -1,6 +1,8 @@
 import { api, esc, icon, refreshIcons, toast, errText } from '../util.js';
+import { makeBugReport } from '../bugreport.js';
 import { t } from '../i18n.js';
 import { statusText, stepTitle } from '../rusttext.js';
+import { countOn } from '../experimental.js';
 
 const hex = (c) => '0x' + (c >>> 0).toString(16).toUpperCase().padStart(8, '0');
 
@@ -42,6 +44,7 @@ function reportHtml(s) {
       ${files.length ? `<div class="row wrap" style="margin-top: var(--space-4)">${files
         .map((f) => `<button class="btn" data-open="${esc(f.name)}">${icon('file-text')}${esc(f.name)}${f.fresh && f.name !== 'ObeliskChamber.log' ? esc(t('play.fileNew')) : ''}</button>`)
         .join('')}</div>` : ''}
+      ${s.crashed ? `<div class="row" style="margin-top: var(--space-4)"><button class="btn" id="bug-report" data-help="${esc(t('about.report.text'))}">${icon('archive')}${esc(t('about.report.make'))}</button></div>` : ''}
     </div>`;
 }
 
@@ -74,6 +77,7 @@ function savesHtml(sv, running, busy) {
         <select id="saves-pick" aria-label="${esc(t('play.saves.pick'))}" ${dis}>${opts}</select>
         <button class="btn" id="saves-restore" data-help="${esc(t('play.saves.restoreHint'))}" ${dis}>${icon('history')}${esc(t('play.saves.restore'))}</button>
       </div>` : ''}
+      ${sv.auto_error ? `<div class="banner warn">${icon('triangle-alert')}<div>${esc(t('play.saves.autoFailed', { error: sv.auto_error }))}</div></div>` : ''}
       ${sv.elsewhere ? `<div class="banner info">${icon('info')}<div>${esc(t('play.saves.elsewhere', { path: sv.elsewhere }))}</div></div>` : ''}
       <p class="faint">${esc(t('play.saves.note'))}</p>
     </div>`;
@@ -90,6 +94,8 @@ export async function render(el, ctx) {
   let addingSteam = false;
   let saves = ov.repo_ok ? await api('saves_info').catch(() => null) : null;
   let savesBusy = false;
+  // Experimental features turned on (settings Experimental tab): a chip by the install title says how many.
+  const expOn = ov.repo_ok ? await api('read_settings').then((d) => countOn(d.game || {})).catch(() => 0) : 0;
   async function savesAct(fn, okText) {
     savesBusy = true;
     draw();
@@ -110,6 +116,7 @@ export async function render(el, ctx) {
     if (!ov.repo_ok) problems.push(t('play.problemRepo'));
     else if (!cfg.dump_dir) problems.push(t('play.problemNoDump'));
     else if (!chosen) problems.push(t('play.problemBadDump', { path: cfg.dump_dir, errors: report.errors.join(' ') }));
+    else if (!setup.complete && ov.exe_gone && setup.progress.state !== 'running') problems.push(t('play.exeGone'));
     else if (!setup.complete) problems.push(t(setup.progress.state === 'running' ? 'play.problemSetupRunning' : 'play.problemSetupUnfinished'));
     const ready = problems.length === 0;
     const left = setup ? setup.steps.filter((x) => x.state !== 'done').map((x) => stepTitle(x)) : [];
@@ -119,13 +126,14 @@ export async function render(el, ctx) {
     el.innerHTML = `
       <div class="page">
         ${problems.map((p) => `<div class="banner danger">${icon('circle-x')}<div>${esc(p)}</div></div>`).join('')}
+        ${ov.not_writable ? `<div class="banner danger">${icon('circle-x')}<div>${esc(t('common.notWritable', { path: ov.game_dir }))}</div></div>` : ''}
 
         <button id="play" tabindex="-1" hidden ${ready && !running ? '' : 'disabled'}></button>
         ${buildHtml(status)}
         ${reportHtml(status)}
 
         <div class="card">
-          <h2>${icon('hard-drive')}${esc(t('play.install'))}${ready || running || status.state === 'exited' ? statusChip(status) : ''}<span class="grow"></span>${problems.length && ov.repo_ok ? `<button class="btn primary" id="to-setup">${icon(chosen ? 'hammer' : 'folder-open')}${esc(t(chosen ? 'play.openSetup' : 'play.chooseFiles'))}</button>` : ''}</h2>
+          <h2>${icon('hard-drive')}${esc(t('play.install'))}${ready || running || status.state === 'exited' ? statusChip(status) : ''}${expOn ? `<button class="chip warn" id="exp-chip" data-help="${esc(t('play.expOnHint'))}">${icon('flask-conical')}${esc(expOn === 1 ? t('play.expOnOne') : t('play.expOn', { count: expOn }))}</button>` : ''}<span class="grow"></span>${problems.length && ov.repo_ok ? `<button class="btn primary" id="to-setup">${icon(chosen ? 'hammer' : 'folder-open')}${esc(t(chosen ? 'play.openSetup' : 'play.chooseFiles'))}</button>` : ''}</h2>
           <dl class="kv">
             <dt>${esc(t('play.gameFiles'))}</dt>
             <dd>${chosen ? `${esc(chosen.kind === 'update' ? t('common.update', { version: chosen.version }) : chosen.kind === 'base' ? t('common.baseGame') : t('common.folder'))}<div class="path">${esc(chosen.path)}</div>` : `<span class="faint">${esc(t('common.notSet'))}</span>`}</dd>
@@ -151,6 +159,7 @@ export async function render(el, ctx) {
     refreshIcons();
     el.querySelector('#play')?.addEventListener('click', () => api('play').catch((e) => toast(errText(e), 'error')));
     el.querySelector('#to-setup')?.addEventListener('click', () => ctx.go('setup'));
+    el.querySelector('#exp-chip')?.addEventListener('click', () => ctx.go('settings', { tab: 'experimental' }));
     el.querySelector('#open-dir')?.addEventListener('click', () => api('open_game_dir').catch((e) => toast(errText(e), 'error')));
     el.querySelector('#open-mods')?.addEventListener('click', () => api('open_mods_dir').catch((e) => toast(errText(e), 'error')));
     el.querySelector('#build-pipelines')?.addEventListener('click', () => api('build_pipelines', { force: false }).catch((e) => toast(errText(e), 'error')));
@@ -182,6 +191,7 @@ export async function render(el, ctx) {
       if (!path || !(await ctx.confirm(t('play.saves.importAsk', { path }), t('play.saves.import'), t('common.no')))) return;
       savesAct(() => api('saves_import', { path }), (kept) => (kept ? t('play.saves.importedKept', { name: kept.name }) : t('play.saves.imported')));
     });
+    el.querySelector('#bug-report')?.addEventListener('click', () => makeBugReport());
     el.querySelectorAll('[data-open]').forEach((b) =>
       b.addEventListener('click', () => api('open_game_file', { name: b.dataset.open }).catch((e) => toast(errText(e), 'error'))),
     );

@@ -1,0 +1,11 @@
+# Boot past "Press any button" to the title menu and stand there: for checks of the title menu itself (the save slot in use, where
+# the cursor starts). The press is smoke_continue.tt's first one (its timing works on both PCs); nothing is picked, so no save is read.
+@timeout 0
+@at 10200
+@shot 01_title
+press A
+@at 19900
+@shot 02_menu
+@sleep 5000
+@shot 03_menu_later
+@pass

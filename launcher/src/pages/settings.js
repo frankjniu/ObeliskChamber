@@ -1,13 +1,15 @@
 import { api, esc, icon, refreshIcons, toast, errText } from '../util.js';
 import { t, getLang, listLangs, setLang } from '../i18n.js';
 import { fileDetail } from '../rusttext.js';
+import { FEATURES, valueOf, valueOn, isOn, textOf } from '../experimental.js';
 
 /*
  * Settings schema. Every key is described in runtime/docs/CONFIG.md.
  *   file: "game" (ObeliskChamber.ini), "controls" (controls.ini, written by the game on its first start) or "config" (the launcher's own options);
  *   a field may give its own `file`, which wins over its section's
- * Types: select, toggle, size, autonum, range (0 to `max`, default 1, shown as a percentage), path, text, number, language. A toggle with `on` / `off` writes those words
- * instead of 1 / 0 (`off`, 0, false or no read as off, anything else as on).
+ * Types: select, toggle, size, autonum, range (0 to `max`, default 1, shown as a percentage), path, text, number, language, exp. A toggle with `on` / `off` writes those words
+ * instead of 1 / 0 (`off`, 0, false or no read as off, anything else as on). An `exp` field is an experimental feature (src/experimental.js): ticked, it writes the
+ * entry's `on` value; unticked, it takes the key out of ObeliskChamber.ini, so the key's default applies again.
  * Text is a key into src/locales: `label` and `hint` are always translated, and an option name that contains a dot is a key
  * too (a plain name such as "720p" or "DLAA" is shown as it is).
  */
@@ -32,12 +34,12 @@ const SECTIONS = [
       { id: 'ultrawide', type: 'toggle', label: 'settings.ultrawide.label', sec: 'fefw', key: 'ultrawide', def: 'auto', on: 'auto', off: 'off',
         onLabel: 'settings.ultrawide.auto', offLabel: 'settings.ultrawide.off', hint: 'settings.ultrawide.hint', note: 'ultrawide' },
       { id: 'render_ratio', type: 'select', label: 'settings.renderRatio.label', sec: 'fefw', key: 'render_ratio', def: '0',
-        options: [['0', 'settings.renderRatio.game'], ['0.5', '50%'], ['0.67', '67%'], ['0.75', '75%'], ['1.0', 'settings.renderRatio.full']],
+        options: [['0', 'settings.renderRatio.game'], ['0.5', '50%'], ['0.67', '67%'], ['0.75', '75%'], ['0.98', '98%'], ['1.0', 'settings.renderRatio.full']],
         hint: 'settings.renderRatio.hint' },
       { id: 'sr_tier', type: 'select', label: 'settings.srTier.label', sec: 'fefw', key: 'render_ratio', def: '0',
         options: [['0', 'settings.srTier.game'], ['0.33', 'settings.srTier.ultraPerformance'], ['0.5', 'settings.srTier.performance'],
           ['0.59', 'settings.srTier.balanced'], ['0.67', 'settings.srTier.quality'], ['0.75', 'settings.srTier.ultraQuality'],
-          ['0.85', 'settings.srTier.highQuality'], ['1.0', 'settings.srTier.dlaa']],
+          ['0.85', 'settings.srTier.highQuality'], ['0.98', 'settings.srTier.nearNative'], ['1.0', 'settings.srTier.dlaa']],
         hint: 'settings.srTier.hint' },
       { id: 'quality', type: 'select', label: 'settings.quality.label', sec: 'fefw', key: 'quality', def: 'console',
         options: [['console', 'settings.quality.console'], ['docked', 'settings.quality.docked'], ['handheld', 'settings.quality.handheld']] },
@@ -179,7 +181,16 @@ const SECTIONS = [
       ...(IS_LINUX ? [{ id: 'runner', type: 'text', label: 'settings.runner.label', sec: '', key: 'runner', def: '', placeholder: 'settings.runner.placeholder', hint: 'settings.runner.hint' }] : []),
     ],
   },
+  {
+    // Off-by-default features players may try (runtime/docs/experimental.json, also the game's F1 > Experimental tab). Last, so the
+    // everyday tabs keep their places. Drawn by expHtml below: a warning, Turn all off, then one row per feature by group.
+    title: 'settings.sec.experimental', tab: 'settings.tab.experimental', icon: 'flask-conical', file: 'game', experimental: true,
+    fields: FEATURES.map((e) => ({ id: `exp.${e.section}.${e.key}`, type: 'exp', sec: e.section, key: e.key, exp: e })),
+  },
 ];
+const EXP_TAB = SECTIONS.findIndex((s) => s.experimental);
+const EXP_GROUPS = [['speed', 'settings.exp.group.speed'], ['picture', 'settings.exp.group.picture'], ['amd_intel', 'settings.exp.group.amdIntel']];
+const VENDOR_NAMES = { nvidia: 'NVIDIA', amd: 'AMD', intel: 'Intel' };
 
 // The graphics presets: the same table as runtime/games/ObeliskChamber/ObeliskChamber_presets.h (and runtime/docs/CONFIG.md). A preset sets
 // these fields of the Picture tab; render_ratio and sr_tier are one key shown twice, so both move.
@@ -239,7 +250,9 @@ const fwd = (s) => String(s).trim().replace(/\\/g, '/');
 const optName = (label) => (String(label).includes('.') ? t(label) : label);
 
 export async function render(el, ctx) {
-  const [cfg, status] = await Promise.all([api('get_config'), api('game_status')]);
+  const [cfg, status, gpu] = await Promise.all([api('get_config'), api('game_status'), api('gpu_status').catch(() => null)]);
+  if (ctx.tab === 'experimental' && EXP_TAB >= 0) openTab = EXP_TAB;   // the Play page's "experimental features on" chip
+  let showAll = false;   // rows meant for another GPU vendor can be ticked too
   const data = await api('read_settings').catch(() => ({ game_dir: '', game: {}, controls: {}, controls_exists: false }));
   const files = { game: data.game, controls: data.controls, config: { repo_dir: cfg.repo_dir, game_dir: cfg.game_dir, jobs: String(cfg.jobs || 0), minimize_on_play: cfg.minimize_on_play ? '1' : '0', build_pipelines: cfg.build_pipelines ? '1' : '0', game_art: cfg.game_art ? '1' : '0', runner: cfg.runner || '', mods_browse: cfg.mods_browse ? '1' : '0', mods_registry: cfg.mods_registry || '', save_backups: cfg.no_save_backups ? '0' : '1' } };
   const exists = { game: true, controls: data.controls_exists, config: true };
@@ -262,6 +275,7 @@ export async function render(el, ctx) {
     number: (f) => String(get(f, f.key, f.def)),
     language: () => getLang(),
     preset: () => '',   // shown from the fields it sets (presetOf), never stored
+    exp: (f) => isOn(f.exp, files.game),
   };
   const WRITE = {
     select: (f, x) => [[f.sec, f.key, x]],
@@ -279,6 +293,7 @@ export async function render(el, ctx) {
     number: (f, x) => [[f.sec, f.key, String(clamp(parseInt(x, 10) || 0, f.min, f.max))]],
     language: () => [],
     preset: () => [],
+    exp: (f, x) => [[f.sec, f.key, x ? f.exp.on : null]],   // null: take the key out
   };
 
   const all = SECTIONS.flatMap((s) => s.fields.map((f) => ({ file: s.file, ...f })));   // a field may name a file of its own
@@ -339,7 +354,7 @@ export async function render(el, ctx) {
   // One tab per section, as the game's Settings; the open one survives a redraw.
   let tab = Math.min(openTab, SECTIONS.length - 1);
   const step = (dir) => `<button class="step" tabindex="-1" data-step="${dir}" aria-hidden="true">${dir < 0 ? '\u00AB' : '\u00BB'}</button>`;
-  const stepped = (f) => ['select', 'rate', 'toggle', 'language', 'preset'].includes(f.type);
+  const stepped = (f) => ['select', 'rate', 'toggle', 'language', 'preset', 'exp'].includes(f.type);
 
   // A line under a field that says what the chosen values mean together (warn: shown as a warning).
   const NOTES = {
@@ -377,6 +392,46 @@ export async function render(el, ctx) {
       <div class="control">${stepped(f) ? step(-1) : ''}${CONTROL[f.type](f, model[f.id])}${stepped(f) ? step(1) : ''}</div>
     </div>`;
 
+  // ----- the Experimental tab -----
+  /** A row meant for other GPUs than the one the game last ran on (<exe>_gpu.json); unknown before the first run. */
+  const otherVendor = (e) => !!(gpu && gpu.vendor && e.vendors.length && !e.vendors.includes(gpu.vendor));
+  const expFieldHtml = (f) => {
+    const e = f.exp;
+    const tx = textOf(e, getLang());
+    const now = valueOf(e, files.game);
+    const notes = [];
+    if (e.vendors.length) {
+      const names = e.vendors.map((v) => VENDOR_NAMES[v] || v).join(' / ');
+      notes.push(otherVendor(e) ? `<span class="status-warn">${esc(t('settings.exp.otherVendor', { vendors: names, gpu: gpu.name }))}</span>`
+        : gpu && gpu.vendor ? esc(t('settings.exp.forVendor', { vendors: names })) : esc(t('settings.exp.gpuUnknown', { vendors: names })));
+    }
+    if (now !== undefined && valueOn(e, now) && e.compare !== 'bool' && String(now).trim().toLowerCase() !== String(e.on).toLowerCase())
+      notes.push(esc(t('settings.exp.byHand', { value: now })));
+    if (e.setup) notes.push(`<span class="status-warn">${esc(t('settings.exp.needsSetup'))}</span>`);
+    const locked = (otherVendor(e) && !showAll) ? 'disabled' : '';
+    const x = model[f.id];
+    return `
+    <div class="field" data-help="${esc(tx.help)}">
+      <label class="name">${esc(tx.title)}<span class="hint">${esc(tx.help)}</span><span class="hint">${esc(t('settings.exp.tested', { text: tx.tested }))}</span>${notes.map((n) => `<span class="hint">${n}</span>`).join('')}</label>
+      <div class="control">${step(-1)}<label class="switch"><input type="checkbox" data-f="${f.id}" ${x ? 'checked' : ''} ${locked}>${esc(t(x ? 'common.on' : 'common.off'))}</label>${step(1)}</div>
+    </div>`;
+  };
+  const expHtml = (sec) => {
+    const anyOn = sec.fields.some((f) => model[f.id]);
+    const anyOther = sec.fields.some((f) => otherVendor(f.exp));
+    const groups = EXP_GROUPS.map(([g, label]) => {
+      const rows = sec.fields.filter((f) => f.exp.group === g);
+      return rows.length ? `<h3 class="exp-group">${esc(t(label))}</h3>${rows.map(expFieldHtml).join('')}` : '';
+    }).join('');
+    return `
+      <div class="banner warn">${icon('flask-conical')}<div>${esc(t('settings.exp.banner'))}</div></div>
+      <div class="row wrap">
+        <button class="btn" id="exp-all-off" ${anyOn ? '' : 'disabled'}>${icon('power-off')}${esc(t('settings.exp.allOff'))}</button>
+        ${anyOther ? `<label class="switch"><input type="checkbox" id="exp-show-all" ${showAll ? 'checked' : ''}>${esc(t('settings.exp.showAll'))}</label>` : ''}
+      </div>
+      <div class="fields">${groups}</div>`;
+  };
+
   const barText = (n) => (n ? (n > 1 ? t('common.unsavedMany', { count: n }) : t('common.unsavedOne')) : t('common.noChanges'));
 
   function draw() {
@@ -390,7 +445,7 @@ export async function render(el, ctx) {
         </div>
         ${status.state === 'running' ? `<div class="banner warn">${icon('triangle-alert')}<div>${esc(t('settings.gameRunning'))}</div></div>` : ''}
         ${!data.controls_exists ? `<div class="banner info">${icon('info')}<div>${esc(t('settings.noControlsBefore'))}<code>${esc(data.game_dir)}</code>${esc(t('settings.noControlsAfter'))}</div></div>` : ''}
-        <div class="fields">${sec.fields.map((f) => fieldHtml({ file: sec.file, ...f })).join('')}</div>
+        ${sec.experimental ? expHtml(sec) : `<div class="fields">${sec.fields.map((f) => fieldHtml({ file: sec.file, ...f })).join('')}</div>`}
       </div>`;
     refreshIcons();
     bind();
@@ -420,7 +475,7 @@ export async function render(el, ctx) {
         if (r) r.value = x;
         const out = el.querySelector(`[data-readout="${f.id}"]`);
         if (out) out.textContent = `${x}${optName(f.unit || '%')}`;
-      } else if (f.type === 'toggle') {
+      } else if (f.type === 'toggle' || f.type === 'exp') {
         const c = el.querySelector(`[data-f="${f.id}"]`);
         if (c) c.checked = !!x;
       } else if (f.type === 'preset') {
@@ -500,8 +555,21 @@ export async function render(el, ctx) {
     el.querySelectorAll('[data-f]').forEach((input) => {
       const f = byId[input.dataset.f];
       const part = input.dataset.part;
-      const onChange = () => {
+      const onChange = async () => {
         const v = input.type === 'checkbox' ? input.checked : input.value;
+        // The first experimental feature a player ever turns on asks first (launcher.json experimental_ack).
+        if (f.type === 'exp' && v && !cfg.experimental_ack) {
+          if (!(await ctx.confirm(t('settings.exp.confirm'), t('settings.exp.confirmYes'), t('common.no')))) {
+            input.checked = false;
+            return;
+          }
+          try {
+            await api('save_config', { config: { ...cfg, experimental_ack: true } });
+            cfg.experimental_ack = true;
+          } catch (e) {
+            toast(errText(e), 'error');
+          }
+        }
         if (part) model[f.id] = { ...model[f.id], [part]: v };
         else model[f.id] = f.type === 'range' ? parseInt(v, 10) : v;
         if (f.type === 'language') {
@@ -536,6 +604,14 @@ export async function render(el, ctx) {
         }
       };
       input.addEventListener(input.type === 'range' || input.type === 'text' || input.type === 'number' ? 'input' : 'change', onChange);
+    });
+    el.querySelector('#exp-all-off')?.addEventListener('click', () => {
+      for (const f of all) if (f.type === 'exp') model[f.id] = false;
+      draw();
+    });
+    el.querySelector('#exp-show-all')?.addEventListener('change', (ev) => {
+      showAll = ev.target.checked;
+      draw();
     });
     el.querySelectorAll('[data-browse]').forEach((b) =>
       b.addEventListener('click', async () => {
@@ -600,6 +676,8 @@ export async function render(el, ctx) {
           cfgNew.no_save_backups = value !== '1'; // stored inverted, so a launcher.json without it makes backups
         } else if (f.file === 'config') {
           cfgNew[key] = key === 'minimize_on_play' || key === 'game_art' || key === 'build_pipelines' || key === 'mods_browse' ? value === '1' : key === 'jobs' ? parseInt(value, 10) || 0 : key === 'runner' || key === 'mods_registry' ? String(value).trim() : fwd(value);
+        } else if (value === null) {
+          edits.push({ file: f.file, section: sec, key, value: '', remove: true });   // an experimental feature turned off
         } else {
           edits.push({ file: f.file, section: sec, key, value });
         }

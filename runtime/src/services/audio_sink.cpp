@@ -25,6 +25,7 @@ std::shared_ptr<AudioSink> g_sink;
 
 std::atomic<float> g_volume{1.0f};
 std::atomic<bool> g_muted{false};
+std::atomic<bool> g_mono{false};
 std::once_flag g_volume_once;
 
 float clamp_volume(float v) { return v < 0.0f ? 0.0f : (v > kMaxVolume ? kMaxVolume : v); }
@@ -84,15 +85,24 @@ std::shared_ptr<AudioSink> sink() {
         if (want == "paced") {
             chosen = make_paced_sink(config_get_double("audio", "paced_ppm", 0.0));
         } else if (want == "xaudio2" || want == "auto") {
+            // The real open comes with the first frames; the probe below only finds out whether a device is there. With gap_fades it
+            // asks for the channel count the renderer will use (audio.cpp configured_channels), so a 5.1 start keeps the probe too.
+            const bool fades = config_get_bool("audio", "gap_fades", false);
+            const bool spatial = config_get_bool("audio", "spatial", false);
+            const uint32_t probe_channels = fades && !spatial && config_get_int("audio", "channels", 2) == 6 ? 6u : 2u;
             chosen = make_xaudio2_sink();
             if (!chosen) {
                 NXLOG_W("audio", "XAudio2 is not available: using the null sink (no sound)");
-            } else if (!chosen->open(48000, 2)) {   // the real open comes with the first frames; this only finds out whether a device is there
+            } else if (!chosen->open(48000, probe_channels) && (probe_channels == 2 || !chosen->open(48000, 2))) {
+                // (a 6-channel probe that fails is tried again at 2, as without gap_fades, before giving up on the device)
                 NXLOG_W("audio", "XAudio2 cannot open an output device: using the null sink (no sound)");
                 chosen.reset();
-            } else {
+            } else if (!fades || spatial) {
                 chosen->close();
-            }
+            }  // with gap_fades the probe stays open and the first real open at the same format keeps it (one device open at start);
+               // with spatial on it is closed: the XAudio2 sink is then only the fallback, opened when spatial can't play
+            // [audio] spatial = on (off by default): Windows spatial audio, with the XAudio2 sink as its fallback.
+            if (chosen && spatial) chosen = make_spatial_sink(chosen);
         } else if (want != "null") {
             NXLOG_W("audio", "[audio] sink = %s is not a sink name (auto, xaudio2, paced, null): using the null sink", want.c_str());
         }
@@ -120,6 +130,24 @@ float master_volume() {
 }
 
 void set_muted(bool m) { g_muted.store(m); }
+void set_mono(bool on) { g_mono.store(on, std::memory_order_relaxed); }
+bool mono() { return g_mono.load(std::memory_order_relaxed); }
+void apply_mono(int16_t* pcm, uint32_t frames, uint32_t channels) {
+    if (!pcm) return;
+    if (channels == 2) {
+        for (uint32_t i = 0; i < frames; ++i) {
+            int16_t* f = pcm + static_cast<size_t>(i) * 2;
+            const int16_t m = static_cast<int16_t>((static_cast<int32_t>(f[0]) + f[1]) / 2);
+            f[0] = f[1] = m;
+        }
+    } else if (channels == 6) {   // FL FR FC LFE BL BR
+        for (uint32_t i = 0; i < frames; ++i) {
+            int16_t* f = pcm + static_cast<size_t>(i) * 6;
+            const int16_t m = static_cast<int16_t>((static_cast<int32_t>(f[0]) + f[1] + f[2] + f[4] + f[5]) / 5);
+            f[0] = f[1] = f[2] = f[4] = f[5] = m;
+        }
+    }
+}
 bool muted() { return g_muted.load(); }
 float effective_volume() { return g_muted.load() ? 0.0f : master_volume(); }
 

@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Our Ampere-to-SPIR-V shader translator (assembly Nx.Shaders.Translator), derived from Ryujinx's (MIT, Copyright (c) Ryujinx
+       Team and Contributors; Ryubing a82350bb77) with the same results. The sources are the folders listed below; history,
+       former patches and credits in ../README.md. The harness (../harness/SpirvHarness.csproj) references this project. -->
+
+  <PropertyGroup>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>Nx.Shaders.Translator</AssemblyName>
+    <RootNamespace>Nx.Shaders</RootNamespace>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../spirv/NxSpirv.csproj" />
+    <!-- Ampere (SM86) SASS decoder: the SassInst model the Ampere front end consumes. -->
+    <ProjectReference Include="../ampere/decoder/AmpereDecoder.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The translator's shared types (gpu accessor interface, graphics state, program info and descriptors, buffers, enums). -->
+    <Compile Include="../api/*.cs" />
+    <!-- IR types (basic blocks, operations, operands, phis, instruction and storage enums). -->
+    <Compile Include="../ir/*.cs" />
+    <!-- AST types (the structured program the structurizer builds and the back end reads). -->
+    <Compile Include="../ast/*.cs" />
+    <!-- Ampere front end: SassInst -> IR. -->
+    <Compile Include="../ampere/frontend/*.cs" />
+    <!-- SPIR-V back end: structured IR -> SPIR-V. -->
+    <Compile Include="../backend/*.cs" />
+    <!-- Structurizer: IR basic blocks -> structured AST. -->
+    <Compile Include="../structure/*.cs" />
+    <!-- IR passes (optimizer, its local passes and helpers, transforms, CFG and SSA). -->
+    <Compile Include="../passes/*.cs" />
+    <!-- Driver and bookkeeping (definitions, resources, attribute usage, emitter context, decoded program and registers). -->
+    <Compile Include="*.cs" />
+  </ItemGroup>
+
+</Project>

@@ -24,7 +24,8 @@
     "unchanged": [
      "account/*.meta"
     ]
-   }
+   },
+   "reached_play": true
   },
   "reruns": 1
  },
@@ -66,7 +67,8 @@
     "budgets": {
      "first_frame_s": 20
     },
-    "log_lacks": null
+    "log_lacks": null,
+    "reached_play": null
    }
   }
  ]

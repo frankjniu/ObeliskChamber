@@ -497,7 +497,7 @@ CS_SYNC = re.compile(r'\bguest_svc\(c, |\bnx_site_inline\(c, |\bnx_site_midhook\
 
 
 def callee_saved_local(text, nonabi=frozenset()):
-    """'nvlocal' (EXPERIMENTAL, off by default): x19..x28 in function locals that never meet the context after entry.
+    """'nvlocal' (off in GameConfig's default opt; on in fefw's since 0.4.0): x19..x28 in function locals that never meet the context after entry.
 
     AAPCS64: x19..x28 are callee-saved, so a caller may keep a value in them across a call and a callee that uses one saves the
     caller's value at entry and restores it before returning. The plain output stores them to the context before every call and

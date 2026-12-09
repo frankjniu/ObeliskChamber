@@ -41,7 +41,7 @@ import uc_replay                # noqa: E402
 from fncase import PAGE, W, X   # noqa: E402
 
 ST_NAMES = {0: 'done', 1: 'incomplete', 2: 'leaves', 3: 'trap'}
-_OPT = set((os.environ.get('NXRECOMP_OPT') or 'flags,vstore,tregs,loopbar').split(','))
+_OPT = set((os.environ.get('NXRECOMP_OPT') or 'flags,vstore,tregs,loopbar,nvlocal').split(','))   # fefw's default opt (games/fefw/config.py)
 
 
 def dead_regs(opt=None):

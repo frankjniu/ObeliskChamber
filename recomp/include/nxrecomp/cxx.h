@@ -139,6 +139,9 @@ extern "C" void nx_hle_sa_allocate_aligned(Ctx *NX_NOESC c, void (*orig)(Ctx *))
 extern "C" void nx_hle_sa_free(Ctx *NX_NOESC c, void (*orig)(Ctx *));
 extern "C" void nx_hle_sa_reallocate(Ctx *NX_NOESC c, void (*orig)(Ctx *));
 extern "C" void nx_hle_sa_get_size_of(Ctx *NX_NOESC c, void (*orig)(Ctx *));
+extern "C" void nx_hle_job_group_invoke(Ctx *NX_NOESC c, void (*orig)(Ctx *));
+extern "C" void nx_hle_job_drain(Ctx *NX_NOESC c, void (*orig)(Ctx *));
+extern "C" void nx_hle_job_wait(Ctx *NX_NOESC c, void (*orig)(Ctx *));
 
 namespace nx {
 

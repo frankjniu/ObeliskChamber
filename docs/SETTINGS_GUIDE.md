@@ -78,7 +78,7 @@ the seven keys below. If you change one of them yourself, the menus show **Custo
 | Key | Default | What it does | Change it if... |
 |---|---|---|---|
 | `output` | `console` | The game's output size: `console` (2560x1440 docked), `720p` to `2160p`, `window`, or a `WxH` | You want 4K output or an ultrawide size. The size sets the picture's shape, not the window |
-| `render_ratio` | `0` | Render size as a share of the output per side (0.25 to 1.0). `0` is the game's own 0.5 | Lower it on a slow GPU. `1.0` on a fast one: the upscaler then only anti-aliases |
+| `render_ratio` | `0` | Render size as a share of the output per side (0.25 to 1.0). `0` is the game's own 0.5 | Lower it on a slow GPU. `1.0` on a fast one: the upscaler then only anti-aliases. `0.98` looks nearly the same; with DLSS it runs DLSS's scaling mode instead of DLAA and was slightly faster at 4K (desktop, 5 runs a side) |
 | `render` | empty | A fixed render size `WxH`; wins over `render_ratio` | You want an exact size |
 | `shadow_size` | `0` | Shadow map size, 512 to 8192. `0` is the game's (2048 docked) | Lower it on a slow GPU or with little video memory; 4096 or 8192 look sharper on a fast one |
 | `quality` | `console` | `docked` keeps docked shadows and detail everywhere; `handheld` uses the console's handheld cuts | `handheld` on a slow GPU |
@@ -102,7 +102,7 @@ Texture filtering (anisotropic filtering) is `[display] anisotropy` in `controls
 | `astc_quality` | `high` | `high` sharpens textures in the background after first use and caches them | `fast` on a weak CPU to skip the background re-encode |
 | `astc_gpu` | `auto` | Textures are converted on the GPU, except on integrated GPUs (on the CPU there) | Leave it. `off` only to troubleshoot |
 | `astc_gpu_load_ms` / `astc_gpu_load_s` | `8` / `3` | For 3 s after a load, the texture queue gets at least 8 ms of GPU a frame, so textures pop in sooner | A weak GPU and the seconds after a load feel slow: `astc_gpu_load_ms = 0` restores the old behaviour |
-| `residency` | `auto` | Gives back video memory of textures no longer drawn when near the budget. Off on Intel | Leave it |
+| `residency` | `auto` | Gives back video memory of textures no longer drawn when near the budget. Off on Intel, and on NVIDIA cards with 24 GB or more (it costs some GPU time there and isn't needed). If a very long session on such a card gets slower, set it to `1` | Leave it |
 | `amd_overallocation` | `true` | On AMD, lets the game allocate past the video memory size (Windows moves the rest to system memory) | Leave it |
 
 ## Frame rate and timing
@@ -201,11 +201,26 @@ the cache, not a setting to keep. A driver update clears this cache by itself, s
 | `[nvn] replay_batch` | `16` | Calls handed to that worker at a time | Leave it |
 | `[kernel] wait_spin` | `auto` | Game threads `main` and `Basic_Worker` spin 30 µs before sleeping, cutting wake-up delay. `auto`: on with 8 or more physical cores | A laptop on battery: `false` saves a little power. 6 physical cores: try `true` |
 | `[kernel] spin_us`, `lock_spin_us`, `spin_threads`, `lock_spin_threads` | set by `wait_spin` | The spin times and the threads they apply to | Only for testing |
-| `[sched] pool` | `all` | `fast` keeps the game's threads off the E-cores on an Intel CPU with 8 P-cores and E-cores (i7/i9 12th-14th gen desktop); no effect on other CPUs yet. One test batch gained, a second was within noise | Try `fast` on such a CPU; set `all` back if it is no better |
+| `[sched] pool` | `all` | (Experimental tab) `fast` keeps the game's threads off the E-cores on an Intel CPU with 8 P-cores and E-cores (i7/i9 12th-14th gen desktop); no effect on other CPUs yet. One test batch gained, a second was within noise | Try `fast` on such a CPU; set `all` back if it is no better |
 | `[sched] starvation_lean` | `true` | A cheaper guard for starved threads | Leave it |
 | `[gfx] texture_eco` | `true` | Texture conversions off the render thread run in efficiency mode | Leave it |
 | Environment `FEFW_HLE_CULL_SCREEN`, `FEFW_HLE_CULL_LOOPS`, `FEFW_HLE_OBJECT_PASSES`, `FEFW_HLE_PHYSX_RAYCAST`, `FEFW_HLE_PHYSX_SWEEP`, `FEFW_HLE_G3D_BONES` | on | Native versions of some of the game's busiest main-thread code (culling, world object updates, collision queries, bone axes); 1-3 % more fps where the CPU is the limit | Something looks or behaves wrong (objects popping, walking through walls, twisted limbs): set the matching one to `0` before starting the game (Steam: `FEFW_HLE_G3D_BONES=0 %command%`) and report it. A mod that patches one of these functions keeps the game's own code automatically |
 | Environment `FEFW_HLE_SMALL_ALLOC` | on | The game's many tiny memory requests are served by our own code; loads about 5-10 % shorter | The game crashes or behaves wrong after a load: set `FEFW_HLE_SMALL_ALLOC=0` before starting the game (Steam: `FEFW_HLE_SMALL_ALLOC=0 %command%`), and if that helps, report it |
+
+## Experimental features
+
+Some features are finished but not tested widely enough to be on for everyone. They are off by default and listed together in one place:
+**Settings > Experimental** in the launcher and the **Experimental** tab of the F1 menu (the same list, from
+`runtime/docs/experimental.json`). Each row says what it does, how it was tested and which GPUs it is meant for; rows for another GPU maker
+are greyed out in the launcher once the game has run once (it records the GPU in `ObeliskChamber_gpu.json`).
+
+- Turning a row on writes its key into `ObeliskChamber.ini`; turning it off removes the key again, so the normal default applies.
+  **Turn all off** removes every one of them.
+- Most need a restart of the game; the F1 tab says so on the row. `[sched] pool = fast` (performance cores only, hybrid CPUs) is one of them. `[setup] intel_shaders` needs **Set up** run again, so it is shown in
+  the launcher only.
+- When any is on, the log's first lines, the freeze dump and the crash report list them, and the launcher's Play page shows a chip.
+  Turn them off before reporting a bug, unless the bug is about one of them.
+- A feature stays in the list for at most two releases: by then it becomes a normal setting or is removed.
 
 ## GPU work (`[nvn]`)
 
@@ -225,9 +240,9 @@ All of these are on by default on NVIDIA and AMD. On Intel, `[gfx] intel_compat`
 | `int_view_nearest` | `true` | Integer textures get the unfiltered sampler Vulkan requires | Leave it |
 | `camera_patch_cached` | `true` | Faster camera block patching with an upscaler | Leave it |
 | `reaper` | `true` | Vulkan objects are destroyed on a low-priority thread instead of the render thread | Leave it |
-| `split_submit_ms` | `0` (off) | Long submissions go to the GPU in parts, so the GPU starts sooner | A CPU-bound PC with waits on the GPU: try `2` |
+| `split_submit_ms` | `0` (off) | Long submissions go to the GPU in parts, so the GPU starts sooner (Experimental tab) | A CPU-bound PC with waits on the GPU: try `2` |
 | `narrow_pass_conflicts`, `narrow_copy_barriers` | `true` | Barriers between passes on the same target and after texture copies wait only for that kind of work (GPU time -2% at 4K on an RTX 3090 Ti) | Corrupted pictures: `false` and report it |
-| `narrow_transfer_pass_ends`, `narrow_shadow_barriers`, `narrow_update_barriers` | `false` | The same for barriers around copies, clears, compute shadow copies and uniform updates. No gain measured on NVIDIA | AMD or Intel testers: try `true` and compare |
+| `narrow_transfer_pass_ends`, `narrow_shadow_barriers`, `narrow_update_barriers` | `false` | The same for barriers around copies, clears, compute shadow copies and uniform updates. No gain measured on NVIDIA | AMD or Intel testers: turn them on in the Experimental tab and compare |
 | `stat_counters` | `always` | The game's statistics counters are written every time (`once` saved 30 µs a frame but could hang) | Leave it |
 | `shading_rate` | unset | Coarser shading for chosen draws | Expert use; see CONFIG.md |
 
@@ -237,17 +252,29 @@ All of these are on by default on NVIDIA and AMD. On Intel, `[gfx] intel_compat`
 |---|---|---|---|
 | `[gfx] intel_compat` | `auto` | On every Intel GPU: turns off `lean_draws`, `residency`, `batch_ubo_updates`, `feedback_levels` and `depth_ro_sticky`, and uses full barriers. These lost the GPU at the title screen on Arc (issue #81) | Only to test on Intel: `0`. Any of those keys set by hand still wins |
 | `[nvn] pool_slabs` | `auto` | Small memory pools share one 16 MiB import. Off on Intel | Leave it |
-| `[setup] intel_shaders` | `false` | Set up translates the shaders the way Ryujinx does for Intel GPUs: 64-bit float math done in 32-bit, no barriers inside branches (issue #81) | Intel Arc or iGPU testers only: set `true` in `ObeliskChamber.ini`, then press **Set up** (it translates every shader again). Report whether the game gets further than before |
+| `[setup] intel_shaders` | `false` | Set up translates the shaders the way Ryujinx does for Intel GPUs: 64-bit float math done in 32-bit, no barriers inside branches (issue #81) | Intel Arc or iGPU testers only: turn it on in the launcher's Experimental tab (or set `true` in `ObeliskChamber.ini`), then press **Set up** (it translates every shader again). Report whether the game gets further than before |
 
 ## AMD testing (`[gfx]`)
 
-Both keys are off by default and meant for testing on AMD Radeon cards. Turn on one at a time and compare the frame rate and the picture
+Both keys are off by default, listed in the Experimental tab, and meant for testing on AMD Radeon cards. Turn on one at a time and compare the frame rate and the picture
 (an A/B with `tools/perf/ab_run.ps1` if you can), then report it.
 
 | Key | Default | What it does | Change it if... |
 |---|---|---|---|
 | `rt_no_storage` | `false` | Render targets the game marked compressible are made without storage usage, so AMD's colour compression can stay on | An AMD tester: try `true`. A missing effect or black area means a shader did store to one: report it with the log |
 | `image_format_lists` | `false` | Images that are viewed in a second format name those formats when they are made, which also lets the driver keep compression | An AMD tester: try `true` |
+
+## Accessibility
+
+**Recomp Options > Accessibility** (and Mono Audio under **Audio**). The colour filter and mono apply at once; motion blur at the next start.
+
+| Key | Default | What it does | Change it if... |
+|---|---|---|---|
+| `[picture] colour_blind` | `off` | Moves the colour differences your type of colour blindness hides into ones you can see (`protanopia`, `deuteranopia`, `tritanopia`). Greys stay grey; the UI is filtered too | You are colour blind and find colours hard to tell apart |
+| `[picture] colour_blind_strength` | `1` | How much of that shift is applied (0 to 1) | The colours look too strong: try `0.5` |
+| `[fefw] motion_blur` | `full` | The camera motion blur: `full`, `reduced` (half) or `off` | Motion sickness, or you just prefer a sharper picture in motion |
+| `[audio] mono` (`controls.ini`) | `0` | The same sound on every speaker | You hear on one side only, or use one earbud |
+| `[fefw] options_accessibility_tab` | `true` | Recomp Options has the Accessibility tab (five narrower tabs) | `false` puts these rows at the end of Graphics, four tabs as before |
 
 ## Menus, sound and quality of life
 
@@ -269,6 +296,8 @@ when `ObeliskChamber.ini` doesn't set the same key.
 | `[fps] show` | `0` | Frame rate counter (F2) | You want it on at start |
 | `[audio] volume` | `1.0` | Master volume, up to `2.0` (200 %) | Taste |
 | `[audio] channels` | `2` | `6` for 5.1 speakers | You have 5.1 |
+| `[audio] spatial` | `false` | `true` plays through Windows spatial audio (Windows Sonic / Dolby Atmos for Headphones, turned on in Windows' sound settings); use with `[audio] channels = 6` for surround on headphones | You use headphones with Windows Sonic or Atmos |
+| `[audio] upmix` | `off` | `7.1` fills the side speakers of a 7.1 setup from the game's 5.1 surrounds (needs `[audio] channels = 6`) | You have 7.1 speakers |
 | `[audio] mute_unfocused` | `0` | `1` silences the game when its window isn't focused | Taste |
 | `[audio] renderer` | `native` | Our own audio renderer. `ryujinx` switches back to the old one (the Ryujinx.Audio port), kept for one more release | Sound breaks, crackles or goes missing: try `ryujinx`, and say so in your bug report |
 
