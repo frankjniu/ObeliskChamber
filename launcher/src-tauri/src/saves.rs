@@ -59,7 +59,12 @@ pub struct Info {
     /// Windows: saves in the game's default folder (%APPDATA%\FortunesWeaveRecompPC\save) while the save folder is another one, as
     /// left by a build that kept them there: Import brings them over.
     pub elsewhere: Option<String>,
+    /// Why the last automatic backup before Play failed, until a backup works again (the Play page shows it: the launcher has no
+    /// console to print it to).
+    pub auto_error: Option<String>,
 }
+
+static AUTO_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// A restore or an import is replacing the save folder: Play waits (main.rs play), and a second one is refused.
 static REPLACING: AtomicBool = AtomicBool::new(false);
@@ -224,6 +229,7 @@ pub fn info(game_dir: &Path) -> Info {
         root: root.map(|r| r.to_string_lossy().into_owned()),
         backups_dir: backups_dir(game_dir).to_string_lossy().into_owned(),
         backups: list(game_dir),
+        auto_error: AUTO_ERROR.lock().unwrap().clone(),
     }
 }
 
@@ -261,6 +267,7 @@ pub fn backup(game_dir: &Path, reason: &str, version: &str) -> Result<Backup, St
         let _ = fs::remove_dir_all(&tmp);
         return Err(format!("Could not back up the saves: {e}"));
     }
+    *AUTO_ERROR.lock().unwrap() = None; // backups work again
     Ok(b)
 }
 
@@ -307,7 +314,7 @@ pub fn auto_backup(game_dir: &Path, exe: &Path, version: &str) -> Result<Option<
     if !root.as_ref().is_some_and(|r| r.is_dir() && fs::read_dir(r).map(|mut d| d.next().is_some()).unwrap_or(false)) {
         return Ok(None); // no saves yet
     }
-    let b = backup(game_dir, reason, version)?;
+    let b = backup(game_dir, reason, version).inspect_err(|e| *AUTO_ERROR.lock().unwrap() = Some(e.clone()))?;
     prune(game_dir);
     Ok(Some(b))
 }

@@ -157,6 +157,44 @@ pub(crate) fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// `locales/.shipped`: one line per language table the launcher put in that folder, `<sha256> <file name>`, the hash of the copy it
+/// put there. A table whose hash still matches was not edited by the player, so a newer shipped one may replace it; a table that
+/// differs is the player's own and stays. (Not a .json or .ini file: the launcher reads packs from *.json there, the game *.ini.)
+pub(crate) const SHIPPED: &str = ".shipped";
+
+pub(crate) fn shipped_read(locales: &Path) -> std::collections::HashMap<String, String> {
+    fs::read_to_string(locales.join(SHIPPED))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once(' ').map(|(h, n)| (n.trim().to_ascii_lowercase(), h.trim().to_string())))
+        .collect()
+}
+
+pub(crate) fn shipped_write(locales: &Path, map: &std::collections::HashMap<String, String>) {
+    let mut lines: Vec<String> = map.iter().map(|(n, h)| format!("{h} {n}")).collect();
+    lines.sort();
+    let _ = fs::write(locales.join(SHIPPED), lines.join("\n") + "\n");
+}
+
+/// Whether the language table at `target` may be replaced by the shipped copy `new_hash`: it is the copy the launcher put there
+/// (its hash is the recorded one). With no record for it (an install from before the record), the table there is taken to be one an
+/// earlier package shipped: it is replaced, and a copy kept as `<name>.bak` when it differs, in case the player had edited it.
+pub(crate) fn shipped_replaceable(target: &Path, record: &std::collections::HashMap<String, String>, new_hash: &str) -> bool {
+    let Ok(have) = sha256_file(target) else { return false };
+    if have == new_hash {
+        return false; // already the same table
+    }
+    let name = target.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    match record.get(&name) {
+        Some(h) => *h == have,
+        None => {
+            let mut bak = target.as_os_str().to_owned();
+            bak.push(".bak");
+            fs::copy(target, PathBuf::from(bak)).is_ok()
+        }
+    }
+}
+
 /// Runs one update: download, verify, unpack, install, check. `emit` gets every status change.
 pub struct Run<'a> {
     pub shared: &'a Shared,
@@ -197,7 +235,10 @@ impl Run<'_> {
         let top = self.unpack(&zip, &work.join("stage"))?;
         self.cancelled()?;
         self.set("install", 0, 0, "Installing");
-        install(&self.install, &top, &work.join("old"))?;
+        let installed = install(&self.install, &top, &work.join("old"));
+        // even a failed install may have changed the tools for a moment: check again either way
+        crate::setup::forget_build_check();
+        installed?;
         let _ = fs::remove_file(&zip);
         let _ = fs::remove_dir_all(work.join("stage"));
         self.set("check", 0, 0, "Checking whether the game has to be built again");
@@ -352,6 +393,11 @@ fn rename_retry(from: &Path, to: &Path) -> std::io::Result<()> {
 /// ObeliskChamber.ini, save/, shader_cache/, build/) is left alone. Any failure moves back what was already moved. The running launcher
 /// can be moved too (Windows allows renaming a running exe; on Linux the running AppImage keeps its old file until it exits).
 pub fn install(install: &Path, top: &Path, old: &Path) -> Result<(), String> {
+    let journal = journal_of(old);
+    if journal.exists() {
+        // an earlier install that never ended: its old files are the only copy of the previous version
+        recover(install, old)?;
+    }
     if old.exists() {
         fs::remove_dir_all(old).map_err(|e| format!("cannot clear {} (close any program using it): {e}", old.display()))?;
     }
@@ -370,6 +416,18 @@ pub fn install(install: &Path, top: &Path, old: &Path) -> Result<(), String> {
             }            stale.extend(walk(&install.join(&name)).into_iter().map(|r| name.join(r)).filter(|r| !new_set.contains(r)));
         }
     }
+    // the shipped language tables (locales/<file>): their hashes, for locales/.shipped
+    let locales = install.join("locales");
+    let record = shipped_read(&locales);
+    let tables: std::collections::HashMap<PathBuf, String> = new_files
+        .iter()
+        .filter(|r| r.components().count() == 2 && r.components().next().is_some_and(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case("locales")))
+        .filter_map(|r| sha256_file(&top.join(r)).ok().map(|h| (r.clone(), h)))
+        .collect();
+    // The journal names the files this install adds (nothing of theirs is in old/). While it exists the install has not ended:
+    // the next start (cleanup) or the next install puts old/ back and takes those files away, rather than deleting old/.
+    let added: Vec<String> = new_files.iter().filter(|r| fs::symlink_metadata(install.join(r)).is_err()).map(|r| r.to_string_lossy().into_owned()).collect();
+    fs::write(&journal, added.join("\n")).map_err(|e| format!("cannot write {}: {e}", journal.display()))?;
     // (relative path, the old file was moved to old/, a new file was moved in)
     let mut done: Vec<(PathBuf, bool, bool)> = Vec::new();
     let mut step = || -> Result<(), String> {
@@ -391,7 +449,7 @@ pub fn install(install: &Path, top: &Path, old: &Path) -> Result<(), String> {
             let had = fs::symlink_metadata(&target).is_ok();
             // a language table is added, never replaced: the copy in the install folder may be the player's own.
             let shared = rel.components().next().is_some_and(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case("locales"));
-            if had && shared {
+            if had && shared && !tables.get(rel).is_some_and(|h| shipped_replaceable(&target, &record, h)) {
                 continue;
             }
             if had {
@@ -407,16 +465,32 @@ pub fn install(install: &Path, top: &Path, old: &Path) -> Result<(), String> {
         Ok(())
     };
     if let Err(e) = step() {
+        let mut lost = 0;
         for (rel, had, placed) in done.iter().rev() {
             let target = install.join(rel);
             if *placed {
                 let _ = fs::remove_file(&target);
             }
-            if *had {
-                let _ = rename_retry(&old.join(rel), &target);
+            if *had && rename_retry(&old.join(rel), &target).is_err() {
+                lost += 1;
             }
         }
+        if lost > 0 {
+            // the journal stays: the next start puts back what is still in old/
+            return Err(format!("{e} {lost} files of the previous version could not be put back yet; they are in {} and are put back when the launcher starts again.", old.display()));
+        }
+        let _ = fs::remove_file(&journal);
         return Err(format!("{e} Nothing was changed."));
+    }
+    let _ = fs::remove_file(&journal);
+    let mut record = record;
+    for (rel, h) in &tables {
+        if fs::read(install.join(rel)).is_ok() && sha256_file(&install.join(rel)).as_deref() == Ok(h.as_str()) {
+            record.insert(rel.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase(), h.clone());
+        }
+    }
+    if !tables.is_empty() {
+        shipped_write(&locales, &record);
     }
     Ok(())
 }
@@ -447,11 +521,65 @@ pub fn rebuild_needed(install: &Path, game_dir: &Path) -> (Option<bool>, String)
     }
 }
 
-/// At start: removes what an earlier update left behind (the previous version, downloads, the unpacked package).
-pub fn cleanup(install: &Path) {
+fn journal_of(old: &Path) -> PathBuf {
+    old.with_file_name("installing")
+}
+
+/// Undoes an install that never ended (the launcher was closed, crashed or the PC turned off during it): every file in `old` goes
+/// back, and the files the install added (named in the journal) go. A file in the way is moved to `old`/../trash first (the running
+/// launcher can be renamed but not replaced); trash is emptied by the next cleanup. Err, with the journal kept, when anything could
+/// not be put back.
+fn recover(install: &Path, old: &Path) -> Result<(), String> {
+    let journal = journal_of(old);
+    let trash = old.with_file_name("trash");
+    let added = fs::read_to_string(&journal).unwrap_or_default();
+    let mut failed = 0;
+    let mut n = 0;
+    for rel in walk(old) {
+        let target = install.join(&rel);
+        if fs::symlink_metadata(&target).is_ok() {
+            let t = trash.join(format!("{n}"));
+            n += 1;
+            let _ = fs::create_dir_all(&trash);
+            if rename_retry(&target, &t).is_err() {
+                failed += 1;
+                continue;
+            }
+        }
+        if let Some(d) = target.parent() {
+            let _ = fs::create_dir_all(d);
+        }
+        if rename_retry(&old.join(&rel), &target).is_err() {
+            failed += 1;
+        }
+    }
+    for rel in added.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let target = install.join(rel);
+        if target.starts_with(install) && !rel.contains("..") && fs::symlink_metadata(&target).is_ok() {
+            let t = trash.join(format!("{n}"));
+            n += 1;
+            let _ = fs::create_dir_all(&trash);
+            let _ = rename_retry(&target, &t);
+        }
+    }
+    if failed > 0 {
+        return Err(format!("An earlier update did not finish and {failed} files of the previous version could not be put back from {}. Close every program using the launcher's folder and start the launcher again.", old.display()));
+    }
+    let _ = fs::remove_file(&journal);
+    Ok(())
+}
+
+/// At start: puts back an install that never ended (recover), then removes what an earlier update left behind (the previous
+/// version, downloads, the unpacked package). Err: an install could not be undone, and old/ is kept.
+pub fn cleanup(install: &Path) -> Result<(), String> {
     let work = install.join(WORK);
     if work.is_dir() {
-        let _ = fs::remove_dir_all(work.join("old"));
+        let old = work.join("old");
+        if journal_of(&old).exists() {
+            recover(install, &old)?;
+        }
+        let _ = fs::remove_dir_all(work.join("trash"));
+        let _ = fs::remove_dir_all(&old);
         let _ = fs::remove_dir_all(work.join("stage"));
         if let Ok(rd) = fs::read_dir(&work) {
             for e in rd.flatten() {
@@ -462,6 +590,7 @@ pub fn cleanup(install: &Path) {
         }
         let _ = fs::remove_dir(&work); // only when empty: a finished download is kept for a retry
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -527,16 +656,31 @@ mod tests {
     #[test]
     fn install_adds_language_tables_without_replacing_the_players_own() {
         let (inst, top, old) = (tmp("i3"), tmp("t3"), tmp("o3").join("old"));
-        put(inst.join("locales/zh.ini"), "the player's own zh");
+        put(inst.join("locales/zh.ini"), "an earlier shipped zh");
         put(inst.join("locales/mine.ini"), "a table the player wrote");
         put(top.join("locales/zh.ini"), "the shipped zh");
         put(top.join("fefw_rt.dll"), "new dll");
         install(&inst, &top, &old).unwrap();
-        // the shipped table does not overwrite the copy already there
-        assert_eq!(get(inst.join("locales/zh.ini")), "the player's own zh");
-        // and a table only the player has is not treated as stale
+        // no record yet (an install from before locales/.shipped): the shipped table replaces it, the old copy kept as .bak
+        assert_eq!(get(inst.join("locales/zh.ini")), "the shipped zh");
+        assert_eq!(get(inst.join("locales/zh.ini.bak")), "an earlier shipped zh");
+        // a table only the player has is not treated as stale
         assert_eq!(get(inst.join("locales/mine.ini")), "a table the player wrote");
         assert_eq!(get(inst.join("fefw_rt.dll")), "new dll");
+        assert!(!journal_of(&old).exists());
+
+        // recorded now: a newer shipped table replaces the one the launcher put there
+        let (top2, old2) = (tmp("t3b"), tmp("o3b").join("old"));
+        put(top2.join("locales/zh.ini"), "a newer shipped zh");
+        install(&inst, &top2, &old2).unwrap();
+        assert_eq!(get(inst.join("locales/zh.ini")), "a newer shipped zh");
+
+        // but not one the player edited since
+        put(inst.join("locales/zh.ini"), "the player's own zh");
+        let (top3, old3) = (tmp("t3c"), tmp("o3c").join("old"));
+        put(top3.join("locales/zh.ini"), "the newest shipped zh");
+        install(&inst, &top3, &old3).unwrap();
+        assert_eq!(get(inst.join("locales/zh.ini")), "the player's own zh");
 
         // with no copy there yet, the shipped table is put in place
         let (inst2, top2, old2) = (tmp("i4"), tmp("t4"), tmp("o4").join("old"));
@@ -544,6 +688,26 @@ mod tests {
         put(top2.join("fefw_rt.dll"), "new dll");
         install(&inst2, &top2, &old2).unwrap();
         assert_eq!(get(inst2.join("locales/zh.ini")), "the shipped zh");
+    }
+
+    #[test]
+    fn an_install_that_never_ended_is_undone_at_start() {
+        let inst = tmp("i5");
+        let work = inst.join(WORK);
+        let old = work.join("old");
+        // the state an install leaves when the launcher is closed half way: one file moved aside and replaced, one added
+        put(inst.join("fefw_rt.dll"), "new dll");
+        put(old.join("fefw_rt.dll"), "old dll");
+        put(inst.join("tools/b.py"), "added by the new package");
+        put(old.join("tools/gone.py"), "stale, moved aside");
+        put(inst.join("ObeliskChamber.ini"), "the player's");
+        fs::write(journal_of(&old), "tools/b.py\n").unwrap();
+        cleanup(&inst).unwrap();
+        assert_eq!(get(inst.join("fefw_rt.dll")), "old dll");
+        assert_eq!(get(inst.join("tools/gone.py")), "stale, moved aside");
+        assert!(!inst.join("tools/b.py").exists());
+        assert_eq!(get(inst.join("ObeliskChamber.ini")), "the player's");
+        assert!(!journal_of(&old).exists() && !old.exists());
     }
 
     #[test]
