@@ -28,7 +28,11 @@ void set_fast_dsp_for_tests(bool on) { g_test_fast.store(on ? 1 : 0); }
 
 bool fast_dsp() {
     if (const int t = g_test_fast.load(std::memory_order_relaxed); t >= 0) return t != 0;
-    static const bool on = nxrt::config_get_bool("audio", "fast_dsp", false);
+    static const bool on = [] {
+        const bool v = nxrt::config_get_bool("audio", "fast_dsp", true);
+        AN_LOG_I("AudioRenderer", "[audio] fast_dsp = %d", v ? 1 : 0);
+        return v;
+    }();
     return on;
 }
 
