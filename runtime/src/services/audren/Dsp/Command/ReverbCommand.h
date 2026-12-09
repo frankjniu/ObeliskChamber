@@ -2,6 +2,7 @@
 // Port of Ryujinx.Audio/Renderer/Dsp/Command/ReverbCommand.cs (Ryubing fork, MIT). Scalar path (no SIMD in the C# file).
 // The C# static int[] index tables are kept verbatim as static constexpr arrays; the C# Span<T> parameters become Span<const int32_t>.
 #pragma once
+#include <memory>
 #include <vector>
 
 #include "../../Constants.h"
@@ -102,7 +103,10 @@ class ReverbCommand : public ICommand {
 
         if (IsEffectEnabled) {
             if (_parameter.status == UsageState::Invalid) {
-                state = ReverbState(_parameter, WorkBuffer, IsLongSizePreDelaySupported);
+                // Not `state = ReverbState(...)` as in the C#: the effect's slot starts as zeroed bytes (EffectStateSlot), and assigning onto them
+                // leaves the delay lines' vtable pointers unset (undefined behaviour that only works when the compiler devirtualizes). Build it in place.
+                std::destroy_at(&state);
+                std::construct_at(&state, _parameter, WorkBuffer, IsLongSizePreDelaySupported);
             } else if (_parameter.status == UsageState::New) {
                 state.UpdateParameter(_parameter);
             }

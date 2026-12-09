@@ -4,6 +4,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cpu;
+mod diag;
+mod diskspace;
 mod dump;
 mod ini;
 mod locale;
@@ -28,6 +30,8 @@ use std::sync::Arc;
 use tauri::Emitter;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
+
+const EXE_GONE: &str = "ObeliskChamber.exe was built but is no longer there. An antivirus may have removed it (it is built on this PC, so it is not signed): restore it from the antivirus's quarantine and allow the game's folder, or open Setup and press Set up to build it again.";
 
 /// The launcher's own options, in the user's app config folder.
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -64,6 +68,8 @@ struct Config {
     mods_registry: String,
     /// No automatic save backups before Play (saves.rs). Off, so backups are made, unless the player turns them off.
     no_save_backups: bool,
+    /// The player has confirmed once that experimental features (Settings > Experimental) are untested and off by default.
+    experimental_ack: bool,
 }
 
 fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -197,6 +203,13 @@ struct Overview {
     game_dir: String,
     exe: String,
     exe_exists: bool,
+    /// The run folder (where Set up builds the game and the game writes its files) cannot be written: Program Files or another
+    /// protected folder.
+    not_writable: bool,
+    /// Free space on the run folder's drive, in bytes (None: cannot tell).
+    free_bytes: Option<u64>,
+    /// A finished build whose ObeliskChamber.exe is gone: most often an antivirus quarantined it (EXE_GONE).
+    exe_gone: bool,
 }
 
 #[tauri::command]
@@ -205,7 +218,13 @@ fn get_config(app: AppHandle) -> Config {
 }
 
 #[tauri::command]
-fn save_config(app: AppHandle, config: Config) -> Result<(), String> {
+fn save_config(app: AppHandle, mut config: Config) -> Result<(), String> {
+    // The pages send the whole Config as it was when they opened. The pipeline-build fields are written in the background
+    // (start_pipeline_build), so the copy on disk wins for them: an older copy would make the next Play build the pipelines again.
+    if let Some(disk) = config_path(&app).ok().and_then(|p| fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<Config>(&t).ok()) {
+        config.pipelines_driver = disk.pipelines_driver;
+        config.pipelines_cold_log = disk.pipelines_cold_log;
+    }
     let text = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
     settings::write_atomic(&config_path(&app)?, &text).map_err(|e| format!("cannot save launcher settings: {e}"))
 }
@@ -250,21 +269,43 @@ fn read_game_layout(app: AppHandle, name: String) -> Result<tauri::ipc::Response
     Err(format!("{name} is not in the chosen game files"))
 }
 
+/// Async, so the disk checks (a sleeping external or network drive) never hold the window.
 #[tauri::command]
-fn get_overview(app: AppHandle) -> Overview {
-    let cfg = load_config(&app);
+async fn get_overview(app: AppHandle) -> Overview {
+    tauri::async_runtime::spawn_blocking(move || overview(&app)).await.unwrap_or_else(|_| overview_none(""))
+}
+
+fn overview_none(repo_dir: &str) -> Overview {
+    Overview {
+        repo_dir: repo_dir.to_string(),
+        repo_ok: false,
+        game_dir: String::new(),
+        exe: String::new(),
+        exe_exists: false,
+        not_writable: false,
+        free_bytes: None,
+        exe_gone: false,
+    }
+}
+
+fn overview(app: &AppHandle) -> Overview {
+    let cfg = load_config(app);
     match repo_of(&cfg) {
         Some(repo) => {
             let exe = if package_tools().is_some() { game_dir_of(&cfg, &repo).join("ObeliskChamber.exe") } else { setup::exe_path(&repo) };
+            let game_dir = game_dir_of(&cfg, &repo);
             Overview {
                 repo_dir: dump::fwd(&repo),
                 repo_ok: true,
-                game_dir: dump::fwd(&game_dir_of(&cfg, &repo)),
+                game_dir: dump::fwd(&game_dir),
                 exe_exists: exe.is_file(),
                 exe: dump::fwd(&exe),
+                not_writable: !diskspace::writable(&game_dir),
+                free_bytes: diskspace::free_bytes(&game_dir),
+                exe_gone: package_tools().is_some() && !exe.is_file() && game_dir.join("build").join("done.json").is_file(),
             }
         }
-        None => Overview { repo_dir: cfg.repo_dir.clone(), repo_ok: false, game_dir: String::new(), exe: String::new(), exe_exists: false },
+        None => overview_none(&cfg.repo_dir),
     }
 }
 
@@ -343,6 +384,17 @@ fn save_dump(app: AppHandle, path: String) -> Result<dump::DumpReport, String> {
 fn read_settings(app: AppHandle) -> Result<settings::SettingsDump, String> {
     let cfg = load_config(&app);
     Ok(settings::read(&game_dir_of(&cfg, &need_repo(&cfg)?)))
+}
+
+/// The GPU the game last ran on (settings::gpu_status), for the Experimental tab's vendor rows. None before the first run.
+#[tauri::command]
+fn gpu_status(app: AppHandle) -> Result<Option<settings::GpuStatus>, String> {
+    let cfg = load_config(&app);
+    let repo = need_repo(&cfg)?;
+    let game = game_dir_of(&cfg, &repo);
+    let exe = if package_tools().is_some() { game.join("ObeliskChamber.exe") } else { setup::exe_path(&repo) };   // as get_overview
+    let exe_dir = exe.parent().map(Path::to_path_buf).unwrap_or_else(|| game.clone());
+    Ok(settings::gpu_status(&[&game, &exe_dir]))
 }
 
 #[tauri::command]
@@ -499,6 +551,13 @@ fn start_setup(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), S
     if let Some(why) = cpu::check() {
         return Err(why);
     }
+    if game_running(&app) {
+        return Err("The game is running: close it first, then Set up (it rebuilds files the game has open).".into());
+    }
+    if updating(&app) {
+        return Err("An update is being installed: wait for it, then Set up.".into());
+    }
+    unfinished_update(&app)?;
     let cfg = load_config(&app);
     let p = paths(&cfg)?;
     {
@@ -540,9 +599,17 @@ fn play(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), String> 
     if saves::replacing() {
         return Err("The saves are being restored or imported: wait for that, then play.".into());
     }
+    if updating(&app) {
+        return Err("An update is being installed: wait for it, then play.".into());
+    }
+    unfinished_update(&app)?;
     let cfg = load_config(&app);
     let p = paths(&cfg)?;
     if !setup::complete(&p) {
+        // a finished build whose exe is gone: most often an antivirus quarantined it (it is built on this PC and not signed)
+        if p.package.is_some() && p.in_game(&["build", "done.json"]).is_file() && !p.exe().is_file() {
+            return Err(EXE_GONE.into());
+        }
         return Err("Setup is not finished: open Setup and press Set up.".into());
     }
     settings::ensure_play_paths(&p.game_dir, &p)?;
@@ -555,6 +622,22 @@ fn play(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), String> 
         }
     }
     play::start(&app, &p.exe(), &p.game_dir, &exe_dir(), cfg.minimize_on_play, &cfg.runner)
+}
+
+/// The Setup page's "Rebuild the game code": the next Set up builds ObeliskChamber.exe again (setup::forget_build).
+#[tauri::command]
+fn rebuild_game_code(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), String> {
+    if state.progress.lock().unwrap().state == "running" {
+        return Err("Setup is already running.".into());
+    }
+    if game_running(&app) {
+        return Err("The game is running: close it first, then rebuild.".into());
+    }
+    if updating(&app) {
+        return Err("An update is being installed: wait for it first.".into());
+    }
+    let cfg = load_config(&app);
+    setup::forget_build(&paths(&cfg)?)
 }
 
 /// Runs ObeliskChamber.exe --build-pipelines (pipelines.rs); a finished build remembers the drivers it ran with.
@@ -584,6 +667,10 @@ fn build_pipelines(app: AppHandle, state: State<Arc<setup::Shared>>, force: Opti
     if state.progress.lock().unwrap().state == "running" {
         return Err("Setup is running. Wait for it or pause it first.".into());
     }
+    if updating(&app) {
+        return Err("An update is being installed: wait for it first.".into());
+    }
+    unfinished_update(&app)?;
     let cfg = load_config(&app);
     let p = paths(&cfg)?;
     if !setup::complete(&p) {
@@ -682,6 +769,103 @@ fn open_mods_dir(app: AppHandle) -> Result<(), String> {
     play::open_with_shell(&dir)
 }
 
+// ---- bug report (diag.rs) ----
+
+/// Makes the bug-report zip in <run folder>/bug-reports/ and shows it in the file manager. Nothing is sent anywhere.
+#[tauri::command]
+async fn make_bug_report(app: AppHandle) -> Result<diag::Report, String> {
+    let cfg = load_config(&app);
+    let repo = need_repo(&cfg)?;
+    let game_dir = game_dir_of(&cfg, &repo);
+    let setup_log = if package_tools().is_some() { game_dir.join("setup.log") } else { repo.join("work").join("setup.log") };
+    let launcher_json = config_path(&app).ok();
+    // where the report goes when the run folder cannot be written: the launcher's own settings folder, else the temp folder
+    let fallback = launcher_json.as_ref().and_then(|j| j.parent().map(Path::to_path_buf)).unwrap_or_else(std::env::temp_dir);
+    let paths = paths(&cfg).ok();
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        let mut parts: Vec<diag::Part> = Vec::new();
+        let mut add = |name: &str, path: PathBuf| parts.push(diag::Part { name: name.into(), path });
+        for f in play::REPORT_FILES {
+            add(f, game_dir.join(f));
+        }
+        add("ObeliskChamber.ini", settings::game_ini(&game_dir));
+        add("controls.ini", game_dir.join(settings::CONTROLS_INI));
+        add("ObeliskChamber_mods.json", game_dir.join("ObeliskChamber_mods.json"));
+        add(settings::GPU_FILE, game_dir.join(settings::GPU_FILE));
+        add("setup.log", setup_log);
+        if let Some(j) = launcher_json {
+            add("launcher.json", j);
+        }
+        diag::make(&game_dir, &parts, &report_info(&game_dir, paths.as_ref()), &fallback)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if let Some(dir) = Path::new(&report.path).parent() {
+        let _ = play::open_with_shell(dir);
+    }
+    Ok(report)
+}
+
+/// info.txt of a bug report: versions, system, CPU, GPU, Set up's steps and the mods.
+fn report_info(game_dir: &Path, p: Option<&setup::Paths>) -> String {
+    use std::fmt::Write;
+    let mut s = String::new();
+    let _ = writeln!(s, "ObeliskChamber bug report");
+    let _ = writeln!(s, "launcher {} ({}){}", env!("CARGO_PKG_VERSION"), update::BUILD_ID.unwrap_or("no build id"), if package_tools().is_some() { ", release package" } else { ", checkout" });
+    let _ = writeln!(s, "system {} {}{}", std::env::consts::OS, std::env::consts::ARCH, if under_recomplauncher() { ", under RecompLauncher" } else { "" });
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        if let Ok(o) = std::process::Command::new("cmd.exe").args(["/c", "ver"]).creation_flags(0x0800_0000).output() {
+            let _ = writeln!(s, "windows {}", String::from_utf8_lossy(&o.stdout).trim());
+        }
+    }
+    #[cfg(not(windows))]
+    if let Ok(t) = fs::read_to_string("/etc/os-release") {
+        if let Some(n) = t.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")) {
+            let _ = writeln!(s, "linux {}", n.trim_matches('"'));
+        }
+    }
+    let c = cpu::probe();
+    let _ = writeln!(s, "cpu {} (fma {}, avx {}, sse4.2 {}, popcnt {}, cx16 {}), build variant {}", c.brand.trim(), c.fma, c.avx, c.sse42, c.popcnt, c.cx16, cpu::variant_for(&c).unwrap_or("none"));
+    match settings::gpu_status(&[game_dir]) {
+        Some(g) => {
+            let _ = writeln!(s, "gpu {} ({}), from the last run", g.name, g.vendor);
+        }
+        None => {
+            let _ = writeln!(s, "gpu unknown (no {} yet)", settings::GPU_FILE);
+        }
+    }
+    if let Some(p) = p {
+        let _ = writeln!(s, "\nset up steps:");
+        for st in setup::steps(p, None) {
+            let _ = writeln!(s, "  {} {}{}", st.state, st.id, if st.detail.is_empty() { String::new() } else { format!(": {}", st.detail) });
+        }
+    }
+    let m = mods::list(game_dir);
+    let _ = writeln!(s, "\nmods ({}, priority {}):", m.mods.len(), m.priority);
+    for e in &m.mods {
+        let on = if e.off_by_name { "off" } else { "on " };
+        let _ = writeln!(
+            s,
+            "  {on} {} {}{} romfs {} exefs {} patches {} dlls {} sites {}{}",
+            e.folder,
+            e.version.as_deref().unwrap_or("-"),
+            if e.name != e.folder { format!(" \"{}\"", e.name) } else { String::new() },
+            e.romfs_on,
+            e.exefs_on,
+            e.patches,
+            e.dlls,
+            e.sites,
+            e.gamebanana_id.as_deref().map(|g| format!(" gamebanana {g}")).unwrap_or_default()
+        );
+    }
+    if !m.clashes.is_empty() {
+        let _ = writeln!(s, "clashes: {}", m.clashes.len());
+    }
+    s
+}
+
 // ---- saves (saves.rs) ----
 
 /// The game's run folder (where save-backups/ goes).
@@ -750,13 +934,35 @@ fn mods_game_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 /// Changes to the mods wait while the game (it holds their files and reads mod.ini at its start) or Set up (it reads the patches) runs.
 fn mods_may_change(app: &AppHandle, state: &setup::Shared) -> Result<(), String> {
-    if play::busy(app) {
+    if game_running(app) {
         return Err("The game is running: close it first, then change the mods.".into());
     }
     if state.progress.lock().unwrap().state == "running" {
         return Err("Set up is running: wait for it, then change the mods.".into());
     }
+    if updating(app) {
+        return Err("An update is being installed: wait for it, then change the mods.".into());
+    }
     Ok(())
+}
+
+/// The game runs: started by this launcher (or its pipeline build), or by Steam, by hand or by another launcher window.
+fn game_running(app: &AppHandle) -> bool {
+    play::busy(app) || saves::game_running_anywhere()
+}
+
+/// An update of the package is downloading or installing (update.rs): the package's files may be half replaced.
+fn updating(app: &AppHandle) -> bool {
+    app.state::<Arc<update::Shared>>().status.lock().unwrap().state == "running"
+}
+
+/// Err: an update that never ended could not be undone when the launcher started (update::cleanup), so the package is a mix of two
+/// versions.
+fn unfinished_update(app: &AppHandle) -> Result<(), String> {
+    match app.state::<Arc<update::Shared>>().unfinished.lock().unwrap().clone() {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 #[tauri::command]
@@ -955,7 +1161,8 @@ fn start_update(
     if setup_state.progress.lock().unwrap().state == "running" {
         return Err("Setup is running. Wait for it or pause it first.".into());
     }
-    if play_state.0.lock().unwrap().state == "running" {
+    let st = play_state.0.lock().unwrap().state.clone();
+    if st == "running" || st == "building" || saves::game_running_anywhere() {
         return Err("The game is running. Close it first.".into());
     }
     {
@@ -1006,9 +1213,51 @@ fn restart_launcher(app: AppHandle) -> Result<(), String> {
     };
     let mut c = std::process::Command::new(&exe);
     setup::host_env(&mut c); // not this AppImage's environment: its mount goes away when this launcher exits
+    // the new launcher waits for this one to end first: one launcher runs at a time (single instance, main), and a second one that
+    // starts while this one still runs would only bring this window forward and end
+    c.arg(RESTARTED_FROM).arg(std::process::id().to_string());
     c.current_dir(exe_dir()).spawn().map_err(|e| format!("cannot start {}: {e}", exe.display()))?;
     app.exit(0);
     Ok(())
+}
+
+const RESTARTED_FROM: &str = "--restarted-from";
+
+/// Started by restart_launcher: waits up to 15 s for the launcher that started this one to end (a check that cannot tell counts as
+/// still running).
+fn wait_for_previous(args: &[String]) {
+    let Some(pid) = args.iter().position(|a| a == RESTARTED_FROM).and_then(|i| args.get(i + 1)).and_then(|p| p.parse::<u32>().ok()) else { return };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while std::time::Instant::now() < end {
+        if pid_alive(pid) == Some(false) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Whether process `pid` still runs. None: cannot tell.
+fn pid_alive(pid: u32) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("tasklist.exe")
+            .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        Some(String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\"")))
+    }
+    #[cfg(not(windows))]
+    {
+        // a process that has ended but was not reaped yet (state Z) has ended
+        match fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(st) => Some(!st.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
+            Err(_) => None,
+        }
+    }
 }
 
 fn main() {
@@ -1016,11 +1265,35 @@ fn main() {
     if prepare::wanted(&args) {
         std::process::exit(prepare::run(&args));
     }
-    if package_tools().is_some() {
-        update::cleanup(&exe_dir());
-    }
+    wait_for_previous(&args);
     tauri::Builder::default()
+        // One launcher at a time: a second start brings this window forward and ends. Two windows would edit the same ini, saves and
+        // mods folder, and each would take the other's mod installs in progress for leftovers (mod_install.rs clean_stale). First
+        // plugin, as the plugin asks.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
+        // After the single-instance plugin, so only the one launcher that runs does this: an update that never ended is undone
+        // (update::cleanup). When that fails, Play and Set up refuse with its message (unfinished_update) and About shows it.
+        .setup(|app| {
+            if package_tools().is_some() {
+                // a Rebuild whose Set up was ended by closing the launcher: the old build record goes back (setup::settle_rebuild)
+                if let Ok(p) = paths(&load_config(app.handle())) {
+                    setup::settle_rebuild(&p);
+                }
+                if let Err(e) = update::cleanup(&exe_dir()) {
+                    let st = app.state::<Arc<update::Shared>>();
+                    *st.status.lock().unwrap() = update::Status { state: "error".into(), message: e.clone(), ..Default::default() };
+                    *st.unfinished.lock().unwrap() = Some(e);
+                }
+            }
+            Ok(())
+        })
         .manage(play::PlayState::default())
         .manage(Arc::new(setup::Shared::default()))
         .manage(Arc::new(update::Shared::default()))
@@ -1034,6 +1307,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_config,
+            make_bug_report,
+            rebuild_game_code,
             save_config,
             get_overview,
             read_game_layout,
@@ -1043,6 +1318,7 @@ fn main() {
             validate_dump,
             save_dump,
             read_settings,
+            gpu_status,
             write_settings,
             upscaler_files,
             setup_status,

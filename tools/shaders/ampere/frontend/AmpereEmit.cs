@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Ampere (Volta-family SASS) instructions into Ryujinx's IR. A partial of Ryujinx's InstEmit, so it reuses the
-// translator's private helpers (comparisons, LOP3 truth tables, texture binding, constant/local/shared/global memory)
-// and, for attribute I/O and S2R, Ryujinx's own Maxwell emitters on a transcoded 64-bit Maxwell opcode.
+// Ampere (Volta-family SASS) instructions into Ryujinx's IR. Uses the emitter helpers derived from Ryujinx's Maxwell
+// emitters in EmitHelpers.cs (comparisons, votes, constant/local/shared memory, atomics) and AmpereLop3.cs (LOP3 truth
+// tables) and EmitAttributes.cs (attribute I/O and S2R).
 // Semantics notes marked "inferred" are read from the compiler's output, not from documentation.
 using Nx.Shaders.Ampere;
 using Ryujinx.Graphics.Shader.Decoders;
@@ -12,8 +12,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using static Ryujinx.Graphics.Shader.IntermediateRepresentation.OperandHelper;
-using static Ryujinx.Graphics.Shader.Instructions.InstEmitHelper;
-using static Ryujinx.Graphics.Shader.Instructions.InstEmitAluHelper;
 using Op = Nx.Shaders.Ampere.Operand;
 using IrOperand = Ryujinx.Graphics.Shader.IntermediateRepresentation.Operand;
 
@@ -26,7 +24,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
         public int Depth;
     }
 
-    static partial class InstEmit
+    static partial class AmpereEmit
     {
         sealed class AmpereSkip : Exception
         {
@@ -189,6 +187,14 @@ namespace Ryujinx.Graphics.Shader.Instructions
         static IrOperand IAbs(EmitterContext ctx, IrOperand v) =>
             AmpereTranslator.NativeIAbs ? ctx.IAbsolute(v) : ctx.IMultiply(v, ctx.BitwiseOr(ctx.ShiftRightS32(v, Const(31)), Const(1)));
 
+        // FMZ (FMUL, FFMA, HMUL2, HFMA2): the hardware's product is 0 when either factor is 0, even times Inf or NaN, so FMUL
+        // gives +0 and FFMA gives c + (+0) (so c = -0 gives +0, as the +0 product would). Without TranslationFlags.Fmz (the default) the mode is ignored, as before: the product is
+        // IEEE (0 * Inf = NaN). Denormal factors are not treated as zero (drivers differ on fp32 denormals). With it, a select on "a == 0 || b == 0" after the product, as our former spirv-fmz change to
+        // Ryujinx's Maxwell emitter did (from SuperMarioWonderRecomp tools/maxwell, MIT, BelmanteGu; EmitFmul/EmitFfma there).
+        static bool Fmz(EmitterContext ctx, SassInst i) => ctx.TranslatorContext.Options.Flags.HasFlag(TranslationFlags.Fmz) && AmpereTranslator.CarriesFmz(i);
+        static IrOperand FmzZero(EmitterContext ctx, IrOperand a, IrOperand b) =>
+            ctx.BitwiseOr(ctx.FPCompareEqual(a, ConstF(0f)), ctx.FPCompareEqual(b, ConstF(0f)));
+
         static bool HasSuffix(Op o, string s) => (o.Suffixes != null && o.Suffixes.Contains(s)) || (o.Kind == OperandKind.Mem && o.Text != null && System.Text.RegularExpressions.Regex.IsMatch(o.Text, @"R(\d+|Z)" + System.Text.RegularExpressions.Regex.Escape(s) + @"(?![0-9A-Z])"));
 
         /// Raw 32-bit value of a source operand (no modifiers), `word` = 0/1 for the low/high register of a pair.
@@ -339,15 +345,23 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     return;
                 case "FMUL":
                     {
-                        IrOperand r = ctx.FPMultiply(FSrc(ctx, o[1]), FSrc(ctx, o[2]));
+                        IrOperand a = FSrc(ctx, o[1]), b = FSrc(ctx, o[2]);
+                        IrOperand zeroFactor = Fmz(ctx, i) ? FmzZero(ctx, a, b) : null;
+                        IrOperand r = ctx.FPMultiply(a, b);
                         float scale = Has(i, "M2") ? 2 : Has(i, "M4") ? 4 : Has(i, "M8") ? 8 : Has(i, "D2") ? 0.5f : Has(i, "D4") ? 0.25f : Has(i, "D8") ? 0.125f : 1;
                         if (scale != 1) r = ctx.FPMultiply(r, ConstF(scale));
+                        if (zeroFactor != null) r = ctx.ConditionalSelect(zeroFactor, ConstF(0f), r);
                         Dst(ctx, o[0], FinishF(ctx, i, r));
                         return;
                     }
                 case "FFMA":
-                    Dst(ctx, o[0], FinishF(ctx, i, ctx.FPFusedMultiplyAdd(FSrc(ctx, o[1]), FSrc(ctx, o[2]), FSrc(ctx, o[3]))));
-                    return;
+                    {
+                        IrOperand a = FSrc(ctx, o[1]), b = FSrc(ctx, o[2]), c = FSrc(ctx, o[3]);
+                        IrOperand r = ctx.FPFusedMultiplyAdd(a, b, c);
+                        if (Fmz(ctx, i)) r = ctx.ConditionalSelect(FmzZero(ctx, a, b), ctx.FPAdd(c, ConstF(0f)), r); // +0 product + c: -0 + +0 = +0
+                        Dst(ctx, o[0], FinishF(ctx, i, r));
+                        return;
+                    }
                 case "FMNMX":
                     {
                         IrOperand a = FSrc(ctx, o[1]), b = FSrc(ctx, o[2]);
@@ -429,7 +443,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 case "ATOMG": EmitAtomgAmpere(ctx, i); return;
                 case "RED": EmitRedAmpere(ctx, i); return;
 
-                // ---- attributes (Ryujinx's Maxwell emitters on transcoded opcodes)
+                // ---- attributes (EmitAttributes.cs)
                 case "ALD": EmitAldAmpere(ctx, i); return;
                 case "AST": EmitAstAmpere(ctx, i); return;
                 case "IPA": EmitIpaAmpere(ctx, i); return;
@@ -518,9 +532,9 @@ namespace Ryujinx.Graphics.Shader.Instructions
             IrOperand b = ctx.ConditionalSelect(Src(ctx, o[3]), Const(-1), Const(0));
             IrOperand c = ctx.ConditionalSelect(Src(ctx, o[4]), Const(-1), Const(0));
             int lut = (int)o[5].ImmBits & 0xff, lut2 = o.Count > 6 ? (int)o[6].ImmBits & 0xff : 0;
-            Dst(ctx, o[0], ctx.ICompareNotEqual(Lop3Expression.GetFromTruthTable(ctx, a, b, c, lut), Const(0)));
+            Dst(ctx, o[0], ctx.ICompareNotEqual(AmpereLop3.GetFromTruthTable(ctx, a, b, c, lut), Const(0)));
             if (!(IsPredKind(o[1]) && o[1].Reg == 7))
-                Dst(ctx, o[1], ctx.ICompareNotEqual(Lop3Expression.GetFromTruthTable(ctx, a, b, c, lut2), Const(0)));
+                Dst(ctx, o[1], ctx.ICompareNotEqual(AmpereLop3.GetFromTruthTable(ctx, a, b, c, lut2), Const(0)));
         }
 
         static void EmitLop3Ampere(EmitterContext ctx, SassInst i)
@@ -531,7 +545,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
             IReadOnlyList<Op> o = i.Operands;
             int d = IsPredKind(o[0]) ? 1 : 0;
             if (d == 1 && !(IsPredKind(o[6]) && o[6].Reg == 7 && o[6].Not)) throw Unsup("LOP3 predicate input other than !PT");
-            IrOperand r = Lop3Expression.GetFromTruthTable(ctx, Src(ctx, o[d + 1]), Src(ctx, o[d + 2]), Src(ctx, o[d + 3]), (int)o[d + 4].ImmBits & 0xff);
+            IrOperand r = AmpereLop3.GetFromTruthTable(ctx, Src(ctx, o[d + 1]), Src(ctx, o[d + 2]), Src(ctx, o[d + 3]), (int)o[d + 4].ImmBits & 0xff);
             Dst(ctx, o[d], r);
             if (d == 1) Dst(ctx, o[0], ctx.ICompareNotEqual(r, Const(0)));
         }
@@ -1021,11 +1035,21 @@ namespace Ryujinx.Graphics.Shader.Instructions
             switch (i.Opcode)
             {
                 case "HADD2": for (int n = 0; n < 2; n++) r[n] = ctx.FPAdd(a[n], b[n]); break;
-                case "HMUL2": for (int n = 0; n < 2; n++) r[n] = ctx.FPMultiply(a[n], b[n]); break;
+                case "HMUL2":
+                    for (int n = 0; n < 2; n++)
+                    {
+                        r[n] = ctx.FPMultiply(a[n], b[n]);
+                        if (Fmz(ctx, i)) r[n] = ctx.ConditionalSelect(FmzZero(ctx, a[n], b[n]), ConstF(0f), r[n]);
+                    }
+                    break;
                 case "HFMA2":
                     {
                         IrOperand[] c = HalfPair(ctx, o, ref k);
-                        for (int n = 0; n < 2; n++) r[n] = ctx.FPFusedMultiplyAdd(a[n], b[n], c[n]);
+                        for (int n = 0; n < 2; n++)
+                        {
+                            r[n] = ctx.FPFusedMultiplyAdd(a[n], b[n], c[n]);
+                            if (Fmz(ctx, i)) r[n] = ctx.ConditionalSelect(FmzZero(ctx, a[n], b[n]), ctx.FPAdd(c[n], ConstF(0f)), r[n]);
+                        }
                         break;
                     }
                 case "HMNMX2":
@@ -1041,7 +1065,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 if (Has(i, "RELU")) r[n] = ctx.FPMaximum(r[n], ConstF(0));
             }
             if (Has(i, "F32")) Dst(ctx, o[0], r[0]);
-            else if (i.Mods.All(m => m is "SAT" or "RELU" or "FTZ" or "MMA")) Dst(ctx, o[0], ctx.PackHalf2x16(r[0], r[1]));
+            else if (i.Mods.All(m => m is "SAT" or "RELU" or "FTZ" or "MMA" || (m == "FMZ" && Fmz(ctx, i)))) Dst(ctx, o[0], ctx.PackHalf2x16(r[0], r[1]));
             else throw Unsup();
         }
 
@@ -1064,12 +1088,10 @@ namespace Ryujinx.Graphics.Shader.Instructions
             string name = i.Operands[1].Text;
             if (!SRegs.TryGetValue(name, out SReg sr)) throw Unsup(name);
             if (sr is SReg.ClockLo or SReg.ClockHi) { Dst(ctx, d, Const(0)); return; }
-            // Ryujinx's S2R on a transcoded Maxwell opcode, writing a scratch-free destination: use the Gpr directly when
-            // the destination is a vector register, else a temporary Gpr-shaped write through RZ is not possible, so
-            // emit into R255's slot via a local copy.
+            // S2R: EmitS2r (EmitAttributes.cs) writes the vector register, RZ included (a copy to RZ, as Ryujinx's S2R).
             if (d.Kind == OperandKind.Reg)
             {
-                RunMaxwell(ctx, i, "1111000011001", (ulong)(d.Reg & 0xff) | ((ulong)sr << 20));
+                EmitS2r(ctx, d.Reg & 0xff, sr);
                 return;
             }
             // S2UR: emit into the vector form on a fresh local, then copy.
@@ -1084,22 +1106,6 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 _ => throw Unsup(name),
             };
             Dst(ctx, d, v);
-        }
-
-        /// Runs Ryujinx's Maxwell emitter for an opcode built from a 13-bit pattern prefix and field bits (guard = PT).
-        static void RunMaxwell(EmitterContext ctx, SassInst i, string pattern, ulong fields)
-        {
-            ulong raw = fields | (7UL << 16);
-            for (int b = 0; b < pattern.Length; b++)
-            {
-                if (pattern[b] == '1') raw |= 1UL << (63 - b);
-            }
-            InstOp op = InstTable.GetOp((ulong)i.Address, raw);
-            if (op.Emitter == null) throw Unsup("transcoding failed");
-            InstOp saved = ctx.CurrOp;
-            ctx.CurrOp = op;
-            op.Emitter(ctx);
-            ctx.CurrOp = saved;
         }
 
         // ---- attributes -------------------------------------------------------------------------------------------
@@ -1124,10 +1130,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
             if (o[0].Kind != OperandKind.Reg) throw Unsup("destination");
             (int reg, int imm) = AttrAddress(o[1]);
             int vtx = RegOrRz(o.Count > 2 ? o[2] : null);
-            ulong f = (ulong)(o[0].Reg & 0xff) | ((ulong)reg << 8) | ((ulong)imm << 20) | ((ulong)vtx << 39) | ((ulong)AlSizeOf(i) << 47);
-            if (Has(i, "P")) f |= 1UL << 31;
-            if (Has(i, "O")) f |= 1UL << 32;
-            RunMaxwell(ctx, i, "1110111111011", f);
+            EmitAld(ctx, o[0].Reg & 0xff, reg, vtx, imm, Has(i, "P"), Has(i, "O"), AlSizeOf(i));
         }
 
         static void EmitAstAmpere(EmitterContext ctx, SassInst i)
@@ -1136,10 +1139,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
             IReadOnlyList<Op> o = i.Operands;
             (int reg, int imm) = AttrAddress(o[0]);
             int src = RegOrRz(o[1]);
-            int vtx = RegOrRz(o.Count > 2 ? o[2] : null);
-            ulong f = (ulong)src | ((ulong)reg << 8) | ((ulong)imm << 20) | ((ulong)vtx << 39) | ((ulong)AlSizeOf(i) << 47);
-            if (Has(i, "P")) f |= 1UL << 31;
-            RunMaxwell(ctx, i, "1110111111110", f);
+            RegOrRz(o.Count > 2 ? o[2] : null); // the vertex operand is checked but not read
+            EmitAst(ctx, src, reg, imm, Has(i, "P"), AlSizeOf(i));
         }
 
         static void EmitIpaAmpere(EmitterContext ctx, SassInst i)
@@ -1148,15 +1149,15 @@ namespace Ryujinx.Graphics.Shader.Instructions
             // Volta's IPA has no multiply operand: IPA.PASS of a perspective user attribute returns attr/w (screen-linear)
             // and the code corrects it itself, e.g. 2db3327d9fbc5bb3:
             //   IPA.PASS R6, a[0x7c]; IPA.PASS R5, a[0x90]; MUFU.RCP R6, R6; FMUL R4, R6, R5
-            // Vulkan's input is already perspective-correct, so IPA.PASS of a user attribute goes through Ryujinx's
-            // Maxwell IPA.PASS, which multiplies a Perspective (SPH imap) input by gl_FragCoord.w (= 1/w) to give the
+            // Vulkan's input is already perspective-correct, so IPA.PASS of a user attribute goes through EmitIpaPass (as
+            // Ryujinx's Maxwell IPA.PASS), which multiplies a Perspective (SPH imap) input by gl_FragCoord.w (= 1/w) to give the
             // same attr/w; linear and flat inputs are not multiplied. IPA.CONSTANT (flat) stays a plain load (ALD path).
-            // The rest is Ryujinx's IPA.PASS too (fragment coordinates with render scale and y flip, front facing, ...).
+            // The rest is as Ryujinx's IPA.PASS too (fragment coordinates with render scale and y flip, front facing, ...).
             IReadOnlyList<Op> o = i.Operands;
             if (o[0].Kind != OperandKind.Reg) throw Unsup("destination");
             if (IsPredKind(o[1])) throw Unsup("predicate destination");
             // .CENTROID samples at the covered centroid of a multisampled pixel; Ryujinx's Maxwell IPA decodes the sample mode (Msi)
-            // and ignores it, so the input is read as at the pixel centre, which equals centroid without multisampling (Mario Kart
+            // and ignores it (EmitIpaPass does not take it), so the input is read as at the pixel centre, which equals centroid without multisampling (Mario Kart
             // World: nearly every fragment shader).
             if (Has(i, "OFFSET") || Has(i, "SAT")) throw Unsup("interpolation mode");
             (int reg, int imm) = AttrAddress(o[1]);
@@ -1164,13 +1165,11 @@ namespace Ryujinx.Graphics.Shader.Instructions
             if (o.Count > 2 && !(o[2].Kind == OperandKind.Reg && o[2].Reg == 255)) throw Unsup("offset register");
             if (imm is >= AttributeConsts.UserAttributeBase and < AttributeConsts.UserAttributeEnd && Has(i, "CONSTANT"))
             {
-                ulong f = (ulong)(o[0].Reg & 0xff) | (255UL << 8) | ((ulong)imm << 20) | (255UL << 39);
-                RunMaxwell(ctx, i, "1110111111011", f);
+                EmitAld(ctx, o[0].Reg & 0xff, RegisterConsts.RegisterZeroIndex, RegisterConsts.RegisterZeroIndex, imm, false, false, 0);
                 return;
             }
             if (imm > 0x3ff) throw Unsup("attribute offset");
-            ulong g = (ulong)(o[0].Reg & 0xff) | (255UL << 8) | (255UL << 20) | (255UL << 39) | ((ulong)imm << 28) | ((ulong)IpaOp.Pass << 54) | (7UL << 47);
-            RunMaxwell(ctx, i, "11100000", g);
+            EmitIpaPass(ctx, o[0].Reg & 0xff, imm);
         }
 
         static void EmitOutAmpere(EmitterContext ctx, SassInst i)
@@ -1179,8 +1178,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
             IReadOnlyList<Op> o = i.Operands;
             int type = Has(i, "EMIT_THEN_CUT") ? 3 : Has(i, "CUT") ? 2 : Has(i, "EMIT") ? 1 : throw Unsup();
             if (o.Count < 3) throw Unsup();
-            ulong f = (ulong)RegOrRz(o[0]) | ((ulong)RegOrRz(o[1]) << 8) | ((ulong)RegOrRz(o[2]) << 20) | ((ulong)type << 39);
-            RunMaxwell(ctx, i, "1111101111100", f);
+            RegOrRz(o[0]); RegOrRz(o[1]); RegOrRz(o[2]); // operands are checked but not read
+            EmitOut(ctx, type);
         }
 
         // ---- constant buffers and memory --------------------------------------------------------------------------

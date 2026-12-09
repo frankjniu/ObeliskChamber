@@ -28,6 +28,7 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer Texels { uint px[]; };
 layout(std430, set = 0, binding = 1) writeonly buffer Blocks { uvec4 blk[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Hints { uint hint[]; };   // [gfx] astc_gpu_hints: astc_decode.comp's, one a source block
 
 layout(push_constant) uniform Params {
     uint in_base;    // first texel of slice 0 (index into px)
@@ -35,6 +36,8 @@ layout(push_constant) uniform Params {
     uint width, height;
     uint bx;         // blocks per row
     uint bslice;     // blocks per slice
+    // [gfx] astc_gpu_hints (hints != 0): the source ASTC blocks' hints start at h_base; bw x bh footprint, abx a row, abslice a slice
+    uint hints, h_base, bw, bh, abx, abslice;
 } pc;
 
 const int W2[4] = int[4](0, 21, 43, 64);
@@ -428,6 +431,31 @@ void main() {
     const vec4 RGB = vec4(1.0, 1.0, 1.0, 0.0), RGBA = vec4(1.0);
     const float kGood = 6.0;   // a block this close (48 values; under 0.13 squared error a value) is not searched further
 
+    // [gfx] astc_gpu_hints: what the source says about these 16 texels. Inside one ASTC block of one partition and one weight plane, every
+    // texel lies on the segment between its two endpoints (up to rounding), which mode 6 holds (an opaque block also tries the rotated modes 4
+    // and 5, below); with a second weight plane, one channel has
+    // weights of its own, which modes 4 and 5 hold at the rotation that gives that channel the second index set. Neither needs the other
+    // rotations or the two-subset search. A block that spans more than one ASTC block, or whose ASTC block has more partitions or HDR
+    // endpoints, is searched in full, as without hints.
+    int plan = 0;   // 0 full search, 1 mode 6 only (opaque: and the rotations), 2 mode 6 and modes 4 and 5 at rotation hrot
+    int hrot = 0;
+    if (pc.hints != 0u) {
+        uint x0 = id.x * 4u, y0 = id.y * 4u;
+        uint x1 = min(x0 + 3u, pc.width - 1u), y1 = min(y0 + 3u, pc.height - 1u);
+        uint ax = x0 / pc.bw, ay = y0 / pc.bh;
+        if (ax == x1 / pc.bw && ay == y1 / pc.bh) {
+            uint h = hint[pc.h_base + id.z * pc.abslice + ay * pc.abx + ax];
+            if ((h & 3u) == 1u) {
+                if ((h & 4u) == 0u) plan = 1;
+                else {
+                    plan = 2;
+                    int ccs = int((h >> 4) & 3u);   // R, G, B, A
+                    hrot = ccs == 3 ? 0 : ccs + 1;  // BC7 rotation: 0 alpha apart, 1-3 red, green, blue in the alpha slot
+                }
+            }
+        }
+    }
+
     float best;
     uvec4 res;
     {
@@ -438,10 +466,13 @@ void main() {
         best = s.err;
         res = g_blk;
     }
-    if (best > kGood) {
+    // (an opaque block keeps the rotations with plan 1: its mode 6 has both p bits pinned to 1 for alpha 255, so on smooth gradients the
+    // rotated modes 4 and 5 can beat it; only the two-subset search is dropped)
+    if (best > kGood && (plan != 1 || opaque)) {
         // One channel with endpoints and indices of its own: alpha, or (BC7's rotation) a colour channel that changes places with it.
         // An opaque block needs a rotation for this to be worth anything; its alpha, 255, then sits in the colour part, exactly.
         for (int rot = opaque ? 1 : 0; rot <= 3; rot++) {
+            if (plan == 2 && rot != hrot) continue;
             if (rot != 0) rotate(rot);
             int idx[16], aidx[16], a0, a1;
             Sub s;
@@ -467,7 +498,7 @@ void main() {
             if (rot != 0) rotate(rot);
         }
     }
-    if (best > kGood) {
+    if (best > kGood && plan == 0) {
         // two subsets: modes 1 and 3 (no alpha), mode 7
         for (int k = 0; k < 2; k++) {
             int mode = opaque ? (k == 0 ? 1 : 3) : 7;

@@ -20,9 +20,15 @@
 #include "EffectParameterHelpers.h"
 #include "UsageState.h"
 
+namespace nxrt::audio_native {
+struct EffectAccess;  // our update reader (audio_native/updater.h)
+}
+
 namespace nxrt::audren {
 
 class BaseEffect {
+    friend struct ::nxrt::audio_native::EffectAccess;  // our addition (not in Ryujinx): reads and sets the work buffers
+
   public:
     // The EffectType of the effect. The base class leaves it Invalid; derived constructors set it from TargetEffectType()
     // (a virtual call is not dispatched from a base constructor in C++).

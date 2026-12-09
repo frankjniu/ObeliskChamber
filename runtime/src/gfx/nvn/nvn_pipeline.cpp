@@ -29,6 +29,7 @@
 #include "nvn_format.h"
 #include "nvn_gpu_internal.h"
 #include "nvn_spirv_patch.h"
+#include "nvn_pipeline_stats.h"
 #include "nvn_residency.h"
 #include "nvn_subgroup.h"
 #include "vk_gauges.h"
@@ -1126,9 +1127,29 @@ VkPipeline build_graphics_pipeline(const GraphicsKey& key, const ProgLayout& lay
     gi.pColorBlendState = &cb;
     gi.pDynamicState = pipeline_dynamic_state();
     gi.layout = layout.layout;
+    // [nvn] pipeline_stats (measurement, default empty): the driver's statistics of pipelines with a listed shader (nvn_pipeline_stats.h)
+    StatsStage stats_stages[5];
+    int stats_n = 0;
+    for (int i = 0; i < 5; ++i) {
+        const ShaderInfo* si = i < 3 ? key.stage[i] : key.tess[i - 3];
+        if (sm.m[i] && si) stats_stages[stats_n++] = {bits[i], si};
+    }
+    const bool stats = pipeline_stats_wanted(stats_stages, stats_n);
+    if (stats) gi.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
     VkPipeline pipe = VK_NULL_HANDLE;
     const VkResult r = create_graphics_pipeline_tracked(vkdev(), g_cache, &gi, &pipe);
     t_build_result = r;
+    if (stats && r == VK_SUCCESS) {
+        // the module variants of resolve_stage_modules compile differently: named apart (fragment variants in its order of precedence)
+        std::string kind = "graphics";
+        if (key.xfb) kind += "-xfb";
+        if (!key_int_slots(key).empty()) kind += "-int-attributes";
+        if (key.no_out) kind += "-no-output";
+        else if (key.dual_src) kind += "-dual-source";
+        else if (key.alpha_func) kind += "-alpha-test";
+        else if (key.scene_gain) kind += "-hdr-gain";
+        pipeline_stats_report(pipe, kind.c_str(), stats_stages, stats_n);
+    }
     const double ms_taken = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     if (r != VK_SUCCESS) {
         NXLOG_E(kTag, "graphics pipeline failed (%d): vs %s fs %s, %u colour targets", static_cast<int>(r), key.stage[0] ? key.stage[0]->hash.c_str() : "-",
@@ -1239,6 +1260,9 @@ static VkPipeline create_compute(const ShaderInfo* cs, VkPipelineLayout layout, 
     VkPipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup_size{};
     configure_guest_subgroup(ci.stage, subgroup_size);
     ci.layout = layout;
+    const StatsStage stats_stage = {VK_SHADER_STAGE_COMPUTE_BIT, cs};   // [nvn] pipeline_stats (nvn_pipeline_stats.h)
+    const bool stats = pipeline_stats_wanted(&stats_stage, 1);
+    if (stats) ci.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
     VkPipeline pipe = VK_NULL_HANDLE;
     compiles_in_flight().fetch_add(1, std::memory_order_relaxed);
     const uint64_t tp0 = nxrt::hitch_ticks();
@@ -1257,6 +1281,7 @@ static VkPipeline create_compute(const ShaderInfo* cs, VkPipelineLayout layout, 
     g_pipes_created.add(1);
     g_cache_dirty.store(true, std::memory_order_relaxed);
     g_new_since_save.fetch_add(1, std::memory_order_relaxed);
+    if (stats) pipeline_stats_report(pipe, "compute", &stats_stage, 1);
     return pipe;
 }
 

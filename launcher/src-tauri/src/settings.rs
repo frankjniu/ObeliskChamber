@@ -43,11 +43,24 @@ pub struct Edit {
     pub section: String,
     pub key: String,
     pub value: String,
+    /// Drop the key instead of setting it, so the runtime default applies again (the Experimental tab's off; value is ignored).
+    #[serde(default)]
+    pub remove: bool,
 }
 
 fn load(path: &Path) -> Option<Ini> {
     let bytes = fs::read(path).ok()?;
     Some(Ini::parse(&String::from_utf8_lossy(&bytes)))
+}
+
+/// For a file about to be written back: a file that is not there is None, but a file that is there and cannot be read (locked by
+/// an antivirus, a OneDrive file that is online only while offline) is an error, so it is never replaced by only the keys being set.
+fn load_for_write(path: &Path) -> Result<Option<Ini>, String> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(Ini::parse(&String::from_utf8_lossy(&bytes)))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}. Nothing was written: close any program using it, then try again.", path.display())),
+    }
 }
 
 fn map_of(ini: &Option<Ini>) -> HashMap<String, String> {
@@ -94,13 +107,17 @@ pub fn apply(dir: &Path, edits: &[Edit]) -> Result<(), String> {
             continue;
         }
         let path = file_for(dir, which)?;
-        let mut ini = match load(&path) {
+        let mut ini = match load_for_write(&path)? {
             Some(i) => i,
             None if which == "game" => Ini::empty(),
             None => return Err(format!("{CONTROLS_INI} does not exist yet. Start the game once so it creates it.")),
         };
         for e in mine {
-            ini.set(&e.section, &e.key, &e.value);
+            if e.remove {
+                ini.remove(&e.section, &e.key);
+            } else {
+                ini.set(&e.section, &e.key, &e.value);
+            }
         }
         write_atomic(&path, &ini.to_text())?;
     }
@@ -168,6 +185,8 @@ fn locale_sources(p: &Paths) -> Vec<PathBuf> {
 /// copied, and only the ones the run folder does not have yet.
 pub fn install_locales(dir: &Path, p: &Paths) {
     let target = dir.join("locales");
+    let mut record = crate::update::shipped_read(&target);
+    let mut recorded = false;
     for src in locale_sources(p) {
         let Ok(rd) = fs::read_dir(&src) else { continue };
         for e in rd.flatten() {
@@ -178,14 +197,26 @@ pub fn install_locales(dir: &Path, p: &Paths) {
             }
             let Some(name) = from.file_name() else { continue };
             let to = target.join(name);
+            let Ok(hash) = crate::update::sha256_file(&from) else { continue };
             if to.exists() {
-                continue; // the player's copy, or one this already put there
+                // the player's own copy stays; one this put there (locales/.shipped, update.rs) gives way to a newer shipped table
+                let same = fs::canonicalize(&from).ok().is_some_and(|f| fs::canonicalize(&to).ok() == Some(f));
+                if same || !crate::update::shipped_replaceable(&to, &record, &hash) {
+                    continue;
+                }
             }
             let _ = fs::create_dir_all(&target);
-            if let Err(e) = fs::copy(&from, &to) {
-                eprintln!("[locales] could not copy {} to {}: {e}", from.display(), to.display());
+            match fs::copy(&from, &to) {
+                Ok(_) => {
+                    record.insert(name.to_string_lossy().to_ascii_lowercase(), hash);
+                    recorded = true;
+                }
+                Err(e) => eprintln!("[locales] could not copy {} to {}: {e}", from.display(), to.display()),
             }
         }
+    }
+    if recorded {
+        crate::update::shipped_write(&target, &record);
     }
 }
 
@@ -193,7 +224,7 @@ pub fn install_locales(dir: &Path, p: &Paths) {
 pub fn ensure_play_paths(dir: &Path, p: &Paths) -> Result<(), String> {
     let path = game_ini(dir);
     let new = !path.exists();
-    let mut ini = load(&path).unwrap_or_else(|| {
+    let mut ini = load_for_write(&path)?.unwrap_or_else(|| {
         Ini::parse("; ObeliskChamber.ini: settings of ObeliskChamber.exe. Every key is described in runtime/docs/CONFIG.md. The launcher writes [fs], [aoc] and [nvn] paths.\n")
     });
     let mut changed = new;
@@ -223,6 +254,32 @@ pub fn ensure_play_paths(dir: &Path, p: &Paths) -> Result<(), String> {
         write_atomic(&path, &ini.to_text())?;
     }
     Ok(())
+}
+
+/// The GPU the game last ran on, from the runtime's ObeliskChamber_gpu.json (runtime/src/diag/experimental.cpp, `[fs] gpu_status`).
+/// The Experimental tab greys out rows meant for another vendor with it. None before the first run or when the file is off or bad.
+pub const GPU_FILE: &str = "ObeliskChamber_gpu.json";
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+pub struct GpuStatus {
+    /// "nvidia", "amd", "intel" or "other"
+    pub vendor: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// `dirs`: where to look, first match wins (the run folder, then the folder of the exe the launcher starts: they differ in a source install).
+pub fn gpu_status(dirs: &[&Path]) -> Option<GpuStatus> {
+    dirs.iter().find_map(|d| gpu_status_in(d))
+}
+
+fn gpu_status_in(game_dir: &Path) -> Option<GpuStatus> {
+    let bytes = fs::read(game_dir.join(GPU_FILE)).ok()?;
+    if bytes.len() > 64 * 1024 {
+        return None;
+    }
+    let s: GpuStatus = serde_json::from_slice(&bytes).ok()?;
+    matches!(s.vendor.as_str(), "nvidia" | "amd" | "intel" | "other").then_some(s)
 }
 
 #[cfg(test)]
@@ -290,9 +347,53 @@ mod tests {
         assert_eq!(fs::read_to_string(game.join("locales").join("zh.ini")).unwrap(), "shipped zh");
         assert!(!game.join("locales").join("README.md").exists(), "only the tables are copied");
 
-        // the player's own copy is never replaced by a later run
+        // a newer shipped table replaces the copy this put there (recorded in locales/.shipped)
+        fs::write(repo.join("locales").join("zh.ini"), "shipped zh, newer").unwrap();
+        install_locales(&game, &p);
+        assert_eq!(fs::read_to_string(game.join("locales").join("zh.ini")).unwrap(), "shipped zh, newer");
+
+        // the player's own copy is never replaced by a later run, nor by a newer shipped table
         fs::write(game.join("locales").join("zh.ini"), "the player's own").unwrap();
         install_locales(&game, &p);
         assert_eq!(fs::read_to_string(game.join("locales").join("zh.ini")).unwrap(), "the player's own");
+        fs::write(repo.join("locales").join("zh.ini"), "shipped zh, newest").unwrap();
+        install_locales(&game, &p);
+        assert_eq!(fs::read_to_string(game.join("locales").join("zh.ini")).unwrap(), "the player's own");
+    }
+
+    #[test]
+    fn an_unreadable_ini_is_not_replaced() {
+        let d = tmp("unreadable");
+        // a folder where the ini should be: it exists but cannot be read as a file
+        fs::create_dir_all(d.join(GAME_INI)).unwrap();
+        let edits = [Edit { file: "game".into(), section: "fefw".into(), key: "output".into(), value: "1080p".into(), remove: false }];
+        assert!(apply(&d, &edits).is_err());
+        assert!(d.join(GAME_INI).is_dir());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn gpu_status_reads_the_runtime_file() {
+        let d = tmp("gpu");
+        assert_eq!(gpu_status(&[&d]), None);
+        fs::write(d.join(GPU_FILE), "{\n  \"version\": 1,\n  \"vendor\": \"amd\",\n  \"vendor_id\": \"0x1002\",\n  \"name\": \"AMD Radeon RX 6600\"\n}\n").unwrap();
+        assert_eq!(gpu_status(&[&d]), Some(GpuStatus { vendor: "amd".into(), name: "AMD Radeon RX 6600".into() }));
+        fs::write(d.join(GPU_FILE), "{\"vendor\": \"voodoo\"}").unwrap();
+        assert_eq!(gpu_status(&[&d]), None);
+        fs::write(d.join(GPU_FILE), "not json").unwrap();
+        assert_eq!(gpu_status(&[&d]), None);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn remove_edit_drops_the_key() {
+        let d = tmp("remove");
+        fs::write(d.join(GAME_INI), "[nvn]\r\nshadow_lean = true\r\nkeep = 1\r\n").unwrap();
+        let e = |remove| Edit { file: "game".into(), section: "nvn".into(), key: "shadow_lean".into(), value: "true".into(), remove };
+        apply(&d, &[e(true)]).unwrap();
+        assert_eq!(fs::read_to_string(d.join(GAME_INI)).unwrap(), "[nvn]\r\nkeep = 1\r\n");
+        apply(&d, &[e(false)]).unwrap();
+        assert_eq!(load(&d.join(GAME_INI)).unwrap().get("nvn", "shadow_lean").as_deref(), Some("true"));
+        let _ = fs::remove_dir_all(&d);
     }
 }

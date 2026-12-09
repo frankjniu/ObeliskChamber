@@ -75,16 +75,26 @@ struct PictureSettings {
     double saturation = 1.0;   // 0 .. 2 (0 = grey)
     double black = 0.0;        // -0.5 .. 0.25: below 0 pulls the blacks down (the signal at -black becomes black), above 0 lifts them; white stays
     double gamma = 1.0;        // 0.5 .. 2: mid-tone brightness (signal^(1/gamma)); above 1 brightens
-    bool neutral() const { return contrast == 1.0 && saturation == 1.0 && black == 0.0 && gamma == 1.0; }
+    // Colour-blind filter ([picture] colour_blind, accessibility): 0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia. Daltonization: the
+    // colour differences the player cannot see are moved into ones they can (Fidaner, Lin and Ozguven, "Analysis of Color Blindness", 2005).
+    int colour_blind = 0;
+    double colour_blind_strength = 1.0;   // 0 .. 1 ([picture] colour_blind_strength)
+    bool controls_neutral() const { return contrast == 1.0 && saturation == 1.0 && black == 0.0 && gamma == 1.0; }   // the four colour controls
+    bool neutral() const { return controls_neutral() && colour_blind == 0; }                                        // nothing to apply
 };
 // The named presets ([picture] preset): "neutral" and "vivid". False for any other name (*out unchanged).
 inline bool picture_preset(const std::string& name, PictureSettings* out) {   // inline: the launcher's settings code uses it without nxrt_gfx
+    // A preset sets the four colour controls only: the colour-blind filter (accessibility) is kept.
+    const int cb = out->colour_blind;
+    const double cbs = out->colour_blind_strength;
     if (name == "neutral" || name == "off" || name.empty()) {
         *out = PictureSettings{};
+        out->colour_blind = cb, out->colour_blind_strength = cbs;
         return true;
     }
     if (name == "vivid") {   // a modest push against the game's hazy look
         *out = PictureSettings{};
+        out->colour_blind = cb, out->colour_blind_strength = cbs;
         out->contrast = 1.10;
         out->saturation = 1.15;
         out->black = -0.03;
@@ -93,6 +103,18 @@ inline bool picture_preset(const std::string& name, PictureSettings* out) {   //
     return false;
 }
 PictureSettings picture_clamped(PictureSettings p);
+// [picture] colour_blind words: off, protanopia, deuteranopia, tritanopia (index = PictureSettings::colour_blind). -1 for another word.
+inline int colour_blind_index(const std::string& w) {
+    if (w == "off" || w == "0" || w.empty()) return 0;
+    if (w == "protanopia" || w == "protan") return 1;
+    if (w == "deuteranopia" || w == "deutan") return 2;
+    if (w == "tritanopia" || w == "tritan") return 3;
+    return -1;
+}
+inline const char* colour_blind_word(int i) {
+    static const char* const k[] = {"off", "protanopia", "deuteranopia", "tritanopia"};
+    return i >= 0 && i < 4 ? k[i] : "off";
+}
 
 struct Settings {
     HdrSettings hdr;
@@ -142,6 +164,8 @@ void temporal_note_game_jitter(float x_ndc, float y_ndc);
 // The picture controls in force for the present step (lock-free; the F1 page's sliders change them live before Apply and save).
 struct PictureLive {
     float contrast = 1, saturation = 1, black = 0, gamma = 1;
+    int colour_blind = 0;            // PictureSettings::colour_blind
+    float colour_blind_strength = 1;
     bool active = false;             // false: all neutral, the present step skips the adjustment
 };
 PictureLive picture_live();

@@ -23,6 +23,7 @@
 #include "nxrt/platform.h"
 #include "nxrt/render_status.h"
 #include "nvn_gpu_internal.h"
+#include "submit_timeline.h"
 
 namespace nxrt::nvn::be::gpu {
 
@@ -117,6 +118,7 @@ void frame_csv_line(int64_t n, uint64_t start_ns, uint64_t end_ns, uint64_t wait
 
 void present_on_render_thread(Window* w, int index, bool again) {
     NXFT("present");
+    const uint64_t tl_enter = gfx::timeline::recording() ? gfx::timeline::cpu_now() : 0;   // [prof] submit_timeline
     nxrt::HitchTimer ht_present(nxrt::kHpRenderPresent);
     CaptureEnd capture_end;
     replay_frame_presented(again);   // the frame's [hdr] ui_nits verdict, before the output pass and the overlay read it
@@ -126,8 +128,9 @@ void present_on_render_thread(Window* w, int index, bool again) {
     Texture* t = w->textures[index].get();
     if (!t) return;
     if (!again) {
-        counters().presents.fetch_add(1, std::memory_order_relaxed);
+        const uint64_t n = counters().presents.fetch_add(1, std::memory_order_relaxed) + 1;
         boot_first_frame();
+        gfx::timeline::on_present(n);   // [prof] submit_timeline: the window's start and end
     }
     // the freeze watchdog counts presented frames (and the test runner its frames); a frame shown again while the game waits on the player counts too
     { NXFT("present.frame_tick"); diag_frame_tick(); }
@@ -161,6 +164,7 @@ void present_on_render_thread(Window* w, int index, bool again) {
         }
     }
     const uint64_t frame_start = FrameLimiter::now_ns();
+    const uint64_t tl_limited = tl_enter ? gfx::timeline::cpu_now() : 0;
     if (!again) {
         const int64_t n = static_cast<int64_t>(counters().presents.load());
         if (shot_wanted(n)) {
@@ -171,6 +175,7 @@ void present_on_render_thread(Window* w, int index, bool again) {
     }
     gfx::FrameInfo fi;
     { NXFT("present.acquire"); nxrt::HitchTimer ht(nxrt::kHpRenderAcquire); if (!rend->begin_frame(&fi)) return; }
+    if (tl_enter) gfx::timeline::present_begin(counters().presents.load(std::memory_order_relaxed), tl_enter, tl_limited, gfx::timeline::cpu_now());
     ft::frame();
     Frame f;
     f.cb = fi.cmd;
@@ -225,6 +230,8 @@ void present_on_render_thread(Window* w, int index, bool again) {
             prm.pic[1] = pic.saturation;
             prm.pic[2] = pic.black;
             prm.pic[3] = pic.gamma;
+            prm.colour_blind = pic.colour_blind;
+            prm.colour_blind_strength = pic.colour_blind_strength;
             op->record(fi.cmd, to, rend->format(), fi.extent, prm);
         } else {
             pp->record(fi.cmd, to, fi.extent, from, from_extent, from_crop, keep_aspect());

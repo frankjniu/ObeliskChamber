@@ -53,7 +53,11 @@ builds come from the developer build, which applies none).
 
 The game is started with the case's environment (`NXRT_<SECTION>_<KEY>`), its own log, run record, screenshot and script output folders
 inside the case folder, the mouse kept off the menus, screenshot thumbnails on and the display kept awake. A run still going at the
-case's `timeout_s` is stopped. A crash or freeze report the game wrote next to its exe during the run is copied into the case folder.
+case's `timeout_s` is stopped. The game window is kept in the foreground for the whole run: once a second the runner checks it and
+raises it again when another program's window is in front, and writes the count and the seconds away to `focus.txt` in the case
+folder. It counts a loss only after the game's window first had the foreground and only after two samples in a row away (no
+foreground at all, as on the lock screen, is skipped), so a loss shorter than about 2 s is not seen. Machine file
+`"keep_focus": false` turns it off (on a PC someone works at during a suite: raising sends their keys to the game). A crash or freeze report the game wrote next to its exe during the run is copied into the case folder.
 Then the case's checks read what the run left behind, the result is compared with the last good run of the same case on this PC
 (`work\tests\history.jsonl`: new error lines, first frame, load time, frame rates, the driver), and a case with `reruns` is tried again
 when it fails: passing on a rerun is "flaky", not "pass".
@@ -70,7 +74,7 @@ Output: `work\tests\runs\<time>_<suite>\` with `report.md` (read this), `summary
 | `faults` | Failures made on purpose end as meant: five crash kinds (exit 4, a crash report ending with the last events), a freeze (exit 5, a freeze report), Vulkan allocation and pool import failures, render-thread exceptions, the ASTC fallback, a DLSS retry (NVIDIA RTX) | about 15 min |
 | `features` | Scripted steps of feature PRs: the slot in use for each save, Continue reads only that slot, the + menu save list, Save to New Slot (#277, #295) | about 10 min |
 | `setups` | Player settings other than the defaults (120 and 60 fps, handheld quality, 1080p and 4K output, upscalers, HDR, the game's own single save, mailbox) each draw real pictures | about 20 min |
-| `validation` | The Vulkan validation layer over the smoke route (needs the Vulkan SDK); counts what it reports | slow |
+| `validation` | The Vulkan validation layer with synchronization validation (SyncVal) over the smoke route (needs the Vulkan SDK); counts what it reports, hazards as `SYNC-HAZARD-...` errors in the log. Cases: saves 000 and 004 as players run them, the ASTC transcodes on the compute family's async queue, and FSR 3 frame generation (NVIDIA, vsync off, AMD's DLLs on the PC; no error budget, read its SYNC-HAZARD lines); each checks that SyncVal (and the queue or frame generation) was really on | slow |
 | `stability` | 30 minutes of play on two saves with telemetry: no crash or freeze, memory peaks under budget; a cold shader cache start | about 75 min |
 | `perf` | Frame rates of the default route against this PC's budgets: a guard, not an A/B | about 5 min |
 | `nightly` | smoke, faults, features, setups and stability in one go | about 2.5 h |
@@ -91,7 +95,7 @@ every case gets, a case's own win) and `cases`. A case:
 | `save_slot` | `[fefw] save_slot` for the run |
 | `env`, `ini` | environment variables (`NXRT_...`; `{run}` and `{case_dir}` are replaced) and ini edits (`"section.key": value`) |
 | `profile` | `[dev] profile`, default `test` (`perf` for timing runs: no stack captures or file events) |
-| `cold_cache` | a shader salt new to every run and a pipeline cache file in the case folder: every shader compiled anew, as on a player's first start, and the run folder's caches untouched |
+| `cold_cache` | a shader salt new to every run, and a pipeline cache file and a pipeline key file (the prewarm's) in the case folder: every shader compiled anew and nothing prewarmed, as on a player's first start, and the run folder's caches untouched (the ASTC to BC7 transcode cache stays shared: one per run would take gigabytes) |
 | `saves` | `false`: an empty save folder of the run's own (a first start); never the PC's real one |
 | `timeout_s`, `reruns` | the run's time limit (a script gets `[test] wall_timeout_s` 30 s under it, so it ends itself with exit 124); tries after a failure (a pass on a retry is "flaky") |
 | `vendor`, `machines`, `disabled` | run only on this GPU vendor or these PCs; skip with a reason |
@@ -110,6 +114,8 @@ list; with a route also exit 0 and the script's verdict `pass`, and for a route 
 | `scenes` | scene names the route must have measured |
 | `budgets` | `first_frame_s`, `load_s_max`, `scene_min_fps` and `scene_max_worst_ms` (`{"scene": n}`), `hitch_lines_max`, `peak_ws_mb`, `peak_commit_mb`, `validation_errors` |
 | `shots_not_blank` | no screenshot is one flat colour or over 5% magenta (missing textures) |
+| `reached_play` | the run got into play, not only the title or a loading screen: some telemetry sample (`tel` `draws`, once a second) with at least 200 draws in a frame, or the number given (the title screen draws a few dozen). On by default in the suites whose routes play (`smoke`, `setups`, `perf`, `stability`, `validation`). A build from before Dec 9 2026 has no draws figure and fails it. 200 is a first guess: each report gives the run's highest count, so set it from the first runs |
+| `not_vsync_held` | no vsync cap: the runtime's "at most N fps are shown" warning is not in the log (the play settings' vsync wins over the ini). For timing cases meant to run uncapped |
 | `crash_report_contains` | texts the crash report must have |
 | `save_changes` | the save folder before against after: `added`, `changed`, `removed` (globs that must match), `unchanged` (globs nothing changed may match), `no_removed`, `none` |
 | `tt_verdict` | the script's verdict (`pass`, `fail`, `error`, `freeze`, `crash`) |
@@ -129,7 +135,30 @@ A and B alternating in pairs (A B, B A, ...) so drift falls on both sides, up to
 `walk`, `camera`) or `--route`. A run that did not pass is left out and named. The table compares the sides per scene (mean fps, 1% low,
 worst frame, render thread replay, frames over 50 ms) and per run (all loads, first frame, hitches, peak working set): a metric whose
 ranges are apart is a difference, overlapping ranges are noise. A run counts only when its route reached its end (`route_complete`):
-exit 0 alone also comes from a window closed by hand, and such a run is left out with the reason.
+exit 0 alone also comes from a window closed by hand, and such a run is left out with the reason. A run whose window lost the
+foreground after it first had it is left out too, with the count and seconds.
+
+Three more checks keep unlike runs out (Dec 9: each comes from a run that "passed" without testing what it was meant to):
+
+- **Each side shows its setting.** `--a-log TEXT` and `--b-log TEXT` (repeatable) name log lines every used run of that side must
+  contain: the switch's own "on" line for B, its "off" line (or the default's) for A. A run without them is left out ("its setting did
+  not show"). Give them for every switch A/B; without them the report says nothing showed that each side's setting took effect.
+- **The run reached play.** A run whose telemetry never shows `--min-draws` draws in a frame (default 200; play draws 1,400 to 2,900,
+  docs/PERF_STATE.md; 0 turns it off) is left out: a route can end with exit 0 on the title screen when its presses are lost. A build
+  from before the draws figure, or a run that counts no draws (`[display] unpaced_loading = false`), is not checked.
+- **Like against like.** The sides' given settings (the run record's manifest: ini and environment) must match, apart from the
+  variables the A/B sets and the runner's per-run paths; when they don't, the verdict is `invalid`, with the differences (a build from
+  before the manifest listed its settings is not compared). The display the runtime logged (swapchain size and present mode, the
+  upscaler and its render and output size) is compared too, and a difference is named in the reasons, not judged: it is right when
+  the A/B is about one of them, or about another build. A run held at
+  the display's refresh by vsync (the runtime's "at most N fps are shown" warning, median frame at the refresh interval) is named
+  in the reasons: an uncapped A/B then measures the cap.
+
+`testrun.py combine <ab folder> <ab folder> ...` reads several batches (one PC or several; it needs no machine file) and gives the
+merge rule's answer over them: `no merge` (a batch worse or not exact), `run again` (a batch with one scene worse), `merges on a clear
+gain`, `merges on a consistent lean, if the PR shows a measured benefit besides fps` (every batch `leans`, two or more; it says when
+they all came from one PC), `needs a second batch`, `invalid batch`, or `unlike batches` (other sides or builds). Each A/B's
+`summary.json` now keeps the comparison rows too.
 
 Each row also has statistics, for reading: a two-sided Mann-Whitney `p` (exact over every split of the runs up to 8 + 8 runs, sampled with a fixed seed
 above; with 3 + 3 it can't go below 0.10, with 5 + 5 not below 0.008), a seeded 95% bootstrap interval of the median difference, the spread (pooled standard deviation in
@@ -192,7 +221,7 @@ pwsh -File game-build\scripts\build_fefw.ps1 -BuildDir <its own folder>
 | `hitch`, `fps`, `scene_begin`/`scene_end` | slow frames, the 10 s summaries, the route's scenes (fps, 1% low, worst, frames over 25/50 ms, render thread ms) |
 | `shot` | each screenshot |
 | `log_error`, `log_warn`, `logline` | error and warning lines; info lines of the `[diag] log_events` tags (saves, menus, movies, the script) |
-| `tel` | every `[diag] telemetry_s`: CPU use of the game and of the rest of the PC, CPU clock, free RAM, working set; GPU clock, temperature, power, use, video memory, throttle reasons (NVIDIA) |
+| `tel` | every `[diag] telemetry_s`: CPU use of the game and of the rest of the PC, CPU clock, free RAM, working set, the draws of the last frame (`draws`: play against the title or a loading screen); GPU clock, temperature, power, use, video memory, throttle reasons (NVIDIA) |
 | `hitch_stacks` | `[diag] hitch_stacks_ms`: every thread's stack while a slow frame is still in progress |
 | `wait`, `wait_dropped` | `[kernel] wait_events_us` with `[kernel] occupancy`: the main thread's long waits and the job that woke it (queue time against run time) |
 | `file`, `read` | `[diag] file_events`: every file opened and every RomFS read with its time |

@@ -70,6 +70,9 @@ void set_sink(std::shared_ptr<AudioSink> s);          // replaces the active sin
 // a WAV tee (make_wav_tee).
 std::shared_ptr<AudioSink> sink();
 std::shared_ptr<AudioSink> make_xaudio2_sink();       // src/services/audio_xaudio2.cpp; nullptr when XAudio2 is unavailable
+// [audio] spatial = on: plays through the Windows spatial audio API (Windows Sonic, Dolby Atmos, DTS), the game's channels as static
+// bed objects; when spatial audio isn't available it plays through `fallback` (the XAudio2 sink). src/services/audio_spatial.cpp.
+std::shared_ptr<AudioSink> make_spatial_sink(std::shared_ptr<AudioSink> fallback);
 // A simulated device: consumes queued frames at the sample rate (times 1 + skew_ppm / 1e6) on the host clock, counts the times it
 // ran dry and the lowest and highest queue level. No output. [audio] sink = paced ([audio] paced_ppm sets the skew); what the tests and
 // the underrun checks run on when no audio device is present. src/services/audio_paced.cpp.
@@ -124,6 +127,12 @@ float master_volume();
 void set_muted(bool muted);
 bool muted();
 float effective_volume();
+// Mono ([audio] mono, accessibility, live): every speaker plays the same mix, so nothing is lost to a player who hears on one side only.
+// Sinks call apply_mono on their interleaved int16 output: stereo L = R = (L + R) / 2; 5.1 the five full-range channels get their
+// average (LFE unchanged). Other channel counts are left as they are.
+void set_mono(bool on);
+bool mono();
+void apply_mono(int16_t* pcm, uint32_t frames, uint32_t channels);
 constexpr float kMaxVolume = 2.0f;   // 200%
 
 // The boost above 100%: multiplies interleaved int16 PCM in place by boost (> 1) under a peak limiter (no lookahead: the gain drops at

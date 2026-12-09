@@ -11,7 +11,8 @@
     "peak_ws_mb": 9000,
     "peak_commit_mb": 12000
    },
-   "shots_not_blank": true
+   "shots_not_blank": true,
+   "reached_play": true
   }
  },
  "cases": [

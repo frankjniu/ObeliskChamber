@@ -34,7 +34,7 @@ which build tools it found and runs, in order, with the log on screen:
 3. the recompile: lift and compile the six modules into `work\build\fefw` (the long step)
 4. the texture transcoder sources (astc-encoder, bc7enc_rdo)
 5. `ObeliskChamber.exe` in `game-build\fefw\build\release`
-6. the shader translator (fetches Ryujinx's shader code, MIT, at a pinned revision, and builds it)
+6. the shader translator (our code in `tools\shaders`, derived from Ryujinx's, MIT): builds it
 7. the shaders: found in your romfs and translated to SPIR-V in `work\shaders\spirv`
 8. `ObeliskChamber.ini` in the run folder (`work\play` unless you choose another)
 
@@ -57,10 +57,7 @@ recomp\scripts\build_game.cmd fefw
 pwsh -File tools\textures\scripts\fetch_third_party.ps1
 pwsh -File game-build\scripts\build_fefw.ps1
 
-:: 5. the shader translator: Ryujinx's sources at the pinned revision, then the harness
-git clone --filter=blob:none --no-checkout https://git.ryujinx.app/ryubing/ryujinx.git work\refs\ryubing
-git -C work\refs\ryubing checkout a82350bb774f70fcbd41c9987bf67a3775409963
-pwsh -File tools\shaders\scripts\setup_ryujinx.ps1 -Ryubing work\refs\ryubing
+:: 5. the shader translator (tools\shaders\translate, derived from Ryujinx's)
 dotnet build tools\shaders\harness\SpirvHarness.csproj -c Release
 
 :: 6. the shaders of your romfs, translated to SPIR-V
@@ -139,7 +136,20 @@ filesystem (`~/fefw-recomp`), not `/mnt/c/...`: it is much faster.
 | `recomp/` | nxrecomp, the AArch64 to C++ lifter (Python), its CMake glue and the per-game config (`recomp/games/fefw`) |
 | `runtime/` | the host runtime: kernel and services, NVN2 on Vulkan, audio, input, movies (`runtime/games/ObeliskChamber`: this game's hooks) |
 | `game-build/` | builds `ObeliskChamber.exe` from the runtime and the lifted libraries |
-| `tools/` | `nso/` (dump preparation), `shaders/` (Maxwell/Ampere shader translator), `textures/` (ASTC to BC7), `tiling/` |
+| `tools/` | `nso/` (dump preparation), `shaders/` (Ampere shader translator), `textures/` (ASTC to BC7), `tiling/` |
 | `launcher/` | the Tauri launcher; `launcher/icon/make_icon.py` draws the app icon |
 
 Generated files stay in `game/` and `work/`, which are git-ignored and must never be committed.
+
+## Contributing
+
+Contributions are welcome: open a pull request against `master`, or an [issue](https://github.com/xinthefreefallxai/ObeliskChamber/issues) first for anything large.
+
+- Keep game files and anything made from them (dumps, extracted assets, decompiled code) out of the repository and out of pull
+  requests. Addresses, offsets and hook code are fine.
+- Don't copy code from other mods or ports unless its licence allows it; credit what you build on, as the [CREDITS.md](CREDITS.md) do.
+- A change to `recomp/games/fefw/main.sites` or to the code converter needs a new **Set up** to take effect; say so in the pull
+  request.
+- Describe what you tested and on what hardware. Releases get one person's testing on one PC, so a second setup helps.
+- Code mods that don't need a change here are best shared on their own (see [Mods](PLAYING.md#mods) and
+  [mod_api.h](../runtime/include/nxrt/mod_api.h)).

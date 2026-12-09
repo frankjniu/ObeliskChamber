@@ -1,0 +1,141 @@
+// A texture's dimensionality (1D, buffer, 2D, 3D, cube) with array, multisample and shadow flags, and the names made from it.
+// The name strings are upstream's: ShortTypeName and the GLSL type names end up in resource names, which results.tsv lists and
+// the runtime parses.
+//
+// Derived from Ryujinx's Ryujinx.Graphics.Shader/SamplerType (MIT, Copyright (c) Ryujinx Team and Contributors) with the same
+// results.
+
+using Ryujinx.Graphics.Shader.Translation;
+using System;
+
+namespace Ryujinx.Graphics.Shader
+{
+    [Flags]
+    public enum SamplerType
+    {
+        None = 0,
+        Texture1D,
+        TextureBuffer,
+        Texture2D,
+        Texture3D,
+        TextureCube,
+
+        Mask = 0xff,
+
+        Array = 1 << 8,
+        Multisample = 1 << 9,
+        Shadow = 1 << 10,
+    }
+
+    static class SamplerTypeExtensions
+    {
+        extension(SamplerType type)
+        {
+            public int Dimensions => (type & SamplerType.Mask) switch
+            {
+                SamplerType.Texture1D => 1,
+                SamplerType.TextureBuffer => 1,
+                SamplerType.Texture2D => 2,
+                SamplerType.Texture3D => 3,
+                SamplerType.TextureCube => 3,
+                _ => throw new ArgumentException($"Invalid sampler type \"{type}\"."),
+            };
+
+            public string ShortTypeName
+            {
+                get
+                {
+                    string typeName = (type & SamplerType.Mask) switch
+                    {
+                        SamplerType.Texture1D => "1d",
+                        SamplerType.TextureBuffer => "b",
+                        SamplerType.Texture2D => "2d",
+                        SamplerType.Texture3D => "3d",
+                        SamplerType.TextureCube => "cube",
+                        _ => throw new ArgumentException($"Invalid sampler type \"{type}\"."),
+                    };
+
+                    if ((type & SamplerType.Multisample) != 0)
+                    {
+                        typeName += "ms";
+                    }
+
+                    if ((type & SamplerType.Array) != 0)
+                    {
+                        typeName += "a";
+                    }
+
+                    if ((type & SamplerType.Shadow) != 0)
+                    {
+                        typeName += "s";
+                    }
+
+                    return typeName;
+                }
+            }
+
+            public string GlslTextureTypeName
+            {
+                get
+                {
+                    string typeName = (type & SamplerType.Mask) switch
+                    {
+                        SamplerType.Texture1D => "texture1D",
+                        SamplerType.TextureBuffer => "textureBuffer",
+                        SamplerType.Texture2D => "texture2D",
+                        SamplerType.Texture3D => "texture3D",
+                        SamplerType.TextureCube => "textureCube",
+                        _ => throw new ArgumentException($"Invalid texture type \"{type}\"."),
+                    };
+
+                    if ((type & SamplerType.Multisample) != 0)
+                    {
+                        typeName += "MS";
+                    }
+
+                    if ((type & SamplerType.Array) != 0)
+                    {
+                        typeName += "Array";
+                    }
+
+                    return typeName;
+                }
+            }
+
+            public string GetGlslImageTypeName(AggregateType componentType)
+            {
+                string typeName = (type & SamplerType.Mask) switch
+                {
+                    SamplerType.Texture1D => "image1D",
+                    SamplerType.TextureBuffer => "imageBuffer",
+                    SamplerType.Texture2D => "image2D",
+                    SamplerType.Texture3D => "image3D",
+                    SamplerType.TextureCube => "imageCube",
+                    _ => throw new ArgumentException($"Invalid sampler type \"{type}\"."),
+                };
+
+                if ((type & SamplerType.Multisample) != 0)
+                {
+                    typeName += "MS";
+                }
+
+                if ((type & SamplerType.Array) != 0)
+                {
+                    typeName += "Array";
+                }
+
+                switch (componentType)
+                {
+                    case AggregateType.U32:
+                        typeName = 'u' + typeName;
+                        break;
+                    case AggregateType.S32:
+                        typeName = 'i' + typeName;
+                        break;
+                }
+
+                return typeName;
+            }
+        }
+    }
+}

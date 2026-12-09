@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-// Ampere (SM86, NVN2) front end for Ryujinx's shader translator: builds a TranslatorContext from decoded SASS
-// (Nx.Shaders.Ampere.SassInst) instead of Maxwell code. Compiled into the Ryujinx.Graphics.Shader assembly (see
-// tools/shaders/harness/translator/Ryujinx.Graphics.Shader.csproj), so it uses the translator's internals directly:
-// the instructions are emitted into Ryujinx's IR by AmpereEmit.cs, then Ryujinx's own CFG, SSA, optimiser and SPIR-V
-// back end run unchanged.
+// Ampere (SM86, NVN2) front end for our shader translator: builds a TranslatorContext from decoded SASS
+// (Nx.Shaders.Ampere.SassInst) instead of Maxwell code. Compiled into the translator assembly (see
+// tools/shaders/translate/NxShaderTranslator.csproj), so it uses the translator's internals directly:
+// the instructions are emitted into the IR (tools/shaders/ir) by AmpereEmit.cs, then the CFG, SSA and optimiser
+// (tools/shaders/passes) run, and our SPIR-V back end (tools/shaders/backend) writes the module.
 //
 // Design:
 //   - Each reachable SASS instruction becomes one InstOp whose emitter is a closure over the SassInst; basic blocks
@@ -14,8 +14,8 @@
 //   - Volta control flow: BSSY/BSYNC/BREAK/WARPSYNC only steer reconvergence and are no-ops for one invocation;
 //     BRA/EXIT/KILL as usual; BRX through its constant-buffer jump table; CALL to a block ending in RET (the
 //     compiler's subroutines, return address passed in a register) is inlined at each call site; other CALLs are jumps.
-//   - Attribute usage, used features and the SPH-derived definitions are computed here the way Decoder.Decode does
-//     for Maxwell (same logic, Volta operand forms).
+//   - Attribute usage, used features and the SPH-derived definitions are computed here the way Ryujinx's Maxwell
+//     decoder (Decoder.Decode) did (same logic, Volta operand forms).
 //   - Anything the emitter cannot translate is recorded in AmpereProgram.Unsupported; the caller must treat a
 //     non-empty list as a failed block (never ship that SPIR-V).
 using Nx.Shaders.Ampere;
@@ -49,6 +49,9 @@ namespace Ryujinx.Graphics.Shader.Translation
         /// Reasons this block cannot be translated (instruction forms the front end does not handle). Non-empty = failed.
         public List<string> Unsupported { get; } = new();
 
+        /// Instructions with the FMZ mode (AmpereTranslator.CarriesFmz), which TranslationFlags.Fmz changes.
+        public int FmzInstructions => Insts.Count(AmpereTranslator.CarriesFmz);
+
         internal AmpereProgram(List<SassInst> insts, IGpuAccessor gpu)
         {
             Insts = insts;
@@ -70,8 +73,12 @@ namespace Ryujinx.Graphics.Shader.Translation
     {
         private const int ThreadsPerWarp = 32;
 
-        /// Emit integer abs as SPIR-V SAbs (the old output) instead of x * ((x >> 31) | 1); see InstEmit.IAbs.
+        /// Emit integer abs as SPIR-V SAbs (the old output) instead of x * ((x >> 31) | 1); see AmpereEmit.IAbs.
         public static bool NativeIAbs;
+
+        /// An instruction with the FMZ mode (FMUL, FFMA, HMUL2, HFMA2 .FMZ; Ampere has no separate FMUL32I/FFMA32I, their
+        /// immediate forms are FMUL/FFMA): what TranslationFlags.Fmz changes, and what the harness counts (--batch summary).
+        public static bool CarriesFmz(SassInst i) => (i.Opcode is "FMUL" or "FFMA" or "HMUL2" or "HFMA2") && i.Mods.Contains("FMZ");
 
         /// Builds the translation context. `insts` are the program's instructions (addresses from 0 = first
         /// instruction after the SPH); the SPH itself is read through gpuAccessor at address 0 (graphics only).
@@ -137,14 +144,14 @@ namespace Ryujinx.Graphics.Shader.Translation
                     blocks.Add(current);
                 }
                 SassInst captured = i;
-                InstEmitter emitter = ctx => InstEmit.EmitAmpere(ctx, prog, captured, null);
-                current.OpCodes.Add(new InstOp((ulong)i.Address, 7UL << 16, InstName.Nop, emitter, InstProps.None));
+                InstEmitter emitter = ctx => AmpereEmit.EmitAmpere(ctx, prog, captured, null);
+                current.OpCodes.Add(new InstOp((ulong)i.Address, 7UL << 16, InstName.Nop, emitter));
                 current.EndAddress = (ulong)i.Address + 0x10;
                 prevAddr = i.Address;
             }
             main.SetBlocks(blocks.ToArray());
 
-            DecodedProgram decoded = new(main, new Dictionary<ulong, DecodedFunction> { [0] = main }, attributeUsage, features, clipDistances, 0);
+            DecodedProgram decoded = new(new Dictionary<ulong, DecodedFunction> { [0] = main }, attributeUsage, features, clipDistances, 0);
             int size = prog.Insts.Count == 0 ? 0 : prog.Insts[^1].Address + 0x10 + (compute ? 0 : 0x80);
             return new TranslatorContext(0, size, localMemorySize, definitions, gpuAccessor, options, decoded);
         }
@@ -298,7 +305,7 @@ namespace Ryujinx.Graphics.Shader.Translation
             return (reg, neg ? -off : off);
         }
 
-        // ---- features and attributes (Decoder.FillBlock / SetUserAttributeUses for Volta forms) -------------------
+        // ---- features and attributes (Ryujinx's Decoder.FillBlock / SetUserAttributeUses for Volta forms) ---------
 
         static void ScanFeatures(ShaderDefinitions definitions, AttributeUsage usage, ref FeatureFlags features, ref byte clip, SassInst i)
         {

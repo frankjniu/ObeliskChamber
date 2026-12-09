@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -37,6 +38,7 @@
 #include "nxrt/log.h"
 #include "nxrt/lowlat.h"
 #include "vk_gauges.h"
+#include "submit_timeline.h"
 #include "nvn_astc_gpu.h"
 #include "nvn_cmdq.h"
 #include "nvn_residency.h"
@@ -96,7 +98,13 @@ struct Slot {
     // waits for it (nvn_astc_gpu.cpp lands a transcode only once the value is reached, so the wait is for memory visibility, not time).
     VkSemaphore wait_sem = VK_NULL_HANDLE;
     uint64_t wait_value = 0;
+    // [prof] submit_timeline (submit_timeline.h), QPC ticks, 0 outside its window: main queued the submission, the render thread began and
+    // ended recording it, it went to vkQueueSubmit2
+    uint64_t tl_enq = 0, tl_rec0 = 0, tl_rec1 = 0, tl_sub = 0;
 };
+
+// [prof] submit_timeline: when main queued the submission the render thread is about to record (queue_submit's job sets it). Render thread.
+thread_local uint64_t t_tl_enq = 0;
 
 // [prof] gpu_stats = N: every N frames one log line (nvn.gpustats) with the GPU time per frame (the sum of each submission's first-to-last
 // timestamp, the present's own command buffer excluded) and the commands and barriers per frame; with [prof] gpu_passes as well, the GPU
@@ -222,6 +230,11 @@ struct Gpu {
     std::atomic<uint64_t> completed{0};
     uint64_t submitted = 0;               // render thread: last serial recorded (handed to vkQueueSubmit2, or waiting in `batch`)
     uint64_t flushed = 0;                 // render thread: last serial handed to vkQueueSubmit2
+    // [nvn] split_submit_ms = auto (render thread): the GPU-limited share of recent presents; the time of the previous present; counters for
+    // the log line
+    double split_bound = 0.0;
+    std::chrono::steady_clock::time_point split_prev_present{};
+    uint64_t split_checks = 0, split_auto_splits = 0, split_presents = 0, split_bound_presents = 0;
     // [nvn] submit_batch: recorded submissions wait here and go to the GPU in one vkQueueSubmit2 (flush_batch). Render thread.
     std::vector<Slot*> batch;
     uint32_t batch_max = 1;
@@ -336,6 +349,7 @@ void retire() {
             continue;
         }
         g_gauge_deferred.sub(1);
+        nxrt::HitchTimer ht(nxrt::kHpRenderRetire);   // the hitch line: pool frees and the like run here unless the reaper takes them
         fn();
     }
 }
@@ -477,6 +491,9 @@ void flush_batch() {
         const uint64_t tl = nxrt::hitch_ticks();
         std::lock_guard<std::mutex> lk(g->dev->queue_mutex());
         nxrt::hitch_phase_add(nxrt::kHpRenderLockWait, nxrt::hitch_ticks() - tl);
+        const uint64_t tsub = gfx::timeline::recording() ? gfx::timeline::cpu_now() : 0;
+        for (Slot* b : g->batch)
+            if (b->tl_rec0) b->tl_sub = tsub;
         r = vkQueueSubmit2(g->dev->queue(), 1, &si, VK_NULL_HANDLE);
     }
     if (r != VK_SUCCESS) {
@@ -495,6 +512,9 @@ void flush_batch() {
 }
 
 std::atomic<uint64_t> g_splits{0};
+// [nvn] split_submit_ms = auto: microseconds threads spent waiting for the GPU alone since the last present (a game sync wait on work already
+// recorded, the render thread waiting for a free slot). Above a threshold the GPU sets the pace, so it is worth feeding it earlier.
+std::atomic<uint64_t> g_gpu_wait_us{0};
 
 }  // namespace
 
@@ -560,10 +580,79 @@ bool split_submission(Frame& f) {
     f.cb = next;
     g->ctr.submits.fetch_add(1);
     g_splits.fetch_add(1, std::memory_order_relaxed);
+    if (split_auto_on()) g->split_auto_splits++;
     return true;
 }
 
 uint64_t split_count() { return g_splits.load(std::memory_order_relaxed); }
+
+namespace {
+// [nvn] split_auto_share, split_auto_wait_us (auto tuning): the share of recent presents that must have waited on the GPU, and the wait that
+// counts. Dec 8 at 0.5 and 0.2 ms: laptop 1440p CPU-heavy areas waited at 35-49% of presents and splits there gave no fps; desktop 4K
+// (DLAA 100%, DLSS performance 76-86%) gained 4-13%. The defaults sit between.
+double split_auto_share() {
+    static const double v = std::clamp(nxrt::config_get_double("nvn", "split_auto_share", 0.6), 0.05, 1.0);
+    return v;
+}
+uint64_t split_auto_wait_us() {
+    static const uint64_t v = static_cast<uint64_t>(std::max<int64_t>(0, nxrt::config_get_int("nvn", "split_auto_wait_us", 500)));
+    return v;
+}
+}  // namespace
+
+// [nvn] split_submit_ms = auto. Render thread.
+bool split_auto_on() {
+    static const bool on = [] {
+        std::string v = nxrt::config_get_str("nvn", "split_submit_ms", "0");
+        v.erase(0, v.find_first_not_of(" \t"));
+        v.erase(v.find_last_not_of(" \t") + 1);
+        for (char& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        bool a = v == "auto";
+        if (a && g && (g->frame_batch || g->batch_max > 1)) {    // split_submission refuses every split there
+            NXLOG_I(kTag, "split_submit_ms auto: off, submissions are batched ([nvn] submit_batch)");
+            a = false;
+        }
+        if (a) NXLOG_I(kTag, "split_submit_ms auto on: submissions are split as with split_submit_ms = 1, only while "
+                             "recent frames waited on the GPU (share %.2f of presents, waits of %llu us or more)", split_auto_share(),
+                       static_cast<unsigned long long>(split_auto_wait_us()));
+        return a;
+    }();
+    return on;
+}
+
+bool split_auto_now() {
+    if (!g || !split_auto_on()) return false;
+    g->split_checks++;
+    // Recent frames did not wait on the GPU: the CPU side sets the pace, splits would only cost. (An earlier version also waited until the
+    // GPU had run out of work: it split about once a frame and kept half the gain at 4K, desktop Dec 8 (+4-6% vs +7-9% for 1 ms). Handing
+    // work over before the GPU runs dry is the point, so auto now splits on the fixed cadence while the GPU sets the pace.)
+    return g->split_bound >= split_auto_share();
+}
+
+namespace {
+// split_submit_ms = auto, once per present (render thread): GPU-limited when, since the previous present, the game or the render thread
+// waited at least split_auto_wait_us for the GPU alone. (Not "the GPU had not finished the previous frame": a frame in which the GPU ran dry, the very
+// case splits help, would count as not limited.) A running share over about the last 20 presents; presents more than 50 ms apart (loads,
+// pauses, the repeated present) leave it as it is. One log line every 600 presents.
+void split_auto_present() {
+    if (!g || !split_auto_on()) return;
+    const uint64_t waited_us = g_gpu_wait_us.exchange(0, std::memory_order_relaxed);
+    const auto now = std::chrono::steady_clock::now();
+    const bool gap = now - g->split_prev_present > std::chrono::milliseconds(50);
+    g->split_prev_present = now;
+    if (gap) return;
+    const bool behind = waited_us >= split_auto_wait_us();
+    g->split_bound = g->split_bound * 0.95 + (behind ? 0.05 : 0.0);
+    g->split_presents++;
+    if (behind) g->split_bound_presents++;
+    if (g->split_presents >= 600) {
+        NXLOG_I(kTag, "split auto: %.2f splits/frame, %.2f checks/frame, waited on the GPU at %.0f%% of presents (last 600)",
+                static_cast<double>(g->split_auto_splits) / 600.0, static_cast<double>(g->split_checks) / 600.0,
+                100.0 * static_cast<double>(g->split_bound_presents) / 600.0);
+        g->split_presents = g->split_bound_presents = g->split_checks = g->split_auto_splits = 0;
+    }
+}
+}  // namespace
 
 void frame_wait_async(Frame& f, VkSemaphore sem, uint64_t value) {
     if (!f.slot || !sem || !value) return;
@@ -701,7 +790,14 @@ Slot& acquire_slot() {
     g->next_slot = (g->next_slot + 1) % kSlots;
     {
         nxrt::HitchTimer ht(nxrt::kHpRenderGpuWait);
-        wait_serial_blocking(s.serial);
+        if (split_auto_on() && s.serial && read_completed() < s.serial) {
+            const auto t0 = std::chrono::steady_clock::now();
+            wait_serial_blocking(s.serial);
+            g_gpu_wait_us.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count()),
+                                    std::memory_order_relaxed);
+        } else {
+            wait_serial_blocking(s.serial);
+        }
     }
     if (s.timed) {
         s.timed = false;
@@ -731,6 +827,12 @@ Slot& acquire_slot() {
                 }
                 add(start, ts[1]);
                 stats_add(s.frame, ns, static_cast<double>(busy) * period);
+            }
+            if (s.tl_rec0) {   // [prof] submit_timeline: the ticks between split parts (each part's end stamp to the next one's start)
+                uint64_t inside = 0;
+                for (uint32_t k = 0; k < s.parts; k++)
+                    if (ts[3 + 2 * k] > ts[2 + 2 * k]) inside += ts[3 + 2 * k] - ts[2 + 2 * k];
+                gfx::timeline::nvn_submission(s.frame, s.serial, s.tl_enq, s.tl_rec0, s.tl_rec1, s.tl_sub, ts[0], ts[1], inside, s.parts);
             }
             // nvn.cnt.gpu_us: GPU time of the game's submissions, overlaps counted once (slots retire in queue order)
             const uint64_t from = std::max(ts[0], g->gpu_last_end);
@@ -1275,6 +1377,10 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
         s.cpu_t0 = ft::now_ns();
         s.frame = g->ctr.presents.load(std::memory_order_relaxed);
     }
+    s.tl_rec0 = s.timed && gfx::timeline::recording() ? gfx::timeline::cpu_now() : 0;
+    s.tl_enq = s.tl_rec0 ? t_tl_enq : 0;   // 0: made on the render thread itself, or queued before the window opened
+    s.tl_rec1 = s.tl_sub = 0;
+    t_tl_enq = 0;
     if (!unsignalled) residency_begin_submit(f);   // [gfx] residency: the pool marks' readback, demotions and promotions (nvn_residency.h)
     bool aborted = false;
     try {
@@ -1305,6 +1411,7 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
     if (g->qpool && !aborted) vkCmdWriteTimestamp(s.cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g->qpool, qi + 1);
     qscope.reset();       // every queued call made
     vkEndCommandBuffer(s.cb);
+    if (s.tl_rec0) s.tl_rec1 = gfx::timeline::cpu_now();
     if (!unsignalled) {
         s.serial = serial;
         g->submitted = serial;
@@ -1337,6 +1444,7 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
         const uint64_t tl = nxrt::hitch_ticks();
         std::lock_guard<std::mutex> lk(g->dev->queue_mutex());
         nxrt::hitch_phase_add(nxrt::kHpRenderLockWait, nxrt::hitch_ticks() - tl);
+        if (s.tl_rec0) s.tl_sub = gfx::timeline::cpu_now();   // [prof] submit_timeline
         r = vkQueueSubmit2(g->dev->queue(), 1, &si, VK_NULL_HANDLE);
         if (r != VK_SUCCESS) nxrt::diag_vk_note(static_cast<int>(r), "vkQueueSubmit2 (nvn unsignalled)", __FILE__, __LINE__);
         else if (const VkResult wr = vkQueueWaitIdle(g->dev->queue()); wr != VK_SUCCESS)   // nothing else tells when it is done
@@ -1361,6 +1469,7 @@ void submit_recorded() {
 bool take_batch_for_present(std::vector<VkCommandBuffer>* cmds, gfx::Renderer::SubmitPrefix* p) {
     if (!g || !g->frame_batch || g->batch.empty()) {
         submit_recorded();
+        split_auto_present();   // [nvn] split_submit_ms = auto
         static const bool wait = nxrt::config_get_bool("nvn", "present_wait", true);
         if (g && wait && g->flushed) {
             p->wait = g->timeline;
@@ -1383,6 +1492,11 @@ bool take_batch_for_present(std::vector<VkCommandBuffer>* cmds, gfx::Renderer::S
 }
 
 void present_batch_done(const gfx::Renderer::SubmitPrefix& p) {
+    {   // [prof] submit_timeline: the batch went with the present's vkQueueSubmit2 (its stamp, taken before vkQueuePresentKHR)
+        const uint64_t tsub = gfx::timeline::last_present_submit();
+        for (Slot* s : g->batch)
+            if (s->tl_rec0) s->tl_sub = tsub;
+    }
     if (!p.submitted) {   // as flush_batch: keep the timeline moving so waiters do not hang
         VkSemaphoreSignalInfo ssi = {VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
         ssi.semaphore = g->timeline;
@@ -1408,13 +1522,15 @@ uint64_t queue_submit(std::function<void(Frame&)> record, bool wait, bool gpu_do
     {
         std::lock_guard<std::mutex> lk(g->qmu);
         serial = g->reserved.fetch_add(1) + 1;
-        g->queue.push_back([record = std::move(record), serial, done, gpu_done] {
+        const uint64_t t_enq = gfx::timeline::recording() ? gfx::timeline::cpu_now() : 0;   // [prof] submit_timeline: main queued it
+        g->queue.push_back([record = std::move(record), serial, done, gpu_done, t_enq] {
             auto signal = on_exit([&] {
                 if (!done) return;
                 std::lock_guard<std::mutex> l2(done->m);
                 done->done = true;
                 done->cv.notify_all();
             });
+            t_tl_enq = t_enq;
             submit_on_render_thread(record, serial);
             if (gpu_done) { wait_serial_blocking(serial); retire(); }
         });
@@ -1566,6 +1682,7 @@ bool wait_serial(uint64_t serial, uint64_t timeout_ns) {
     w_n[kind].fetch_add(1, std::memory_order_relaxed);
     const uint64_t us_w = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(tw1 - tw0).count());
     w_us[kind].fetch_add(us_w, std::memory_order_relaxed);
+    if (kind == 1) g_gpu_wait_us.fetch_add(us_w, std::memory_order_relaxed);   // [nvn] split_submit_ms = auto
     w_age_n[age].fetch_add(1, std::memory_order_relaxed);
     w_age_us[age].fetch_add(us_w, std::memory_order_relaxed);
     const uint64_t now_ms = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(tw1.time_since_epoch()).count());
@@ -1789,7 +1906,9 @@ bool bring_up(gfx::Device& dev, gfx::Renderer* rend, FrameLimiter* limiter, bool
         }
     gp->stats.every = std::max<int64_t>(0, config_get_int("prof", "gpu_stats", 0));
     // frame trace, [prof] gpu_stats, or a soak ([diag] soak_csv: GPU time per submission for nvn.cnt.gpu_us)
-    if (ft::on() || gp->stats.every > 0 || !config_get_str("diag", "soak_csv", "").empty()) {
+    // [prof] submit_timeline needs the slots' stamps too
+    gfx::timeline::attach(&dev);
+    if (ft::on() || gp->stats.every > 0 || !config_get_str("diag", "soak_csv", "").empty() || gfx::timeline::wanted()) {
         VkQueryPoolCreateInfo qi = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
         qi.queryCount = kSlots * kQpSlot;

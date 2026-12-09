@@ -1,6 +1,7 @@
 import { getVersion } from '@tauri-apps/api/app';
 import { api, esc, icon, refreshIcons, toast, errText } from '../util.js';
 import { upd, checkNow, available } from '../update.js';
+import { makeBugReport } from '../bugreport.js';
 import { t } from '../i18n.js';
 import { updText } from '../rusttext.js';
 
@@ -74,7 +75,8 @@ function updateCard(cfg) {
         : c
           ? esc(t('about.latest', { version: c.current }))
           : esc(t('about.notChecked'));
-    body = `<p class="dim">${line}</p>`;
+    // an update that failed, or one that never ended and could not be undone at start, also when no newer release is offered
+    body = `<p class="dim">${line}</p>${s.state === 'error' ? `<div class="banner danger">${icon('circle-x')}<div>${esc(updMessage(s.message))}</div></div>` : ''}`;
   }
   return `
     <div class="card" id="updates">
@@ -115,6 +117,11 @@ export async function render(el) {
           <dt>${esc(t('about.credits'))}</dt><dd>${esc(t('about.creditsText'))}</dd>
         </dl>
       </div>
+      <div class="card">
+        <h2>${icon('bug')}${esc(t('about.report.title'))}</h2>
+        <p class="dim">${esc(t('about.report.text'))}</p>
+        <div class="row"><button class="btn" id="bug-report">${icon('archive')}${esc(t('about.report.make'))}</button></div>
+      </div>
       <div class="banner warn">
         ${icon('triangle-alert')}
         <div>${esc(t('about.legal'))}</div>
@@ -130,6 +137,7 @@ export async function render(el) {
       api('start_update', { release: upd.check.latest }).catch((e) => toast(errText(e), 'error')),
     );
     el.querySelector('#cancel')?.addEventListener('click', () => api('cancel_update'));
+    el.querySelector('#bug-report')?.addEventListener('click', () => makeBugReport());
     el.querySelector('#restart')?.addEventListener('click', () => api('restart_launcher').catch((e) => toast(errText(e), 'error')));
   }
 
