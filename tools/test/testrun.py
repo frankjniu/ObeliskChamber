@@ -457,7 +457,9 @@ def cmd_ab(cfg, a):
     rows = abstats.compare(recs[0], recs[1])
     shot_text, differ = shot_compare(shots[0], shots[1], names, out)
     word, reasons = abstats.verdict(rows, differ)
-    word, reasons = abstats.too_few(word, reasons, len(recs[0]), len(recs[1]))
+    head['verdict_numbers'] = word
+    if not (stopped and word == 'worse'):   # an early stop on "worse" stands: more runs would only cost time
+        word, reasons = abstats.too_few(word, reasons, len(recs[0]), len(recs[1]))
     head['stopped'] = stopped
     # like against like: the sides may differ only in what the A/B is about (their own variables, or the exe)
     about = set(env_a) | set(env_b)
@@ -504,10 +506,10 @@ def combine_batches(batches):
         return 'unlike batches', lines
     if 'invalid' in words:
         return 'invalid batch', lines + ['- a batch ran its sides with other settings besides the ones compared: rerun it']
-    if 'too few runs' in words:
-        return 'too few runs', lines + ['- a batch has fewer than %d used runs a side: rerun it with more runs' % abstats.MIN_RUNS]
     if any(w in ('worse', 'not exact') for w in words):
         return 'no merge', lines + ['- part 1 fails: a batch is worse beyond noise or its pictures differ']
+    if 'too few runs' in words:
+        return 'too few runs', lines + ['- a batch has fewer than %d used runs a side: rerun it with more runs' % abstats.MIN_RUNS]
     if 'check' in words:
         return 'run again', lines + ['- a batch has one scene worse with the ranges apart: run that batch again before reading it']
     if 'gain' in words:

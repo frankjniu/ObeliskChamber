@@ -63,7 +63,7 @@ Then the case's checks read what the run left behind, the result is compared wit
 (`work\tests\history.jsonl`: new error lines, first frame, load time, frame rates, the driver), and a case with `reruns` is tried again
 when it fails: passing on a rerun is "flaky", not "pass".
 
-Output: `work\tests\runs\<time>_<suite>\` with `report.md` (read this), `summary.json` (for tools) and one folder per case: the log,
+Output: `work\tests\runs\<time>_<suite>\` (under machine.json `out_root` when set) with `report.md` (read this), `summary.json` (for tools) and one folder per case: the log,
 `run_events.jsonl`, `frames.csv`, `prof_samples.folded` (when the sampling profiler is on; the runner sets `[prof] sample_out` there over the base ini unless the case sets it), `env.txt` (every variable the run had), the ini copy, the save copy, the screenshots and the script's
 `tt\result.json`.
 
@@ -156,7 +156,7 @@ Four more checks keep unlike runs out (Dec 9: each comes from a run that "passed
   in the reasons: an uncapped A/B then measures the cap.
 - **Enough runs.** A batch with fewer than 3 used runs on a side gets the verdict `too few runs`, with the word it would have had in
   the reasons: with 2 a side, one slow run makes a 1% low "apart" and one odd screenshot makes it "not exact" (Dec 9, an A-against-A
-  check on the desktop).
+  check on the desktop). An early stop on `worse` keeps its verdict. `summary.json` keeps the numbers' own word as `verdict_numbers`.
 
 `testrun.py combine <ab folder> <ab folder> ...` reads several batches (one PC or several; it needs no machine file) and gives the
 merge rule's answer over them: `no merge` (a batch worse or not exact), `run again` (a batch with one scene worse), `merges on a clear

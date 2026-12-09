@@ -61,7 +61,8 @@ def load(path=None):
 
 def out_root(cfg):
     """The folder runs\\ and ab\\ output goes under: machine.json "out_root", else work\\tests (references and the queue stay there)."""
-    return cfg.get('out_root') or WORK
+    root = cfg.get('out_root')
+    return os.path.join(REPO, root) if root and not os.path.isabs(root) else (root or WORK)
 
 
 def route_dirs(cfg):
