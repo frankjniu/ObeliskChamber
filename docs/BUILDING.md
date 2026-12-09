@@ -140,3 +140,16 @@ filesystem (`~/fefw-recomp`), not `/mnt/c/...`: it is much faster.
 | `launcher/` | the Tauri launcher; `launcher/icon/make_icon.py` draws the app icon |
 
 Generated files stay in `game/` and `work/`, which are git-ignored and must never be committed.
+
+## Contributing
+
+Contributions are welcome: open a pull request against `master`, or an [issue](https://github.com/xinthefreefallxai/ObeliskChamber/issues) first for anything large.
+
+- Keep game files and anything made from them (dumps, extracted assets, decompiled code) out of the repository and out of pull
+  requests. Addresses, offsets and hook code are fine.
+- Don't copy code from other mods or ports unless its licence allows it; credit what you build on, as the [CREDITS.md](CREDITS.md) do.
+- A change to `recomp/games/fefw/main.sites` or to the code converter needs a new **Set up** to take effect; say so in the pull
+  request.
+- Describe what you tested and on what hardware. Releases get one person's testing on one PC, so a second setup helps.
+- Code mods that don't need a change here are best shared on their own (see [Mods](PLAYING.md#mods) and
+  [mod_api.h](../runtime/include/nxrt/mod_api.h)).
