@@ -425,7 +425,8 @@ def cmd_ab(cfg, a):
             elif used:
                 why = ''
             elif res['exit'] == 0 and not ctx.rec.present and not ctx.crash_text:
-                why = 'no run record: the build writes none (before 0.4.0), so the runner has nothing to measure'
+                why = ('no run record (a build from before 0.4.0 writes none; else the record path or the disk)%s: nothing to measure'
+                       % ('' if done else '; ' + done_why))
             elif res['exit'] == 0 and ctx.rec.present and not ctx.crash_text:
                 why = done_why
             else:
@@ -476,7 +477,8 @@ def cmd_ab(cfg, a):
     if not recs[0] or not recs[1]:
         empty = [names[i] for i in (0, 1) if not recs[i]]
         word = 'no runs'
-        reasons = ['%s has no used runs (each run\'s reason is in the table)' % ' and '.join(empty)]
+        reasons = ['%s %s no used runs (%s)' % (' and '.join(empty), 'have' if len(empty) > 1 else 'has',
+                                                 'stopped: ' + stopped if stopped and not runs else 'each run\'s reason is in the table')]
     elif unlike:
         word = 'invalid'
         reasons = ['the sides ran with other settings besides the ones compared: %s' % '; '.join(unlike[:6])] + reasons
@@ -511,12 +513,13 @@ def combine_batches(batches):
     if len(sides) > 1:
         lines.append('- the batches did not compare the same sides (other --a/--b or builds): read them separately')
         return 'unlike batches', lines
-    if 'no runs' in words:
-        return 'invalid batch', lines + ['- a batch has a side with no used runs (an old build writes no run record): read it by hand']
     if 'invalid' in words:
         return 'invalid batch', lines + ['- a batch ran its sides with other settings besides the ones compared: rerun it']
     if any(w in ('worse', 'not exact') for w in words):
         return 'no merge', lines + ['- part 1 fails: a batch is worse beyond noise or its pictures differ']
+    if 'no runs' in words:
+        return 'invalid batch', lines + ['- a batch has a side with no used runs: read its runs\' reasons (crashes, a missing --a-log/--b-log '
+                                         'line, a build without a run record) before reading anything else']
     if 'too few runs' in words:
         return 'too few runs', lines + ['- a batch has fewer than %d used runs a side: rerun it with more runs' % abstats.MIN_RUNS]
     if 'check' in words:
