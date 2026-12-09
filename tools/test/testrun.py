@@ -241,7 +241,7 @@ def cmd_run(cfg, a):
         print('no case matches %s in suite %s' % (a.case, suite['name']))
         return 2
     exe = builds.resolve_exe(a.exe, cfg['exe'])
-    out = a.out or os.path.join(machine.WORK, 'runs', '%s_%s' % (stamp(), suite['name']))
+    out = a.out or os.path.join(machine.out_root(cfg), 'runs', '%s_%s' % (stamp(), suite['name']))
     os.makedirs(out, exist_ok=True)
     hist = history.load()
     vendor = preflight.gpu_vendor(cfg)
@@ -379,7 +379,7 @@ def cmd_ab(cfg, a):
         raise ValueError('--names needs two names, e.g. off,on')
     env_a, env_b = parse_env(a.a), parse_env(a.b)
     exe_a, exe_b = builds.resolve_exe(a.exe_a, cfg['exe']), builds.resolve_exe(a.exe_b or a.exe_a, cfg['exe'])
-    out = a.out or os.path.join(machine.WORK, 'ab', '%s_%s_vs_%s' % (stamp(), names[1], names[0]))
+    out = a.out or os.path.join(machine.out_root(cfg), 'ab', '%s_%s_vs_%s' % (stamp(), names[1], names[0]))
     os.makedirs(out, exist_ok=True)
     base = {'name': 'ab', 'route': a.route, 'save_slot': a.save_slot, 'profile': 'perf', 'timeout_s': a.timeout_s,
             'cold_cache': a.cold_cache}
@@ -457,6 +457,7 @@ def cmd_ab(cfg, a):
     rows = abstats.compare(recs[0], recs[1])
     shot_text, differ = shot_compare(shots[0], shots[1], names, out)
     word, reasons = abstats.verdict(rows, differ)
+    word, reasons = abstats.too_few(word, reasons, len(recs[0]), len(recs[1]))
     head['stopped'] = stopped
     # like against like: the sides may differ only in what the A/B is about (their own variables, or the exe)
     about = set(env_a) | set(env_b)
@@ -503,6 +504,8 @@ def combine_batches(batches):
         return 'unlike batches', lines
     if 'invalid' in words:
         return 'invalid batch', lines + ['- a batch ran its sides with other settings besides the ones compared: rerun it']
+    if 'too few runs' in words:
+        return 'too few runs', lines + ['- a batch has fewer than %d used runs a side: rerun it with more runs' % abstats.MIN_RUNS]
     if any(w in ('worse', 'not exact') for w in words):
         return 'no merge', lines + ['- part 1 fails: a batch is worse beyond noise or its pictures differ']
     if 'check' in words:
@@ -570,7 +573,7 @@ def cmd_queue(cfg, a):
 
 
 def cmd_preflight(cfg, a):
-    ok, notes, facts = preflight.check(cfg, machine.WORK if os.path.isdir(machine.WORK) else machine.REPO)
+    ok, notes, facts = preflight.check(cfg, machine.out_root(cfg) if os.path.isdir(machine.out_root(cfg)) else machine.REPO)
     print('machine %s (%s)' % (cfg['name'], cfg['_file'] or 'no machine.json: defaults'))
     print('ready' if ok else 'NOT ready')
     for n in notes:
