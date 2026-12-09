@@ -976,6 +976,7 @@ dependencies = [
 name = "fefw-launcher"
 version = "0.3.6"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "sevenz-rust2",
@@ -984,6 +985,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
+ "windows-sys 0.61.2",
  "zip",
  "zstd",
 ]

@@ -10,6 +10,8 @@ use std::time::{Duration, SystemTime};
 use tauri::{AppHandle, Emitter, Manager};
 
 /// Files the launcher may open for the player, by name, inside the run folder (the runtime writes the reports next to the log).
+pub const DLL_MISSING: &str = "ObeliskChamber.exe could not start: a file it needs (fefw_rt.dll next to it) is missing. An antivirus may have removed it: restore it from the antivirus's quarantine and allow the game's folder, or unpack the release package again.";
+pub const DLL_MISMATCH: &str = "ObeliskChamber.exe could not start: fefw_rt.dll is from another version than the game. Open Setup and rebuild the game code.";
 pub const REPORT_FILES: [&str; 4] = ["ObeliskChamber_crash.txt", "ObeliskChamber_freeze.txt", "ObeliskChamber_fatal.txt", "ObeliskChamber.log"];
 
 #[derive(Serialize, Clone, Default)]
@@ -361,6 +363,11 @@ pub fn start(app: &AppHandle, exe: &Path, game_dir: &Path, launcher_dir: &Path, 
                 Some(_) => "ObeliskChamber.exe stopped before the game started: it was built for a processor with features this one lacks (ObeliskChamber_fatal.txt says which). Run Set up again: it builds the version of the game for this processor.".to_string(),
                 None => "ObeliskChamber.exe stopped before the game started: this processor lacks CMPXCHG16B, SSE4.2 or POPCNT, which the game needs (an Intel Core i3 / i5 / i7 of 2008 or an AMD FX of 2011, or newer). ObeliskChamber_fatal.txt says which.".to_string(),
             },
+            // Windows could not load a DLL the game needs (STATUS_DLL_NOT_FOUND), or one is from another version
+            // (STATUS_ENTRYPOINT_NOT_FOUND / STATUS_ORDINAL_NOT_FOUND): most often an antivirus took fefw_rt.dll away, or an update
+            // replaced it while ObeliskChamber.exe stayed the older build
+            (None, Some(c)) if c as u32 == 0xC000_0135 => DLL_MISSING.to_string(),
+            (None, Some(c)) if matches!(c as u32, 0xC000_0139 | 0xC000_0138) => DLL_MISMATCH.to_string(),
             (None, Some(c)) => format!("ObeliskChamber.exe exited with code {} (0x{:08X}).", c, c as u32),
             (None, None) => "ObeliskChamber.exe was ended by the system.".to_string(),
         };

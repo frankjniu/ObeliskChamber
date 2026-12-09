@@ -13,6 +13,8 @@ const nupMsg = (p) =>
     : t('setup.readingNup');
 
 const MAX_LOG = 600;
+// The first Set up needs about 30 GB free (README): warn below that while Set up is not finished (a part already built needs less).
+const LOW_SPACE = 30e9;
 
 /*
  * The step titles, the check labels and the dump messages come from the Rust side (setup.rs, dump.rs) in English and are
@@ -39,6 +41,7 @@ function candidateHtml(c, chosen) {
       <div class="row between"><h3>${esc(title)}</h3>${chip}</div>
       <div class="path">${esc(c.path)}</div>
       ${unneeded ? '' : `<ul class="checks">${c.checks.map((k) => `<li class="${k.ok ? 'ok' : 'bad'}">${icon(k.ok ? 'circle-check' : 'circle-x')}${esc(checkLabel(k.label) || k.label)}</li>`).join('')}</ul>`}
+      ${!unneeded && c.checks.some((k) => k.label === 'exefs/main is decrypted' && !k.ok) ? `<p class="faint">${esc(t('setup.encryptedHint'))}</p>` : ''}
     </div>`;
 }
 
@@ -81,6 +84,7 @@ function stepsHtml(s) {
             ? `<button class="btn" id="setup-cancel">${icon('circle-x')}${esc(t('setup.pause'))}</button>`
             : `<button class="btn ${s.complete ? '' : 'primary'}" id="setup-run" ${s.cpu_problem ? 'disabled' : ''}>${icon('hammer')}${esc(label)}</button>`}
           ${s.complete && !running ? `<button class="btn primary" id="to-play">${icon('play')}${esc(t('setup.goToPlay'))}</button>` : ''}
+          ${s.complete && s.package && !running ? `<button class="btn quiet" id="setup-rebuild" data-help="${esc(t('setup.rebuildHint'))}">${icon('rotate-cw')}${esc(t('setup.rebuild'))}</button>` : ''}
           <button class="btn quiet" id="open-log">${icon('file-text')}${esc(t('setup.openFullLog'))}</button>
         </div>
       </div>
@@ -121,6 +125,18 @@ export async function render(el, ctx) {
         toast(errText(e), 'error');
       }
     });
+    // Rebuild the game code: the next Set up lifts and links ObeliskChamber.exe again (src-tauri/src/setup.rs forget_build)
+    el.querySelector('#setup-rebuild')?.addEventListener('click', async () => {
+      if (!(await ctx.confirm(t('setup.rebuildAsk'), t('setup.rebuild'), t('common.no')))) return;
+      try {
+        await api('rebuild_game_code');
+        await api('start_setup');
+        status = await api('setup_status');
+        draw();
+      } catch (e) {
+        toast(errText(e), 'error');
+      }
+    });
     el.querySelector('#setup-cancel')?.addEventListener('click', () => api('cancel_setup'));
     el.querySelector('#to-play')?.addEventListener('click', () => ctx.go('play'));
     el.querySelector('#open-log')?.addEventListener('click', () => api('open_setup_log').catch((e) => toast(errText(e), 'error')));
@@ -140,6 +156,8 @@ export async function render(el, ctx) {
           <h1>${esc(ctx.firstRun ? t('setup.titleFirstRun') : t('setup.title'))}</h1>
           <p class="dim">${esc(t('setup.intro'))}</p>
         </div>
+        ${ov.not_writable ? `<div class="banner danger">${icon('circle-x')}<div>${esc(t('common.notWritable', { path: ov.game_dir }))}</div></div>` : ''}
+        ${status && !status.complete && ov.free_bytes != null && ov.free_bytes < LOW_SPACE ? `<div class="banner warn">${icon('triangle-alert')}<div>${esc(t('setup.lowSpace', { free: Math.floor(ov.free_bytes / 1e9), path: ov.game_dir }))}</div></div>` : ''}
 
         <div class="card">
           <h2>${icon('folder-search')}${esc(t('setup.yourDump'))}</h2>

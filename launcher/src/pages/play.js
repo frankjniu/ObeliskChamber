@@ -1,4 +1,5 @@
 import { api, esc, icon, refreshIcons, toast, errText } from '../util.js';
+import { makeBugReport } from '../bugreport.js';
 import { t } from '../i18n.js';
 import { statusText, stepTitle } from '../rusttext.js';
 import { countOn } from '../experimental.js';
@@ -43,6 +44,7 @@ function reportHtml(s) {
       ${files.length ? `<div class="row wrap" style="margin-top: var(--space-4)">${files
         .map((f) => `<button class="btn" data-open="${esc(f.name)}">${icon('file-text')}${esc(f.name)}${f.fresh && f.name !== 'ObeliskChamber.log' ? esc(t('play.fileNew')) : ''}</button>`)
         .join('')}</div>` : ''}
+      ${s.crashed ? `<div class="row" style="margin-top: var(--space-4)"><button class="btn" id="bug-report" data-help="${esc(t('about.report.text'))}">${icon('archive')}${esc(t('about.report.make'))}</button></div>` : ''}
     </div>`;
 }
 
@@ -123,6 +125,7 @@ export async function render(el, ctx) {
     el.innerHTML = `
       <div class="page">
         ${problems.map((p) => `<div class="banner danger">${icon('circle-x')}<div>${esc(p)}</div></div>`).join('')}
+        ${ov.not_writable ? `<div class="banner danger">${icon('circle-x')}<div>${esc(t('common.notWritable', { path: ov.game_dir }))}</div></div>` : ''}
 
         <button id="play" tabindex="-1" hidden ${ready && !running ? '' : 'disabled'}></button>
         ${buildHtml(status)}
@@ -187,6 +190,7 @@ export async function render(el, ctx) {
       if (!path || !(await ctx.confirm(t('play.saves.importAsk', { path }), t('play.saves.import'), t('common.no')))) return;
       savesAct(() => api('saves_import', { path }), (kept) => (kept ? t('play.saves.importedKept', { name: kept.name }) : t('play.saves.imported')));
     });
+    el.querySelector('#bug-report')?.addEventListener('click', () => makeBugReport());
     el.querySelectorAll('[data-open]').forEach((b) =>
       b.addEventListener('click', () => api('open_game_file', { name: b.dataset.open }).catch((e) => toast(errText(e), 'error'))),
     );
