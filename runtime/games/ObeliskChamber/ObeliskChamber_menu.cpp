@@ -628,8 +628,8 @@ const OutputList& output_list() {
 constexpr const char* kWideNames[] = {"Auto (outputs wider than 16:9)", "Off (16:9, stretched)"};
 constexpr const char* kWideVals[] = {"auto", "off"};
 constexpr const char* kRatioNames[] = {"Game default (half per side)", "33% (ultra performance)", "50% (performance)", "59% (balanced)",
-                                       "67% (quality)", "75%", "85%", "100% (native: anti-aliasing only)"};
-constexpr const char* kRatioVals[] = {"0", "0.33", "0.5", "0.59", "0.67", "0.75", "0.85", "1.0"};
+                                       "67% (quality)", "75%", "85%", "98% (near native: DLSS scaling mode)", "100% (native: anti-aliasing only)"};
+constexpr const char* kRatioVals[] = {"0", "0.33", "0.5", "0.59", "0.67", "0.75", "0.85", "0.98", "1.0"};
 constexpr const char* kShadowNames[] = {"Game default (2048 docked)", "1024", "1536", "2048", "3072", "4096", "6144", "8192"};
 constexpr const char* kShadowVals[] = {"0", "1024", "1536", "2048", "3072", "4096", "6144", "8192"};
 constexpr const char* kQualityNames[] = {"Console (handheld configs keep their cuts)", "Docked quality in every config",
@@ -753,8 +753,8 @@ void resolution_group(Menu& m) {
         wide_notes();
         ini_combo_row(m, *ini_key("fefw", "render_ratio"), "Render scale",
                       "The 3D render size per side as a share of the output; the game's upscaler (Graphics > Upscaler) fills the rest. "
-                      "100% renders at the output size and only anti-aliases.",
-                      kRatioNames, kRatioVals, 8);
+                      "100% renders at the output size and only anti-aliases; 98% looks nearly the same and was a little faster at 4K with DLSS.",
+                      kRatioNames, kRatioVals, 9);
         {
             ini_combo_row(m, *ini_key("nvn", "dynres"), "Dynamic resolution",
                           "Lowers the 3D render size in 10% steps when the frame rate stays under the target below, and raises it again "
