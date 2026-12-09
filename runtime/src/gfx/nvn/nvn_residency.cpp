@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -79,17 +80,23 @@ bool residency_on() {
         std::string v = config_get_str("gfx", "residency", "auto");
         std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         const bool auto_v = v == "auto" || v.empty();
-        // auto: off under [gfx] intel_compat, and off when the OS gives this process kResidencyOffBudget or more of video memory (24 GB
-        // cards): the marks cost GPU time in every pool shader (desktop 3090 Ti, 4K DLAA, Dec 9: area 2 mean +0.9% apart and the lighting
-        // pass peak 1.77 -> 1.55 ms with residency_parts = nomarks noreadback; residency = 0 Dec 7: area 2 1% low +11.6% apart), and the
-        // demotion they feed has room to spare there (a 4K DLAA run used 7.7 of 23 GB; long sessions filled 12
-        // and 16 GB cards). 0 (no device yet): the budget is not known, residency stays on.
-        const uint64_t budget = auto_v ? nxrt::gfx::video_budget_bytes() : 0;
+        // auto: off under [gfx] intel_compat, and off on a discrete NVIDIA GPU whose OS video memory budget is kResidencyOffBudget or more
+        // (24 GB cards): the marks cost GPU time in every pool shader (desktop 3090 Ti, 4K DLAA, Dec 9: area 2 mean +0.9% apart and the
+        // lighting pass peak 1.77 -> 1.55 ms with residency_parts = nomarks noreadback; residency = 0 Dec 7: area 2 1% low +11.6% apart),
+        // and the demotion they feed has room there (a 4K DLAA run used 7.7 of 23 GB; long sessions filled 12 and 16 GB cards). Measured on
+        // NVIDIA only, so AMD keeps it; integrated GPUs (unified memory: their budget counts system RAM) keep it; so does a run with the
+        // [gfx] residency_test_budget_mb test aid (a smaller card's pressure). 0 (no device yet): the budget is not known, it stays on.
+        const VkPhysicalDeviceProperties& pp = device().properties();
+        const bool nv_discrete = pp.vendorID == 0x10de && pp.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+        const bool test_budget = config_get_int("gfx", "residency_test_budget_mb", 0) > 0;
+        const uint64_t budget = auto_v && nv_discrete && !test_budget ? nxrt::gfx::video_budget_bytes() : 0;
         const bool big = budget >= kResidencyOffBudget;
         const bool intel = nxrt::gfx::gpu_quirks().intel_compat;
         const bool r = auto_v ? !intel && !big : config_get_bool("gfx", "residency", true);
-        const char* why = !auto_v || r ? "" : intel ? ", intel_compat" : ", 20 GiB or more of video memory";
-        NXLOG_I(kTag, "texture residency ([gfx] residency = %s%s, budget %.1f GiB): %s", v.c_str(), why, static_cast<double>(budget) / (1024.0 * 1024.0 * 1024.0),
+        char why[64] = "";
+        if (auto_v && intel) std::snprintf(why, sizeof why, ", intel_compat");
+        else if (auto_v && !r) std::snprintf(why, sizeof why, ", NVIDIA with a %.1f GiB budget", static_cast<double>(budget) / (1024.0 * 1024.0 * 1024.0));
+        NXLOG_I(kTag, "texture residency ([gfx] residency = %s%s): %s", v.c_str(), why,
                 r ? "the pool shaders mark what they sample; idle textures are demoted near the budget" : "off");
         if (r) parts();   // [gfx] residency_parts, logged and applied before the first shader
         return r;
