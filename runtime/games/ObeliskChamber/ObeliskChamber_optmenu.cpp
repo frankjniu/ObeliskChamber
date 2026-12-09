@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Fire Emblem: Fortune's Weave: the recomp's settings as a screen of the game's own ([fefw] native_options, default on). "Recomp Options"
 // under + > System (ObeliskChamber_sysmenu.cpp) opens a second copy of the game's Options screen whose rows and tabs are ours: Display, Graphics,
-// Frame Rate, Audio, and Upscaling with [fefw] options_upscaling_tab (the game's tab bar has room for four; narrow_tabs makes five fit).
+// Frame Rate, Audio, Accessibility ([fefw] options_accessibility_tab; the game's tab bar has room for four, narrow_tabs makes five fit).
 // No lifted-code site is needed: everything goes through the game's vtables.
 //
 // The game's Options screen (main of update 131072; names after the community decompilation's, addresses are this build's):
@@ -135,12 +135,12 @@ void pass(::Ctx* c, uint64_t fn) {
 // A row is a list of values: count(), the current one (get(), -1 when the setting holds something else), set(i) and name(i) (i = -1: what
 // the setting holds now). The value box is narrow: names are short, the help line says the rest.
 // The game's tab bar (Common_PageTabTxt) has 13 tab slots, 214 wide and 222 apart, centred by its alignment pane A_Tab: four fit the
-// Options window (932 wide), a fifth ran past it (Kai, Dec 5). [fefw] options_upscaling_tab (off): Upscaling becomes a fifth tab and the
-// tabs are narrowed so five take the width four did (narrow_tabs). Off: its rows sit at the end of Graphics, four tabs as before.
-enum { kPageDisplay, kPageGraphics, kPageFrameRate, kPageAudio, kPageUpscaling, kPages };
-constexpr const char* kTabNames[kPages] = {"Display", "Graphics", "Frame Rate", "Audio", "Upscaling"};
+// Options window (932 wide), a fifth ran past it (Kai, Dec 5). [fefw] options_accessibility_tab (on): Accessibility is a fifth tab and
+// the tabs are narrowed so five take the width four did (narrow_tabs). Off: its rows sit at the end of Graphics, four tabs as before.
+enum { kPageDisplay, kPageGraphics, kPageFrameRate, kPageAudio, kPageAccess, kPages };
+constexpr const char* kTabNames[kPages] = {"Display", "Graphics", "Frame Rate", "Audio", "Accessibility"};
 bool five_tabs() {
-    static const bool on = config_get_bool("fefw", "options_upscaling_tab", false);
+    static const bool on = config_get_bool("fefw", "options_accessibility_tab", true);
     return on;
 }
 int pages() { return five_tabs() ? kPages : kPages - 1; }
@@ -270,8 +270,18 @@ constexpr const char* kWideNames[] = {"Auto", "Off"};
 constexpr const char* kWideVals[] = {"auto", "off"};
 constexpr const char* kRatioNames[] = {"Game default", "33%", "50%", "59%", "67%", "75%", "85%", "100%"};
 constexpr const char* kRatioVals[] = {"0", "0.33", "0.5", "0.59", "0.67", "0.75", "0.85", "1.0"};
-constexpr const char* kReflNames[] = {"Full", "Reduced", "Off"};
+constexpr const char* kReflNames[] = {"Full", "Reduced", "Off"};   // also Motion Blur
 constexpr const char* kReflVals[] = {"full", "reduced", "off"};
+// Accessibility
+constexpr const char* kColourBlindNames[] = {"Off", "Protanopia", "Deuteranopia", "Tritanopia"};
+constexpr double kStrengths[] = {0.25, 0.5, 0.75, 1.0};
+constexpr const char* kStrengthNames[] = {"25%", "50%", "75%", "100%"};
+int strength_get() {
+    const double v = settings().extras.picture.colour_blind_strength;
+    for (int i = 0; i < 4; ++i)
+        if (std::fabs(v - kStrengths[i]) < 0.01) return i;
+    return -1;
+}
 constexpr const char* kOnOffAoNames[] = {"On", "Off"};
 constexpr const char* kOnOffAoVals[] = {"1", "0"};
 constexpr const char* kDetailNames[] = {"Full", "Reduced"};
@@ -498,15 +508,15 @@ const Row kRows[] = {
            [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i >= 0 && i < 5 ? kAnisoNames[i] : "Other"); }),
     INI_ROW(kPageGraphics, "Scene Shading Rate", "Shades 3D surfaces once per 2 or 4 pixels. Edges and the UI stay sharp.", "nvn", "shading_rate", "off",
             kRateNames, kRateVals, rate_after),
-    // Upscaling: its own tab with [fefw] options_upscaling_tab, else the end of Graphics (page_of)
-    INI_ROW(kPageUpscaling, "Upscaler", "Applies at once. DLSS and XeSS only when the game started with them; otherwise TAAU until the next start.", "dlss",
+    // Upscaling (end of Graphics)
+    INI_ROW(kPageGraphics, "Upscaler", "Applies at once. DLSS and XeSS only when the game started with them; otherwise TAAU until the next start.", "dlss",
             "upscaler", "taau", kUpscalerNames, kUpscalerVals, upscaler_after),
-    INI_ROW(kPageUpscaling, "DLSS Model", "K, J, L and M are the transformer models. E and F are older and lighter. Used with DLSS.", "dlss", "preset", "default",
+    INI_ROW(kPageGraphics, "DLSS Model", "K, J, L and M are the transformer models. E and F are older and lighter. Used with DLSS.", "dlss", "preset", "default",
             kPresetNames, kPresetVals, preset_after),
-    INI_ROW(kPageUpscaling, "FSR 3 Sharpening", "Used with the FSR 3 upscaler. Applies at once.", "dlss", "sharpness", "0", kSharpNames, kSharpVals, tuning_after),
-    INI_ROW(kPageUpscaling, "TAAU History", "Used with TAAU. Higher is smoother and slower to follow change. Applies at once.", "dlss", "history_weight", "12",
+    INI_ROW(kPageGraphics, "FSR 3 Sharpening", "Used with the FSR 3 upscaler. Applies at once.", "dlss", "sharpness", "0", kSharpNames, kSharpVals, tuning_after),
+    INI_ROW(kPageGraphics, "TAAU History", "Used with TAAU. Higher is smoother and slower to follow change. Applies at once.", "dlss", "history_weight", "12",
             kHistoryNames, kHistoryVals, tuning_after),
-    FN_ROW(kPageUpscaling, "Frame Generation", "One generated frame per rendered frame. Keep vsync and low latency off. Applies on restart.", three, fg_get,
+    FN_ROW(kPageGraphics, "Frame Generation", "One generated frame per rendered frame. Keep vsync and low latency off. Applies on restart.", three, fg_get,
            [](int i) { ini_write("dlss", "frame_gen", kFgVals[i]); }, fg_name),
     // Frame rate
     FN_ROW(kPageFrameRate, "Gameplay Frame Rate", "30 is the game's own. 120 needs a frame limit of 120 or more. Applies at once.", three, rate_get, rate_set,
@@ -535,15 +545,27 @@ const Row kRows[] = {
     FN_ROW(kPageAudio, "Master Volume", "Everything the game plays. Above 100% is a boost with a limiter.", volume_count, volume_get, volume_set, volume_name),
     FN_ROW(kPageAudio, "Mute in Background", "Silent while the window is not in focus.", two, [] { return settings().audio.mute_unfocused ? 1 : 0; },
            [](int i) { edit([i](play::Settings& s) { s.audio.mute_unfocused = i == 1; }); }, onoff),
+    FN_ROW(kPageAudio, "Mono Audio", "The same sound on every speaker, for players who hear on one side only. Applies at once.", two,
+           [] { return settings().audio.mono ? 1 : 0; }, [](int i) { edit([i](play::Settings& s) { s.audio.mono = i == 1; }); }, onoff),
     FN_ROW(kPageAudio, "Output Device", "Where the sound plays. A change opens the new device within a second.", device_count, device_get,
            [](int i) { edit([i](play::Settings& s) { s.audio.device = i == 0 ? std::string("default") : devices()[static_cast<size_t>(i - 1)]; }); },
            device_name),
     FN_ROW(kPageAudio, "Speakers", "Stereo, or 5.1 surround for a receiver or surround headset. Applies on restart.", two,
            [] { return settings().audio.channels == 6 ? 1 : 0; }, [](int i) { edit([i](play::Settings& s) { s.audio.channels = i == 1 ? 6 : 2; }); },
            [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i == 1 ? "5.1 Surround" : "Stereo"); }),
+    // Accessibility (its own tab with [fefw] options_accessibility_tab, else the end of Graphics: page_of)
+    FN_ROW(kPageAccess, "Colour Blind Filter", "Moves the colour differences you can't see into ones you can. Pick your type. Applies at once.",
+           [] { return 4; }, [] { return std::clamp(settings().extras.picture.colour_blind, 0, 3); },
+           [](int i) { edit([i](play::Settings& s) { s.extras.picture.colour_blind = i; }); },
+           [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i >= 0 && i < 4 ? kColourBlindNames[i] : "Other"); }),
+    FN_ROW(kPageAccess, "Filter Strength", "How strongly the Colour Blind Filter shifts colours. Applies at once.", [] { return 4; }, strength_get,
+           [](int i) { edit([i](play::Settings& s) { s.extras.picture.colour_blind_strength = kStrengths[i]; }); },
+           [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i >= 0 && i < 4 ? kStrengthNames[i] : "Other"); }),
+    INI_ROW(kPageAccess, "Motion Blur", "The blur on fast camera moves. Reduced halves it; Off can help with motion sickness. Applies on restart.", "fefw",
+            "motion_blur", "full", kReflNames, kReflVals, nullptr),
 };
 constexpr int kRowCount = static_cast<int>(std::size(kRows));
-int page_of(const Row& r) { return r.page == kPageUpscaling && !five_tabs() ? kPageGraphics : r.page; }
+int page_of(const Row& r) { return r.page == kPageAccess && !five_tabs() ? kPageGraphics : r.page; }
 
 int row_count(const Row& r) { return r.sec ? r.n : r.count(); }
 int row_get(const Row& r) {
@@ -1113,10 +1135,9 @@ void menu_close(::Ctx* c) {
     if (released && after < before && rd(g_base + kUiCount, &fh) && fh) wr<int32_t>(fh + 0xfc, before);
 }
 
-// Five tabs in the width of four ([fefw] options_upscaling_tab). The tab bar part's alignment pane A_Tab lines up its visible children
+// Five tabs in the width of four ([fefw] options_accessibility_tab). The tab bar part's alignment pane A_Tab lines up its visible children
 // (L_ArrowL, L_Tab00..12, L_ArrowR) by their widths, 8 apart: each tab part (214), its window Bg (214) and its text box T_Txt (174)
-// become kTabPitch / n - 8, T_Txt keeping the layout's padding (214 - 174) but no narrower than 120, and A_Tab is marked for layout
-// again. nn::ui2d::Pane: +0x8 its node in the parent's child list (prev, next), +0x20 its own child list's root node, +0x50 the size
+// become kTabPitch / n - 8 (T_Txt 10 narrower than its tab, so "Accessibility" still fits), and A_Tab is marked for layout again. nn::ui2d::Pane: +0x8 its node in the parent's child list (prev, next), +0x20 its own child list's root node, +0x50 the size
 // (w, h), +0xb0 the name (as ObeliskChamber_wide.cpp reads them). Every pane is checked by name; anything unexpected leaves the bar as
 // the game made it, with a log line.
 constexpr float kTabPitch = 888.0f;   // what four tabs take: 4 x 222
@@ -1144,7 +1165,7 @@ void narrow_tabs(::Ctx* c, uint64_t menu) {
     static char path[] = "L_PageTab/A_Tab";
     const uint64_t align = call(c, g_base + kFindAlign, {menu + kMenuLayout, ptr(path)});
     if (!align || !pane_named(align, "A_Tab")) {
-        NXLOG_W(kTag, "options_upscaling_tab: the tab bar's A_Tab was not found; the tabs keep their width");
+        NXLOG_W(kTag, "options_accessibility_tab: the tab bar's A_Tab was not found; the tabs keep their width");
         return;
     }
     // Every pane is found first; nothing is written unless each tab has its Bg and its T_Txt.
@@ -1162,7 +1183,7 @@ void narrow_tabs(::Ctx* c, uint64_t menu) {
         tabs.push_back(t);
     });
     if (children < 0 || tabs.empty() || !complete) {
-        NXLOG_W(kTag, "options_upscaling_tab: the tab bar's panes were not as expected (%d children, %zu tabs%s); the tabs keep their width",
+        NXLOG_W(kTag, "options_accessibility_tab: the tab bar's panes were not as expected (%d children, %zu tabs%s); the tabs keep their width",
                 children, tabs.size(), complete ? "" : ", a tab without Bg or T_Txt");
         return;
     }
@@ -1175,14 +1196,14 @@ void narrow_tabs(::Ctx* c, uint64_t menu) {
         const float pad = std::max(tw - tx, 0.0f);   // the layout's room between the window and its text (214 - 174)
         wr<float>(t.part + kPaneSizeW, w);
         wr<float>(t.bg + kPaneSizeW, w);
-        wr<float>(t.txt + kPaneSizeW, std::max(w - pad, std::min(tx, 120.0f)));
+        wr<float>(t.txt + kPaneSizeW, std::min(tx, w - std::min(pad, 10.0f)));   // the label may use the tab's width but its 5-unit edges
         bg_w = tw, txt_w = tx;
     }
     call(c, g_base + kAlignUpdate, {align});
     static bool logged = false;
     if (!logged) {
         logged = true;
-        NXLOG_I(kTag, "options_upscaling_tab: %zu tabs narrowed from %.0f to %.0f (text box from %.0f); %d children in A_Tab", tabs.size(), bg_w, w,
+        NXLOG_I(kTag, "options_accessibility_tab: %zu tabs narrowed from %.0f to %.0f (text box from %.0f); %d children in A_Tab", tabs.size(), bg_w, w,
                 txt_w, children);
     }
 }

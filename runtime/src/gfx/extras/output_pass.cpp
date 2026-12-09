@@ -22,7 +22,9 @@ struct EncodePush {
     float p[4];       // x = mode, y = paper white nits, z = peak nits, w = 1: apply the picture controls
     float adj[4];     // picture controls: contrast, saturation, black, gamma
     float g[4];       // x = SDR display gamma for HDR output (0 = the sRGB curve), y = scene gain of this frame, z = gamut expansion (0), w = dither step (0)
+    float cb[4];      // colour-blind filter: x = type (0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia), y = strength 0..1
 };
+static_assert(sizeof(EncodePush) <= 128, "push constants: 128 bytes is the minimum every Vulkan device offers");
 VkShaderModule make_module(VkDevice d, const uint32_t* code, size_t bytes) {
     VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     mi.codeSize = bytes;
@@ -189,7 +191,8 @@ VkPipeline OutputPass::encode_pipeline(VkFormat fmt) {
 }
 
 void OutputPass::encode(VkCommandBuffer cb, VkImageView dst_view, VkFormat dst_format, VkExtent2D dst_extent, VkImageView src, VkExtent2D src_extent, const int32_t crop_in[4],
-                        bool keep_aspect, bool flip_y, int mode, float paper, float peak, VkImageLayout src_layout, const float* pic, float sdr_gamma, float gain) {
+                        bool keep_aspect, bool flip_y, int mode, float paper, float peak, VkImageLayout src_layout, const float* pic, float sdr_gamma, float gain,
+                        int colour_blind, float colour_blind_strength) {
     VkPipeline pipe = encode_pipeline(dst_format);
     if (!pipe) return;
     const int32_t sw = static_cast<int32_t>(src_extent.width), sh = static_cast<int32_t>(src_extent.height);
@@ -239,6 +242,8 @@ void OutputPass::encode(VkCommandBuffer cb, VkImageView dst_view, VkFormat dst_f
     pc.g[1] = gain;
     pc.g[2] = 0.0f;
     pc.g[3] = 0.0f;
+    pc.cb[0] = pic ? static_cast<float>(colour_blind) : 0.0f;
+    pc.cb[1] = colour_blind_strength;
 
     VkDescriptorSet set = enc_sets_[next_enc_];
     next_enc_ = (next_enc_ + 1) % kSetRing;
@@ -311,11 +316,13 @@ int OutputPass::record(VkCommandBuffer cb, VkImageView dst_view, VkFormat dst_fo
         // display-referred picture: the HDR window texture is 1.0 = paper white, so no pre-scale; SDR bytes are already [0,1]
         if (VkImageView up = su ? su->upscale(cb, p.src, in_view, p.src_extent, out, p.src_linear, 1.0f, p.sharpness) : VK_NULL_HANDLE) {
             const int32_t whole[4] = {0, 0, 0, 0};
-            encode(cb, dst_view, dst_format, dst_extent, up, VkExtent2D{upw, uph}, whole, p.keep_aspect, p.flip_y, mode, p.paper_white_nits, p.peak_nits, VK_IMAGE_LAYOUT_GENERAL, pic, p.sdr_gamma, p.scene_gain);
+            encode(cb, dst_view, dst_format, dst_extent, up, VkExtent2D{upw, uph}, whole, p.keep_aspect, p.flip_y, mode, p.paper_white_nits, p.peak_nits, VK_IMAGE_LAYOUT_GENERAL, pic, p.sdr_gamma, p.scene_gain, p.colour_blind,
+                   p.colour_blind_strength);
             return mode;
         }
     }
-    encode(cb, dst_view, dst_format, dst_extent, p.src, p.src_extent, p.crop, p.keep_aspect, p.flip_y, mode, p.paper_white_nits, p.peak_nits, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, pic, p.sdr_gamma, p.scene_gain);
+    encode(cb, dst_view, dst_format, dst_extent, p.src, p.src_extent, p.crop, p.keep_aspect, p.flip_y, mode, p.paper_white_nits, p.peak_nits, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, pic, p.sdr_gamma, p.scene_gain, p.colour_blind,
+                   p.colour_blind_strength);
     return mode;
 }
 

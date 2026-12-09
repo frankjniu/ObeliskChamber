@@ -331,6 +331,7 @@ const char* window_mode_name(platform::FullscreenMode m) {
 // follow_device); a device set by the environment (NXRT_AUDIO_DEVICE) stays.
 void apply_audio(const AudioSettings& a) {
     audio::set_master_volume(static_cast<float>(a.volume));
+    audio::set_mono(a.mono);
     const std::string want = a.device.empty() ? std::string("default") : a.device;
     if (std::strcmp(config_source("audio", "device"), "env") != 0 && config_get_str("audio", "device", "default") != want) {
         config_set("audio", "device", want.c_str());
@@ -1373,6 +1374,7 @@ bool load() {
     // Audio: a volume or device set in the ini or the environment wins over the file; the page then shows what is in force.
     if (config_has("audio", "volume")) st.settings.audio.volume = audio::master_volume();
     else audio::set_master_volume(static_cast<float>(st.settings.audio.volume));
+    audio::set_mono(st.settings.audio.mono);
     if (config_has("audio", "device")) st.settings.audio.device = config_get_str("audio", "device", "default");
     else config_set("audio", "device", st.settings.audio.device.c_str());
     // Speakers: the file's choice becomes [audio] channels unless the ini or the environment set it. The audio services read it when the

@@ -264,6 +264,18 @@ Both keys are off by default, listed in the Experimental tab, and meant for test
 | `rt_no_storage` | `false` | Render targets the game marked compressible are made without storage usage, so AMD's colour compression can stay on | An AMD tester: try `true`. A missing effect or black area means a shader did store to one: report it with the log |
 | `image_format_lists` | `false` | Images that are viewed in a second format name those formats when they are made, which also lets the driver keep compression | An AMD tester: try `true` |
 
+## Accessibility
+
+**Recomp Options > Accessibility** (and Mono Audio under **Audio**). The colour filter and mono apply at once; motion blur at the next start.
+
+| Key | Default | What it does | Change it if... |
+|---|---|---|---|
+| `[picture] colour_blind` | `off` | Moves the colour differences your type of colour blindness hides into ones you can see (`protanopia`, `deuteranopia`, `tritanopia`). Greys stay grey; the UI is filtered too | You are colour blind and find colours hard to tell apart |
+| `[picture] colour_blind_strength` | `1` | How much of that shift is applied (0 to 1) | The colours look too strong: try `0.5` |
+| `[fefw] motion_blur` | `full` | The camera motion blur: `full`, `reduced` (half) or `off` | Motion sickness, or you just prefer a sharper picture in motion |
+| `[audio] mono` (`controls.ini`) | `0` | The same sound on every speaker | You hear on one side only, or use one earbud |
+| `[fefw] options_accessibility_tab` | `true` | Recomp Options has the Accessibility tab (five narrower tabs) | `false` puts these rows at the end of Graphics, four tabs as before |
+
 ## Menus, sound and quality of life
 
 The `[fefw]` keys are in `ObeliskChamber.ini`. The F1 menu saves the `[fps]` and `[audio]` choices in `controls.ini`, which is used

@@ -481,6 +481,7 @@ uint32_t XAudio2Sink::submit(const int16_t* pcm, uint32_t frames, bool boosted) 
             s.frames = n;
             std::memcpy(s.pcm.data(), pcm + static_cast<size_t>(accepted) * ch, static_cast<size_t>(n) * ch * sizeof(int16_t));
             if (!boosted) apply_boost(s.pcm.data(), n, static_cast<uint32_t>(ch), boost, rate_, boost_);
+            if (mono()) apply_mono(s.pcm.data(), n, static_cast<uint32_t>(ch));   // [audio] mono (live)
         }
 
         XAUDIO2_BUFFER buf{};

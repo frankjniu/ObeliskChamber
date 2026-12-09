@@ -7,6 +7,8 @@
 //     SSR.Enabled true -> false               [fefw] reflections = off
 //     SSR.RaySamplingCount 32 -> 8            [fefw] reflections = reduced  (a little grainier; mostly helps in the hubs)
 //     AO.SSAO_Enabled true -> false           [fefw] ambient_occlusion = 0  (flatter corners, saves GPU time everywhere)
+//     MotionBlur.Alpha 1 -> 0.5 / 0           [fefw] motion_blur = reduced / off  (accessibility: motion sickness; only Preset/Base.set
+//                                             turns it on, Bmap and Gmap already set 0. Reduced writes the value as a float, 4 bytes longer)
 //   Graphics/Settings/**/lodPresets.lod
 //     presets.CharacterMob / CharacterLegion .Thresholds[i] (screen-size fractions) x 2   [fefw] crowd_detail = reduced
 //     presets.Map*.Thresholds[i] (distances in metres) x 0.6                                [fefw] scenery_detail = reduced
@@ -37,7 +39,8 @@ struct Detail {
     bool ao = true;
     bool crowd_reduced = false;
     bool scenery_reduced = false;
-    bool any() const { return reflections != 0 || !ao || crowd_reduced || scenery_reduced; }
+    int motion_blur = 0;          // 0 full (the game's), 1 reduced (half strength), 2 off
+    bool any() const { return reflections != 0 || !ao || crowd_reduced || scenery_reduced || motion_blur != 0; }
 };
 Detail g_detail;
 
@@ -189,7 +192,7 @@ bool is_setting(const Scalar& s, const char* section, const char* key) {
 }
 
 struct Counts {
-    int ssr_off = 0, ssr_rays = 0, ao_off = 0, crowd = 0, scenery = 0, files = 0, unparsed = 0;
+    int ssr_off = 0, ssr_rays = 0, ao_off = 0, blur = 0, crowd = 0, scenery = 0, files = 0, unparsed = 0;
 };
 Counts g_counts;
 
@@ -202,8 +205,19 @@ void edit_set(const NxModFile* file, void*) {
         return;
     }
     bool changed = false;
+    size_t half_at = 0;   // motion_blur = reduced: the Alpha value written again as a float (after the loop: it moves the bytes behind it)
+    uint8_t half_of = 0;
     for (const Scalar& s : all) {
         uint8_t& t = b[s.at];
+        if (g_detail.motion_blur != 0 && is_setting(s, "MotionBlur", "Alpha") && t >= 1 && t <= 0x7f) {
+            if (g_detail.motion_blur == 2) {
+                t = 0;   // positive fixint 0: no motion blur
+                ++g_counts.blur, changed = true;
+            } else if (!half_at) {
+                half_at = s.at, half_of = t;
+            }
+            continue;
+        }
         if (g_detail.reflections == 2 && is_setting(s, "SSR", "Enabled") && t == 0xc3) {
             t = 0xc2;   // true -> false
             ++g_counts.ssr_off, changed = true;
@@ -214,6 +228,16 @@ void edit_set(const NxModFile* file, void*) {
             t = 0xc2;
             ++g_counts.ao_off, changed = true;
         }
+    }
+    if (half_at) {   // fixint n -> float32 n / 2 (0xca + 4 bytes, big-endian), the rest of the file moved along by 4 bytes
+        const float v = static_cast<float>(half_of) * 0.5f;
+        uint32_t raw;
+        std::memcpy(&raw, &v, 4);
+        const uint8_t f[5] = {0xca, static_cast<uint8_t>(raw >> 24), static_cast<uint8_t>(raw >> 16), static_cast<uint8_t>(raw >> 8),
+                              static_cast<uint8_t>(raw)};
+        b.erase(b.begin() + static_cast<std::ptrdiff_t>(half_at));
+        b.insert(b.begin() + static_cast<std::ptrdiff_t>(half_at), f, f + 5);
+        ++g_counts.blur, changed = true;
     }
     if (!changed) return;
     ++g_counts.files;
@@ -259,6 +283,8 @@ Detail read_detail() {
     d.ao = config_get_bool("fefw", "ambient_occlusion", true);
     d.crowd_reduced = lower(config_get_str("fefw", "crowd_detail", "full")) == "reduced";
     d.scenery_reduced = lower(config_get_str("fefw", "scenery_detail", "full")) == "reduced";
+    const std::string mb = lower(config_get_str("fefw", "motion_blur", "full"));
+    d.motion_blur = mb == "off" || mb == "0" ? 2 : mb == "reduced" || mb == "half" ? 1 : 0;
     return d;
 }
 
@@ -268,12 +294,13 @@ void detail_install() {
     g_detail = read_detail();
     static const char* const kRefl[] = {"full", "reduced (8 rays)", "off"};
     if (!g_detail.any()) return;
-    const bool sets = g_detail.reflections != 0 || !g_detail.ao, lod = g_detail.crowd_reduced || g_detail.scenery_reduced;
+    static const char* const kBlur[] = {"full", "reduced", "off"};
+    const bool sets = g_detail.reflections != 0 || !g_detail.ao || g_detail.motion_blur != 0, lod = g_detail.crowd_reduced || g_detail.scenery_reduced;
     bool ok = true;
     if (sets) ok = services::modapi::add_runtime_edit("graphics detail", &match_set, &edit_set, nullptr) && ok;
     if (lod) ok = services::modapi::add_runtime_edit("graphics detail", &match_lod, &edit_lod, nullptr) && ok;
-    NXLOG_I(kTag, "graphics detail: reflections %s, ambient occlusion %s, crowd detail %s, scenery detail %s%s", kRefl[g_detail.reflections],
-            g_detail.ao ? "on" : "off", g_detail.crowd_reduced ? "reduced" : "full", g_detail.scenery_reduced ? "reduced" : "full",
+    NXLOG_I(kTag, "graphics detail: reflections %s, ambient occlusion %s, crowd detail %s, scenery detail %s, motion blur %s%s", kRefl[g_detail.reflections],
+            g_detail.ao ? "on" : "off", g_detail.crowd_reduced ? "reduced" : "full", g_detail.scenery_reduced ? "reduced" : "full", kBlur[g_detail.motion_blur],
             ok ? " (the game's graphics settings files are edited as they load)" : ": too late to edit the files, applies at the next start");
 }
 
@@ -281,9 +308,9 @@ void detail_install() {
 std::string detail_summary() {
     if (!g_detail.any()) return "";
     char b[256];
-    std::snprintf(b, sizeof b, "graphics detail: %d files changed (reflections off in %d, 8 rays in %d, ambient occlusion off in %d, %d crowd and "
-                               "%d scenery thresholds)%s",
-                  g_counts.files, g_counts.ssr_off, g_counts.ssr_rays, g_counts.ao_off, g_counts.crowd, g_counts.scenery,
+    std::snprintf(b, sizeof b, "graphics detail: %d files changed (reflections off in %d, 8 rays in %d, ambient occlusion off in %d, motion blur "
+                               "changed in %d, %d crowd and %d scenery thresholds)%s",
+                  g_counts.files, g_counts.ssr_off, g_counts.ssr_rays, g_counts.ao_off, g_counts.blur, g_counts.crowd, g_counts.scenery,
                   g_counts.unparsed ? ", some files did not parse" : "");
     return b;
 }

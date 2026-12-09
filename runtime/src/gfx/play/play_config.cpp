@@ -495,6 +495,7 @@ bool apply_fixed(Sec sec, const std::string& k, const std::string& v, Settings* 
         case Sec::Audio:
             if (k == "volume") return set_real(0.0, 2.0, &s->audio.volume);   // above 1.0: boost (limited)
             if (k == "mute_unfocused") return set_bool(&s->audio.mute_unfocused);
+            if (k == "mono") return set_bool(&s->audio.mono);
             if (k == "device") {
                 s->audio.device = v.empty() ? "default" : v;
                 return true;
@@ -604,6 +605,16 @@ bool apply_fixed(Sec sec, const std::string& k, const std::string& v, Settings* 
             if (k == "saturation") return set_real(0.0, 2.0, &c.saturation);
             if (k == "black") return set_real(-0.5, 0.25, &c.black);
             if (k == "gamma") return set_real(0.5, 2.0, &c.gamma);
+            if (k == "colour_blind") {
+                const int i = extras::colour_blind_index(lower(v));
+                if (i < 0) {
+                    *msg = "colour_blind must be off, protanopia, deuteranopia or tritanopia";
+                    return false;
+                }
+                c.colour_blind = i;
+                return true;
+            }
+            if (k == "colour_blind_strength") return set_real(0.0, 1.0, &c.colour_blind_strength);
             break;
         }
         case Sec::Switch: {
@@ -991,6 +1002,7 @@ std::string format_settings(const Settings& s) {
     o += "\n[audio]\n";
     kv("volume", num_exact(s.audio.volume));
     kv("mute_unfocused", flag(s.audio.mute_unfocused));
+    kv("mono", flag(s.audio.mono));
     kv("device", s.audio.device.empty() ? std::string("default") : s.audio.device);
     kv("channels", s.audio.channels == 6 ? std::string("6") : std::string("2"));
 
@@ -1025,6 +1037,8 @@ std::string format_settings(const Settings& s) {
     kv("saturation", num_exact(s.extras.picture.saturation));
     kv("black", num_exact(s.extras.picture.black));
     kv("gamma", num_exact(s.extras.picture.gamma));
+    kv("colour_blind", extras::colour_blind_word(s.extras.picture.colour_blind));
+    kv("colour_blind_strength", num_exact(s.extras.picture.colour_blind_strength));
     o += "\n[prompts]\n";
     kv("style", prompt_style_name(s.prompts.style));
 
