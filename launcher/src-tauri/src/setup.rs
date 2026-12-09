@@ -64,7 +64,7 @@ pub struct Paths {
 }
 
 impl Paths {
-    fn in_game(&self, rel: &[&str]) -> PathBuf {
+    pub fn in_game(&self, rel: &[&str]) -> PathBuf {
         rel.iter().fold(self.game_dir.clone(), |p, r| p.join(r))
     }
     pub fn python(&self) -> PathBuf {
@@ -368,7 +368,8 @@ fn mods_exefs_stamp(p: &Paths) -> u64 {
 /// ObeliskChamber.ini mtime: Set up reads `[mods] exefs_order` there) -> current. The tools do not change while the launcher runs and a
 /// finished build rewrites done.json, so one Python run per finished build, mod set and ini is enough.
 type CheckKey = (Option<std::time::SystemTime>, u64, Option<std::time::SystemTime>, u64, Option<std::time::SystemTime>);
-static BUILD_CHECK: Mutex<Option<(CheckKey, bool)>> = Mutex::new(None);
+/// (key, current, the check's reason: shown under the build step when it is not current)
+static BUILD_CHECK: Mutex<Option<(CheckKey, bool, String)>> = Mutex::new(None);
 
 /// Drops the remembered build check. An update installed from inside the launcher (update.rs) changes the tools while it runs, and
 /// the key above does not see that: without this, Play would start the old ObeliskChamber.exe against the new fefw_rt.dll.
@@ -381,7 +382,7 @@ fn package_build_ok(p: &Paths) -> bool {
     let done = p.in_game(&["build", "done.json"]);
     let (Ok(dm), true) = (fs::metadata(&done), p.exe().is_file()) else { return false };
     let key: CheckKey = (dm.modified().ok(), dm.len(), mtime(&p.exe()), mods_exefs_stamp(p), mtime(&p.in_game(&["ObeliskChamber.ini"])));
-    if let Some((k, b)) = BUILD_CHECK.lock().unwrap().as_ref() {
+    if let Some((k, b, _)) = BUILD_CHECK.lock().unwrap().as_ref() {
         if *k == key {
             return *b;
         }
@@ -393,9 +394,59 @@ fn package_build_ok(p: &Paths) -> bool {
         cmd.args(["--cpu", v]);
     }
     quiet(&mut cmd);
-    let ok = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
-    *BUILD_CHECK.lock().unwrap() = Some((key, ok));
+    let out = cmd.stdin(Stdio::null()).stderr(Stdio::null()).output();
+    let ok = out.as_ref().map(|o| o.status.success()).unwrap_or(false);
+    // --check prints one JSON line {"current": ..., "reason": "..."}
+    let reason = out
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().rev().find_map(|l| serde_json::from_str::<serde_json::Value>(l.trim()).ok()))
+        .and_then(|v| v["reason"].as_str().map(String::from))
+        .unwrap_or_default();
+    *BUILD_CHECK.lock().unwrap() = Some((key, ok, reason));
     ok
+}
+
+/// Why the package build is not current ("" when it is): the same first two reasons as fefw_build.py check(), else the last check's.
+fn build_reason(p: &Paths) -> String {
+    if !p.exe().is_file() {
+        return "ObeliskChamber.exe is not built yet".into();
+    }
+    if !p.in_game(&["build", "done.json"]).is_file() {
+        return "ObeliskChamber.exe has no finished build record".into();
+    }
+    BUILD_CHECK.lock().unwrap().as_ref().filter(|(_, ok, _)| !ok).map(|(_, _, r)| r.clone()).unwrap_or_default()
+}
+
+/// After a Set up that a Rebuild started (forget_build) ends without a new build record, or when the launcher starts after one was
+/// closed: the old record goes back, so a working ObeliskChamber.exe is playable again (fefw_build.py links to a temporary file
+/// first, so a build that stopped leaves the old exe as it was). A new record makes the old one go.
+pub fn settle_rebuild(p: &Paths) {
+    let done = p.in_game(&["build", "done.json"]);
+    let prev = p.in_game(&["build", "done.json.prev"]);
+    if !prev.is_file() {
+        return;
+    }
+    if done.is_file() {
+        let _ = fs::remove_file(&prev);
+    } else if fs::rename(&prev, &done).is_ok() {
+        forget_build_check();
+    }
+}
+
+/// The Setup page's "Rebuild the game code": moves build/done.json aside, so the next Set up lifts and links ObeliskChamber.exe again
+/// (objects in build/objcache whose inputs did not change are reused, a damaged one is compiled again: fefw_build.py). For a
+/// game file removed by an antivirus or damaged, and for a player who wants a fresh build. Release package only.
+pub fn forget_build(p: &Paths) -> Result<(), String> {
+    if p.package.is_none() {
+        return Err("Rebuild is for the release package. In a checkout, delete the build folder or run the build again.".into());
+    }
+    let done = p.in_game(&["build", "done.json"]);
+    if done.is_file() {
+        let prev = p.in_game(&["build", "done.json.prev"]);
+        fs::rename(&done, &prev).map_err(|e| format!("cannot move {} aside: {e}", done.display()))?;
+    }
+    forget_build_check();
+    Ok(())
 }
 
 /// The release package's Python: tools/python/python.exe (the embeddable package) on Windows. On Linux tools/python/bin/python3
@@ -595,7 +646,13 @@ pub fn steps(p: &Paths, running: Option<&str>) -> Vec<StepState> {
             id: id.to_string(),
             title: title.to_string(),
             state: if running == Some(*id) { "running".into() } else if done(id) { "done".into() } else { "todo".into() },
-            detail: if *id == "lift" && p.package.is_none() { missing_sites_detail(p) } else { String::new() },
+            detail: if *id == "lift" && p.package.is_none() {
+                missing_sites_detail(p)
+            } else if *id == "build" && p.package.is_some() && !done(id) {
+                build_reason(p)
+            } else {
+                String::new()
+            },
         })
         .collect()
 }
@@ -1197,6 +1254,9 @@ pub fn run(shared: &Arc<Shared>, p: &Paths, jobs: usize, emit: &(dyn Fn(Progress
             Progress { state: "error".into(), message: e, ..Default::default() }
         }
     };
+    if p.package.is_some() {
+        settle_rebuild(p);
+    }
     *shared.progress.lock().unwrap() = end.clone();
     end
 }
