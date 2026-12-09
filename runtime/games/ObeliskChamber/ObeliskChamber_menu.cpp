@@ -1003,7 +1003,7 @@ void picture_group(UiHost& host, Menu& m) {
             apply(host, m);
         }
         row(m, "Preset", When::Live, "Neutral is the game's own picture; Vivid adds a little contrast and colour.");
-        int preset = c.neutral() ? 0 : -1;
+        int preset = c.controls_neutral() ? 0 : -1;
         extras::PictureSettings vivid;
         extras::picture_preset("vivid", &vivid);
         if (c.contrast == vivid.contrast && c.saturation == vivid.saturation && c.black == vivid.black && c.gamma == vivid.gamma) preset = 1;

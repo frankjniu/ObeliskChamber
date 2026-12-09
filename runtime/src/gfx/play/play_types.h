@@ -206,6 +206,7 @@ struct DisplaySettings {
 struct AudioSettings {
     double volume = 1.0;           // [audio] volume, master gain 0..2 (above 1: limited boost), applied live; [audio] volume in the ini or the environment wins at the start
     bool mute_unfocused = false;   // [audio] mute_unfocused: silent while the window has no focus (live)
+    bool mono = false;             // [audio] mono: the same mix on every speaker (accessibility, live)
     std::string device = "default";   // [audio] device: "default" or part of an output device's name; used at the next start ([audio] device in the ini wins)
     int channels = 2;              // [audio] channels: 2 (stereo) or 6 (5.1 surround) for the game's audio renderer; used at the next start ([audio] channels in the ini wins)
 };
@@ -358,7 +359,8 @@ const char* key_alt_sens();
 //              frame_generation (1/0)
 //   [latency]  mode (off auto on boost) log_timings (1/0)
 //   [picture]  contrast (0.5..1.5) saturation (0..2) black (-0.5..0.25) gamma (0.5..2), neutral 1 1 0 1; preset (neutral vivid) is read, not written
-//   [audio]    volume (0..2, above 1 a limited boost) mute_unfocused (1/0) device (default or part of an output device's name)
+//              colour_blind (off protanopia deuteranopia tritanopia) colour_blind_strength (0..1)
+//   [audio]    volume (0..2, above 1 a limited boost) mute_unfocused (1/0) mono (1/0) device (default or part of an output device's name)
 //   [prompts]  style = switch|xbox|playstation|keyboard|auto   (which button icons the game's prompts show; auto, the default, follows the last used input device)
 //   [tweaks]   skip_intro skip_boot_logos fast_menus (1/0) menu_speed (1..4)   (play_fastboot.h)
 //              glow_color (off | R,G,B) suit_glow ball_glow gun_glow (auto | off | R,G,B)   (play_tweaks.h)
