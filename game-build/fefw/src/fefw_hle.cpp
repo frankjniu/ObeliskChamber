@@ -1108,7 +1108,7 @@ extern "C" void nx_hle_g3d_bone_axes(Ctx* c, void (*orig)(Ctx*)) {
 // (parts, both modes, NaN, infinities and w = 0 corners, thresholds equal to the size or distance) in each of the three ways the game
 // code is built (with flag bytes and unknown modes too): every byte written matched, except NaN bits, and the groups the game aborts on
 // went to the game in both; 16 planted mistakes were each caught. Microbenchmark (g++ -O2 -mfma,
-// 4 parts, 3 users): 85 -> 31 ns a group in screen mode, 2.6x in distance mode. FEFW_HLE_LOD_PICK=1 turns it on (off by default).
+// 4 parts, 3 users): 85 -> 31 ns a group in screen mode, 2.6x in distance mode. FEFW_HLE_LOD_PICK=0 turns it off (on by default since 0.4.1).
 namespace {
 
 int lod_pick_mode() {
@@ -1116,9 +1116,9 @@ int lod_pick_mode() {
     int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
     if (v < 0) {
         const char* e = getenv("FEFW_HLE_LOD_PICK");
-        v = e && e[0] == '1' ? 1 : 0;   // off by default; 1 = native
+        v = e && e[0] == '0' ? 0 : 1;   // on by default (0.4.1); a value starting with 0 ("0 " from cmd too) = the lifted original
         __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
-        if (v) fprintf(stderr, "fefw_hle: FEFW_HLE_LOD_PICK: native LOD level pick on\n");
+        if (!v) fprintf(stderr, "fefw_hle: FEFW_HLE_LOD_PICK=0: lifted LOD level pick\n");
     }
     return v;
 }
@@ -1355,7 +1355,7 @@ extern "C" void nx_hle_lod_pick(Ctx* c, void (*orig)(Ctx*)) {
 // angles at the fold points, exact zeros and multiples of 2 pi, huge, NaN and infinite; skipped and out-of-range indices; random coefficient tables) in each of the three
 // ways the game code is built and with SSE4.1: every byte written matched, except that where a result is NaN only its NaN bits may
 // differ; 10 planted mistakes were each caught (two more were equivalent rewrites). Microbenchmark (g++ -O2 -mfma, 60 bones): 102 ns a
-// bone lifted, 6.9 ns native. FEFW_HLE_G3D_EULER=1 turns it on (off by default).
+// bone lifted, 6.9 ns native. FEFW_HLE_G3D_EULER=0 turns it off (on by default since 0.4.1).
 namespace {
 
 int g3d_euler_mode() {
@@ -1363,9 +1363,9 @@ int g3d_euler_mode() {
     int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
     if (v < 0) {
         const char* e = getenv("FEFW_HLE_G3D_EULER");
-        v = e && e[0] == '1' ? 1 : 0;   // off by default; 1 = native
+        v = e && e[0] == '0' ? 0 : 1;   // on by default (0.4.1); a value starting with 0 ("0 " from cmd too) = the lifted original
         __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
-        if (v) fprintf(stderr, "fefw_hle: FEFW_HLE_G3D_EULER: native g3d Euler rotation on\n");
+        if (!v) fprintf(stderr, "fefw_hle: FEFW_HLE_G3D_EULER=0: lifted g3d Euler rotation\n");
     }
     return v;
 }
@@ -1712,7 +1712,7 @@ extern "C" void nx_hle_sa_get_size_of(Ctx* c, void (*orig)(Ctx*)) {
 // components (W = the worker count), and each thread halves its own run after each claim, down to one. A 4K profile (Dec 8 2026) found
 // the main thread running most of that work itself in slow frames while the workers were mostly parked.
 //
-// FEFW_HLE_JOB_GROUPS (off by default): 1 = Invoke written natively with the same claims (every component's update is the same guest
+// FEFW_HLE_JOB_GROUPS (2 by default since 0.4.1; 0 = the lifted original): 1 = Invoke written natively with the same claims (every component's update is the same guest
 // call, made in the same way), 2 = the same but every claim takes one component, so a worker that wakes late still finds work and one
 // heavy component no longer drags a run of others with it. The components of a group are updated concurrently by design (any thread
 // takes any run), but the original always updates each run's neighbours one after another on one thread (with count >= 2 (W + 1), for
@@ -1733,7 +1733,17 @@ int env_mode(const char* name, int* cache) {
     }
     return v;
 }
-int job_groups_mode() { static int m = -1; return env_mode("FEFW_HLE_JOB_GROUPS", &m); }
+int job_groups_mode() {   // 2 (one component per claim) by default since 0.4.1; a set value 0-9 wins, so 0 = the lifted original
+    static int m = -1;
+    int v = __atomic_load_n(&m, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char* e = getenv("FEFW_HLE_JOB_GROUPS");
+        v = e && e[0] >= '0' && e[0] <= '9' ? e[0] - '0' : 2;
+        __atomic_store_n(&m, v, __ATOMIC_RELAXED);
+        if (v != 2) fprintf(stderr, "fefw_hle: FEFW_HLE_JOB_GROUPS=%d\n", v);
+    }
+    return v;
+}
 int job_stats_mode() { static int m = -1; return job_groups_mode() ? env_mode("FEFW_HLE_JOB_STATS", &m) : 0; }
 
 constexpr uint64_t kJobContextRef = 0x7102170440ull;   // GOT slot holding the address of g_job_context (a pointer to the JobContext)
