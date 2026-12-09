@@ -462,6 +462,7 @@ class Combine(unittest.TestCase):
         self.assertEqual(testrun.combine_batches([self.b('gain'), self.b('gain', bb='NXRT_Y=1')])[0], 'unlike batches')
         self.assertEqual(testrun.combine_batches([self.b('not exact'), self.b('gain')])[0], 'no merge')
         self.assertEqual(testrun.combine_batches([self.b('too few runs'), self.b('gain')])[0], 'too few runs')
+        self.assertEqual(testrun.combine_batches([self.b('no runs'), self.b('gain')])[0], 'invalid batch')
 
     def test_too_few_runs(self):
         from testlib import abstats

@@ -156,7 +156,10 @@ Four more checks keep unlike runs out (Dec 9: each comes from a run that "passed
   in the reasons: an uncapped A/B then measures the cap.
 - **Enough runs.** A batch with fewer than 3 used runs on a side gets the verdict `too few runs`, with the word it would have had in
   the reasons: with 2 a side, one slow run makes a 1% low "apart" and one odd screenshot makes it "not exact" (Dec 9, an A-against-A
-  check on the desktop). An early stop on `worse` keeps its verdict. `summary.json` keeps the numbers' own word as `verdict_numbers`.
+  check on the desktop). An early stop on `worse` keeps its verdict.
+- **Runs on both sides.** A side with no used runs gets the verdict `no runs` (not `invalid`), and each run's reason is in the table.
+  Builds from before 0.4.0 (0.3.6 and older) write no run record, so the runner can't measure them: read such a cross-version A/B
+  from the logs (`tools/perf/perf_report.py`). `summary.json` keeps the numbers' own word as `verdict_numbers`.
 
 `testrun.py combine <ab folder> <ab folder> ...` reads several batches (one PC or several; it needs no machine file) and gives the
 merge rule's answer over them: `no merge` (a batch worse or not exact), `run again` (a batch with one scene worse), `merges on a clear
