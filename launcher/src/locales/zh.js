@@ -273,6 +273,7 @@ export const zh = {
     'play.saves.importedKept': "存档已导入。之前的存档保存在 {name}。",
     'play.saves.files': "{count} 个文件，{size}",
     'play.saves.note': "开始游戏前，启动器会在需要时备份存档：第一次、更新或重新设置之后，以及每天一次。这类备份保留最新的 5 份（设置 > 启动器）。",
+    'play.saves.autoFailed': "上次开始游戏前的自动备份失败：{error} 可点击“立即备份”重试。",
     'play.saves.elsewhere': "在 {path} 中也找到了存档（早期版本把存档放在那里）。要在此继续使用它们，请点击“导入存档”并选择该目录。",
     'play.saves.reason.first': "首次备份",
     'play.saves.reason.update': "更新之后",

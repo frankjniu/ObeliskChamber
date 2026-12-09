@@ -74,7 +74,8 @@ function updateCard(cfg) {
         : c
           ? esc(t('about.latest', { version: c.current }))
           : esc(t('about.notChecked'));
-    body = `<p class="dim">${line}</p>`;
+    // an update that failed, or one that never ended and could not be undone at start, also when no newer release is offered
+    body = `<p class="dim">${line}</p>${s.state === 'error' ? `<div class="banner danger">${icon('circle-x')}<div>${esc(updMessage(s.message))}</div></div>` : ''}`;
   }
   return `
     <div class="card" id="updates">

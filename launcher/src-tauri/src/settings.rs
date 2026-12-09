@@ -53,6 +53,16 @@ fn load(path: &Path) -> Option<Ini> {
     Some(Ini::parse(&String::from_utf8_lossy(&bytes)))
 }
 
+/// For a file about to be written back: a file that is not there is None, but a file that is there and cannot be read (locked by
+/// an antivirus, a OneDrive file that is online only while offline) is an error, so it is never replaced by only the keys being set.
+fn load_for_write(path: &Path) -> Result<Option<Ini>, String> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(Ini::parse(&String::from_utf8_lossy(&bytes)))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}. Nothing was written: close any program using it, then try again.", path.display())),
+    }
+}
+
 fn map_of(ini: &Option<Ini>) -> HashMap<String, String> {
     ini.as_ref().map(|i| i.all().into_iter().collect()).unwrap_or_default()
 }
@@ -97,7 +107,7 @@ pub fn apply(dir: &Path, edits: &[Edit]) -> Result<(), String> {
             continue;
         }
         let path = file_for(dir, which)?;
-        let mut ini = match load(&path) {
+        let mut ini = match load_for_write(&path)? {
             Some(i) => i,
             None if which == "game" => Ini::empty(),
             None => return Err(format!("{CONTROLS_INI} does not exist yet. Start the game once so it creates it.")),
@@ -175,6 +185,8 @@ fn locale_sources(p: &Paths) -> Vec<PathBuf> {
 /// copied, and only the ones the run folder does not have yet.
 pub fn install_locales(dir: &Path, p: &Paths) {
     let target = dir.join("locales");
+    let mut record = crate::update::shipped_read(&target);
+    let mut recorded = false;
     for src in locale_sources(p) {
         let Ok(rd) = fs::read_dir(&src) else { continue };
         for e in rd.flatten() {
@@ -185,14 +197,26 @@ pub fn install_locales(dir: &Path, p: &Paths) {
             }
             let Some(name) = from.file_name() else { continue };
             let to = target.join(name);
+            let Ok(hash) = crate::update::sha256_file(&from) else { continue };
             if to.exists() {
-                continue; // the player's copy, or one this already put there
+                // the player's own copy stays; one this put there (locales/.shipped, update.rs) gives way to a newer shipped table
+                let same = fs::canonicalize(&from).ok().is_some_and(|f| fs::canonicalize(&to).ok() == Some(f));
+                if same || !crate::update::shipped_replaceable(&to, &record, &hash) {
+                    continue;
+                }
             }
             let _ = fs::create_dir_all(&target);
-            if let Err(e) = fs::copy(&from, &to) {
-                eprintln!("[locales] could not copy {} to {}: {e}", from.display(), to.display());
+            match fs::copy(&from, &to) {
+                Ok(_) => {
+                    record.insert(name.to_string_lossy().to_ascii_lowercase(), hash);
+                    recorded = true;
+                }
+                Err(e) => eprintln!("[locales] could not copy {} to {}: {e}", from.display(), to.display()),
             }
         }
+    }
+    if recorded {
+        crate::update::shipped_write(&target, &record);
     }
 }
 
@@ -200,7 +224,7 @@ pub fn install_locales(dir: &Path, p: &Paths) {
 pub fn ensure_play_paths(dir: &Path, p: &Paths) -> Result<(), String> {
     let path = game_ini(dir);
     let new = !path.exists();
-    let mut ini = load(&path).unwrap_or_else(|| {
+    let mut ini = load_for_write(&path)?.unwrap_or_else(|| {
         Ini::parse("; ObeliskChamber.ini: settings of ObeliskChamber.exe. Every key is described in runtime/docs/CONFIG.md. The launcher writes [fs], [aoc] and [nvn] paths.\n")
     });
     let mut changed = new;
@@ -323,10 +347,29 @@ mod tests {
         assert_eq!(fs::read_to_string(game.join("locales").join("zh.ini")).unwrap(), "shipped zh");
         assert!(!game.join("locales").join("README.md").exists(), "only the tables are copied");
 
-        // the player's own copy is never replaced by a later run
+        // a newer shipped table replaces the copy this put there (recorded in locales/.shipped)
+        fs::write(repo.join("locales").join("zh.ini"), "shipped zh, newer").unwrap();
+        install_locales(&game, &p);
+        assert_eq!(fs::read_to_string(game.join("locales").join("zh.ini")).unwrap(), "shipped zh, newer");
+
+        // the player's own copy is never replaced by a later run, nor by a newer shipped table
         fs::write(game.join("locales").join("zh.ini"), "the player's own").unwrap();
         install_locales(&game, &p);
         assert_eq!(fs::read_to_string(game.join("locales").join("zh.ini")).unwrap(), "the player's own");
+        fs::write(repo.join("locales").join("zh.ini"), "shipped zh, newest").unwrap();
+        install_locales(&game, &p);
+        assert_eq!(fs::read_to_string(game.join("locales").join("zh.ini")).unwrap(), "the player's own");
+    }
+
+    #[test]
+    fn an_unreadable_ini_is_not_replaced() {
+        let d = tmp("unreadable");
+        // a folder where the ini should be: it exists but cannot be read as a file
+        fs::create_dir_all(d.join(GAME_INI)).unwrap();
+        let edits = [Edit { file: "game".into(), section: "fefw".into(), key: "output".into(), value: "1080p".into(), remove: false }];
+        assert!(apply(&d, &edits).is_err());
+        assert!(d.join(GAME_INI).is_dir());
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

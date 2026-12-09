@@ -19,6 +19,7 @@ sha2 = "0.10"
 # the Mods page's installer (mod_install.rs), as metrist38/fefw-recomp #273
 zip = { version = "2", default-features = false, features = ["deflate"] }
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress", "util"] }
+tauri-plugin-single-instance = "2"
 
 [profile.release]
 opt-level = "s"

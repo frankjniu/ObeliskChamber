@@ -43,25 +43,29 @@ English source string = Translated string
 
 `make-release.ps1` puts this folder into the release package, and the launcher
 copies any `<name>.ini` it finds there into the run folder
-(`<game folder>/locales/`) before the first start and before every Play. A file
-that is already there is left alone, so a translation the player edited or
-added wins over the shipped one.
+(`<game folder>/locales/`) before the first start and before every Play.
 
 ## Keeping the shipped table up to date
 
-Because an existing file is never replaced, a new release cannot push fixes
-into `zh.ini` on its own. To pick up the translations from a newer build, copy
-the table out of the package over the one in the run folder:
+The launcher records the SHA-256 of each table it puts in place in
+`locales/.shipped` (one `<sha256> <file name>` line per table). An update from
+inside the launcher, or a newer package copied in, replaces a table only while
+its hash still matches that record, so fixes to `zh.ini` reach players on their
+own, and a table the player edited since keeps winning over the shipped one.
+Tables the player wrote themselves (names the package does not ship) are never
+touched.
 
-```
-<package>/locales/zh.ini   ->   <game folder>/locales/zh.ini
-```
+Copies from before the record (0.3.6 and older) have no `.shipped` line. The
+first time the launcher meets one, it replaces it with the shipped table and
+keeps the previous copy next to it as `<name>.ini.bak`, in case the player had
+edited it. To keep an edited table, copy it back from the `.bak`: from then on
+the record tells it apart.
 
-Delete the file instead if the player's own copy is the one to keep. Both the
-package copy and the run-folder copy are plain text, so a local edit can be
-merged by hand before it is dropped in. The same rule holds for a table the
-player wrote themselves: it lives in the run folder, and the launcher never
-touches it.
+Two limits. An update from 0.3.6 itself runs 0.3.6's installer, which still
+skips existing tables, so the first shipped table to arrive this way comes with
+the update after that one. And a newer package unzipped over the install by
+hand replaces the table without updating the record, so the launcher then takes
+it for the player's own; delete `locales/.shipped` to start the record again.
 
 ## Two kinds of language packs
 

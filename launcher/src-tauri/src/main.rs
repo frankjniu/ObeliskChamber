@@ -207,7 +207,13 @@ fn get_config(app: AppHandle) -> Config {
 }
 
 #[tauri::command]
-fn save_config(app: AppHandle, config: Config) -> Result<(), String> {
+fn save_config(app: AppHandle, mut config: Config) -> Result<(), String> {
+    // The pages send the whole Config as it was when they opened. The pipeline-build fields are written in the background
+    // (start_pipeline_build), so the copy on disk wins for them: an older copy would make the next Play build the pipelines again.
+    if let Some(disk) = config_path(&app).ok().and_then(|p| fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<Config>(&t).ok()) {
+        config.pipelines_driver = disk.pipelines_driver;
+        config.pipelines_cold_log = disk.pipelines_cold_log;
+    }
     let text = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
     settings::write_atomic(&config_path(&app)?, &text).map_err(|e| format!("cannot save launcher settings: {e}"))
 }
@@ -512,6 +518,13 @@ fn start_setup(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), S
     if let Some(why) = cpu::check() {
         return Err(why);
     }
+    if game_running(&app) {
+        return Err("The game is running: close it first, then Set up (it rebuilds files the game has open).".into());
+    }
+    if updating(&app) {
+        return Err("An update is being installed: wait for it, then Set up.".into());
+    }
+    unfinished_update(&app)?;
     let cfg = load_config(&app);
     let p = paths(&cfg)?;
     {
@@ -553,6 +566,10 @@ fn play(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), String> 
     if saves::replacing() {
         return Err("The saves are being restored or imported: wait for that, then play.".into());
     }
+    if updating(&app) {
+        return Err("An update is being installed: wait for it, then play.".into());
+    }
+    unfinished_update(&app)?;
     let cfg = load_config(&app);
     let p = paths(&cfg)?;
     if !setup::complete(&p) {
@@ -597,6 +614,10 @@ fn build_pipelines(app: AppHandle, state: State<Arc<setup::Shared>>, force: Opti
     if state.progress.lock().unwrap().state == "running" {
         return Err("Setup is running. Wait for it or pause it first.".into());
     }
+    if updating(&app) {
+        return Err("An update is being installed: wait for it first.".into());
+    }
+    unfinished_update(&app)?;
     let cfg = load_config(&app);
     let p = paths(&cfg)?;
     if !setup::complete(&p) {
@@ -763,13 +784,35 @@ fn mods_game_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 /// Changes to the mods wait while the game (it holds their files and reads mod.ini at its start) or Set up (it reads the patches) runs.
 fn mods_may_change(app: &AppHandle, state: &setup::Shared) -> Result<(), String> {
-    if play::busy(app) {
+    if game_running(app) {
         return Err("The game is running: close it first, then change the mods.".into());
     }
     if state.progress.lock().unwrap().state == "running" {
         return Err("Set up is running: wait for it, then change the mods.".into());
     }
+    if updating(app) {
+        return Err("An update is being installed: wait for it, then change the mods.".into());
+    }
     Ok(())
+}
+
+/// The game runs: started by this launcher (or its pipeline build), or by Steam, by hand or by another launcher window.
+fn game_running(app: &AppHandle) -> bool {
+    play::busy(app) || saves::game_running_anywhere()
+}
+
+/// An update of the package is downloading or installing (update.rs): the package's files may be half replaced.
+fn updating(app: &AppHandle) -> bool {
+    app.state::<Arc<update::Shared>>().status.lock().unwrap().state == "running"
+}
+
+/// Err: an update that never ended could not be undone when the launcher started (update::cleanup), so the package is a mix of two
+/// versions.
+fn unfinished_update(app: &AppHandle) -> Result<(), String> {
+    match app.state::<Arc<update::Shared>>().unfinished.lock().unwrap().clone() {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 #[tauri::command]
@@ -968,7 +1011,8 @@ fn start_update(
     if setup_state.progress.lock().unwrap().state == "running" {
         return Err("Setup is running. Wait for it or pause it first.".into());
     }
-    if play_state.0.lock().unwrap().state == "running" {
+    let st = play_state.0.lock().unwrap().state.clone();
+    if st == "running" || st == "building" || saves::game_running_anywhere() {
         return Err("The game is running. Close it first.".into());
     }
     {
@@ -1019,9 +1063,51 @@ fn restart_launcher(app: AppHandle) -> Result<(), String> {
     };
     let mut c = std::process::Command::new(&exe);
     setup::host_env(&mut c); // not this AppImage's environment: its mount goes away when this launcher exits
+    // the new launcher waits for this one to end first: one launcher runs at a time (single instance, main), and a second one that
+    // starts while this one still runs would only bring this window forward and end
+    c.arg(RESTARTED_FROM).arg(std::process::id().to_string());
     c.current_dir(exe_dir()).spawn().map_err(|e| format!("cannot start {}: {e}", exe.display()))?;
     app.exit(0);
     Ok(())
+}
+
+const RESTARTED_FROM: &str = "--restarted-from";
+
+/// Started by restart_launcher: waits up to 15 s for the launcher that started this one to end (a check that cannot tell counts as
+/// still running).
+fn wait_for_previous(args: &[String]) {
+    let Some(pid) = args.iter().position(|a| a == RESTARTED_FROM).and_then(|i| args.get(i + 1)).and_then(|p| p.parse::<u32>().ok()) else { return };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while std::time::Instant::now() < end {
+        if pid_alive(pid) == Some(false) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Whether process `pid` still runs. None: cannot tell.
+fn pid_alive(pid: u32) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("tasklist.exe")
+            .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        Some(String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\"")))
+    }
+    #[cfg(not(windows))]
+    {
+        // a process that has ended but was not reaped yet (state Z) has ended
+        match fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(st) => Some(!st.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
+            Err(_) => None,
+        }
+    }
 }
 
 fn main() {
@@ -1029,11 +1115,31 @@ fn main() {
     if prepare::wanted(&args) {
         std::process::exit(prepare::run(&args));
     }
-    if package_tools().is_some() {
-        update::cleanup(&exe_dir());
-    }
+    wait_for_previous(&args);
     tauri::Builder::default()
+        // One launcher at a time: a second start brings this window forward and ends. Two windows would edit the same ini, saves and
+        // mods folder, and each would take the other's mod installs in progress for leftovers (mod_install.rs clean_stale). First
+        // plugin, as the plugin asks.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
+        // After the single-instance plugin, so only the one launcher that runs does this: an update that never ended is undone
+        // (update::cleanup). When that fails, Play and Set up refuse with its message (unfinished_update) and About shows it.
+        .setup(|app| {
+            if package_tools().is_some() {
+                if let Err(e) = update::cleanup(&exe_dir()) {
+                    let st = app.state::<Arc<update::Shared>>();
+                    *st.status.lock().unwrap() = update::Status { state: "error".into(), message: e.clone(), ..Default::default() };
+                    *st.unfinished.lock().unwrap() = Some(e);
+                }
+            }
+            Ok(())
+        })
         .manage(play::PlayState::default())
         .manage(Arc::new(setup::Shared::default()))
         .manage(Arc::new(update::Shared::default()))

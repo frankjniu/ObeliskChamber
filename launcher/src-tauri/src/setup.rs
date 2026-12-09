@@ -370,6 +370,12 @@ fn mods_exefs_stamp(p: &Paths) -> u64 {
 type CheckKey = (Option<std::time::SystemTime>, u64, Option<std::time::SystemTime>, u64, Option<std::time::SystemTime>);
 static BUILD_CHECK: Mutex<Option<(CheckKey, bool)>> = Mutex::new(None);
 
+/// Drops the remembered build check. An update installed from inside the launcher (update.rs) changes the tools while it runs, and
+/// the key above does not see that: without this, Play would start the old ObeliskChamber.exe against the new fefw_rt.dll.
+pub fn forget_build_check() {
+    *BUILD_CHECK.lock().unwrap() = None;
+}
+
 fn package_build_ok(p: &Paths) -> bool {
     let Some(tools) = &p.package else { return false };
     let done = p.in_game(&["build", "done.json"]);
