@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <chrono>
 #include <emmintrin.h>
 #if defined(__FMA__)
 #include <immintrin.h>
@@ -1338,4 +1339,192 @@ extern "C" void nx_hle_sa_get_size_of(Ctx* c, void (*orig)(Ctx*)) {
         return;
     }
     orig(c);
+}
+
+// ---- The world job system's group jobs and joins (FEFW_HLE_JOB_GROUPS, FEFW_HLE_JOB_STATS) -------------------------------------------------
+// The game updates its world components in groups: for each group the main thread waits until every Basic worker is parked again
+// (JobContext::Drain), submits one job that all workers may join, and joins it (JobContext::Wait), running the job itself meanwhile.
+// The job's callable (GroupCallable::Invoke) claims runs of components from a shared atomic cursor: the first run is count / (2 (W + 1))
+// components (W = the worker count), and each thread halves its own run after each claim, down to one. A 4K profile (Dec 8 2026) found
+// the main thread running most of that work itself in slow frames while the workers were mostly parked.
+//
+// FEFW_HLE_JOB_GROUPS (off by default): 1 = Invoke written natively with the same claims (every component's update is the same guest
+// call, made in the same way), 2 = the same but every claim takes one component, so a worker that wakes late still finds work and one
+// heavy component no longer drags a run of others with it. The components of a group are updated concurrently by design (any thread
+// takes any run), but the original always updates each run's neighbours one after another on one thread (with count >= 2 (W + 1), for
+// example, components 0 and 1 always share the first run); mode 2 can update such neighbours at the same time. A hidden dependency between
+// neighbours would show as a picture or behaviour difference, so mode 2 needs its own screenshot check.
+// FEFW_HLE_JOB_STATS (off by default; needs FEFW_HLE_JOB_GROUPS): every 5 s job_stats.log (next to NXRT_LOG's file when set, else the working folder) gets one line: groups,
+// components and time run by the main thread and by the workers, Drain and Wait time on the main thread, and (FEFW_HLE_JOB_STATS=2)
+// the heaviest single component of each main-thread run. Drain and Wait keep the lifted originals; the switch only times them.
+namespace {
+
+int env_mode(const char* name, int* cache) {
+    int v = __atomic_load_n(cache, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char* e = getenv(name);
+        v = e && e[0] >= '0' && e[0] <= '9' ? e[0] - '0' : 0;   // off unless set
+        __atomic_store_n(cache, v, __ATOMIC_RELAXED);
+        if (v) fprintf(stderr, "fefw_hle: %s=%d\n", name, v);
+    }
+    return v;
+}
+int job_groups_mode() { static int m = -1; return env_mode("FEFW_HLE_JOB_GROUPS", &m); }
+int job_stats_mode() { static int m = -1; return job_groups_mode() ? env_mode("FEFW_HLE_JOB_STATS", &m) : 0; }
+
+constexpr uint64_t kJobContextRef = 0x7102170440ull;   // GOT slot holding the address of g_job_context (a pointer to the JobContext)
+
+inline uint64_t now_ns() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+// Counters, summed over all threads (relaxed atomics) and reset at each log line.
+struct JobStats {
+    uint64_t main_invokes, main_comps, main_ns, main_max_comp_ns, main_heavy_runs;
+    uint64_t worker_invokes, worker_empty, worker_comps, worker_ns;
+    uint64_t drains, drain_ns, waits, wait_ns, wait_invoke_ns;
+    uint64_t group_comps_hist[6];   // main invokes by group size: 1, 2-4, 5-16, 17-64, 65-256, more
+};
+JobStats g_js;
+uint64_t g_js_since = 0;
+thread_local uint64_t t_invoke_ns = 0;   // time this thread spent in Invoke (for the Wait split)
+thread_local int t_in_wait = 0;          // > 0 while this thread is inside JobContext::Wait (statistics only)
+
+inline void js_add(uint64_t& field, uint64_t v) { __atomic_fetch_add(&field, v, __ATOMIC_RELAXED); }
+inline void js_max(uint64_t& field, uint64_t v) {
+    uint64_t cur = __atomic_load_n(&field, __ATOMIC_RELAXED);
+    while (v > cur && !__atomic_compare_exchange_n(&field, &cur, v, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+}
+
+// Any thread that calls Wait may write the next line: the one that moves g_js_since forward (compare-exchange) writes it, so the log
+// keeps going whichever threads keep waiting.
+void js_maybe_log(uint64_t t) {
+    uint64_t since = __atomic_load_n(&g_js_since, __ATOMIC_ACQUIRE);
+    if (!since) { __atomic_compare_exchange_n(&g_js_since, &since, t, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED); return; }
+    if (t < since || t - since < 5000000000ull) return;
+    if (!__atomic_compare_exchange_n(&g_js_since, &since, t, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return;
+    JobStats s;
+    uint64_t* from = reinterpret_cast<uint64_t*>(&g_js);
+    uint64_t* to = reinterpret_cast<uint64_t*>(&s);
+    for (size_t i = 0; i < sizeof s / 8; ++i) to[i] = __atomic_exchange_n(&from[i], 0, __ATOMIC_RELAXED);   // no add lost between read and reset
+    const double secs = double(t - since) / 1e9, ms = 1e-6;
+    static char path[1024];
+    if (!path[0]) {   // next to NXRT_LOG's file when it is set (test runs keep logs out of the run folder), else the working folder
+        const char* e = getenv("NXRT_LOG");
+        size_t dir = 0;
+        if (e) for (size_t i = 0; e[i]; ++i) if (e[i] == '/' || e[i] == '\\') dir = i + 1;
+        if (dir >= sizeof path - 16) dir = 0;
+        if (dir) memcpy(path, e, dir);
+        memcpy(path + dir, "job_stats.log", 14);
+    }
+    FILE* f = fopen(path, "a");
+    if (!f) return;
+    const uint64_t comps = s.main_comps + s.worker_comps;
+    fprintf(f, "%.1f s: groups %.0f/s; components %.0f/s, main ran %.1f%%; main in groups %.2f ms/s, workers %.2f ms/s; worker joins %.0f/s "
+               "(%.0f%% found nothing); main Drain %.0f/s %.2f ms/s; main Wait %.0f/s %.2f ms/s (%.2f running jobs); groups by size 1/2-4/5-16/"
+               "17-64/65-256/more: %llu/%llu/%llu/%llu/%llu/%llu",
+            secs, s.main_invokes / secs, comps / secs, comps ? 100.0 * s.main_comps / comps : 0.0, s.main_ns * ms / secs, s.worker_ns * ms / secs,
+            s.worker_invokes / secs, s.worker_invokes ? 100.0 * s.worker_empty / s.worker_invokes : 0.0, s.drains / secs, s.drain_ns * ms / secs,
+            s.waits / secs, s.wait_ns * ms / secs, s.wait_invoke_ns * ms / secs, (unsigned long long)s.group_comps_hist[0],
+            (unsigned long long)s.group_comps_hist[1], (unsigned long long)s.group_comps_hist[2], (unsigned long long)s.group_comps_hist[3],
+            (unsigned long long)s.group_comps_hist[4], (unsigned long long)s.group_comps_hist[5]);
+    if (job_stats_mode() >= 2)
+        fprintf(f, "; heaviest component %.3f ms; main runs whose heaviest component took over half the run %llu", s.main_max_comp_ns * ms,
+                (unsigned long long)s.main_heavy_runs);
+    fprintf(f, "\n");
+    fclose(f);
+}
+
+// x0 = the callable (+8: the group's view: begin, end), x2 = &cursor. x1 is not read: it can be 0 on a worker and guest_call clobbers
+// it (laptop, Dec 8: reading it after the loop crashed on a Basic worker). The statistics call a run "main" when it happens inside
+// JobContext::Wait on this thread (t_in_wait, set by nx_hle_job_wait): the joining thread, in practice the main thread.
+void job_group_invoke(Ctx* c, int mode, int stats) {
+    const uint64_t callable = c->x[0], cursor = c->x[2];
+    const uint64_t view = gld<uint64_t>(callable + 8);
+    const int32_t count = int32_t(uint32_t((gld<uint64_t>(view + 8) - gld<uint64_t>(view)) >> 3));
+    if (count < 1) return;
+    const uint64_t ctx = gld<uint64_t>(gld<uint64_t>(kJobContextRef));
+    const uint32_t div = (uint32_t((gld<uint64_t>(ctx + 2088) - gld<uint64_t>(ctx + 2080)) >> 2) & ~1u) + 2;
+    int32_t chunk = mode == 2 ? 1 : int32_t(div) == 0 ? 0 : count / int32_t(div);   // sdiv: div is never 0 (it is at least 2)
+    if (chunk < 1) chunk = 1;
+    const uint64_t t0 = stats ? now_ns() : 0;
+    uint64_t ran = 0, max_comp = 0;
+    for (;;) {
+        int32_t first = int32_t(__atomic_fetch_add(reinterpret_cast<uint32_t*>(cursor), uint32_t(chunk), __ATOMIC_SEQ_CST));
+        if (first < count) {
+            const int32_t limit = int32_t(uint32_t(first) + uint32_t(chunk)) < count ? int32_t(uint32_t(first) + uint32_t(chunk)) : count;
+            do {
+                const uint64_t comp = gld<uint64_t>(gld<uint64_t>(gld<uint64_t>(callable + 8)) + uint64_t(int64_t(first)) * 8);   // begin re-read, as the original
+                const uint64_t tc = stats >= 2 ? now_ns() : 0;
+                c->x[0] = comp;
+                guest_call(c, gld<uint64_t>(gld<uint64_t>(comp) + 32));
+                if (stats >= 2) { const uint64_t d = now_ns() - tc; if (d > max_comp) max_comp = d; }
+                ++ran;
+                ++first;
+            } while (first < limit);
+        }
+        if (mode != 2) {
+            chunk = int32_t(uint32_t(chunk) >> 1);
+            if (chunk < 1) chunk = 1;
+        }
+        if (first >= count) break;
+    }
+    if (!stats) return;
+    const uint64_t t1 = now_ns(), d = t1 - t0;
+    t_invoke_ns += d;
+    if (t_in_wait > 0) {
+        js_add(g_js.main_invokes, 1);
+        js_add(g_js.main_comps, ran);
+        js_add(g_js.main_ns, d);
+        const int b = count <= 1 ? 0 : count <= 4 ? 1 : count <= 16 ? 2 : count <= 64 ? 3 : count <= 256 ? 4 : 5;
+        js_add(g_js.group_comps_hist[b], 1);
+        if (stats >= 2) {
+            js_max(g_js.main_max_comp_ns, max_comp);
+            if (max_comp * 2 > d) js_add(g_js.main_heavy_runs, 1);
+        }
+    } else {
+        js_add(g_js.worker_invokes, 1);
+        if (!ran) js_add(g_js.worker_empty, 1);
+        js_add(g_js.worker_comps, ran);
+        js_add(g_js.worker_ns, d);
+    }
+}
+
+}  // namespace
+
+// fw::world GroupCallable::Invoke(callable, &worker, &cursor)
+extern "C" void nx_hle_job_group_invoke(Ctx* c, void (*orig)(Ctx*)) {
+    const int mode = job_groups_mode();
+    if (!mode) {
+        orig(c);
+        return;
+    }
+    job_group_invoke(c, mode, job_stats_mode());
+}
+// fw::world JobContext::Drain(context): the lifted original, timed when FEFW_HLE_JOB_STATS is set
+extern "C" void nx_hle_job_drain(Ctx* c, void (*orig)(Ctx*)) {
+    if (!job_stats_mode()) {
+        orig(c);
+        return;
+    }
+    const uint64_t t0 = now_ns();
+    orig(c);
+    js_add(g_js.drains, 1);
+    js_add(g_js.drain_ns, now_ns() - t0);
+}
+// fw::world JobContext::Wait(context, ticket): the lifted original, timed when FEFW_HLE_JOB_STATS is set; the main thread writes the log
+extern "C" void nx_hle_job_wait(Ctx* c, void (*orig)(Ctx*)) {
+    if (!job_stats_mode()) {
+        orig(c);
+        return;
+    }
+    const uint64_t t0 = now_ns(), inv0 = t_invoke_ns;
+    ++t_in_wait;
+    orig(c);
+    --t_in_wait;
+    const uint64_t t1 = now_ns();
+    js_add(g_js.waits, 1);
+    js_add(g_js.wait_ns, t1 - t0);
+    js_add(g_js.wait_invoke_ns, t_invoke_ns - inv0);
+    js_maybe_log(t1);
 }

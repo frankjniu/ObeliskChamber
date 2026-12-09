@@ -90,6 +90,11 @@ class Config(GameConfig):
         0x750015d480: ('nx_hle_sa_free(c, NX_ORIG);', (0xd503237f, 0xd100c3ff, 0xa9017bfd, 0xa9024ff4)),               # Free
         0x750015d520: ('nx_hle_sa_reallocate(c, NX_ORIG);', (0xb7f80882, 0xd503237f, 0xd10103ff, 0xa9017bfd)),         # Reallocate
         0x750015d810: ('nx_hle_sa_get_size_of(c, NX_ORIG);', (0xd503237f, 0xa9bd7bfd, 0xf9000bf5, 0xa9024ff4)),        # GetSizeOf
+        # the world job system (game-build/fefw/src/fefw_hle.cpp): the group job's claim loop natively behind FEFW_HLE_JOB_GROUPS (unset / 0: the
+        # lifted original; 1: same claims; 2: one component per claim), and Drain / Wait timed (lifted originals) behind FEFW_HLE_JOB_STATS
+        0x7100a9bb60: ('nx_hle_job_group_invoke(c, NX_ORIG);', (0xd503237f, 0xa9bc7bfd, 0xa9015ff8, 0xa90257f6)),   # GroupCallable::Invoke
+        0x710197e6e0: ('nx_hle_job_drain(c, NX_ORIG);', (0xd503237f, 0xa9bc7bfd, 0xf9000bf7, 0xa90257f6)),          # JobContext::Drain
+        0x710197e800: ('nx_hle_job_wait(c, NX_ORIG);', (0xd503237f, 0xa9bb7bfd, 0xf9000bf9, 0xa9025ff8)),           # JobContext::Wait
     }
     # hot code packed together (guest entries from the perf push's profiles, hottest first; see hot.txt's header)
     hot_order = 'hot.txt'
