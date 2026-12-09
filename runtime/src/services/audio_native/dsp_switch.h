@@ -16,8 +16,8 @@ enum class RendererMode { Ryujinx, Native, Shadow };
 // Read once from [audio] renderer.
 RendererMode renderer_mode();
 
-// Read once from [audio] fast_dsp (default false): use the faster DSP paths that give the same bits as the plain ones (voice data
-// sources, Reverb3d, the delay effect's silent skip). For A/B; off by default.
+// Read once from [audio] fast_dsp (default true): use the faster DSP paths that give the same bits as the plain ones (voice data
+// sources, Reverb3d, the delay effect's silent skip). false is the plain paths (an off switch).
 bool fast_dsp();
 // Tests only: use this instead of the setting from now on.
 void set_fast_dsp_for_tests(bool);
