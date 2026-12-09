@@ -434,6 +434,17 @@ class RunFacts(unittest.TestCase):
         self.assertEqual(runfacts.settings_mismatch([a], [b], about={'NXRT_GFX_X'}), [])   # the A/B's own key and per-run paths
         c = Rec([], man(('env', 'NXRT_GFX_X', '1'), ('gfx', 'render_scale', '0.85')))
         self.assertEqual(runfacts.settings_mismatch([a], [c], about={'NXRT_GFX_X'}), ['gfx.render_scale: 1.0 vs 0.85'])
+        # the sandbox's own save folder per run, and profile values, are never a difference; an old build isn't compared
+        d = Rec([], man(('env', 'NXRT_GFX_X', '0'), ('fs', 'save_dir', 'x/1/save'), ('gfx', 'render_scale', '1.0')))
+        e = Rec([], {'k': 'manifest', 'settings': [{'s': 'env', 'k': 'NXRT_GFX_X', 'v': '1', 'src': 'env'},
+                                                   {'s': 'fs', 'k': 'save_dir', 'v': 'x/2/save', 'src': 'ini'},
+                                                   {'s': 'gfx', 'k': 'render_scale', 'v': '1.0', 'src': 'ini'},
+                                                   {'s': 'diag', 'k': 'event_ring', 'v': '256', 'src': 'profile'}]})
+        self.assertEqual(runfacts.settings_mismatch([d], [e], about={'NXRT_GFX_X'}), [])
+        self.assertEqual(runfacts.settings_mismatch([d], [Rec([], {'k': 'manifest'})], about=()), [])
+
+    def test_zero_draws_is_unknown(self):
+        self.assertIs(runfacts.reached_play(Rec([{'k': 'tel', 'draws': 0}] * 5))[0], None)
 
 
 class Combine(unittest.TestCase):

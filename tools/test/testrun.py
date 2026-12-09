@@ -125,10 +125,9 @@ def one_launch(cfg, case, case_dir, exe, run_tag):
         # next night is cold again) and a pipeline cache file of the run's own, so the run folder's cache gets nothing from it
         env['NXRT_NVN_SPIRV_SALT'] = '{run}_' + stamp()
         env['NXRT_NVN_PIPELINE_CACHE'] = os.path.join(case_dir, 'pipeline_cache.bin')
-        # the other caches a player's first start doesn't have either, also of the run's own, so they start empty and the run folder's
-        # files get nothing from the run: the prewarm's pipeline key file and the ASTC to BC7 transcodes
+        # the prewarm's pipeline key file too, of the run's own: a first start has none, and the run folder's file gets nothing from the
+        # run. (The ASTC to BC7 transcodes stay shared: a cache of its own per run would take gigabytes each.)
         env['NXRT_NVN_PIPELINE_KEYS'] = os.path.join(case_dir, 'pipeline_keys.bin')
-        env['NXRT_NVN_BC7_CACHE'] = os.path.join(case_dir, 'bc7_cache')
     if 'PROF.SAMPLE_OUT' not in [str(k).strip().upper() for k in case.get('ini', {})]:   # the runtime ignores case and spaces in keys
         # the sampling profiler's stacks ([prof] sample_hz / hitch_ms) into the case folder (launch.py); it writes nothing when off
         env['NXRT_PROF_SAMPLE_OUT'] = 'prof_samples.folded'
@@ -461,13 +460,18 @@ def cmd_ab(cfg, a):
     head['stopped'] = stopped
     # like against like: the sides may differ only in what the A/B is about (their own variables, or the exe)
     about = set(env_a) | set(env_b)
-    unlike = runfacts.settings_mismatch(recs[0], recs[1], about) + runfacts.display_mismatch(facts[0], facts[1])
+    unlike = runfacts.settings_mismatch(recs[0], recs[1], about)
+    # the display may differ on purpose (an A/B of the upscaler, render size or present mode, or another build): named, not judged
+    shown = runfacts.display_mismatch(facts[0], facts[1])
     head['unlike'] = unlike
+    head['display_differs'] = shown
     head['vsync_held'] = held
     head['proof'] = proof
     if unlike:
         word = 'invalid'
         reasons = ['the sides ran with other settings besides the ones compared: %s' % '; '.join(unlike[:6])] + reasons
+    if shown:
+        reasons.append('the sides showed a different display (fine only when that is what the A/B is about): %s' % '; '.join(shown))
     if held:
         reasons.append('frame rate held by vsync in some runs (play settings): %s' % held[0])
     if not proof[0] and not proof[1] and (env_a or env_b):

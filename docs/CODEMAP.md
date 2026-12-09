@@ -1018,8 +1018,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## tools/test
 
 - `run_suite.ps1` (20) Runs tools/test/testrun.py with the repository's Python (tools\.venv when it exists, else py -3 / python), passing every argument on.
-- `test_testlib.py` (506) Unit tests of the test runner's own pieces that need no game: the A/B statistics and the route and reference screenshot checks.
-- `testrun.py` (659) One command for the game's test suites, A/B runs and the overnight queue (docs/TESTING.md).
+- `test_testlib.py` (517) Unit tests of the test runner's own pieces that need no game: the A/B statistics and the route and reference screenshot checks.
+- `testrun.py` (663) One command for the game's test suites, A/B runs and the overnight queue (docs/TESTING.md).
 
 ## tools/test/routes
 
@@ -1038,6 +1038,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `queue.py` (67) An overnight queue: work/tests/queue/*.json, run in name order, each moved to done/ (or failed/) with its report's folder noted.
 - `report.py` (73) The report of one suite run or A/B: report.md to read, summary.json for tools, both in the run's output folder.
 - `routelint.py` (65) Finds route timing that only works on a warm boot (docs/TESTING.md, check `route_waits_for_load`).
+- `runfacts.py` (128) What a run really ran with and where it got to, read from its log and run record, so a comparison can't silently mix unlike runs.
 - `runrecord.py` (86) Reads a run record (runtime/include/nxrt/runlog.h): the JSON-lines file of one run.
 - `sandbox.py` (91) One run's own copy of everything the game may change: the ini and the save folder.
 

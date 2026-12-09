@@ -95,7 +95,7 @@ every case gets, a case's own win) and `cases`. A case:
 | `save_slot` | `[fefw] save_slot` for the run |
 | `env`, `ini` | environment variables (`NXRT_...`; `{run}` and `{case_dir}` are replaced) and ini edits (`"section.key": value`) |
 | `profile` | `[dev] profile`, default `test` (`perf` for timing runs: no stack captures or file events) |
-| `cold_cache` | a shader salt new to every run, and a pipeline cache file, a pipeline key file (the prewarm's) and an ASTC to BC7 transcode folder in the case folder: every shader compiled and every texture transcoded anew, as on a player's first start, and the run folder's caches untouched |
+| `cold_cache` | a shader salt new to every run, and a pipeline cache file and a pipeline key file (the prewarm's) in the case folder: every shader compiled anew and nothing prewarmed, as on a player's first start, and the run folder's caches untouched (the ASTC to BC7 transcode cache stays shared: one per run would take gigabytes) |
 | `saves` | `false`: an empty save folder of the run's own (a first start); never the PC's real one |
 | `timeout_s`, `reruns` | the run's time limit (a script gets `[test] wall_timeout_s` 30 s under it, so it ends itself with exit 124); tries after a failure (a pass on a retry is "flaky") |
 | `vendor`, `machines`, `disabled` | run only on this GPU vendor or these PCs; skip with a reason |
@@ -143,11 +143,14 @@ Three more checks keep unlike runs out (Dec 9: each comes from a run that "passe
 - **Each side shows its setting.** `--a-log TEXT` and `--b-log TEXT` (repeatable) name log lines every used run of that side must
   contain: the switch's own "on" line for B, its "off" line (or the default's) for A. A run without them is left out ("its setting did
   not show"). Give them for every switch A/B; without them the report says nothing showed that each side's setting took effect.
-- **The run reached play.** A run whose telemetry never shows `--min-draws` draws in a frame (default 200; 0 turns it off) is left
-  out: a route can end with exit 0 on the title screen when its presses are lost. A build from before the draws figure is not checked.
-- **Like against like.** The sides' given settings (the run record's manifest: ini, environment, profile) and the display the
-  runtime logged (swapchain size and present mode, the upscaler and its render and output size) must match, apart from the
-  variables the A/B sets and the runner's per-run paths. When they don't, the verdict is `invalid`, with the differences. A run held at
+- **The run reached play.** A run whose telemetry never shows `--min-draws` draws in a frame (default 200; play draws 1,400 to 2,900,
+  docs/PERF_STATE.md; 0 turns it off) is left out: a route can end with exit 0 on the title screen when its presses are lost. A build
+  from before the draws figure, or a run that counts no draws (`[display] unpaced_loading = false`), is not checked.
+- **Like against like.** The sides' given settings (the run record's manifest: ini and environment) must match, apart from the
+  variables the A/B sets and the runner's per-run paths; when they don't, the verdict is `invalid`, with the differences (a build from
+  before the manifest listed its settings is not compared). The display the runtime logged (swapchain size and present mode, the
+  upscaler and its render and output size) is compared too, and a difference is named in the reasons, not judged: it is right when
+  the A/B is about one of them, or about another build. A run held at
   the display's refresh by vsync (the runtime's "at most N fps are shown" warning, median frame at the refresh interval) is named
   in the reasons: an uncapped A/B then measures the cap.
 

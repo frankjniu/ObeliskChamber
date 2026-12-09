@@ -14,7 +14,7 @@ import re
 import statistics
 
 SWAPCHAIN = re.compile(r'swapchain (\d+)x(\d+), \d+ images, .*?present mode (\S+?)(?:,|\s|$)')
-UPSCALE = re.compile(r'\] (?:[\w.]+: )?(\w[\w ]*?): render (\d+)x(\d+) -> (\d+)x(\d+), depth')
+UPSCALE = re.compile(r'\] (?:[\w.]+: )?(\w[\w .]*?): render (\d+)x(\d+) -> (\d+)x(\d+), depth')   # dlss, FSR 3.1.x, XeSS 2.0.1, ...
 VSYNC_CAP = re.compile(r'vsync is on and the display refreshes at (\d+) Hz: at most (\d+) fps are shown')
 
 PLAY_DRAWS = 200            # fewer than this in every telemetry sample: never in play (the title screen draws a few dozen)
@@ -30,6 +30,9 @@ def reached_play(rec, min_draws=PLAY_DRAWS):
     d = draws(rec)
     if not d:
         return None, 'no draws in the telemetry (a build from before Dec 9 2026, or telemetry off)'
+    if not any(d):
+        # no frame counted its draws at all: the path that counts them is off ([display] unpaced_loading = false), not the title
+        return None, 'the draws figure stayed 0 in every telemetry sample (not counted with [display] unpaced_loading = false)'
     top = max(d)
     busy = sum(1 for x in d if x >= min_draws)
     if top < min_draws:
@@ -85,13 +88,18 @@ def display_mismatch(facts_a, facts_b, about=()):
 
 def given_settings(rec):
     """{'section.key' or 'env.NXRT_NAME': value} of every setting the run was given, from the manifest: ini lines by section and key,
-    environment variables by name (the runtime can't tell section from key in a name), profile values by section and key."""
+    environment variables by name (the runtime can't tell section from key in a name). Profile values are left out: both sides have
+    the same profile, and the runtime lists a profile value only where the environment doesn't set the key, which the variables cover.
+    None for a record from before the manifest listed settings."""
     man = rec.manifest or {}
-    return {'%s.%s' % (s.get('s'), s.get('k')): s.get('v') for s in man.get('settings', []) if isinstance(s, dict)}
+    if 'settings' not in man:
+        return None
+    return {'%s.%s' % (s.get('s'), s.get('k')): s.get('v') for s in man['settings']
+            if isinstance(s, dict) and s.get('src') != 'profile'}
 
 
 # set by the runner per run (paths, salts), never a difference between the sides
-PER_RUN = {'env.nxrt_log', 'env.nxrt_diag_run_events', 'env.nxrt_test_script', 'env.nxrt_test_out', 'env.nxrt_test_shot_dir',
+PER_RUN = {'fs.save_dir', 'env.nxrt_log', 'env.nxrt_diag_run_events', 'env.nxrt_test_script', 'env.nxrt_test_out', 'env.nxrt_test_shot_dir',
            'env.nxrt_fs_save_dir', 'env.nxrt_fs_mods', 'env.nxrt_nvn_spirv_salt', 'env.nxrt_nvn_pipeline_cache', 'env.nxrt_nvn_pipeline_keys', 'env.nxrt_nvn_bc7_cache',
            'env.nxrt_prof_sample_out', 'env.nxrt_diag_frame_csv', 'env.nxrt_test_wall_timeout_s'}
 
@@ -101,6 +109,8 @@ def settings_mismatch(recs_a, recs_b, about=()):
     the runner's per-run paths: ['key: A vs B']. A sandbox ini that differs (another -exe-b folder's ini, a hand edit) shows here."""
     skip = {'env.' + k.lower() for k in about} | PER_RUN
 
+    if any(given_settings(r) is None for r in list(recs_a) + list(recs_b)):
+        return []   # an older build on a side: its settings aren't listed, so they can't be compared
     def side(recs):
         vals = {}
         for r in recs:
