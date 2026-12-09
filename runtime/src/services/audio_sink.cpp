@@ -25,6 +25,7 @@ std::shared_ptr<AudioSink> g_sink;
 
 std::atomic<float> g_volume{1.0f};
 std::atomic<bool> g_muted{false};
+std::atomic<bool> g_mono{false};
 std::once_flag g_volume_once;
 
 float clamp_volume(float v) { return v < 0.0f ? 0.0f : (v > kMaxVolume ? kMaxVolume : v); }
@@ -129,6 +130,24 @@ float master_volume() {
 }
 
 void set_muted(bool m) { g_muted.store(m); }
+void set_mono(bool on) { g_mono.store(on, std::memory_order_relaxed); }
+bool mono() { return g_mono.load(std::memory_order_relaxed); }
+void apply_mono(int16_t* pcm, uint32_t frames, uint32_t channels) {
+    if (!pcm) return;
+    if (channels == 2) {
+        for (uint32_t i = 0; i < frames; ++i) {
+            int16_t* f = pcm + static_cast<size_t>(i) * 2;
+            const int16_t m = static_cast<int16_t>((static_cast<int32_t>(f[0]) + f[1]) / 2);
+            f[0] = f[1] = m;
+        }
+    } else if (channels == 6) {   // FL FR FC LFE BL BR
+        for (uint32_t i = 0; i < frames; ++i) {
+            int16_t* f = pcm + static_cast<size_t>(i) * 6;
+            const int16_t m = static_cast<int16_t>((static_cast<int32_t>(f[0]) + f[1] + f[2] + f[4] + f[5]) / 5);
+            f[0] = f[1] = f[2] = f[4] = f[5] = m;
+        }
+    }
+}
 bool muted() { return g_muted.load(); }
 float effective_volume() { return g_muted.load() ? 0.0f : master_volume(); }
 
