@@ -3,14 +3,14 @@
   "version": 1,
   "entries": [
     {
-      "section": "nvn", "key": "split_submit_ms", "on": "2", "default": "0", "compare": "number",
+      "section": "nvn", "key": "split_submit_ms", "on": "auto", "default": "0", "compare": "number",
       "group": "speed", "vendors": [], "restart": true, "where": "both", "setup": false,
       "owner": "split submit (Stephen Jayakar)", "review_by": "0.4.2",
       "text": {
         "en": {
           "title": "Split long GPU submissions",
-          "help": "Long batches of GPU work are sent in parts, so the GPU starts sooner. Can help a PC whose CPU is the limit and that waits on the GPU.",
-          "tested": "Not measured as a default. Try it on a CPU-bound PC and compare."
+          "help": "Long batches of GPU work are sent in parts while recent frames waited on the GPU (auto), so the GPU starts sooner. A PC whose CPU sets the pace does not split. Other values (1, 2: split every N ms) can be set in ObeliskChamber.ini.",
+          "tested": "RTX 3090 Ti at 4K DLAA: mean fps +6.2% (5 runs a side); at render scale 0.5 with a 120 fps cap, 1% lows +8 to +10% but GPU time +1.0 to 1.4 ms. RTX 3070 Laptop at 1440p: no change. Not tested on AMD or Intel."
         }
       }
     },
