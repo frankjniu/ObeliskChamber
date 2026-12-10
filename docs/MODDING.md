@@ -1,0 +1,381 @@
+# Making mods for Obelisk Chamber
+
+This guide is for people who make mods for Fire Emblem: Fortune's Weave and want them to work in Obelisk Chamber. It covers
+data mods, code patches and code mods (DLLs): where they go, how the game loads them, what a code mod can do, and the limits.
+Players who only want to install mods need [PLAYING.md](PLAYING.md#mods).
+
+The game must be at update 131072 (main build ID `DB93B0125F4850601D61C3EDDE012F8EB2ECFE77`).
+
+## Contents
+1. [How Obelisk Chamber runs the game](#1-how-obelisk-chamber-runs-the-game)
+2. [Mod folders](#2-mod-folders)
+3. [Data mods (RomFS)](#3-data-mods-romfs)
+4. [Code patches (IPS and pchtxt)](#4-code-patches-ips-and-pchtxt)
+5. [Code mods (DLLs)](#5-code-mods-dlls)
+6. [Hook sites](#6-hook-sites)
+7. [Recipes](#7-recipes)
+8. [Testing and troubleshooting](#8-testing-and-troubleshooting)
+9. [What mods can't do yet](#9-what-mods-cant-do-yet)
+10. [Settings that affect mods](#10-settings-that-affect-mods)
+
+## 1. How Obelisk Chamber runs the game
+
+Obelisk Chamber is not an emulator. The game's ARM64 code is translated to C++ ahead of time and compiled into
+`ObeliskChamber.exe` on the player's PC when they press **Set up** in the launcher. A runtime (`fefw_rt.dll`) provides the
+console's system services and turns the game's graphics into Vulkan.
+
+What that means for mods:
+- **Code patches are applied by Set up, not when the game starts.** After a player adds, changes or removes a code patch, Set up
+  has to run again. The launcher tells them when.
+- **Data mods and DLL code mods need no rebuild.** They are read at each start.
+- **Guest memory is at the same addresses as on the console.** A game pointer can be used directly from a DLL. The modules sit
+  at fixed addresses:
+
+  | Module | Address |
+  |---|---|
+  | `main` (the game) | `0x7100000000` |
+  | `sdk` | `0x7500000000` |
+  | `subsdk0`, `subsdk1`, `subsdk2` | `0x7600000000`, `0x7640000000`, `0x7680000000` |
+  | `rtld` | `0x7700000000` |
+
+- **Each game function is a C function** named `f_<address>` that takes a `Ctx*`, which holds the guest registers: `x[0..30]`,
+  `x[31]` (SP), `v[0..31]` (128-bit vector registers), TPIDR and so on. See `recomp/include/nxrecomp/ctx.h`. The condition flags
+  are *not* kept in the `Ctx` (see [The flags rule](#the-flags-rule)).
+
+Mods made for Eden and the other yuzu-family emulators, and for the fefw-recomp and EmblemWeave PC ports, are meant to work
+here unchanged. The DLL interface is shared with those two ports, so a code mod can target all three.
+
+## 2. Mod folders
+
+Mods go in the `mods` folder next to the launcher, in the layout emulators use:
+
+```
+mods/
+  My Mod/
+    romfs/        data files, laid over the game's
+    exefs/        code patches (.ips, .ips32, .pchtxt), hook sites (.sites), code mods (.dll)
+    mod.ini       optional: which parts are on
+```
+
+- Any folder up to four levels below `mods/` that holds `romfs/` or `exefs/` is a mod. So `mods/<name>/`,
+  `mods/contents/<title id>/<name>/` and pack folders such as `mods/My Pack/<name>/` all work. A mod's own subfolders are not
+  searched for more mods.
+- A folder named after another game's 16-digit title ID is skipped.
+- Code patches may sit in subfolders of `exefs/`. `.sites` and `.dll` files must be directly in `exefs/`.
+- One mod can have all the kinds at once, for example an emulator patch and an Obelisk Chamber DLL side by side.
+
+### Switching mods on and off
+- A folder whose name starts with `-` or `_` is off. One that starts with `.` is hidden.
+- A mod's `mod.ini` can switch each part off without renaming anything, so the folder stays usable on an emulator:
+  ```ini
+  romfs = on
+  exefs = off
+  ```
+  `on`/`off`, `1`/`0`, `true`/`false` and `yes`/`no` all work. A missing file or line means on. The title screen's
+  **DLC / Mods** menu and the launcher's **Mods** page write this file.
+
+When a change takes effect:
+
+| Change | Takes effect |
+|---|---|
+| Data files, DLLs, switching those on or off | Next start |
+| Adding, changing or removing a code patch, switching a patch mod's `exefs` on or off, renaming or reordering a patch mod | After Set up |
+| Adding a `.sites` file or a new site to one | After Set up |
+| Removing a `.sites` mod or site, or switching the mod off | Next start (sites left in the build do nothing without a hook) |
+
+### Load order
+- **Data files:** when two mods have the same file, the mod whose folder path sorts first by name bytes wins, as on Eden. Upper
+  case comes before lower case (`A` before `a`). Players can control the order with prefixes such as `01-`, `02-`. The
+  launcher's Mods page shows clashes and can reorder mods for the player, which renames the folders to `NN-name`.
+- **Code patches:** applied in name order ignoring case, and where two mods write the same bytes the later one wins.
+- **DLLs:** loaded in name order ignoring case. Several DLLs in one mod load in file-name order.
+
+## 3. Data mods (RomFS)
+
+- Files in `romfs/` are laid over the game's files. A file at the same path replaces the game's; a new path is added.
+- File and folder names match the game's ignoring ASCII case.
+- Two mods that change the same file are not merged: one file wins (see [Load order](#load-order)). If your mod adds rows to a
+  shared table, consider a DLL with `edit_file` instead ([5.4](#54-the-api-by-version)): several mods can edit the same file in
+  turn, each seeing the previous result.
+- Reads of low memory that nothing is mapped at return 0 and writes there are dropped, as on the emulators. Some emulator mods
+  rely on this without knowing it (for example a table that keeps a stale offset).
+
+## 4. Code patches (IPS and pchtxt)
+
+Patches go in `exefs/`, as for an emulator.
+
+- **Only patches for `main` are used.** An `.ips` or `.ips32` file counts when its file name is main's build ID
+  (`DB93B0125F4850601D61C3EDDE012F8EB2ECFE77.ips`, optionally followed by zeros up to 64 digits). A `.pchtxt` counts when its
+  `@nsobid-` line matches. Patches for `sdk`, `subsdk*` or other game versions are skipped.
+- **Offsets:** IPS offsets count from the start of the NSO file, so the code starts at `0x100`. pchtxt addresses are read the
+  same way: a pchtxt written in memory offsets needs `@flag offset_shift 0x100`.
+- **pchtxt syntax** (IPSwitch): `@nsobid-<id>`, `@flag offset_shift`, `@enabled` / `@disabled` blocks, `@stop`,
+  `@little-endian` / `@big-endian` (accepted, but bytes are written as typed, as on Eden), values as quoted strings or hex. Lines before the first `@enabled` / `@disabled` apply.
+- **Code caves:** a patch may write into the padding after main's code or read-only data, up to the next 4 KiB page. Set up grows
+  the segment so the new code is compiled in. Reach the cave with a `B` or `BL` from your patch: the translator finds code by the
+  branches that lead to it. Two mods can't use the same padding.
+
+A mod is **left out whole**, with a note in Set up's output and the game's log, when one of its patches:
+- touches an instruction Obelisk Chamber hooks (any site in `recomp/games/fefw/main.sites`, or one another mod adds),
+- writes outside main's code, read-only data, data or cave padding, or below offset `0x100`,
+- writes cave padding another mod already wrote,
+- or can't be read or parsed.
+
+The other mods still apply. The game's log says at each start which mods' patches are in the build.
+
+Functions your patch touches are translated in a simpler way that doesn't assume the usual calling convention, so hand-written
+patch code behaves as on an emulator.
+
+## 5. Code mods (DLLs)
+
+A code mod is a 64-bit Windows DLL in a mod's `exefs/` folder. It runs native code with the game's full rights, can hook the
+game's functions, call them, read and write its memory, edit its data files and add settings panels.
+
+The interface is a plain C table. Build with Clang (including clang-cl) or MinGW GCC, as C11 or C++: the headers use GCC/Clang
+extensions that MSVC's `cl.exe` does not accept. Add `runtime/include` and `recomp/include` to the include path and include
+`<nxrt/mod_api.h>`. The header is the reference: it documents every member.
+
+### 5.1 A minimal mod
+
+```c
+#include <string.h>
+#include <nxrt/mod_api.h>
+
+static const NxModApi* g_api;
+
+static void on_frame(Ctx* c, void* user) {
+    /* once per frame, on the game's main thread */
+}
+
+__declspec(dllexport) int nxmod_init(const NxModApi* api, const char* mod_dir) {
+    if (!api->game_id || strcmp(api->game_id, "fefw") != 0) return 1;   /* not Fortune's Weave: decline */
+    /* check a few bytes at known addresses here, and return 1 if the game build is not the one you expect */
+    g_api = api;
+    api->log(api, 2, "hello from my mod");
+    api->on_frame(on_frame, 0);
+    return 0;   /* 0 = started */
+}
+```
+
+### 5.2 Start-up
+
+```c
+__declspec(dllexport) int nxmod_init(const NxModApi* api, const char* mod_dir);   /* required */
+__declspec(dllexport) int nxmod_early(const NxModApi* api, const char* mod_dir);  /* optional */
+```
+
+In C++, put `extern "C"` in front of both.
+
+1. When the game starts, every DLL is loaded. A DLL next to yours in the same folder is found if yours depends on it. A DLL
+   without `nxmod_init` is unloaded.
+2. **`nxmod_early`** (optional) runs right after loading, before the game's files are set up and before the game is in memory.
+   Use it to register file edits. Only `log`, `edit_file`, the version 3 helpers and `get_interface` may be called here.
+3. The game's files are set up, with every registered edit applied.
+4. **`nxmod_init`** runs once, at the game's first frame, on the main thread. The game's code is in memory, so this is the place to
+   check you have the right build (for example by reading a few bytes at known addresses) and to register hooks.
+
+Returning nonzero from either function **declines** the mod: its hooks, frame callbacks, panels and pending file edits are
+removed, and functions it gave the game return 0. A mod declined in `nxmod_early` never gets `nxmod_init`. File edits already
+applied when `nxmod_init` declines stay for that run, so **a mod that edits data checks the game version in `nxmod_early`**.
+
+Each mod gets its own copy of the `NxModApi` table, so `log` can name it.
+
+### 5.3 Versions
+The table only grows. Check `api->version` against the version you need, and `api->size` before reading a later member. The
+current version is **6**.
+
+For a mod that also runs on fefw-recomp and EmblemWeave, use versions 1 to 3 plus panels, and ask for anything newer by name
+with `get_interface` ([5.5](#55-named-interfaces)).
+
+### 5.4 The API by version
+
+| Version | Member | What it does |
+|---|---|---|
+| 1 | `version`, `size`, `game_id` (`"fefw"`), `main_base` | Identity |
+| 1 | `log(api, level, text)` | A line in the game's log naming your mod. Levels: 0 error, 1 warning, 2 info, 3 debug (not written at the default log level) |
+| 1 | `hook_inline`, `hook_mid`, `hook_entry(addr, fn, user)`, `hook_remove(id)` | Hooks at hook sites ([6](#6-hook-sites)). Return an id, 0 on failure |
+| 1 | `call_guest(c, addr, args, nargs)` | Call a game function with `x0..x7` = `args` (the rest of `x0..x7` are 0); returns `x0`. Only from a hook or `on_frame`, with the `Ctx` it was given. The call runs on the stack 0x100 bytes below `c`'s SP, and every register of `c` is restored afterwards. The function must return normally (a C++ exception escaping it is not caught) |
+| 1 | `is_mapped(addr, size)`, `is_function(addr)` | Check memory before touching it, or an address before calling it |
+| 1 | `on_frame(fn, user)` | Called once per frame on the main thread, with its `Ctx` |
+| 2 | `make_function(fn, user)` | Returns a game address that runs your function, for a vtable slot or callback. Arguments in `c->x[0..7]`, result in `c->x[0]`. A limited number per run |
+| 2 | `make_writable(addr, size)` | Makes the game's read-only data (vtables, constants) writable |
+| 3 | `edit_file(path, fn, user)` | Edit a game data file as the files are set up: you get its bytes (the game's, or a data mod's replacement, after earlier editors) and may `replace()` them. Only from `nxmod_early`. `.zst` files arrive compressed. Files over 256 MiB are not offered; missing files are not created |
+| 3 | `mod_count()`, `mod_folder(i)` | The installed mods' folders, in load order |
+| 3 | `read_file`, `write_file(path, ...)` | Files on the PC, UTF-8 paths. Writes go through a temporary file |
+| 3 | `zstd_decompress`, `zstd_compress` | For the game's `.zst` data |
+| 3 | `alloc`, `free_mem` | Memory for mods built without a C runtime |
+| 4 | `open_list(c, item, list)` | Opens a list screen in the game's own style from a game menu item's confirm handler: up to 3 tabs, a label, value and help line per row, callbacks for left/right/confirm/back. Your confirm callback answers 3 to close the list or 13 to keep it open and redraw; the menu item's own handler then answers the game 9 ("opened a screen") |
+| 5 | `add_panel(title, fn, user)`, `panel_visible()` | A settings panel in the Mods window (F8) and the in-game menu's Mods tab, drawn with `NxModUi` widgets: text, checkbox, sliders, button, separator, tree, tooltip |
+| 6 | `get_interface(api, name, version)` | Named interface tables ([5.5](#55-named-interfaces)) |
+
+`open_list` and `add_panel` share one slot in the table. The runtime tells them apart by the first argument, so panels written for
+EmblemWeave work here too.
+
+**Panels run on the thread that draws frames, not the game's main thread**, while the game keeps running. A panel may read game
+memory and change your mod's own variables, but must not call `call_guest` or change game state. Set a flag and do the work in
+`on_frame`.
+
+### 5.5 Named interfaces
+From version 6, a mod asks for features by name with `get_interface(api, name, version)` instead of guessing from the version
+number. Rules are in `runtime/docs/MOD_INTERFACES.md`; in short:
+- Names are ASCII, case-sensitive, `<owner>.<name>`, using `a-z`, `0-9` and `-`, at most 127 bytes.
+- A table starts with `uint32_t size, version` and only grows. Version 0 means "any". An unknown name returns NULL: treat that as
+  "not available here", not as an error.
+- Lookups work from any thread, including `nxmod_early`; tables stay valid for the whole run.
+
+Obelisk Chamber answers:
+
+| Name | Version | What |
+|---|---|---|
+| `nxp.nxmod` | 1 | The `NxModApi` table itself |
+| `obeliskchamber.list` | 1 | `open_list` (the list screen), as `NxModListApi`. NULL on the other ports |
+
+`nxp.ui`, `nxp.settings`, `nxp.files` and `nxp.frame` are names shared between the PC ports of this game. Obelisk Chamber does
+not answer them itself; Trinity, a plugin layer that runs on all of these ports, provides them on top of `nxp.nxmod`.
+
+## 6. Hook sites
+
+A **site** is an instruction in main where the compiled game calls into the runtime, so hooks can run there. You can only hook an
+address that is a site: a hook registered anywhere else never runs (the log warns, and the launcher shows it).
+
+Obelisk Chamber's own sites are in `recomp/games/fefw/main.sites`, with comments saying what each one is for. A mod that needs
+other places adds its own sites.
+
+### 6.1 The three kinds
+
+| Kind | Hook signature | Runs | Return |
+|---|---|---|---|
+| `inline` | `void fn(Ctx* c, uint64_t addr, void* user)` | Before the instruction at `addr` | Nothing. Every inline hook at the site runs |
+| `midhook` | `int fn(Ctx* c, uint64_t addr, void* user)` | Before the instruction at `addr` (not a function's first instruction: use `entryhook` there) | 0 = carry on; nonzero = "handled": the function returns at once |
+| `entryhook` | `int fn(Ctx* c, uint64_t addr, void* user)` | At a function's first instruction | 0 = run the function; nonzero = the hook replaced the whole function |
+
+- A hook that returns "handled" must leave the registers as a return from that function would: the result in `x0`, SP and the
+  callee-saved registers as they were.
+- A midhook can also run the rest of the function itself with `call_guest(c, <site address>, ...)` and then return nonzero, to do
+  work after it. Pass `c->x[0..7]` as the arguments. Because `call_guest` runs the call on a lower stack and restores every
+  register afterwards, this only works where the rest of the function does not use its stack frame and only its `x0` result
+  matters. Read [the flags rule](#the-flags-rule) too.
+- Several hooks can share a site and run in registration order. For midhooks and entry hooks, the first one that returns
+  nonzero ends the chain.
+- A site costs a call every time that instruction runs, even with nothing attached. Avoid sites in very hot loops.
+
+### 6.2 Adding your own sites
+List them in `exefs/<any name>.sites` beside your DLL:
+
+```
+@nsobid DB93B0125F4850601D61C3EDDE012F8EB2ECFE77
+midhook   0x7100e1d03c      # what it is for
+entryhook 0x7101234560      # (placeholder address)
+```
+
+- Only `inline`, `midhook` and `entryhook`, in lower case. Other kinds are skipped with a warning.
+- The `@nsobid` line is required and takes a space, unlike the `@nsobid-` of a pchtxt. Files for another build are skipped.
+- Addresses are absolute guest addresses in main, in hex, on an instruction (a multiple of 4).
+- A file without `@nsobid`, or a line that isn't `<kind> <hex address>`, stops Set up with a message naming the file and line,
+  even in a file for another game version. For this version, an address outside main's code stops Set up too.
+- Tell players that Set up must run after installing or updating your mod. The launcher shows "Needs a build", and if they start
+  the game without it, your mod is named on screen and marked "needs Set up" in the game's Mods menu.
+
+### The flags rule
+The condition flags (NZCV) live inside each compiled function, not in the `Ctx`. So `c->N`, `c->Z`, `c->C` and `c->V` are
+meaningless in a hook: never read or set them.
+
+This only matters for a midhook that runs the rest of the function itself (`call_guest` at its own site), because that copy
+starts with stale flags. Put such a site where the flags are set again before anything reads them:
+- right after a `bl` / `blr` call, or
+- at a `cmp`, `tst`, `subs`, `adds`, `ands` or `fcmp` (not `ccmp` / `fccmp`, which read them).
+
+Never between a compare and the `b.cond`, `csel`, `cset` or `ccmp` that uses it. Set up prints a note when one of your midhooks
+breaks this rule. Inline hooks, and midhooks that return 0 or return "handled" without running the rest, are safe anywhere.
+
+### Registers in hooks and callbacks
+- Integer and pointer arguments are in `c->x[0..7]`; float and vector arguments and results are in `c->v[...]`, as in the AAPCS64.
+- Inside a site hook every register in `c` is the function's current value.
+- A `make_function` callback or `on_frame` sees correct arguments, but not its caller's callee-saved registers (`x19..x28`): don't
+  read those from `c` there.
+
+### Functions you can't hook at their start
+For speed, some of the game's hottest functions run as native code (the `inline_replace` list in `recomp/games/fefw/config.py`).
+- Sites inside one of them are reached only when it falls back to the game's own code, which is not on every call.
+- An `entryhook`, or a `midhook` on the first instruction, on one of them makes Set up fail.
+- Code patches are fine: a function you patch keeps the game's own code, so the patch takes effect.
+
+Check that list before choosing a site.
+
+## 7. Recipes
+
+- **Replace a game function:** an `entryhook` site in your `.sites`, then `hook_entry`. Do the work, set `c->x[0]`, return 1.
+  To wrap the function instead, do your work and return 0.
+- **Change a value mid-function:** an `inline` site, then change the register in `c` (for example `c->v[1]` before a clamp).
+- **Skip the rest of a function:** a `midhook` that sets `c->x[0]` and returns 1. Running the rest yourself with `call_guest`
+  has limits ([6.1](#61-the-three-kinds)) and [the flags rule](#the-flags-rule).
+- **Redirect a virtual call without any site:**
+  1. `make_writable` on the vtable;
+  2. `make_function(my_fn, user)`;
+  3. write the returned address into the slot;
+  4. call the original from `my_fn` with `call_guest` if you need it.
+
+  The same approach adds entries to the game's own menus.
+- **Per-frame logic:** `on_frame`, reading and writing game objects directly (check addresses with `is_mapped`).
+- **Data changes that combine with other mods:** `edit_file` from `nxmod_early`. Each editor sees the previous one's result.
+- **A settings UI:** `add_panel` for the F8 window and the menu's Mods tab, or an `open_list` screen from a hooked menu item for
+  an options page in the game's style.
+- **Your own files:** build paths from `mod_dir` and use `read_file` / `write_file`. To find files other mods ship, walk
+  `mod_folder(i)`.
+
+Obelisk Chamber's own game features use the same mechanisms, and their source is a set of worked examples:
+`runtime/games/ObeliskChamber/` (for example `ObeliskChamber_camera.cpp` for inline hooks that change registers, `ObeliskChamber_frame.cpp` for
+entry hooks and midhooks, `ObeliskChamber_saveslot.cpp` for vtable slots). They are built into the runtime, so they call the game
+directly rather than through `NxModApi`.
+
+## 8. Testing and troubleshooting
+
+- **The log:** `ObeliskChamber.log` next to the launcher. Lines tagged `mods` show your `log` lines and each DLL loading, starting with its
+  hook count, declining, missing sites, file edits (`<mod>: <path> edited (a -> b bytes)`) and data-file clashes
+  (`romfs: <path> is in two mods: <folder> is used`). Set up's notes about code patches are in its output and in the log.
+- **The launcher's Mods page** shows, after each run, what happened to each DLL: started (with its hooks), declined (with your
+  return code), hooks at places this build lacks, or a load error:
+
+  | Code | Meaning |
+  |---|---|
+  | 126 | A DLL it needs is missing, often the Microsoft Visual C++ Redistributable (x64) |
+  | 127 | A DLL it uses lacks a function it needs |
+  | 193 | Not a 64-bit Windows DLL |
+
+  The same data is written to `ObeliskChamber_mods.json` next to the launcher.
+- **Crashes:** when the game stops inside your DLL's code, the launcher names your mod and suggests switching it off.
+- **Version checks:** test `api->version` and `api->size` for every member past version 1, and decline cleanly on a game version
+  you don't support.
+- **Ruling mods out:** `[fs] dll_mods = false` in `ObeliskChamber.ini` loads no DLLs.
+
+## 9. What mods can't do yet
+
+- **Graphics:** there is no render or post-processing interface. A mod can't read the depth buffer, add a pass or capture the
+  frame.
+- **Audio and input:** no interface. A mod polls the keyboard itself or hooks the game's own input code.
+- **Other modules:** sites and patches work only in main, not in `sdk` or `subsdk*`.
+- **Hot reload:** DLLs load once per start; sites and patches need Set up.
+- **Threads:** a mod may create its own threads, but may call game functions only on the thread and `Ctx` a hook or `on_frame`
+  gives it.
+- **`make_function`:** a limited number per run.
+- **Merging data files:** two data mods with the same file are not merged; use `edit_file`.
+
+## 10. Settings that affect mods
+
+These go in `ObeliskChamber.ini`. The defaults suit almost every mod.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `[fs] mods` | `mods` | The mods folder for data mods and DLLs. Set up and the launcher always use the `mods` folder next to the launcher, so code patches and sites in a folder set here by hand are not applied |
+| `[fs] mod_priority` | `first` | Which data mod wins a clash: the one sorting first by name bytes, as on Eden. `last`: the one sorting last ignoring case |
+| `[fs] mod_name_case` | `ignore` | Being tested. `exact` matches file names exactly, as Eden does (a wrongly cased folder then becomes a separate folder the game never opens) |
+| `[fs] dll_mods` | `true` | Load code mods |
+| `[fs] mod_status` | `true` | Write `ObeliskChamber_mods.json` for the launcher's Mods page |
+| `[mods] exefs_order` | `lower` | Being tested. Order of code patches: by name ignoring case. `eden`: by name bytes, as Eden. Read by Set up |
+| `[fefw] mod_menu` | `true` | The title screen's **DLC / Mods** menu |
+| `[gfx] mods_key` | `F8` | Key for the Mods window. Until a mod adds a panel, the key goes to the game and to mods that poll it |
+| `[memory] unmapped_access` | `zero` | Reads of unmapped low memory return 0 and writes are dropped, as on the emulators. `crash` crashes as on the console |
+| `[memory] unmapped_reserve_mb` | `64` | Keeps the lowest MiB free of the PC's own allocations, so stale offsets read 0 |
+| `[memory] unmapped_eden` | `false` | Being tested. Answers unmapped accesses at every address, as Eden does |
+
+Every key is described in full in `runtime/docs/CONFIG.md` (section "Mods and mod compatibility").
