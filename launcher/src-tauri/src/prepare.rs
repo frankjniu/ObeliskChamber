@@ -9,7 +9,7 @@
 //!
 //! Without --prepare the launcher starts as it always has.
 
-use super::{cpu, dump, jobs_of, nup, nup_dir, paths, settings, setup, Config};
+use super::{cpu, dump, exe_dir, jobs_of, nup, nup_dir, package_tools, paths, settings, setup, Config};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -75,6 +75,7 @@ fn launcher_options(cfg: &mut Config) {
     let Ok(text) = std::fs::read_to_string(file) else { return };
     let Ok(own) = serde_json::from_str::<Config>(&text) else { return };
     cfg.jobs = own.jobs;
+    cfg.runner = own.runner;
 }
 
 /// Prints the last progress line again every few minutes while a step prints nothing (the lift of main runs for a long time without a
@@ -222,6 +223,39 @@ pub fn run(args: &[String]) -> i32 {
     0
 }
 
+/// True when the command line asks for headless play: RecompLauncher's `start` (recomplauncher.json), so Play there starts a
+/// program the release ships on every system (the launcher), never the window.
+pub fn play_wanted(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--play")
+}
+
+/// `ObeliskChamber-launcher --play [game args]`: starts ObeliskChamber.exe in the package folder as the launcher's Play does (on Linux
+/// through the runner: the launcher's runner setting, else Steam's Proton, umu-run or wine, with STEAM_COMPAT_MOUNTS for the dump),
+/// waits for it and exits with its code. No window, no save backup (RecompLauncher makes its own), no pipeline build. The arguments
+/// after --play go to the game. Returns the exit code.
+pub fn play(args: &[String]) -> i32 {
+    if package_tools().is_none() {
+        return fail("--play runs from the release package (tools/build/fefw_build.py next to the launcher).");
+    }
+    let dir = exe_dir();
+    let exe = dir.join("ObeliskChamber.exe");
+    if !exe.is_file() {
+        return fail("ObeliskChamber.exe is not built yet, or an antivirus removed it. Set the game up again.");
+    }
+    let mut cfg = Config::default();
+    launcher_options(&mut cfg);
+    let runner = match super::play::runner(&cfg.runner) {
+        Ok(r) => r,
+        Err(e) => return fail(&e),
+    };
+    let mut cmd = super::play::game_command(&exe, &dir, &dir, &runner);
+    cmd.args(args.iter().filter(|a| *a != "--play"));
+    match cmd.status() {
+        Ok(s) => s.code().unwrap_or(1),
+        Err(e) => fail(&format!("ObeliskChamber.exe could not be started: {e}")),
+    }
+}
+
 /// What Play does before it starts ObeliskChamber.exe (ObeliskChamber.ini points at the game code, the dump, the mods and the caches),
 /// with the paths inside the game folder written relative to it, so the folder can move (settings.rs relative_play_paths).
 fn play_paths(p: &setup::Paths) -> Result<(), String> {
@@ -263,5 +297,13 @@ mod tests {
     #[test]
     fn a_similar_option_is_not_taken_for_it() {
         assert_eq!(value(&args(&["--gamedir=x"]), "--game"), None);
+    }
+
+    #[test]
+    fn play_is_its_own_flag() {
+        assert!(play_wanted(&args(&["--play"])));
+        assert!(play_wanted(&args(&["--play", "--windowed"])));
+        assert!(!play_wanted(&args(&["--prepare", "--game=D:/dump"])));
+        assert!(!play_wanted(&args(&["--player"])));
     }
 }

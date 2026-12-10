@@ -65,10 +65,10 @@ mv "$top" "$PKG"
 rm -rf "$STAGE/win" "$PKG/ObeliskChamber-launcher.exe" "$PKG/tools/python" "$PKG/tools/build/zig" "$PKG/tools/spirv_harness"
 # recomplauncher.json from this checkout, at the top (a Windows zip made before may carry an older one): its prepare program lists the
 # AppImage after the .exe, and RecompLauncher runs the first one that exists, unpacking the AppImage into the game's folder and
-# starting its AppRun with APPDIR set and APPIMAGE unset (main.rs exe_dir, setup.rs appimage_fixes). Play starts ObeliskChamber.exe
-# (built by that step) through RecompLauncher's Proton.
+# starting its AppRun with APPDIR set and APPIMAGE unset (main.rs exe_dir, setup.rs appimage_fixes). Play is the same program with
+# --play (prepare.rs play), which starts ObeliskChamber.exe through the launcher's runner.
 cp "$ROOT/recomplauncher.json" "$PKG/recomplauncher.json"
-grep -q '"ObeliskChamber-launcher.AppImage"' "$PKG/recomplauncher.json" || { echo "recomplauncher.json has no Linux setup program" >&2; exit 1; }
+[ "$(grep -c '"ObeliskChamber-launcher.AppImage"' "$PKG/recomplauncher.json")" -ge 2 ] || { echo "recomplauncher.json has no Linux setup and start program" >&2; exit 1; }
 
 echo "--- launcher (AppImage)"
 (

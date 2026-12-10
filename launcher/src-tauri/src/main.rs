@@ -1265,6 +1265,9 @@ fn main() {
     if prepare::wanted(&args) {
         std::process::exit(prepare::run(&args));
     }
+    if prepare::play_wanted(&args) {
+        std::process::exit(prepare::play(&args));
+    }
     wait_for_previous(&args);
     tauri::Builder::default()
         // One launcher at a time: a second start brings this window forward and ends. Two windows would edit the same ini, saves and
