@@ -225,7 +225,8 @@ installing, updating or removing such a mod (switching it on or off in the Mods 
 the current build lacks is named on screen at start and marked "needs Set up" in the menu). From interface version 2 a mod can also give the game functions of its own to call, which is what adding an entry to one
 of the game's menus needs, and from version 3 a mod can change the game's data files as they are loaded (add rows to a table,
 for example), so two mods that add to the same file no longer overwrite each other. From version 4 a mod can show a list screen in the game's own style, with a value per row that left and right change. A DLL runs with the same rights as the game: only install mods you trust. `[fs] dll_mods = false` in `ObeliskChamber.ini` turns them
-off. Writing one: [runtime/include/nxrt/mod_api.h](../runtime/include/nxrt/mod_api.h).
+off. Writing one: [runtime/include/nxrt/mod_api.h](../runtime/include/nxrt/mod_api.h), and [MODDING.md](MODDING.md) for how mods
+work here and their limits.
 
 #### Switching mods on and off
 
