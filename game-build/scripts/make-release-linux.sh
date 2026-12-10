@@ -68,7 +68,7 @@ rm -rf "$STAGE/win" "$PKG/ObeliskChamber-launcher.exe" "$PKG/tools/python" "$PKG
 # starting its AppRun with APPDIR set and APPIMAGE unset (main.rs exe_dir, setup.rs appimage_fixes). Play is the same program with
 # --play (prepare.rs play), which starts ObeliskChamber.exe through the launcher's runner.
 cp "$ROOT/recomplauncher.json" "$PKG/recomplauncher.json"
-[ "$(grep -c '"ObeliskChamber-launcher.AppImage"' "$PKG/recomplauncher.json")" -ge 2 ] || { echo "recomplauncher.json has no Linux setup and start program" >&2; exit 1; }
+[ "$(grep -o '"ObeliskChamber-launcher.AppImage"' "$PKG/recomplauncher.json" | wc -l)" -ge 2 ] || { echo "recomplauncher.json has no Linux setup and start program" >&2; exit 1; }
 
 echo "--- launcher (AppImage)"
 (

@@ -87,6 +87,9 @@
       "open": "mods"
     }
   ],
+  "looks": {
+    "graphics": "vulkan"
+  },
   "config": [
     {
       "id": "main",
