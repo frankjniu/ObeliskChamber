@@ -21,6 +21,9 @@ jobs:
         run: python3 tools/ci/check_exports.py --clang clang++
       - name: test runner self-tests (A/B statistics, route and reference screenshot checks; no game needed)
         run: python3 -I tools/test/test_testlib.py
+      # Claude Code sessions start from docs/CODEMAP.md instead of searching the tree, so a stale map sends them to the wrong files.
+      - name: docs/CODEMAP.md is current (else run python tools/dev/codemap.py and commit it)
+        run: python3 -I tools/dev/codemap.py --check
 
   fefw_rt:
     runs-on: windows-latest

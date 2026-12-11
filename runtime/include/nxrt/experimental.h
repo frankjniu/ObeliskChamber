@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Experimental features: off-by-default switches offered to players in the launcher's Settings > Experimental tab and the F1 menu's
 // Experimental tab. The list is docs/experimental.json (cmake/experimental.cmake turns it into the table behind experimental_features() and
-// checks it against docs/CONFIG.md, where each such key has Kind "Experimental"). src/diag/experimental.cpp.
+// checks it against the settings docs, docs/config/*.md, where each such key has Kind "Experimental"). src/diag/experimental.cpp.
 #pragma once
 
 #include <cstddef>

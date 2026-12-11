@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Writes the experimental features table for the F1 menu (src/diag/experimental.cpp) from docs/experimental.json, the list the launcher's
-# Settings > Experimental tab imports too, and checks it against docs/CONFIG.md: every entry needs a CONFIG.md row whose Kind is
-# "Experimental", and every such row an entry. A mismatch stops the build, so the two lists cannot drift apart.
-# Run with: cmake -DJSON=docs/experimental.json -DDOC=docs/CONFIG.md -DOUT=experimental.inc -P experimental.cmake
+# Settings > Experimental tab imports too, and checks it against the settings docs (DOC: the CONFIG.md index and its topic files in
+# docs/config/): every entry needs a row whose Kind is "Experimental", and every such row an entry. A mismatch stops the build, so the
+# two lists cannot drift apart.
+# Run with: cmake -DJSON=docs/experimental.json -DDOC=docs/CONFIG.md;docs/config/a.md;... -DOUT=experimental.inc -P experimental.cmake
 cmake_minimum_required(VERSION 3.20)   # string(JSON)
 file(READ "${JSON}" _json)
 string(JSON _n ERROR_VARIABLE _err LENGTH "${_json}" entries)
@@ -101,22 +102,29 @@ if(_n GREATER 0)
     endforeach()
 endif()
 
-# The check: CONFIG.md rows of Kind "Experimental" == the manifest's keys.
-file(STRINGS "${DOC}" _rows REGEX "^\\| `[a-z0-9_]+` \\| `[a-z0-9_]+` \\| Experimental \\|")
+# The check: the settings docs' rows of Kind "Experimental" == the manifest's keys. DOC is a list (the build passes it with escaped
+# separators, as config_keys.cmake explains); a file that is missing is an error, so a moved doc cannot pass the check by having no rows.
+string(REPLACE "\\;" ";" DOC "${DOC}")
 set(_doc "")
-foreach(_r IN LISTS _rows)
-    string(REGEX REPLACE "^\\| `([a-z0-9_]+)` \\| `([a-z0-9_]+)` \\|.*" "\\1/\\2" _k "${_r}")
-    list(APPEND _doc "${_k}")
+foreach(_d IN LISTS DOC)
+    if(NOT EXISTS "${_d}")
+        message(FATAL_ERROR "experimental.cmake: settings doc ${_d} does not exist")
+    endif()
+    file(STRINGS "${_d}" _rows REGEX "^\\| `[a-z0-9_]+` \\| `[a-z0-9_]+` \\| Experimental \\|")
+    foreach(_r IN LISTS _rows)
+        string(REGEX REPLACE "^\\| `([a-z0-9_]+)` \\| `([a-z0-9_]+)` \\|.*" "\\1/\\2" _k "${_r}")
+        list(APPEND _doc "${_k}")
+    endforeach()
 endforeach()
 set(_bad "")
 foreach(_k IN LISTS _ids)
     if(NOT _k IN_LIST _doc)
-        list(APPEND _bad "${_k} is in experimental.json but its CONFIG.md row is missing or not of Kind Experimental")
+        list(APPEND _bad "${_k} is in experimental.json but its row in the settings docs (runtime/docs/config/) is missing or not of Kind Experimental")
     endif()
 endforeach()
 foreach(_k IN LISTS _doc)
     if(NOT _k IN_LIST _ids)
-        list(APPEND _bad "${_k} has Kind Experimental in CONFIG.md but no entry in experimental.json")
+        list(APPEND _bad "${_k} has Kind Experimental in the settings docs but no entry in experimental.json")
     endif()
 endforeach()
 if(_bad)
