@@ -378,4 +378,4 @@ These go in `ObeliskChamber.ini`. The defaults suit almost every mod.
 | `[memory] unmapped_reserve_mb` | `64` | Keeps the lowest MiB free of the PC's own allocations, so stale offsets read 0 |
 | `[memory] unmapped_eden` | `false` | Being tested. Answers unmapped accesses at every address, as Eden does |
 
-Every key is described in full in `runtime/docs/CONFIG.md` (section "Mods and mod compatibility").
+Every key is described in full in `runtime/docs/config/mods.md` (the "Mods and mod compatibility" topic of `runtime/docs/CONFIG.md`).

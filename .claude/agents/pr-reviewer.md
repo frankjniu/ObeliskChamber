@@ -13,7 +13,7 @@ Read CLAUDE.md section 1 (rules) first. Then read the diff and enough surroundin
 Report in exactly two sections, each item with file:line and why it matters:
 
 1. Bugs in the diff: wrong behaviour, missed paths, races, leaks, wrong defaults, a new switch that is not off by default,
-   a settings key with no row in runtime/docs/CONFIG.md or CONFIG_DEV.md, rule breaks (game data in the repo, missing credit
+   a settings key with no row in runtime/docs/config/*.md or CONFIG_DEV.md, rule breaks (game data in the repo, missing credit
    for a borrowed technique, -march=native in release, NVIDIA-only behaviour not vendor-gated or explained for AMD and Intel).
 2. What might happen that the change does not handle: concrete scenarios ranked by likelihood: player flows, old saves,
    mods and mod loaders, other GPUs and drivers (AMD, Intel, iGPU, 3-4 GiB cards), ultrawide or portrait displays,

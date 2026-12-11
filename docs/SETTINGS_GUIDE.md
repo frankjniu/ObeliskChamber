@@ -8,7 +8,7 @@ This is one of three settings documents:
 
 - **This guide:** what a player might change, by topic.
 - **[runtime/docs/CONFIG.md](../runtime/docs/CONFIG.md):** the full reference. It lists every setting with its default and what it does,
-  grouped by topic (mods, frame rate, shaders, textures, GPU memory, CPU and threads...).
+  one file per topic (mods, frame rate, shaders, textures, GPU memory, CPU and threads...), with CONFIG.md as the index.
 - **[runtime/docs/CONFIG_DEV.md](../runtime/docs/CONFIG_DEV.md):** keys for logging, profiling, measuring and testing. You only need them
   when a developer asks for a log with one of them.
 

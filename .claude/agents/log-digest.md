@@ -2,8 +2,7 @@
 name: log-digest
 description: Reads ObeliskChamber game logs, run records and perf_report or testrun output and returns only the numbers that matter. Use whenever a log or report is longer than a few hundred lines.
 tools: Read, Grep, Glob, Bash
-model: sonnet
-effort: medium
+model: haiku
 ---
 You digest test and perf output from ObeliskChamber so the main conversation never loads it whole. Read-only.
 

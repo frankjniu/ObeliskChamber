@@ -3,6 +3,8 @@
 grouped by folder, so a session can find where to start reading without searching the tree. Only tracked files (git ls-files),
 so nothing generated from a game copy ever lands in it. Run after adding, moving or re-describing files:
     python tools/dev/codemap.py
+CI runs `python tools/dev/codemap.py --check`, which writes nothing and fails when the map is stale: a file added, removed or moved, a
+changed header sentence, or a line count off by more than a quarter (and 50 lines), so small edits don't force a regeneration.
 """
 import os, re, subprocess, sys
 
@@ -55,7 +57,7 @@ def summary(path):
     return (t[:177] + "...") if len(t) > 180 else t
 
 
-def main():
+def render():
     files = subprocess.run(["git", "-C", repo, "ls-files"] + ROOTS, capture_output=True, text=True, check=True).stdout.split("\n")
     groups = {}
     for f in files:
@@ -77,9 +79,58 @@ def main():
         for name, n, s in sorted(groups[d]):
             out.append(("- `%s` (%d) %s" % (name, n, s.replace("|", "/"))).rstrip())
         out.append("")
+    return "\n".join(out), groups
+
+
+ENTRY = re.compile(r"^- `([^`]+)` \((\d+)\)(.*)$")
+
+
+def entries(text):
+    """{path: (lines, summary)} from a code map's text."""
+    res, folder = {}, ""
+    for ln in text.split("\n"):
+        if ln.startswith("## "):
+            folder = ln[3:]
+            continue
+        m = ENTRY.match(ln)
+        if m:
+            res[folder + "/" + m.group(1)] = (int(m.group(2)), m.group(3).strip())
+    return res
+
+
+def check(dst, text):
+    """Differences that make the committed map stale; line counts only when far off."""
+    try:
+        with open(dst, encoding="utf-8") as f:
+            old = entries(f.read())
+    except OSError:
+        return ["docs/CODEMAP.md is missing"]
+    new = entries(text)
+    bad = ["new file not in the map: " + p for p in sorted(set(new) - set(old))]
+    bad += ["file in the map that is gone: " + p for p in sorted(set(old) - set(new))]
+    for p in sorted(set(old) & set(new)):
+        (on, osum), (nn, nsum) = old[p], new[p]
+        if osum != nsum:
+            bad.append("header sentence changed: " + p)
+        if abs(nn - on) > max(50, on // 4):
+            bad.append("line count %d -> %d: %s" % (on, nn, p))
+    return bad
+
+
+def main():
+    text, groups = render()
     dst = os.path.join(repo, "docs", "CODEMAP.md")
+    if "--check" in sys.argv[1:]:
+        bad = check(dst, text)
+        for b in bad:
+            print(b)
+        if bad:
+            print("docs/CODEMAP.md is stale (%d differences): run `python tools/dev/codemap.py` and commit the result." % len(bad))
+            return 1
+        print("docs/CODEMAP.md is current: %d files" % sum(len(v) for v in groups.values()))
+        return 0
     with open(dst, "w", encoding="utf-8", newline="\n") as f:
-        f.write("\n".join(out))
+        f.write(text)
     print("wrote %s: %d files in %d folders" % (dst, sum(len(v) for v in groups.values()), len(groups)))
 
 

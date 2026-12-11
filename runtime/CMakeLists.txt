@@ -62,25 +62,32 @@ target_link_libraries(nxrt PUBLIC psapi)
 # import kept the game from starting there at all (0xC0000135). After fefw-recomp #221.
 target_link_libraries(nxrt PUBLIC delayimp)
 target_link_options(nxrt PUBLIC /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
-# The known ini keys for config_log_unread (src/diag/config.cpp): regenerated when a source file, CONFIG.md or CONFIG_DEV.md changes.
+# The settings docs: the CONFIG.md index, its topic files in docs/config/ (every .md there, so a new topic file needs no change here) and
+# CONFIG_DEV.md. NXRT_CONFIG_DOC_ARG is the same list with escaped separators, so a custom command keeps it as one argument.
+file(GLOB NXRT_CONFIG_DOCS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/docs/config/*.md")
+list(SORT NXRT_CONFIG_DOCS)
+list(PREPEND NXRT_CONFIG_DOCS "${CMAKE_CURRENT_SOURCE_DIR}/docs/CONFIG.md")
+list(APPEND NXRT_CONFIG_DOCS "${CMAKE_CURRENT_SOURCE_DIR}/docs/CONFIG_DEV.md")
+string(REPLACE ";" "\\;" NXRT_CONFIG_DOC_ARG "${NXRT_CONFIG_DOCS}")
+# The known ini keys for config_log_unread (src/diag/config.cpp): regenerated when a source file or a settings doc changes.
 set(NXRT_CONFIG_KEYS "${CMAKE_CURRENT_BINARY_DIR}/generated/config_keys.inc")
 file(GLOB_RECURSE NXRT_CONFIG_KEY_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h"
      "${CMAKE_CURRENT_SOURCE_DIR}/games/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/../game-build/fefw/src/*.cpp")
 add_custom_command(OUTPUT "${NXRT_CONFIG_KEYS}"
     COMMAND "${CMAKE_COMMAND}" "-DROOTS=${CMAKE_CURRENT_SOURCE_DIR}/src\;${CMAKE_CURRENT_SOURCE_DIR}/games\;${CMAKE_CURRENT_SOURCE_DIR}/../game-build/fefw/src"
-            "-DDOC=${CMAKE_CURRENT_SOURCE_DIR}/docs/CONFIG.md\;${CMAKE_CURRENT_SOURCE_DIR}/docs/CONFIG_DEV.md" "-DOUT=${NXRT_CONFIG_KEYS}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/config_keys.cmake"
-    DEPENDS ${NXRT_CONFIG_KEY_SOURCES} "${CMAKE_CURRENT_SOURCE_DIR}/docs/CONFIG.md" "${CMAKE_CURRENT_SOURCE_DIR}/docs/CONFIG_DEV.md"
+            "-DDOC=${NXRT_CONFIG_DOC_ARG}" "-DOUT=${NXRT_CONFIG_KEYS}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/config_keys.cmake"
+    DEPENDS ${NXRT_CONFIG_KEY_SOURCES} ${NXRT_CONFIG_DOCS}
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/config_keys.cmake"
     COMMENT "Listing the known ini keys" VERBATIM)
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/diag/config.cpp" PROPERTIES OBJECT_DEPENDS "${NXRT_CONFIG_KEYS}")
 target_sources(nxrt PRIVATE "${NXRT_CONFIG_KEYS}")
 # The experimental features (src/diag/experimental.cpp, the F1 menu's Experimental tab) from docs/experimental.json, which the launcher
-# imports too; the step also stops the build when that list and CONFIG.md's Kind "Experimental" rows differ.
+# imports too; the step also stops the build when that list and the settings docs' Kind "Experimental" rows differ.
 set(NXRT_EXPERIMENTAL_INC "${CMAKE_CURRENT_BINARY_DIR}/generated/experimental.inc")
 add_custom_command(OUTPUT "${NXRT_EXPERIMENTAL_INC}"
-    COMMAND "${CMAKE_COMMAND}" "-DJSON=${CMAKE_CURRENT_SOURCE_DIR}/docs/experimental.json" "-DDOC=${CMAKE_CURRENT_SOURCE_DIR}/docs/CONFIG.md"
+    COMMAND "${CMAKE_COMMAND}" "-DJSON=${CMAKE_CURRENT_SOURCE_DIR}/docs/experimental.json" "-DDOC=${NXRT_CONFIG_DOC_ARG}"
             "-DOUT=${NXRT_EXPERIMENTAL_INC}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/experimental.cmake"
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/docs/experimental.json" "${CMAKE_CURRENT_SOURCE_DIR}/docs/CONFIG.md"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/docs/experimental.json" ${NXRT_CONFIG_DOCS}
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/experimental.cmake"
     COMMENT "Listing the experimental features" VERBATIM)
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/diag/experimental.cpp" PROPERTIES OBJECT_DEPENDS "${NXRT_EXPERIMENTAL_INC}")
