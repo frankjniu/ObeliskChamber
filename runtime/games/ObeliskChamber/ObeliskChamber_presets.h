@@ -16,7 +16,7 @@
 //   Low      reduced (8 rays)      0                    reduced         reduced
 //   others   full                  1                    full            full
 //
-// The launcher has the same table (launcher/src/pages/settings.js PRESETS) and runtime/docs/CONFIG.md describes it: keep the three in step.
+// The launcher has the same table (launcher/src/pages/settings.js PRESETS) and runtime/docs/config/game-options.md describes it: keep the three in step.
 #pragma once
 
 #include <cstdio>

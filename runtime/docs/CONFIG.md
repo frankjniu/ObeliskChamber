@@ -40,6 +40,6 @@ Rules:
 
 ## Finding, adding and changing a key
 
-- Find a key's row without opening every file: ``grep -rn "| `fs` | `prescan` |" runtime/docs/config/``, section then key, or search for its environment variable name. Logging, profiling, measurement and test keys are in [CONFIG_DEV.md](CONFIG_DEV.md).
+- Find a key's row without opening every file, section then key, in single quotes so the backticks stay literal: ``grep -rnF '| `fs` | `prescan` |' runtime/docs/config/`` (PowerShell: ``Select-String -SimpleMatch -Path runtime\docs\config\*.md -Pattern '| `fs` | `prescan` |'``), or search for the key's environment variable name. Logging, profiling, measurement and test keys are in [CONFIG_DEV.md](CONFIG_DEV.md).
 - A new key gets a row, in the table's column order, in the topic file it belongs to. The build reads every `.md` file in `config/`, so a new topic file needs no build change; add it to the table above.
 - A key players may change also goes in [docs/SETTINGS_GUIDE.md](../../docs/SETTINGS_GUIDE.md).

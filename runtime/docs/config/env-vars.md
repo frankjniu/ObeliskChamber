@@ -8,7 +8,7 @@ These variables are read with `getenv`, outside the key lookup.
 |---|---|---|
 | `NXRT_INI` | `src/core/runtime.cpp` | Ini file path. Used only when `InitOptions.ini_path` is null. |
 | `NXRT_LOG` | `src/diag/log.cpp` | Log file path. Overrides `[log] path`, `NXRT_LOG_PATH` and the path set in code. |
-| `NXRT_LOG_LEVEL` | `src/diag/log.cpp` | Log level. Overrides `[log] level`. It is also the variable for that key, listed above. |
+| `NXRT_LOG_LEVEL` | `src/diag/log.cpp` | Log level. Overrides `[log] level`. It is also the variable for that key, listed in [files-and-log.md](files-and-log.md). |
 | `FEFW_HLE_CULL_SCREEN` | `game-build/fefw/src/fefw_hle.cpp` | Native screen-space culling tests (on-screen area, coarse depth tiles, occlusion box). Unset or `1`: native (default); `0`: the lifted originals; `2`: both, compared into `cull_verify.log`. Read once; the game log's boot line lists the ones set. |
 | `FEFW_HLE_CULL_LOOPS` | `game-build/fefw/src/fefw_hle.cpp` | Native culling loops (the visibility job and range culling). Unset or `1`: native (default); `0`: the lifted originals. Read once; the game log's boot line lists the ones set. |
 | `FEFW_HLE_OBJECT_PASSES` | `game-build/fefw/src/fefw_hle.cpp` | Native per-frame passes over each world object. Unset or `1`: native (default); `0`: the lifted originals. Read once; the game log's boot line lists the ones set. |
