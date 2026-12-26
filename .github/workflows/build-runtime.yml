@@ -24,6 +24,11 @@ jobs:
       # Claude Code sessions start from docs/CODEMAP.md instead of searching the tree, so a stale map sends them to the wrong files.
       - name: docs/CODEMAP.md is current (else run python tools/dev/codemap.py and commit it)
         run: python3 -I tools/dev/codemap.py --check
+      - name: nxrt::os on Linux (runtime/src/os/posix; the only part of the native Linux port that master builds)
+        run: |
+          cmake -S runtime/tests/os -B build/os-tests -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++
+          cmake --build build/os-tests -j "$(nproc)"
+          ctest --test-dir build/os-tests --output-on-failure
 
   fefw_rt:
     runs-on: windows-latest
