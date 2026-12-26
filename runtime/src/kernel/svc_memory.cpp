@@ -173,6 +173,15 @@ void fail(::Ctx* c, const char* what, uint32_t rc, uint64_t a, uint64_t b, uint6
 }
 
 // ---- SetHeapSize (0x01) ------------------------------------------------------------------------------------------------------
+// mem::protect for a guest call that takes access away. `ready` is mem::prepare_host_restrict's answer, asked before g_mu was taken (it may
+// wait for the render thread). Where a memory pool in use still covers the pages they stay read-write on the host, because the GPU's next
+// submission would fail; the guest call succeeds and the vm map shows what the guest asked for.
+bool restrict_pages(uint64_t addr, uint64_t size, mem::Prot p, bool ready, const char* what) {
+    if (ready || p == mem::Prot::RW) return mem::protect(addr, size, p);
+    NXLOG_W(kTag, "%s: [%llx, +%llx) holds a GPU memory pool in use: its pages stay read-write on the host", what, U(addr), U(size));
+    return mem::protect(addr, size, mem::Prot::RW);
+}
+
 void set_heap_size(::Ctx* c) {
     const uint64_t size = reg(c, 1);
     if (size % kHeapGranule) {
@@ -193,6 +202,7 @@ void set_heap_size(::Ctx* c) {
             return;
         }
     }
+    const bool ready = !mem::heap_exists() || mem::prepare_host_restrict(mem::kHeapBase + size, mem::kHeapMax - size);   // past the new end
     std::lock_guard lk(g_mu);
     if (!mem::heap_exists()) {
         if (!mem::heap_create(0)) {
@@ -206,7 +216,7 @@ void set_heap_size(::Ctx* c) {
         fail(c, "SetHeapSize (commit)", kernel::kOutOfMemory, size, old, 0);
         return;
     }
-    if (size < old && !mem::heap_decommit(size, old - size)) {
+    if (size < old && (!ready || !mem::heap_decommit(size, old - size))) {
         fail(c, "SetHeapSize (decommit)", kernel::kInvalidMemoryState, size, old, 0);
         return;
     }
@@ -235,6 +245,7 @@ void set_memory_permission(::Ctx* c) {
         fail(c, "SetMemoryPermission", kernel::kInvalidPermission, addr, size, perm);
         return;
     }
+    const bool ready = perm == kPermRW || mem::prepare_host_restrict(addr, size);
     std::lock_guard lk(g_mu);
     const bool inside = in_heap(addr, size, heap_now()) || in_stack(addr, size) || all_code_data(addr, size);
     if (!inside || !mem::is_mapped(addr, size) || overlaps_perm_locked(addr, size)) {
@@ -242,7 +253,7 @@ void set_memory_permission(::Ctx* c) {
         return;
     }
     const mem::Prot p = perm == 0 ? mem::Prot::None : (perm == kPermR ? mem::Prot::R : mem::Prot::RW);
-    if (!mem::protect(addr, size, p)) {
+    if (!restrict_pages(addr, size, p, ready, "SetMemoryPermission")) {
         fail(c, "SetMemoryPermission (protect)", kernel::kInvalidMemoryState, addr, size, perm);
         return;
     }
@@ -309,6 +320,7 @@ void map_memory(::Ctx* c) {
     static const uint16_t zid = ft::zone_id("MapMemory.pages");
     ft::Scope zs(zid, 1000000, static_cast<uint32_t>(size >> 12));
     uint64_t tq0 = ft::now_ns();
+    const bool ready = mem::prepare_host_restrict(src, size);
     std::lock_guard lk(g_mu);
     ft::event(ft::zone_id("mm.lock"), tq0, ft::now_ns(), 0); tq0 = ft::now_ns();
     // The source is heap memory or the .data/.bss of a loaded module (state CodeData): the SDK maps thread stacks that live in its
@@ -333,7 +345,7 @@ void map_memory(::Ctx* c) {
     ft::event(ft::zone_id("mm.commit"), tq0, ft::now_ns(), 0); tq0 = ft::now_ns();
     std::memcpy(reinterpret_cast<void*>(dst), reinterpret_cast<const void*>(src), size);
     ft::event(ft::zone_id("mm.memcpy"), tq0, ft::now_ns(), 0); tq0 = ft::now_ns();
-    if (!mem::protect(src, size, mem::Prot::None)) {
+    if (!restrict_pages(src, size, mem::Prot::None, ready, "MapMemory")) {
         mem::decommit(dst, size);
         fail(c, "MapMemory (protect source)", kernel::kInvalidMemoryState, dst, src, size);
         return;
@@ -706,10 +718,15 @@ void unmap_physical_memory(::Ctx* c) {
         fail(c, "UnmapPhysicalMemory", kernel::kInvalidSize, addr, size, 0);
         return;
     }
+    const bool ready = mem::prepare_host_restrict(addr, size);
     std::lock_guard lk(g_mu);
     const uint64_t end = addr + size;
     if (end < addr || !in_map_region(addr, size)) {
         fail(c, "UnmapPhysicalMemory (outside the map region)", kernel::kInvalidMemoryState, addr, size, 0);
+        return;
+    }
+    if (!ready) {   // the console refuses to unmap pages the GPU has mapped, too
+        fail(c, "UnmapPhysicalMemory (a GPU memory pool in use)", kernel::kInvalidMemoryState, addr, size, 0);
         return;
     }
     // check first: each page of the range is mapped physical memory or free

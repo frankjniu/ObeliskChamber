@@ -72,6 +72,7 @@ struct PoolGpu {
     std::deque<PoolChunk> spans;      // imports of ranges longer than the overlap that cross a stride boundary (deque: stable addresses)
     gpu::Mirror* mirror = nullptr;  // device-local copy of the pages draws read (S38, [nvn] pool_mirror); render thread
     bool mirror_tried = false;
+    std::atomic<bool> direct{false};   // some import is of the pool's own address, not of a private view (pool_prepare_host_restrict)
 };
 
 MemoryPool::~MemoryPool() {
@@ -95,6 +96,7 @@ std::mutex g_log_mu;
 std::unordered_set<uint64_t> g_logged;
 std::mutex g_live_mu;
 std::unordered_set<PoolGpu*> g_live;
+std::vector<std::pair<uint64_t, uint64_t>> g_importing;   // under g_live_mu: base and size of unviewed pools whose import runs now
 nxrt::GaugeCounter g_gauge_pools_live("nvn.pools_live");   // pools imported and not yet destroyed (g_live)
 
 // [nvn] pool_import_chunk_mb (default 64, rounded up to a multiple of 64; 0 = import every pool whole). A pool larger than one chunk is imported
@@ -305,6 +307,7 @@ bool import_range(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size, const c
         return false;
     }
     freeze.reset();
+    if (!c.view) g->direct.store(true);
     if (r == VK_SUCCESS) r = vkBindBufferMemory(dev.device(), c.buffer, c.mem, 0);
     if (r != VK_SUCCESS) {
         NXLOG_E(kTag, "buffer over pool %p %s %zu of %zu failed (%d)", static_cast<void*>(g->base), what, index, count, static_cast<int>(r));
@@ -388,10 +391,16 @@ PoolGpu* import_pool(MemoryPool* p) {
         g->stride = size;
         g->clen = size;
         g->chunks.resize(1);
+        if (!viewed) { std::lock_guard<std::mutex> lk(g_live_mu); g_importing.emplace_back(start, size); }
         // Failed imports become copy buffers on the render thread's first use.
         import_range(g, g->chunks[0], 0, size, "whole", 0, 1);
     }
-    { std::lock_guard<std::mutex> lk(g_live_mu); g_live.insert(g); }
+    {
+        std::lock_guard<std::mutex> lk(g_live_mu);
+        g_live.insert(g);
+        if (!viewed)
+            if (auto it = std::find(g_importing.begin(), g_importing.end(), std::pair<uint64_t, uint64_t>(start, size)); it != g_importing.end()) g_importing.erase(it);
+    }
     g_gauge_pools_live.add(1);
     return g;
 }
@@ -495,6 +504,7 @@ std::condition_variable g_pf_cv;
 std::deque<Ref<MemoryPool>> g_pf_queue;
 std::thread g_pf_thread;
 bool g_pf_stop = false;
+uint64_t g_pf_base = 0, g_pf_size = 0;   // under g_pf_mu: the pool the worker has taken off the queue and still references (size 0: none)
 
 void prefetch_loop() {
     log_set_thread_name("nvn-pool-import");
@@ -506,15 +516,24 @@ void prefetch_loop() {
             if (g_pf_stop) return;
             p = std::move(g_pf_queue.front());
             g_pf_queue.pop_front();
+            g_pf_base = reinterpret_cast<uint64_t>(p->base);
+            g_pf_size = p->size;
         }
         int expect = 1;
-        if (!p->prefetch.compare_exchange_strong(expect, 3)) continue;   // the render thread needed it first and imports it itself
-        PoolGpu* g = nullptr;
-        if (!p->dead.load()) g = import_pool(p.get());
+        if (p->prefetch.compare_exchange_strong(expect, 3)) {   // else the render thread needed it first and imports it itself
+            PoolGpu* g = nullptr;
+            if (!p->dead.load()) g = import_pool(p.get());
+            {
+                std::lock_guard<std::mutex> lk(g_pf_mu);
+                p->prefetched.store(g);
+                p->prefetch.store(2);
+            }
+            g_pf_cv.notify_all();
+        }
+        p = Ref<MemoryPool>();   // before the range is cleared: a finished pool's import is on the destruction queue when a waiter looks
         {
             std::lock_guard<std::mutex> lk(g_pf_mu);
-            p->prefetched.store(g);
-            p->prefetch.store(2);
+            g_pf_base = g_pf_size = 0;
         }
         g_pf_cv.notify_all();
     }
@@ -679,7 +698,10 @@ void retry_imports() {
         // a compute result waiting to be copied back into this buffer (out_add) keeps it until the entry is gone
         if (out_uses_buffer(c->copy.buffer)) { c->retry_at = now + 60; continue; }
         PoolChunk fresh;
+        const bool unviewed = !c->owner->viewed;   // one chunk, a copy buffer until now: counts as imported from before the import starts
+        if (unviewed) c->owner->direct.store(true);
         if (!import_range(c->owner, fresh, c->off, c->size, "retry", 0, 1)) {
+            if (unviewed) c->owner->direct.store(false);
             destroy_chunk(fresh);
             c->retry_wait = std::min<uint32_t>(std::max<uint32_t>(c->retry_wait, kImportRetryPresents) * 2, kImportRetryMax);
             c->retry_at = now + c->retry_wait;
@@ -772,6 +794,51 @@ void pool_gpu_destroy(PoolGpu* p) {
     for (PoolChunk& c : p->chunks) destroy_chunk(c);
     for (PoolChunk& c : p->spans) destroy_chunk(c);
     delete p;
+}
+
+// ---- pages the game takes away under a pool -----------------------------------------------------------------------------
+// Without a heap section (Wine) a pool is imported at its own address. A finished pool's import lives on until the submissions that use it
+// are done, and the game may by then have the pages mapped as a thread's stack (MapMemory makes them no-access). amdgpu looks imported
+// pages up again at a submission, finds them no longer writable and refuses it: VK_ERROR_DEVICE_LOST. So the pages' imports go first.
+// From fefw-recomp #288 (metrist38, b95169c and 9f9886a, GPL-3.0-or-later). Theirs hooks every mem::protect and decommit; ours is asked by
+// the guest's memory calls, before they take their lock, and only on AMD under Wine (bring_up).
+namespace {
+bool ranges_overlap(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) { return an && bn && (a <= b ? b - a < an : a - b < bn); }
+
+bool direct_import_overlaps(uint64_t addr, uint64_t size) {
+    std::lock_guard<std::mutex> lk(g_live_mu);
+    for (const auto& [b, n] : g_importing)
+        if (ranges_overlap(b, n, addr, size)) return true;
+    for (const PoolGpu* p : g_live)
+        if (p->direct.load() && ranges_overlap(reinterpret_cast<uint64_t>(p->base), p->size, addr, size)) return true;
+    return false;
+}
+
+// Waits until the background importer neither holds nor has queued a pool in the range.
+void wait_prefetch(uint64_t addr, uint64_t size) {
+    std::unique_lock<std::mutex> lk(g_pf_mu);
+    g_pf_cv.wait(lk, [&] {
+        if (g_pf_stop) return true;
+        if (ranges_overlap(g_pf_base, g_pf_size, addr, size)) return false;
+        for (const Ref<MemoryPool>& p : g_pf_queue)
+            if (ranges_overlap(reinterpret_cast<uint64_t>(p->base), p->size, addr, size)) return false;
+        return true;
+    });
+}
+}  // namespace
+
+bool pool_prepare_host_restrict(uint64_t addr, uint64_t size) {
+    if (!size || !active()) return true;
+    if (on_render_thread()) return !direct_import_overlaps(addr, size);   // it cannot wait for itself
+    // Twice: destroying a finished texture can drop the last reference to its pool, whose import then goes on the queue after it.
+    for (int i = 0; i < 2; ++i) {
+        wait_prefetch(addr, size);
+        if (!direct_import_overlaps(addr, size)) return true;
+        NXLOG_D(kTag, "pages [0x%llx, +0x%llx) are taken away under a pool import: waiting for the GPU to finish with it",
+                static_cast<unsigned long long>(addr), static_cast<unsigned long long>(size));
+        finish();
+    }
+    return !direct_import_overlaps(addr, size);
 }
 
 
