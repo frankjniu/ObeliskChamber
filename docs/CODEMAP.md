@@ -229,7 +229,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## runtime/include/nxrt/os
 
-- `file.h` (43) nxrt::os files: handle-based I/O with UTF-8 paths and explicit offsets (ReadFile/WriteFile with OVERLAPPED offsets / pread, pwrite), so concurrent readers need no seek lock.
+- `file.h` (44) nxrt::os files: handle-based I/O with UTF-8 paths and explicit offsets (ReadFile/WriteFile with OVERLAPPED offsets / pread, pwrite), so concurrent readers need no seek lock.
 - `proc.h` (17) nxrt::os processes: this process's id, whether another one still runs, and a lock shared between processes.
 - `thread.h` (10) nxrt::os threads: so far only the calling thread's system id.
 - `time.h` (12) nxrt::os time: a monotonic tick counter (QueryPerformanceCounter / clock_gettime(CLOCK_MONOTONIC) in ns) and a plain sleep.

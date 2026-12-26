@@ -43,8 +43,8 @@ NXTEST(named_lock_excludes_and_releases) {
 
 NXTEST(ticks_follow_the_clock) {
     CHECK(time_frequency() > 0);
+    const auto t0 = std::chrono::steady_clock::now();   // the outer pair: a pause between two lines only widens it
     const uint64_t a = time_ticks();
-    const auto t0 = std::chrono::steady_clock::now();
     sleep_for_ms(30);
     const uint64_t b = time_ticks();
     const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // nxrt::os files: handle-based I/O with UTF-8 paths and explicit offsets (ReadFile/WriteFile with OVERLAPPED offsets / pread, pwrite),
 // so concurrent readers need no seek lock. Reads and writes loop until done or an error/EOF; the return is the bytes transferred.
+// The nxrt::os layer (this folder, src/os/win, src/os/posix) is from the native Linux port by sigmabeta (PR 385).
 #pragma once
 #include <cstddef>
 #include <cstdint>
