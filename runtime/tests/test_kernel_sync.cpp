@@ -728,8 +728,8 @@ NXTEST(blocked_hook_can_signal_the_event_waited_on) {
 }
 
 // Other threads' events, closer together than the 10 ms slice, must not keep the hook from running. The address wait first leaves
-// KThread::wake set, as in a game: the hook must not take that for the end of this wait. The notifier spins between its calls, because a
-// 2 ms sleep can last 15 ms on Windows.
+// KThread::wake set, as in a game: that must not be taken for the end of this wait. The notifier spins between its calls, because a 2 ms
+// sleep can last 15 ms on Windows; 20 calls, so that a busy machine stopping the notifier a few times does not pass for the fix.
 NXTEST(blocked_hook_runs_during_frequent_notifications) {
     begin();
     static std::unique_ptr<nxrt::services::ServiceEvent> event;
@@ -743,7 +743,7 @@ NXTEST(blocked_hook_runs_during_frequent_notifications) {
     const uint32_t h = event->new_handle();
     int32_t index = -1;
     ks::set_blocked_hook(GetCurrentThreadId(), +[] {
-        if (++calls == 3) event->signal();
+        if (++calls == 20) event->signal();
     });
     std::atomic<bool> stop{false};
     std::thread notifier([&] {
@@ -753,7 +753,7 @@ NXTEST(blocked_hook_runs_during_frequent_notifications) {
             while (ms_since(t0) < 2.0 && !stop.load()) std::this_thread::yield();
         }
     });
-    const uint32_t rc = ks::wait_synchronization(&h, 1, 2000 * kMs, &index);
+    const uint32_t rc = ks::wait_synchronization(&h, 1, 5000 * kMs, &index);
     ks::set_blocked_hook(0, nullptr);
     stop = true;
     notifier.join();
