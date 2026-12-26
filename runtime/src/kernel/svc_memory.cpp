@@ -12,6 +12,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <set>
 #include <vector>
 
 #include "nxrt/game.h"
@@ -380,7 +381,12 @@ void unmap_memory(::Ctx* c) {
         fail(c, "UnmapMemory", kernel::kInvalidSize, dst, src, size);
         return;
     }
-    const bool ready = mem::prepare_host_restrict(src, size);   // for a source that goes back to less than read-write
+    bool less = false;   // the source goes back to less than read-write
+    {
+        std::lock_guard lk(g_mu);
+        for (const MapRec& r : g_maps) less = less || (src >= r.src && src < r.src + r.size && r.src_perm != kPermRW);
+    }
+    const bool ready = !less || mem::prepare_host_restrict(src, size);
     std::lock_guard lk(g_mu);
     for (size_t i = 0; i < g_maps.size(); i++) {
         MapRec& r = g_maps[i];
@@ -658,6 +664,36 @@ GaugeHook gauge_physical_bytes("mem.physical_bytes", [] {   // MapPhysicalMemory
     for (const auto& kv : g_phys) n += static_cast<uint64_t>(std::popcount(kv.second)) * mem::kPage;
     return static_cast<int64_t>(n);
 });
+GaugeHook gauge_physical_kept_bytes("mem.physical_kept_bytes", [] {   // unmapped by the guest, kept for a GPU memory pool
+    std::lock_guard lk(g_mu);
+    uint64_t n = 0;
+    for (const auto& kv : g_phys_kept) n += static_cast<uint64_t>(std::popcount(kv.second)) * mem::kPage;
+    return static_cast<int64_t>(n);
+});
+
+// Frees the kept pages no GPU memory pool needs any more. Asked at the next map or unmap call, before it takes g_mu.
+void free_kept_pages() {
+    std::vector<uint64_t> granules;
+    {
+        std::lock_guard lk(g_mu);
+        for (const auto& kv : g_phys_kept) granules.push_back(kv.first);
+    }
+    for (const uint64_t g : granules) {
+        if (!mem::prepare_host_restrict(g, kGranule)) continue;
+        std::lock_guard lk(g_mu);
+        const auto kept = g_phys_kept.find(g);
+        const auto it = g_phys.find(g);
+        if (kept == g_phys_kept.end() || it == g_phys.end()) continue;
+        if (it->second == 0) {
+            VirtualFree(reinterpret_cast<void*>(g), 0, MEM_RELEASE);
+            g_phys.erase(it);
+        } else {
+            for (uint64_t i = 0; i < kGranulePages; ++i)
+                if (kept->second & (1u << i)) VirtualFree(reinterpret_cast<void*>(g + i * mem::kPage), static_cast<SIZE_T>(mem::kPage), MEM_DECOMMIT);
+        }
+        g_phys_kept.erase(kept);
+    }
+}
 
 void map_physical_memory(::Ctx* c) {
     const uint64_t addr = reg(c, 0), size = reg(c, 1);
@@ -669,6 +705,7 @@ void map_physical_memory(::Ctx* c) {
         fail(c, "MapPhysicalMemory", kernel::kInvalidSize, addr, size, 0);
         return;
     }
+    free_kept_pages();
     std::lock_guard lk(g_mu);
     const uint64_t end = addr + size;
     if (end < addr || !in_map_region(addr, size)) {
@@ -736,7 +773,12 @@ void unmap_physical_memory(::Ctx* c) {
         fail(c, "UnmapPhysicalMemory", kernel::kInvalidSize, addr, size, 0);
         return;
     }
-    const bool ready = mem::prepare_host_restrict(addr, size);
+    free_kept_pages();
+    std::set<uint64_t> needed;   // granules a GPU memory pool still needs
+    if (in_map_region(addr, size) && !mem::prepare_host_restrict(addr, size))
+        for (uint64_t g = addr & ~(kGranule - 1); g < addr + size; g += kGranule)
+            if (!mem::prepare_host_restrict(g, kGranule)) needed.insert(g);
+    if (!needed.empty()) log_kept("UnmapPhysicalMemory", addr, size);
     std::lock_guard lk(g_mu);
     const uint64_t end = addr + size;
     if (end < addr || !in_map_region(addr, size)) {
@@ -756,14 +798,13 @@ void unmap_physical_memory(::Ctx* c) {
     for (uint64_t g = addr & ~(kGranule - 1); g < end; g += kGranule) {
         auto it = g_phys.find(g);
         if (it == g_phys.end()) continue;
-        if (!ready) {
+        if (needed.contains(g)) {
             const uint16_t keep = static_cast<uint16_t>(page_bits(g, addr, end) & it->second);
             if (!keep) continue;
             it->second = static_cast<uint16_t>(it->second & ~keep);
             g_phys_kept[g] |= keep;
             for (uint64_t i = 0; i < kGranulePages; ++i)
                 if (keep & (1u << i)) mem::vm_set(g + i * mem::kPage, mem::kPage, mem::kMemFree, 0);
-            log_kept("UnmapPhysicalMemory", addr, size);
             continue;
         }
         const auto kept = g_phys_kept.find(g);

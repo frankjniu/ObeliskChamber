@@ -73,6 +73,7 @@ struct PoolGpu {
     gpu::Mirror* mirror = nullptr;  // device-local copy of the pages draws read (S38, [nvn] pool_mirror); render thread
     bool mirror_tried = false;
     std::atomic<bool> direct{false};   // a viewed pool whose private view failed: some import is of its own address (pool_prepare_host_restrict)
+    bool referenced = false;           // under g_live_mu: finalized, but a wait for the GPU did not free it (pool_prepare_host_restrict)
 };
 
 MemoryPool::~MemoryPool() {
@@ -677,7 +678,9 @@ BufRef resolve_in_pool(uint64_t gpu_address, uint64_t size, MemoryPool** pool_ou
 }  // namespace
 
 void pool_copy_retire(PoolGpu* p) {
-    if (!p || !g_have_copies.load()) return;
+    if (!p) return;
+    { std::lock_guard<std::mutex> lk(g_live_mu); p->referenced = false; }   // its last reference is gone: waiting for the GPU frees it
+    if (!g_have_copies.load()) return;
     std::lock_guard<std::mutex> lock(g_copies_mu);
     for (PoolChunk& c : p->chunks) if (c.copy.buffer) c.host = nullptr;
     for (PoolChunk& c : p->spans) if (c.copy.buffer) c.host = nullptr;
@@ -812,13 +815,20 @@ namespace {
 bool ranges_overlap(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) { return an && bn && (a <= b ? b - a < an : a - b < bn); }
 
 // An unviewed pool counts whether its import worked or not: with a copy buffer the render thread reads and writes the pages itself.
-bool direct_import_overlaps(uint64_t addr, uint64_t size) {
+// Referenced: a wait already failed to free one of them (a texture pool or command list holds it), so another would only cost time.
+enum class Overlap { None, Finished, Referenced };
+Overlap direct_import_overlap(uint64_t addr, uint64_t size, bool waited = false) {
     std::lock_guard<std::mutex> lk(g_live_mu);
+    Overlap o = Overlap::None;
     for (const auto& [b, n] : g_changing)
-        if (ranges_overlap(b, n, addr, size)) return true;
-    for (const PoolGpu* p : g_live)
-        if ((!p->viewed || p->direct.load()) && ranges_overlap(reinterpret_cast<uint64_t>(p->base), p->size, addr, size)) return true;
-    return false;
+        if (ranges_overlap(b, n, addr, size)) o = Overlap::Finished;
+    for (PoolGpu* p : g_live)
+        if ((!p->viewed || p->direct.load()) && ranges_overlap(reinterpret_cast<uint64_t>(p->base), p->size, addr, size)) {
+            if (waited) p->referenced = true;
+            if (p->referenced) return Overlap::Referenced;
+            o = Overlap::Finished;
+        }
+    return o;
 }
 
 // Waits until the background importer neither holds nor has queued a pool in the range.
@@ -837,16 +847,17 @@ void wait_prefetch(uint64_t addr, uint64_t size) {
 bool pool_prepare_host_restrict(uint64_t addr, uint64_t size) {
     if (!size || !active()) return true;
     if (pool_registered_in(addr, size)) return false;   // in use: no wait would change that. Also before its first import, which needs the pages
-    if (on_render_thread()) return !direct_import_overlaps(addr, size);   // it cannot wait for itself
+    if (on_render_thread()) return direct_import_overlap(addr, size) == Overlap::None;   // it cannot wait for itself
     // Twice: destroying a finished texture can drop the last reference to its pool, whose import then goes on the queue after it.
     for (int i = 0; i < 2; ++i) {
         wait_prefetch(addr, size);
-        if (!direct_import_overlaps(addr, size)) return true;
+        const Overlap o = direct_import_overlap(addr, size);
+        if (o != Overlap::Finished) return o == Overlap::None;
         NXLOG_D(kTag, "pages [0x%llx, +0x%llx) are taken away under a pool import: waiting for the GPU to finish with it",
                 static_cast<unsigned long long>(addr), static_cast<unsigned long long>(size));
         finish();
     }
-    return !direct_import_overlaps(addr, size);
+    return direct_import_overlap(addr, size, true) == Overlap::None;
 }
 
 

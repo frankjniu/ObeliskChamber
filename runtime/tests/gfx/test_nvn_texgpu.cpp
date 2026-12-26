@@ -1797,6 +1797,7 @@ NXTEST(host_restrict_retires_a_finished_pool) {
         // Finalized but still referenced (the game's texture pools and command lists do that): the pages are still needed.
         be::pool_unregister(mp.get());
         CHECK(!gpu::pool_prepare_host_restrict(addr + kPg, kPg));
+        CHECK(!gpu::pool_prepare_host_restrict(addr + kPg, kPg));    // asked again: no second wait, the same answer
         CHECK(gpu::pool_prepare_host_restrict(addr + kSize, kPg));   // next to it: nothing there
         be::pool_register(mp.get());
     }

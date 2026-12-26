@@ -309,9 +309,15 @@ NXTEST(restrict_hook_is_asked_before_pages_go) {
     CHECK_EQ(svc(0x05, dst, src, 2 * kPg).rc, 0u);
     CHECK_EQ(word_at(src)[0], 0x87654321u);
     CHECK_EQ(query(src).perm, 3u);
-    CHECK_EQ(svc(0x02, src, kPg, 0).rc, 0u);
+    CHECK_EQ(svc(0x02, src, 2 * kPg, 1).rc, 0u);
     CHECK_EQ(touch(src, true), 1);
-    CHECK_EQ(query(src).perm, 0u);
+    CHECK_EQ(query(src).perm, 1u);
+    CHECK_EQ(svc(0x04, dst, src, 2 * kPg).rc, 0u);   // a read-only source goes back to read-only, for the guest
+    calls = 0;
+    CHECK_EQ(svc(0x05, dst, src, 2 * kPg).rc, 0u);
+    CHECK_EQ(calls, 1);
+    CHECK_EQ(touch(src, true), 1);
+    CHECK_EQ(query(src).perm, 1u);
     CHECK_EQ(svc(0x01, 0, 2 * kMiB).rc, 0u);
     CHECK_EQ(touch(mem::kHeapBase + 3 * kMiB, true), 1);
     CHECK_EQ(query(mem::kHeapBase + 3 * kMiB).type, kTypeFree);
@@ -331,12 +337,14 @@ NXTEST(restrict_hook_is_asked_before_pages_go) {
     CHECK_EQ(query(phys).type, kTypeFree);
     CHECK_EQ(svc(0x2C, phys, kPg).rc, 0u);
     CHECK_EQ(word_at(phys)[0], 0u);
+    CHECK_EQ(word_at(phys + kPg)[0], 0x22222222u);   // still kept
     answer = true;
-    CHECK_EQ(svc(0x2D, phys, kPg).rc, 0u);
-    CHECK_EQ(touch(phys, false), 0);
-    CHECK_EQ(word_at(phys + kPg)[0], 0x22222222u);   // the other kept page, and with it the granule
-    CHECK_EQ(svc(0x2D, phys, 2 * kPg).rc, 0u);
+    CHECK_EQ(svc(0x2C, phys + 16 * kPg, kPg).rc, 0u);   // the next call anywhere gives back what is no longer needed
     CHECK_EQ(touch(phys + kPg, false), 0);
+    CHECK_EQ(touch(phys, true), 1);
+    CHECK_EQ(svc(0x2D, phys, 17 * kPg).rc, 0u);
+    CHECK_EQ(touch(phys, false), 0);
+    CHECK_EQ(touch(phys + 16 * kPg, false), 0);
     mem::set_restrict_hook(nullptr);
     teardown();
 }
