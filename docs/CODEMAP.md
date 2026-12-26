@@ -227,6 +227,13 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `video_codec.h` (47) Host implementation of the Switch 2 SDK's hardware video decoders (nn::codec Vp9Decoder / Vp8Decoder, the decoder image pools) and of the sync objects their output is fenced wit...
 - `write_watch.h` (135) Page write tracking of guest memory (S38).
 
+## runtime/include/nxrt/os
+
+- `file.h` (44) nxrt::os files: handle-based I/O with UTF-8 paths and explicit offsets (ReadFile/WriteFile with OVERLAPPED offsets / pread, pwrite), so concurrent readers need no seek lock.
+- `proc.h` (17) nxrt::os processes: this process's id, whether another one still runs, and a lock shared between processes.
+- `thread.h` (10) nxrt::os threads: so far only the calling thread's system id.
+- `time.h` (12) nxrt::os time: a monotonic tick counter (QueryPerformanceCounter / clock_gettime(CLOCK_MONOTONIC) in ns) and a plain sleep.
+
 ## runtime/src
 
 - `host_device.cpp` (89) The machine the runtime runs on (include/nxrt/host_device.h).
@@ -496,7 +503,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `handles.cpp` (98) Kernel handle table (include/nxrt/kernel.h).
 - `host_place.cpp` (131) Placement of the runtime's own busy host threads next to the console core model (notes/threads.md).
 - `kernel_internal.h` (43) Internal to src/kernel: state shared by thread.cpp, kernel_sync.cpp and svc_thread.cpp.
-- `kernel_sync.cpp` (784) Kernel-level synchronisation with the semantics of the Horizon SVCs: ArbitrateLock/Unlock (guest mutex words), WaitProcessWideKeyAtomic/SignalProcessWideKey (condition variables...
+- `kernel_sync.cpp` (793) Kernel-level synchronisation with the semantics of the Horizon SVCs: ArbitrateLock/Unlock (guest mutex words), WaitProcessWideKeyAtomic/SignalProcessWideKey (condition variables...
 - `occupancy.cpp` (329) [kernel] occupancy = <seconds> (diagnostic, off by default;
 - `sched.cpp` (395) Console core model. The application cores of the console (3 on Switch 1, 6 on Switch 2) are as many host processors;
 - `starvation_guard.cpp` (329) Aging for guest threads that the host scheduler leaves ready but never runs (S20, debug note 422).
@@ -532,6 +539,21 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `sync.cpp` (594) Guest-address keyed sync objects. Contract and design: include/nxrt/sync.h.
 
+## runtime/src/os/posix
+
+- `file.cpp` (124) nxrt::os files on Linux: open(2) with O_CLOEXEC, pread/pwrite looped over short transfers and EINTR, fsync, statx for the times.
+- `proc.cpp` (46) nxrt::os processes on Linux: kill(pid, 0) for liveness, flock(2) on a file in the temp folder for the lock.
+- `thread.cpp` (12) nxrt::os threads on Linux.
+- `time.cpp` (28) nxrt::os time on Linux: clock_gettime(CLOCK_MONOTONIC) in nanoseconds and nanosleep.
+
+## runtime/src/os/win
+
+- `file.cpp` (138) nxrt::os files on Windows: CreateFileW with shared read/write/delete, positional ReadFile/WriteFile through an OVERLAPPED that carries only the offset (synchronous handles compl...
+- `proc.cpp` (38) nxrt::os processes on Windows: OpenProcess for liveness, a named mutex for the lock.
+- `thread.cpp` (11) nxrt::os threads on Windows.
+- `time.cpp` (21) nxrt::os time on Windows: QueryPerformanceCounter and Sleep.
+- `win_util.h` (18) Windows-only helpers of the nxrt::os implementation: UTF-8 to UTF-16.
+
 ## runtime/src/services
 
 - `acc.cpp` (309) acc:u0 (nn::account::IAccountServiceForApplication) and acc:u1 (the same answers for the system side), with the interfaces they return: IProfile (nn::account::profile), IManager...
@@ -549,9 +571,9 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `audio_xaudio2.cpp` (658) XAudio2 host sink (S3c): an AudioSink that plays the guest's interleaved int16 PCM on the output device chosen by [audio] device (the default device unless it names another one).
 - `common.cpp` (619) Shared pieces of the service library: registration, events, shared memory, the title profile and the host folders.
 - `fs.cpp` (1193) fsp-srv (S3c): the file system service of the application.
-- `fs_romfs.cpp` (1201) Adapted from yuzu src/core/file_sys/fsmitm_romfsbuild.cpp (GPL-2.0-or-later;
+- `fs_romfs.cpp` (1311) Adapted from yuzu src/core/file_sys/fsmitm_romfsbuild.cpp (GPL-2.0-or-later;
 - `fs_romfs.h` (111) A RomFS image synthesised from a host folder: the byte-addressed storage nn::fs::MountRom reads (fsp-srv OpenDataStorageByCurrentProcess returns it as an IStorage;
-- `fs_volume.cpp` (931) Host-folder volumes for fsp-srv; see fs_volume.h for the model.
+- `fs_volume.cpp` (923) Host-folder volumes for fsp-srv; see fs_volume.h for the model.
 - `fs_volume.h` (107) Host-folder file systems for fsp-srv (S3c): the volume behind an IFileSystem.
 - `hid.cpp` (1422) hid service (IHidServer, S3c): the applet resource, the shared memory the SDK reads controller state from, the sampling that fills it from nxrt::hid::input_source(), and the com...
 - `hid_shm.h` (169) HID shared memory (S3c): the 0x40000-byte block the guest reads controller state from, and the sampling hooks of the hid service.
