@@ -268,8 +268,8 @@ NXTEST(map_unmap_round_trip) {
 }
 
 // The guest calls that take pages away ask the GPU back end first (mem::set_restrict_hook, after fefw-recomp #288), while the pages are still
-// writable. Where it answers that a memory pool in use covers them, MapMemory and SetMemoryPermission succeed and leave the pages
-// read-write on the host; a shrinking heap and UnmapPhysicalMemory fail and keep them.
+// writable. Where it answers that a memory pool still needs them, the calls succeed, the guest sees what it asked for, and the pages stay
+// read-write on the host.
 NXTEST(restrict_hook_is_asked_before_pages_go) {
     setup();
     CHECK_EQ(svc(0x01, 0, 4 * kMiB).rc, 0u);
@@ -292,11 +292,12 @@ NXTEST(restrict_hook_is_asked_before_pages_go) {
     CHECK_EQ(size, 2 * kPg);
     CHECK_EQ(touch(src, false), 0);
     CHECK_EQ(svc(0x05, dst, src, 2 * kPg).rc, 0u);
+    calls = 0;
     CHECK_EQ(svc(0x02, src, kPg, 1).rc, 0u);   // read-only
-    CHECK_EQ(calls, 2);
+    CHECK_EQ(calls, 1);
     CHECK_EQ(touch(src, true), 0);
     CHECK_EQ(svc(0x02, src, kPg, 3).rc, 0u);   // back to read-write: nothing is taken away, so nobody is asked
-    CHECK_EQ(calls, 2);
+    CHECK_EQ(calls, 1);
 
     answer = false;
     word_at(src)[0] = 0x12345678u;
@@ -311,11 +312,31 @@ NXTEST(restrict_hook_is_asked_before_pages_go) {
     CHECK_EQ(svc(0x02, src, kPg, 0).rc, 0u);
     CHECK_EQ(touch(src, true), 1);
     CHECK_EQ(query(src).perm, 0u);
-    CHECK_EQ(svc(0x01, 0, 2 * kMiB).rc, kRcD401);
+    CHECK_EQ(svc(0x01, 0, 2 * kMiB).rc, 0u);
     CHECK_EQ(touch(mem::kHeapBase + 3 * kMiB, true), 1);
+    CHECK_EQ(query(mem::kHeapBase + 3 * kMiB).type, kTypeFree);
+    CHECK_EQ(svc(0x01, 0, 4 * kMiB).rc, 0u);
     answer = true;
     CHECK_EQ(svc(0x01, 0, 2 * kMiB).rc, 0u);
     CHECK_EQ(touch(mem::kHeapBase + 3 * kMiB, false), 0);
+
+    // UnmapPhysicalMemory: pages kept on the host are free for the guest, zero when it maps them again, and go at the next unmap.
+    const uint64_t phys = mem::kAliasBase + 0x40000;
+    CHECK_EQ(svc(0x2C, phys, 2 * kPg).rc, 0u);
+    word_at(phys)[0] = 0x11111111u;
+    word_at(phys + kPg)[0] = 0x22222222u;
+    answer = false;
+    CHECK_EQ(svc(0x2D, phys, 2 * kPg).rc, 0u);
+    CHECK_EQ(word_at(phys)[0], 0x11111111u);
+    CHECK_EQ(query(phys).type, kTypeFree);
+    CHECK_EQ(svc(0x2C, phys, kPg).rc, 0u);
+    CHECK_EQ(word_at(phys)[0], 0u);
+    answer = true;
+    CHECK_EQ(svc(0x2D, phys, kPg).rc, 0u);
+    CHECK_EQ(touch(phys, false), 0);
+    CHECK_EQ(word_at(phys + kPg)[0], 0x22222222u);   // the other kept page, and with it the granule
+    CHECK_EQ(svc(0x2D, phys, 2 * kPg).rc, 0u);
+    CHECK_EQ(touch(phys + kPg, false), 0);
     mem::set_restrict_hook(nullptr);
     teardown();
 }

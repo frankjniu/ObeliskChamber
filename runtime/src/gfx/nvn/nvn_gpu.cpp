@@ -1948,9 +1948,10 @@ bool bring_up(gfx::Device& dev, gfx::Renderer* rend, FrameLimiter* limiter, bool
     }
     NXLOG_I(kTag, "NVN back end up on %s (%u submission slots, timeline semaphore, host-memory import %s)", dev.properties().deviceName, kSlots,
             dev.features().external_memory_host ? "available" : "NOT available");
-    // amdgpu looks an imported pool's pages up again at a submission and refuses it (device lost) when the process may no longer write them;
-    // NVIDIA's driver and Windows keep them pinned. Under Wine pools are imported at their own address, so a page the game protects counts.
-    if (nxrt::host_is_wine() && dev.properties().vendorID == 0x1002) nxrt::mem::set_restrict_hook(&pool_prepare_host_restrict);
+    // amdgpu looks an imported pool's pages up again at a submission and refuses it (device lost) when the process may no longer write them.
+    // Seen on AMD (fefw-recomp #288); Intel's Linux drivers may do the same, so they are included. NVIDIA's driver and Windows keep the pages
+    // pinned. Under Wine pools are imported at their own address, so a page the game protects counts.
+    if (nxrt::host_is_wine() && dev.properties().vendorID != 0x10de) nxrt::mem::set_restrict_hook(&pool_prepare_host_restrict);
     astc_gpu_start();   // [gfx] astc_gpu: its pipelines and self-test start now, on a thread of their own, so the first texture does not wait for them
     return true;
 }

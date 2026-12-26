@@ -1794,9 +1794,13 @@ NXTEST(host_restrict_retires_a_finished_pool) {
     });
     if (imported) {
         CHECK(!gpu::pool_prepare_host_restrict(addr + kPg, kPg));
+        // Finalized but still referenced (the game's texture pools and command lists do that): the pages are still needed.
+        be::pool_unregister(mp.get());
+        CHECK(!gpu::pool_prepare_host_restrict(addr + kPg, kPg));
         CHECK(gpu::pool_prepare_host_restrict(addr + kSize, kPg));   // next to it: nothing there
+        be::pool_register(mp.get());
     }
-    // The render thread is held up, with a submission queued behind it, while the pool is finalized: the import is still there.
+    // The render thread is held up while the pool is finalized: the import is still there.
     std::mutex mu;
     std::condition_variable cv;
     bool paused = false, release = false;
@@ -1858,8 +1862,8 @@ NXTEST(host_restrict_waits_for_the_background_import) {
         be::pool_register(mp.get());
         gpu::prefetch_pool(mp.get());
         be::pool_unregister(mp.get());
-        mp->dead.store(true);
-        be::lifetime_pool_retired(mp.get());
+        if (i & 1) mp->dead.store(true);   // the importer skips a dead pool; the others it imports, and drops with the last reference
+        if (i & 1) be::lifetime_pool_retired(mp.get());
         mp = Ref<be::MemoryPool>();
         CHECK(gpu::pool_prepare_host_restrict(reinterpret_cast<uint64_t>(p), kSize));
         CHECK(VirtualFree(p, 0, MEM_RELEASE));
