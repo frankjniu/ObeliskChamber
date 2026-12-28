@@ -591,4 +591,17 @@ NXTEST(child_crash_writes_no_minidump_by_default) {
     remove_temp(log);
 }
 
+#else
+
+NXTEST(child_bad_entry_of_a_list_is_in_the_report) {
+    const std::string report = temp_file("nxr"), log = temp_file("nxl");
+    int code = 0;
+    CHECK_MSG(run_child("crash_bad_entry", report, log, code), "child did not finish within 30 s");
+    CHECK_EQ(code, kChildExitCode);
+    const std::string text = read_file(report);
+    CHECK_MSG(has(text, "host registers:") && has(text, "rax bad0000000000003"), "the bad address is not among the registers");
+    remove_temp(report);
+    remove_temp(log);
+}
+
 #endif  // _WIN32
