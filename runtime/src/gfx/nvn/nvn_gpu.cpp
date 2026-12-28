@@ -53,6 +53,7 @@
 #include "nvn_texup.h"
 #include "nvn_present_pass.h"
 #include "nvn_proven.h"
+#include "extras/framegen.h"
 #include "extras/output_pass.h"
 
 namespace nxrt::nvn::be::gpu {
@@ -1513,6 +1514,7 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
     }
     if (aborted || end_failed) {
         astc_gpu_lost();
+        if (extras::framegen_requested()) extras::framegen_leave_out();   // depth and motion of it are not of the picture that is shown
     }
     tex_settle_layouts(aborted || end_failed);
     pool_settle(aborted || end_failed);

@@ -255,7 +255,7 @@ void present_on_render_thread(Window* w, int index, bool again) {
     const uint64_t call_start = FrameLimiter::now_ns();
     { NXFT("present.end"); nxrt::HitchTimer ht(nxrt::kHpRenderPresentEnd); rend->end_frame(merged || pre.wait ? &pre : nullptr); }
     const uint64_t call_ns = FrameLimiter::now_ns() - call_start;
-    extras::framegen_present_end();
+    extras::framegen_present_end({current_serial, proven_completed});
     if (merged) present_batch_done(pre);
     if (!again) frame_csv_line(static_cast<int64_t>(counters().presents.load()), frame_start, FrameLimiter::now_ns(), frame_wait, frame_rate, call_ns, extras::framegen_take_sleep_ns());
 }

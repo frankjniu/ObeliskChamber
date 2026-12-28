@@ -19,7 +19,8 @@
 
 namespace nxrt::extras {
 
-// One frame's inputs for a backend: every image is owned by the temporal pass, in VK_IMAGE_LAYOUT_GENERAL, readable and writable by compute.
+// One frame's inputs for a backend: every image is owned by the temporal pass, in VK_IMAGE_LAYOUT_GENERAL, readable and writable by compute. Our own renderer's depth
+// and motion are its own pictures (D32F, RG16F), only to be read, in SHADER_READ_ONLY_OPTIMAL.
 struct TemporalImage {
     VkImage image = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
@@ -38,19 +39,16 @@ struct TemporalCamera {
     float cam_pos[3] = {}, cam_up[3] = {}, cam_right[3] = {}, cam_fwd[3] = {};
 };
 
-struct TemporalFrame {
+struct TemporalFrame : TemporalCamera {
     TemporalImage color, depth, motion, output;
+    TemporalImage mask;              // red: how much more to trust the new picture than the last ones, 0 to 1. Without an image: nowhere
     VkExtent2D render = {}, out = {};
     float jitter_px[2] = {};         // the projection's sub-pixel offset in pixels (FSR convention: +x right, +y down in the picture)
     float mv_scale[2] = {};          // motion vectors are in UV units: times the render size gives pixels
     float dlss_mvec_scale[2] = {1.0f, 1.0f};   // DLSS only: motion texel times this = UV units (not 1 when the game's own motion image is tagged)
     bool reset = false;              // no usable history (first frame, camera cut, size change)
     float frame_ms = 16.7f;
-    float near_z = 0.1f, far_z = 1000.0f, fov_y = 1.0f, aspect = 1.0f;
     float sharpness = 0.0f;          // 0..1, FSR's RCAS
-    // camera (column-vector convention, stored column-major: the memory layout of a row-major matrix in row-vector convention, as Streamline wants)
-    float view_to_clip[16] = {}, clip_to_view[16] = {}, clip_to_prev_clip[16] = {}, prev_clip_to_clip[16] = {};
-    float cam_pos[3] = {}, cam_up[3] = {}, cam_right[3] = {}, cam_fwd[3] = {};
 };
 
 class TemporalBackend {
@@ -82,9 +80,18 @@ VkImageView temporal_evaluate(void* gfx_device, VkCommandBuffer cb, VkImageView 
 
 // ---- backends --------------------------------------------------------------------------------------------------------------------
 // gfx_device: the gfx::Device. Null when the SDK cannot be loaded or the GPU does not support it (logged once).
-TemporalBackend* temporal_ffx(void* gfx_device);
-TemporalBackend* temporal_dlss(void* gfx_device, bool dlaa);
-TemporalBackend* temporal_xess(void* gfx_device);   // Intel XeSS (temporal_xess.cpp); null unless the device was made for it at start
+// user: whose pictures, each with a history of its own: 0 the game's, 1 our own renderer's (gfx/own/own_smooth.h). Both can come in one frame.
+constexpr int kTemporalUsers = 2;
+inline bool return_to_dlaa(int user, bool dlaa, bool last_dlaa, bool one_mode, float host_scale, VkExtent2D render, VkExtent2D out) {
+    if (one_mode || last_dlaa || !render.width || !render.height) return false;
+    // Native rebuilds at the exact output size. A scaling mode may accept that size too.
+    if (user == 1 && host_scale == 0) return render.width == out.width && render.height == out.height;
+    return host_scale >= 1.0f &&
+           static_cast<double>(out.width) / static_cast<double>(render.width) <= (dlaa ? 1e9 : 1.01);
+}
+TemporalBackend* temporal_ffx(void* gfx_device, int user = 0);
+TemporalBackend* temporal_dlss(void* gfx_device, bool dlaa, int user = 0);
+TemporalBackend* temporal_xess(void* gfx_device, int user = 0);   // Intel XeSS (temporal_xess.cpp); null unless the device was made for it at start
 // True when the backend's DLLs can be found (for the F1 page; does not load anything).
 bool temporal_ffx_available();
 // [upscale] fsr_version changed while running (Recomp Options): the FSR context is made again before its next frame. Any thread.

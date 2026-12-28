@@ -54,6 +54,7 @@ marks_off.frag f461fc825fa8974a ea8c8f2d20ccdd1f
 marks_on.frag 31b5f941b1796196 155002027376a2dd
 marks_people.frag f3630b649ca84949 1a89d9d9935423e1
 motion.frag 1977e0f4b3ed8b52 83c37d642e59c1a9
+motion_camera.frag 07596550c8551126 0bd36be369835078
 motion_characters.vert a1f56a93dfaccd09 e1ceeafc8fcbd544
 motion_still.frag 6f9ca390802e9dff e555f7461f6e0f68
 motion_still.vert ba2357b634741b9b 532ea35b6e862434
@@ -89,6 +90,9 @@ sky_rim_mark.vert 4f5c7da8c0df20d1 81af19b4dc736f3e
 sky_rim_mask.frag baaec8d6cbc66045 362b59d9dca87ad2
 sky_rim_open.frag 8683c20a84de4c94 40e5d01ff48ba6ed
 sky_rim_pressed.frag 2d9f139809f98a6f 7f5add91f3848002
+smooth_guides.comp 5f9a8e6af11c3be5 9d538d071ce94352
+smooth_mask.comp a1445a30f0170002 f58b269abfece128
+smooth_mask_color.comp 74f1a8abec02ea14 874d3cdd4f499b0f
 spots.frag 08b405ce5525abbb 3b27ce0e38322bd4
 spots.vert d28470fe82615323 ed6e0b05b45bdc21
 sun_bounds.comp 193631a98e81dbc7 90074fee9190a28d
