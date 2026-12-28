@@ -10,6 +10,7 @@
 #pragma once
 #include <volk.h>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -67,6 +68,7 @@ struct ValidationStats {
     uint64_t errors = 0, warnings = 0, infos = 0, verbose = 0;
     std::string first_error;              // text of the first error since the last reset
 };
+extern std::atomic<uint64_t> errors_at_the_end;   // validation errors while devices were destroyed: what nobody freed. For tests, as the device is gone by then
 
 // Upload: written by the CPU, read by the GPU in place (where the allocator likes: device-local when the usage is more than a copy source).
 // Staging: the same, always in system memory (short-lived copies of data on its way into an image or a device-local buffer).
@@ -124,6 +126,7 @@ struct DeviceFeatures {
     bool bc = false, astc_ldr = false, etc2 = false;          // textureCompression*: enabled on the device
     bool sampler_anisotropy = false, independent_blend = false, depth_clamp = false, fill_mode_non_solid = false;
     bool timeline_semaphore = false, dynamic_rendering = false, synchronization2 = false;
+    bool pipeline_cache_control = false;      // pipelineCreationCacheControl: a pipeline can be asked for only if nothing has to be compiled
     // Enabled for the NVN back end (everything the GPU offers is enabled; these flags say what is there).
     bool geometry_shader = false, shader_float64 = false, shader_int64 = false, dual_src_blend = false, logic_op = false;
     bool multi_viewport = false, depth_bounds = false, depth_bias_clamp = false, wide_lines = false, large_points = false;
@@ -148,6 +151,7 @@ struct DeviceFeatures {
     bool fsr4_shader_features = false;
     bool debug_labels = false;            // VK_EXT_debug_utils is enabled on the instance (command buffer labels)
     bool occlusion_query = false, occlusion_query_precise = false, pipeline_statistics_query = false;
+    bool fragment_stores = false;         // fragment shaders may write to buffers and images (own_seen_copy.cpp)
     bool sparse_binding = false, sparse_residency_image2d = false, sparse_residency_image3d = false, sparse_residency_aliased = false;
     // VK_EXT_pipeline_robustness for uniform buffers only: 0 none, 1 robustBufferAccess, 2 robustBufferAccess2 (reads past the bound
     // range give zero, as the console's constant buffers do)
@@ -193,6 +197,9 @@ int video_live_percent();           // the same less the room free inside VMA's 
 // physical RAM in use in percent, as its textures live there (sampled at most every 250 ms); -1 on other GPUs or when not known
 // (fefw-recomp #128, metrist38).
 int video_sysram_usage_percent();
+
+extern std::atomic<uint32_t> first_pipelines_for_test;                    // how many devices had their first pipeline made alone
+extern VkResult (*allocation_result_for_test)(const char* name);   // null outside tests. Anything but VK_SUCCESS: that image or buffer is refused with it
 
 struct DeviceLimitsExt {
     uint64_t min_imported_host_alignment = 0;   // VK_EXT_external_memory_host (0: not available)
@@ -254,6 +261,10 @@ public:
     // blind vkCreateImage with an ASTC format took the driver down in Wonder's Windows port. Results are cached.
     bool image_supported(const ImageDesc& d, std::string* why = nullptr);
     VkResult create_image(const ImageDesc& d, Image* out, std::string* why = nullptr);   // VK_ERROR_FORMAT_NOT_SUPPORTED when refused
+    // [diag] refuse_own_picture with refuse_own_picture_after, a test aid: whoever has the picture of this name gives it back now and asks for it again, which is refused.
+    bool picture_withdrawn(const char* name) const;
+    uint64_t memory_refusals() const;   // how many images and buffers the calling thread got no memory for so far
+    const char* memory_refused(VkResult* why) const;   // the last of them, by its name. "" when there was none
     void destroy_image(Image& img);
 
     // ---- [gfx] defrag: VMA's defragmentation of the texture pools (the defragmentation plan, #155) ---------------------------------
@@ -307,6 +318,7 @@ public:
 private:
     Device() = default;
     VkResult create_buffer_impl(VkDeviceSize size, VkBufferUsageFlags usage, MemoryUse use, Buffer* out, const char* name, bool dedicated_upload);
+    VkResult create_image_impl(const ImageDesc& d, Image* out, std::string* why);
     bool init(const DeviceDesc& desc, std::string* error);
 
     VkInstance instance_ = VK_NULL_HANDLE;

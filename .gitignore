@@ -32,6 +32,7 @@ romfs/
 ObeliskChamber.ini
 controls.ini
 pipeline_cache.bin
+own_pipeline_cache.bin
 pipeline_keys.bin
 save/
 # tool output

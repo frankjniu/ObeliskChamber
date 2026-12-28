@@ -175,7 +175,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `ftrace.h` (47) Frame trace: a tiny zone recorder for frame-time work.
 - `game.h` (103) The game boundary (docs/GAME_BOUNDARY.md): everything one title supplies to the game-independent base.
 - `gauge.h` (165) Gauges for long-session monitoring (S34).
-- `gfx.h` (478) Vulkan 1.3 device layer of the graphics shell (S4b).
+- `gfx.h` (490) Vulkan 1.3 device layer of the graphics shell (S4b).
 - `gfx_tuning.h` (26) Display tuning that the NVN back end reads on the render thread (S10): texture filtering overrides.
 - `gpu_capture.h` (35) [gfx] renderdoc: one-frame GPU captures through RenderDoc's in-application API (src/gfx/gpu_capture.cpp).
 - `guest_snapshot.h` (22) A copy of the guest's memory in a file, for work on code that reads the game's structures: a tool maps it at the same addresses and runs that code without the game.
@@ -345,7 +345,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `submit_timeline.cpp` (227) [prof] submit_timeline: see submit_timeline.h.
 - `submit_timeline.h` (61) [prof] submit_timeline (measurement only, off by default): a per-submission timeline of a window of presents, written to a CSV file, to find where the GPU is idle at 4K (between...
 - `video_alloc_stats.h` (157) What the video memory allocator (VMA) holds against what it has handed out.
-- `vk_device.cpp` (2151) Vulkan device layer (declarations in include/nxrt/gfx.h): instance + validation, GPU choice, logical device, VMA, image-format checks, buffers, one-shot submits.
+- `vk_device.cpp` (2308) Vulkan device layer (declarations in include/nxrt/gfx.h): instance + validation, GPU choice, logical device, VMA, image-format checks, buffers, one-shot submits.
 - `vk_gauges.h` (47) Live-object gauges of the Vulkan layer (leak monitor, see nxrt/gauge.h).
 - `vk_layer_filter.cpp` (275) Overwolf installs Vulkan layers (VK_LAYER_OW_*, ow-graphics-vulkan.dll, ow-graphics-hook64.dll) in the registry.
 - `vk_layer_filter.h` (24) Process-local exclusion of Overwolf's Vulkan layers (see vk_layer_filter.cpp).
@@ -386,7 +386,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `taau.cpp` (263) The built-in temporal upscaler of the NVN2 DLSS API (taau.h).
 - `taau.h` (84) The built-in temporal upscaler behind the NVN2 DLSS API (src/gfx/nvn/api_dlss_replay.cpp): one compute pass per frame, no SDK and no DLL.
 - `temporal.cpp` (540) Temporal upscaling: the camera from the G-buffer uniform block, the input pass (motion vectors, depth and colour copies) and the backend call (temporal.h).
-- `temporal.h` (108) Temporal upscaling / anti-aliasing on the HDR scene before the game's tone map: AMD FSR 3.1 (FidelityFX API, temporal_ffx.cpp), NVIDIA DLSS / DLAA (Streamline, temporal_dlss.cpp...
+- `temporal.h` (117) Temporal upscaling / anti-aliasing on the HDR scene before the game's tone map: AMD FSR 3.1 (FidelityFX API, temporal_ffx.cpp), NVIDIA DLSS / DLAA (Streamline, temporal_dlss.cpp...
 - `temporal_dlss.cpp` (664) NVIDIA DLSS Super Resolution / DLAA through Streamline (temporal.h).
 - `temporal_ffx.cpp` (272) AMD FSR 3.1 through the FidelityFX API (temporal.h).
 - `temporal_xess.cpp` (588) Intel XeSS Super Resolution (temporal.h).
@@ -438,7 +438,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_framegen.cpp` (277) HUD-less colour for frame generation (nvn_framegen.h).
 - `nvn_framegen.h` (35) The HUD-less colour of frame generation (FSR 3 and DLSS-G;
 - `nvn_framegen_select.h` (123) The rule that picks the HUD-less capture target of frame generation (nvn_framegen.cpp): what makes a colour target a candidate, and which of the frame's candidates the capture k...
-- `nvn_gpl.cpp` (1399) Pipelines linked from separately compiled parts (S24, VK_EXT_graphics_pipeline_library).
+- `nvn_gpl.cpp` (1415) Pipelines linked from separately compiled parts (S24, VK_EXT_graphics_pipeline_library).
 - `nvn_gpu.cpp` (2243) The Vulkan side of the NVN back end: the render thread, submission slots (command buffer, descriptor pools, upload memory), the timeline semaphore, deferred destruction, barrier...
 - `nvn_gpu.h` (74) The boundary between the NVN entry points (host side, api_*.cpp) and the GPU back end (render thread, nvn_gpu*.cpp, nvn_replay.cpp).
 - `nvn_gpu_internal.h` (504) Internal interfaces of the Vulkan side of the NVN back end (render thread only).
@@ -451,8 +451,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_mask_clear.h` (67) Masked colour clear of the NVN-on-Vulkan back end (src/gfx/nvn/nvn_mask_clear.cpp).
 - `nvn_mirror_cap.h` (36) S38: how much video memory the device-local pool copies ([nvn] pool_mirror) may take.
 - `nvn_objects.cpp` (183) Guest/host object binding and the memory pool registry (GPU address -> pool).
-- `nvn_pipeline.cpp` (2396) Pipeline layouts, shader modules and pipelines (see nvn_pipeline.h).
-- `nvn_pipeline.h` (324) Pipeline layouts and pipelines of the NVN back end (render thread only).
+- `nvn_pipeline.cpp` (2429) Pipeline layouts, shader modules and pipelines (see nvn_pipeline.h).
+- `nvn_pipeline.h` (333) Pipeline layouts and pipelines of the NVN back end (render thread only).
 - `nvn_pipeline_stats.cpp` (154) [nvn] pipeline_stats: the driver's statistics of chosen pipelines next to the console's register counts (nvn_pipeline_stats.h).
 - `nvn_pipeline_stats.h` (34) [nvn] pipeline_stats (measurement, default empty): what the driver's compiler made of chosen shaders.
 - `nvn_present.cpp` (263) nvnQueuePresentTexture: the window texture is drawn into the Renderer's frame (swapchain or headless image) and presented.
@@ -487,9 +487,64 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## runtime/src/gfx/own
 
+- `mark_inputs.h` (42)
+- `mark_pose.h` (138) Ground marks are binned before the solid pass, so their animated size and turn are needed on the CPU.
+- `own_blurs.h` (62) Our own renderer's blurs that come from movement, not from the camera's lens (that is own_focus.h).
+- `own_card.cpp` (62) What our renderer needs of a graphics card (own_card.h).
+- `own_card.h` (26) What our renderer needs of a graphics card beyond what Vulkan 1.3 promises of every one, in one table.
+- `own_caster_box.h` (42) Whether a sun map holds a box, and where a thing stands in one number.
+- `own_characters_motion.h` (44) The motion of the characters (own_motion.h): each mesh with its matrices of this frame and of the last one.
+- `own_covered.h` (27) How a picture is taken with fewer points, each the mean of the pixels it covers (shaders/covered.glsl): the reads to a point in one direction, and how wide one is.
+- `own_final.h` (159) Our own renderer's last step: the linear scene becomes the picture that is shown, and the split view gets the game's half.
+- `own_focus.h` (52) Our own renderer's focus blur: what lies behind the distance the game's camera is focused on gets soft, in some cutscenes also what lies before it.
+- `own_hidden.h` (36)
+- `own_lamp_shadows.h` (48) Shadows of people in the light of single lamps (shaders/lamp_shadow.glsl).
+- `own_lamp_sides.h` (231) Shadows of people in the light of single lamps: which way each map looks, and which places a shadow can reach.
+- `own_light_cubes.h` (89) [gfx] own_light_cubes: the light cubes of a place and its rooms made by our own renderer (nxrt/own_light_cubes.h says from what).
+- `own_lighting.h` (124) Set 2 of our own renderer: the scene's light and cached sun shadow maps (shaders/lighting.glsl).
+- `own_lookups.h` (75) Where the shapes of a picture lie, asked for once.
+- `own_mark.h` (34) [gfx] own_mark_key: one press while our picture is shown keeps the moment for somebody who compares the two looks.
+- `own_mark_bins.h` (84) Lists of projected particle marks in drawing order.
+- `own_mark_buffer.h` (141)
+- `own_marks.h` (40) Our scene as a target for what the game draws into its own: markers, cursors, health bars.
+- `own_mirror.h` (48)
+- `own_motion.h` (110) How our own renderer's parts find and draw what moved by itself since the last frame (Part::draw_motion).
+- `own_orders.cpp` (272) The threads that make our pipelines, and what they still have to do (own_orders.h).
+- `own_orders.h` (57) Pipelines that are made by threads of ours, so that nobody who draws waits for the driver.
+- `own_overlay.h` (41) Our own renderer's picture for the few effects that come after the focus blur and the upscaler: marks over people's heads, sparks and smoke of close shots.
+- `own_part.h` (430) What our own renderer (own_renderer.h) and its parts share.
+- `own_particle_motion.cpp` (297) Moves particles step by step (own_particle_motion.h).
+- `own_particle_motion.h` (11) Our own renderer: moves the particles whose way no formula gives (nxrt/own_particles.h, ParticleMove).
+- `own_particle_way.h` (99) Our own renderer: where a particle is by the formula of its emitter, and how far its shape can reach (nxrt/own_particles.h).
+- `own_people_order.h` (62) The order in which CharactersPart draws. Two numbers for each mesh hold most of it, so sorting seldom has to compare whole skins.
+- `own_pipelines.cpp` (443) The pipelines of our own renderer and the file that keeps them (own_pipelines.h).
+- `own_pipelines.h` (78) Every pipeline of our own renderer is made here: timed, named in the log when it took 1 ms or more, and answered from one cache for all parts.
+- `own_place.h` (51) Puts our finished picture (own_final.h) into the image that holds the game's finished 3D picture, before the game draws its menus on it.
+- `own_projected_marks.h` (22)
+- `own_pushes.h` (102) How people bend the grass and leaves around their feet: a map of the ground round the camera, a cell for each 10 cm, with the way and the strength of the push.
 - `own_reading.cpp` (425) The thread that reads the game's scene for our own renderer (nxrt/own_reading.h), and the comparison of two readings.
+- `own_renderer.h` (224) Our own renderer: draws an own::FrameScene (nxrt/own_scene.h) straight to Vulkan.
 - `own_scene.cpp` (390) Our own renderer's switch, its view and the hand-over of scenes from the game's threads to the renderer (nxrt/own_scene.h).
+- `own_seen_copy.h` (73) The copy of the scene's colour for water that shows it bent (Context::behind_color), made only around where that water is seen.
+- `own_sight_history.h` (47) The game's two histories of the visible area and its enlargement before projection.
+- `own_sky.h` (65) What the sky (own_effects.cpp) and the fog in the last step (own_final.cpp) share: the picture's rays and the scene's unit of light.
+- `own_sky_rim.h` (49) Light of the sky that comes over the edges of far things (own::SkyRim in nxrt/own_effects.h): the smooth sky where nothing solid is, softened in four sizes.
+- `own_smooth.h` (111) Our own renderer's smooth edges and upscaling, between the linear scene and the last step (own_final.h).
+- `own_spots.h` (24) Static patches of darkness that lie on the ground, in a picture of losses of the scene's full size.
+- `own_surfaces.h` (64) Two pictures of the solid scene and the light lost from it before the sky and see-through things go on.
+- `own_targets.cpp` (68) The pictures that the steps after the scene share (own_targets.h).
+- `own_targets.h` (59) Whole pictures for the steps between the scene and the last one (own_blurs.h, own_focus.h).
+- `own_textures.cpp` (324) Set 1 of our own renderer: the game's textures and the materials (own_textures.h).
+- `own_textures.h` (127) Set 1 of our own renderer, for every part (shaders/material.glsl): one table with the game's textures and one list with the materials that use them.
 - `own_trace.cpp` (65) The rows of [gfx] own_effects_trace (nxrt/own_trace.h).
+- `own_vk.cpp` (361) Small Vulkan helpers for our own renderer's parts (own_vk.h).
+- `own_vk.h` (146) Small Vulkan helpers for our own renderer's parts.
+- `own_water_history.h` (57) The water layer supplies coverage and normals.
+- `own_water_view.h` (34) Size and conservative visibility of the water reflection layer.
+- `own_world_clear.h` (102) The see-through things of the world part (Scene::clear_draws): water and fog in a mesh, the only kinds that the game has.
+- `own_world_motion.h` (51) The motion of the world's things that move by themselves, that the wind or a person moves, or that turn to the camera (own_motion.h).
+- `own_world_order.h` (113) The order of WorldPart's draws. Things with equal geometry must lie together, and in the same order in each frame.
+- `own_world_shadow.h` (77) Static sun casters of WorldPart, sharing its sorted instances and texture table.
 
 ## runtime/src/gfx/play
 
@@ -1129,7 +1184,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `run_suite.ps1` (20) Runs tools/test/testrun.py with the repository's Python (tools\.venv when it exists, else py -3 / python), passing every argument on.
 - `test_testlib.py` (608) Unit tests of the test runner's own pieces that need no game: the A/B statistics and the route and reference screenshot checks.
-- `testrun.py` (728) One command for the game's test suites, A/B runs and the overnight queue (docs/TESTING.md).
+- `testrun.py` (731) One command for the game's test suites, A/B runs and the overnight queue (docs/TESTING.md).
 
 ## tools/test/routes
 
@@ -1148,7 +1203,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `queue.py` (67) An overnight queue: work/tests/queue/*.json, run in name order, each moved to done/ (or failed/) with its report's folder noted.
 - `report.py` (80) The report of one suite run or A/B: report.md to read, summary.json for tools, both in the run's output folder.
 - `routelint.py` (65) Finds route timing that only works on a warm boot (docs/TESTING.md, check `route_waits_for_load`).
-- `runfacts.py` (128) What a run really ran with and where it got to, read from its log and run record, so a comparison can't silently mix unlike runs.
+- `runfacts.py` (129) What a run really ran with and where it got to, read from its log and run record, so a comparison can't silently mix unlike runs.
 - `runrecord.py` (86) Reads a run record (runtime/include/nxrt/runlog.h): the JSON-lines file of one run.
 - `sandbox.py` (165) One run's own copy of everything the game may change: the ini, the play settings (controls.ini) and the save folder.
 
