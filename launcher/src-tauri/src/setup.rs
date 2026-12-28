@@ -657,11 +657,7 @@ fn read_shader_stamp(p: &Paths) -> serde_json::Value {
 /// Writes shader_cache/setup.json, making its folder first: on a new install shader_cache does not exist yet when translate_shaders
 /// marks the shaders unfinished (the extractor makes it later), and the write would fail Set up with "os error 3".
 fn write_shader_stamp(p: &Paths, v: &serde_json::Value) -> Result<(), String> {
-    let f = p.shader_stamp();
-    if let Some(dir) = f.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    fs::write(&f, v.to_string()).map_err(|e| format!("{}: {e}", f.display()))
+    crate::settings::write_atomic(&p.shader_stamp(), &v.to_string())
 }
 
 /// The record of translated shaders for this dump (also the stamp's top level).
@@ -770,7 +766,9 @@ fn use_version_shaders(r: &Runner, p: &Paths) -> Result<(), String> {
     let Some(want) = shader_results(&saved) else { return Ok(()) };
     let live = p.spirv().join("results.tsv");
     if fs::read(&live).ok().as_deref() != Some(want.as_bytes()) {
-        fs::write(&live, &want).map_err(|e| format!("{}: {e}", live.display()))?;
+        // If either replacement fails, the next run must restore a saved list before trusting the active one.
+        write_shader_stamp(p, &serde_json::json!({ "complete": false, "versions": &v["versions"] }))?;
+        crate::settings::write_atomic(&live, &want)?;
     }
     let rec = v["versions"][&key].clone();
     let versions = v["versions"].take();
@@ -795,15 +793,16 @@ fn lighting_marker(p: &Paths) -> serde_json::Value {
 }
 
 /// Whether the lighting step, as `have` records it, would do the same now. A runtime removed since a run that had it changes
-/// nothing about what that run made.
-fn lighting_current(have: &serde_json::Value, now: &serde_json::Value) -> bool {
-    let mut now = now.clone();
-    if have.get("no_vc_runtime").is_none() {
+/// nothing about an existing edit. An old stamp with no edit needs one run to record the missing runtime.
+fn lighting_current(p: &Paths, have: &serde_json::Value, now: &serde_json::Value) -> bool {
+    if have.get("no_vc_runtime").is_none() && now["no_vc_runtime"] == true {
+        let mut now = now.clone();
         if let Some(o) = now.as_object_mut() {
             o.remove("no_vc_runtime");
         }
+        return *have == now && edited_modules(p).iter().any(|f| f.is_file());
     }
-    *have == now
+    have == now
 }
 
 /// Where the lighting tool's programs are (spirv-cross, glslang).
@@ -819,7 +818,7 @@ fn lighting_stamp(p: &Paths) -> PathBuf {
 fn lighting_ok(p: &Paths) -> bool {
     if p.lighting_edit {
         let have: serde_json::Value = serde_json::from_str(&fs::read_to_string(lighting_stamp(p)).unwrap_or_default()).unwrap_or_default();
-        lighting_current(&have, &lighting_marker(p))
+        lighting_current(p, &have, &lighting_marker(p))
     } else {
         !edited_modules(p).iter().any(|f| f.is_file())
     }
@@ -1681,14 +1680,23 @@ mod tests {
     }
 
     #[test]
-    fn lighting_runs_again_only_for_a_runtime_that_appeared() {
+    fn lighting_keeps_existing_edits_and_records_a_missing_runtime_once() {
+        let root = std::env::temp_dir().join(format!("fefw-lighting-marker-{}", std::process::id()));
+        let p = Paths {
+            repo: root.join("repo"), exefs: root.join("dump"), base_exefs: None, romfs: root.join("romfs"),
+            romfs_patch: None, build: FIRST_BUILD.into(), dlc: None, game_dir: root.join("play"), package: None, lighting_edit: true,
+        };
+        fs::create_dir_all(p.edited()).unwrap();
         let with = serde_json::json!({ "tool": "1", "shaders": "2" });
         let without = serde_json::json!({ "tool": "1", "shaders": "2", "no_vc_runtime": true });
-        assert!(lighting_current(&with, &with));
-        assert!(lighting_current(&without, &without));
-        assert!(lighting_current(&with, &without)); // removed later: what was made stays
-        assert!(!lighting_current(&without, &with)); // installed later: make it now
-        assert!(!lighting_current(&serde_json::json!({ "tool": "0", "shaders": "2" }), &with));
+        assert!(lighting_current(&p, &with, &with));
+        assert!(lighting_current(&p, &without, &without));
+        assert!(!lighting_current(&p, &with, &without)); // old stamp, no edit: record the missing runtime once
+        fs::write(p.edited().join("edited.spv"), b"old").unwrap();
+        assert!(lighting_current(&p, &with, &without)); // removed later: what was made stays
+        assert!(!lighting_current(&p, &without, &with)); // installed later: make it now
+        assert!(!lighting_current(&p, &serde_json::json!({ "tool": "0", "shaders": "2" }), &with));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1827,6 +1835,15 @@ mod tests {
         assert_eq!(fs::read_to_string(new.spirv().join("results.tsv")).unwrap(), new_rows);
         assert_eq!(read_shader_stamp(&new)["build"].as_str(), Some(new.build.as_str()));
         fs::write(version_results(&old), old_rows).unwrap();
+        // A failed switch leaves the old list intact and neither version marked active.
+        let blocked = old.spirv().join("results.tsv.tmp");
+        fs::create_dir(&blocked).unwrap();
+        assert!(use_version_shaders(&r, &old).is_err());
+        assert_eq!(fs::read_to_string(new.spirv().join("results.tsv")).unwrap(), new_rows);
+        let interrupted = read_shader_stamp(&new);
+        assert_eq!(interrupted["complete"], false);
+        assert_eq!(interrupted["versions"].as_object().unwrap().len(), 2);
+        fs::remove_dir(blocked).unwrap();
         use_version_shaders(&r, &old).unwrap();
         assert_eq!(fs::read_to_string(old.spirv().join("results.tsv")).unwrap(), old_rows);
         assert_eq!(read_shader_stamp(&old)["build"].as_str(), Some(FIRST_BUILD));
