@@ -31,8 +31,8 @@ version). A module (main, sdk, ...) whose lifter inputs and compile inputs are t
 nor compiled again (lift_keys, kept_objects): a mod that only touches main leaves the other five as they are, and a release that
 changes the runtime alone only links. FEFW_BUILD_ALWAYS_LIFT=1 in the environment, or no done.json (the launcher's Rebuild moves
 it aside), lifts everything anyway.
-Deleting <game>/build/objcache makes the next build compile everything. --check compares <game>/build/done.json with this package's tools only (no
-dump check, well under a second) and prints one JSON line {"current": bool, "reason": text}; exit 0 current, 3 not.
+Deleting <game>/build/objcache makes the next build compile everything. --check compares <game>/build/done.json with this package's tools and with
+ObeliskChamber.exe itself (its hash; no dump check) and prints one JSON line {"current": bool, "reason": text}; exit 0 current, 3 not.
 
 Resumable: a module's lift counts once its marker file is written, an object once it is renamed into place (its name carries
 its own hash, so one damaged since is compiled again), so a stopped build continues where it stopped. A file named <game>/build/cancel stops it (the launcher's Pause).
@@ -44,12 +44,14 @@ import hashlib
 import json
 import os
 import re
+from functools import lru_cache
 import shutil
 import subprocess
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, FIRST_COMPLETED, wait
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RECOMP = os.path.join(HERE, 'recomp')
@@ -65,6 +67,36 @@ LIFTER = ['nxrecomp', 'include/nxrecomp', 'games/fefw/CMakeLists.txt', 'games/fe
 
 
 FIRST_BUILD = 'DB93B0125F4850601D61C3EDDE012F8EB2ECFE77'   # update 131072: its build keeps the folders it always had (build_paths)
+RENDERER_RECORD_VERSION = 1  # bump when the builder changes how records are generated or linked
+HOOK_CHECK = Path(HERE) / 'check_renderer_hooks.py'
+if not HOOK_CHECK.is_file():   # source checkout
+    HOOK_CHECK = Path(HERE).parent / 'scripts' / HOOK_CHECK.name
+
+
+@lru_cache(maxsize=1)
+def renderer_checker():
+    # The packaged Python runs isolated. Load the checker shipped alongside this script.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('check_renderer_hooks', HOOK_CHECK)
+    checker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(checker)
+    return checker
+
+
+def checks_renderer():
+    return MAIN_BUILD in renderer_checker().BUILDS
+
+
+def renderer_unit(main, sites, folder):
+    """Verify the same shards compile_all will use, including when a paused lift is resumed."""
+    checker = renderer_checker()
+    calls, why = checker.verify(Path(main), MAIN_BUILD, sites, folder, TUNE['main_shards'])
+    record = checker.release_record(MAIN_BUILD, calls, why)
+    # The SDK header is outside the lifter's include tree. Bind its layout to this object's cache key.
+    header = sha256(os.path.join(SDK, 'fefw_rt_api.h'))
+    (folder / 'renderer_hooks.cpp').write_text('// ' + header + '\n' + record, encoding='utf-8')
+    progress('lift', 1, 1, '3D renderer hooks: %s' % (why or 'seven verified'))
+    return why or 'verified'
 
 
 def hash_builds():
@@ -307,6 +339,10 @@ class Fail(Exception):
     pass
 
 
+class Crashed(str):
+    """A compile error from the compiler itself (compile_all), as opposed to a file that could not be written."""
+
+
 class Cancelled(Exception):
     pass
 
@@ -353,6 +389,8 @@ def tool_stamp(variant, patch_stamp=None, sites_stamp=None):
     stamp = {'lifter': tree_hash(RECOMP, LIFTER), 'sites': tree_hash(RECOMP, [SITES]), 'sdk': tree_hash(SDK, SDK_FILES),
              'runtime': sha256(os.path.join(SDK, 'fefw_rt.lib')), 'cxxflags': cxxflags(variant), 'cpu': variant,
              'modules': [list(m) for m in MODULES]}
+    if checks_renderer():
+        stamp['renderer'] = [sha256(HOOK_CHECK), RENDERER_RECORD_VERSION]
     if patch_stamp:
         stamp['exefs_patches'] = patch_stamp
     if sites_stamp:
@@ -441,7 +479,9 @@ def check(game, variant, want_bid=None):
         return False, str(e)
     want = tool_stamp(variant, patch_stamp, sites_stamp)
     changed = [k for k in sorted(set(want) | set(done['tools'])) if done['tools'].get(k) != want.get(k)]
-    if changed == ['mod_sites'] and mod_sites_lifted(game, collect_mod_sites(game, bid), bid):
+    # Removing sites can restore Native if a mod prevented verification at the last lift.
+    if (changed == ['mod_sites'] and (not checks_renderer() or done.get('renderer') in ('verified', 'function changed', 'missing hook'))
+            and mod_sites_lifted(game, collect_mod_sites(game, bid), bid)):
         changed = []                     # mods only took sites away: the build still has every site the installed mods need
     if not swap_in_place(game, done.get('swap')):
         return False, 'the code of the installed mods is missing or damaged (mod_swap)'
@@ -456,6 +496,8 @@ def check(game, variant, want_bid=None):
                        else 'ObeliskChamber.exe is the compatible build; this processor runs the faster FMA3 build')
     if changed:
         return False, 'this release changes ' + ', '.join(changed)
+    if checks_renderer() and sha256(os.path.join(game, 'ObeliskChamber.exe')) != done.get('exe_sha256'):
+        return False, 'ObeliskChamber.exe does not match the last completed build'
     shaders = read_json(os.path.join(game, 'shader_cache', 'setup.json'))
     # an unfinished stamp (translate_shaders marks the shaders {"complete": false} while it works) has no translator_version: the
     # translation is only resumed, as when the stamp was deleted at that point before the per-version records, so the exe stays
@@ -1816,8 +1858,13 @@ class Runner:
         done = threading.Event()
         if idle:
             def watch():
+                seen = time.monotonic()
                 while not done.wait(5):
-                    if time.monotonic() - last[0] > idle:
+                    now = time.monotonic()
+                    if now - seen > SLEPT:   # the PC slept (Windows' clock counts that time): not the tool's silence
+                        last[0] = now
+                    seen = now
+                    if now - last[0] > idle:
                         stalled[0] = True
                         kill_tree(p)
                         return
@@ -1838,6 +1885,7 @@ class Runner:
 
 
 STALLED = 'stalled'
+SLEPT = 60      # seconds: a 5 s wait that took longer than this means the PC was asleep
 
 
 def descendants(pid):
@@ -2454,6 +2502,38 @@ def free_memory():
         return None
 
 
+GROW_SECS = 10   # how long a compiler that just started is taken to need to reach the memory it will use
+
+
+def owed_memory(per_job, starts, now):
+    """The memory the running compilers have yet to take: all of per_job for one that just started, none after GROW_SECS."""
+    return sum(per_job * max(0.0, 1 - (now - t) / GROW_SECS) for t in starts)
+
+
+# First errors that say what went wrong, and it was not the hardware: memory ran short (clang's exit code 541541187, Windows' and
+# Linux's words for it, Linux's out-of-memory killer), the disk was full, or another program held a file.
+NOT_THE_PC = ('541541187', 'out of memory', 'outofmemory', 'bad_alloc', 'not enough memory', 'paging file', '(exit -9)', 'no space',
+              'not enough space', 'disk full', 'access is denied', 'accessdenied', 'permission denied', 'used by another process')
+
+
+def retried_note(retried, total):
+    """What to say about files that failed to compile and built on the second try. retried: [(name, the first error)].
+    -> (log lines, the warning or None). Running short of memory is expected on small PCs; anything else is not: a compiler
+    crash that does not repeat is an early sign of unstable memory or processor settings."""
+    lines, odd = [], []
+    for name, err in retried:
+        lines.append('%s only compiled on the second try. The first time:' % name)
+        lines += ['  ' + l for l in err.splitlines()[:6]]
+        low = err.lower()
+        if not any(w in low for w in NOT_THE_PC):
+            odd.append(name)
+    if not odd:
+        return lines, None
+    return lines, ('%d of %d files of the game code only compiled on the second try (%s%s). That can mean this PC is unstable: '
+                   'check overclocking and memory settings (XMP / EXPO). setup.log has the errors.'
+                   % (len(odd), total, ', '.join(odd[:3]), ', ...' if len(odd) > 3 else ''))
+
+
 def pgo_gen_skip(src):
     """--pgo-gen: units built without instrumentation. clang's instrumented compile of the unit holding the lifted original of the
     game's zstd decoder (the NX_ORIG fallback of nx_hle_zstd_multiframe, one huge function) ran for over 45 CPU-minutes without
@@ -2547,6 +2627,8 @@ def lift_keys(exefs, sites, plain_ranges=None, layout=None, entries=None, facts=
         args = hashed_args(lift_args(name, exefs, '', 0, sites, plain_ranges, layout, entries, '' if facts else None))
         nso_path = os.path.join(exefs, nso)
         args[1] = sha256(nso_path) if os.path.isfile(nso_path) else None
+        if name == 'main' and checks_renderer():
+            args += [sha256(HOOK_CHECK), sha256(os.path.join(SDK, 'fefw_rt_api.h'))]
         keys[name] = hashlib.sha256(json.dumps(common + [args]).encode()).hexdigest()
     return keys
 
@@ -2564,6 +2646,11 @@ def kept_objects(cache, keys, shared):
         if not isinstance(m, dict) or m.get('lift') != keys[name] or not os.path.isdir(d):
             continue
         names = m.get('objects')
+        if name == 'main' and checks_renderer():
+            if not isinstance(names, list) or not m.get('renderer') or m.get('record') != renderer_units_key(keys[name], names, m['renderer']):
+                continue
+            if not all(isinstance(n, str) for n in names) or sum(n.startswith('renderer_hooks.') for n in names) != 1:
+                continue
         if names and isinstance(names, list) and set(names) <= {os.path.basename(p) for p in cached_objects(d).values()}:
             objects[name] = [os.path.join(d, n) for n in names]
     return objects
@@ -2583,10 +2670,18 @@ def modules_to_keep(build, cache, keys, shared):
     return {}
 
 
-def write_units(cache, keys, shared, objects):
+def renderer_units_key(lift, names, result):
+    """Keep the record with its exact set of compiled shards under the selected lift."""
+    return hashlib.sha256(json.dumps([lift, names, result]).encode()).hexdigest()
+
+
+def write_units(cache, keys, shared, objects, renderer):
     """Record what the objects of a finished build were made from (kept_objects)."""
-    write_json(os.path.join(cache, 'units.json'), {'format': UNITS_FORMAT, 'shared': shared, 'modules': {
-        n: {'lift': keys[n], 'objects': sorted(os.path.basename(p) for p in ps)} for n, ps in objects.items()}})
+    modules = {n: {'lift': keys[n], 'objects': sorted(os.path.basename(p) for p in ps)} for n, ps in objects.items()}
+    if checks_renderer() and 'main' in modules:
+        modules['main']['renderer'] = renderer
+        modules['main']['record'] = renderer_units_key(keys['main'], modules['main']['objects'], renderer)
+    write_json(os.path.join(cache, 'units.json'), {'format': UNITS_FORMAT, 'shared': shared, 'modules': modules})
 
 
 def compile_all(runner, gen, cache, jobs, env, variant, kept=None):
@@ -2631,11 +2726,13 @@ def compile_all(runner, gen, cache, jobs, env, variant, kept=None):
         name, src, stem = t
         tmp = stem + '.o.tmp'
         cmd = [ZIG, 'c++'] + cxxflags(variant) + ['-I', os.path.join(RECOMP, 'include'), '-I', os.path.dirname(src), '-c', src, '-o', tmp]
+        if os.path.basename(src) == 'renderer_hooks.cpp':
+            cmd += ['-I', SDK]
         if PGO['gen'] and pgo_gen_skip(src):     # see pgo_gen_skip
             cmd = [x for x in cmd if x not in ('-fprofile-generate',)]
         rc, tail = runner.run(cmd, env=env)
         if rc != 0:
-            return 'Compiling %s/%s failed (exit %d):\n%s' % (name, os.path.basename(src), rc, tail)
+            return Crashed('Compiling %s/%s failed (exit %d):\n%s' % (name, os.path.basename(src), rc, tail))
         try:
             o = '%s.%s.o' % (stem, sha256(tmp)[:12])
             replace_retry(tmp, o)
@@ -2651,19 +2748,22 @@ def compile_all(runner, gen, cache, jobs, env, variant, kept=None):
     # build runs gets the extra jobs, and one who opens something big gets fewer new ones (running jobs are never stopped).
     # At most one job is started per second, because a job that just started has not taken its memory yet.
     per_job = int(TUNE['job_gib'] * (1 << 30))   # build_options.json job_gib (the release: 2)
-    failed = []
+    failed = []                          # [(unit, its first error, or None when the compiler worked and the file system did not)]
     queue = list(todo)
     limited = False                      # the last start was held back by low memory
     with ThreadPoolExecutor(max_workers=jobs) as ex:
-        pending = {}
+        pending, started = {}, {}
         try:
             while queue or pending:
                 if queue and len(pending) < jobs:
                     avail = free_memory()
-                    held = bool(pending) and avail is not None and avail < per_job    # one job always runs, whatever the memory
+                    # one job always runs, whatever the memory
+                    held = (bool(pending) and avail is not None
+                            and avail - owed_memory(per_job, [started[f] for f in pending], time.monotonic()) < per_job)
                     if not held:
                         t = queue.pop(0)
-                        pending[ex.submit(one, t)] = t
+                        f = ex.submit(one, t)
+                        pending[f], started[f] = t, time.monotonic()
                     if held != limited:
                         limited = held
                         progress('compile', done, total, 'Compiling: %d of %d%s' % (done, total, ' (free memory is low, %d at a time)' % len(pending) if limited else ''))
@@ -2673,7 +2773,7 @@ def compile_all(runner, gen, cache, jobs, env, variant, kept=None):
                 for f in fin:
                     t = pending.pop(f)
                     if f.result():
-                        failed.append(t)
+                        failed.append((t, f.result() if isinstance(f.result(), Crashed) else None))
                         continue
                     done += 1
                     progress('compile', done, total, 'Compiling: %d of %d%s' % (done, total, ' (free memory is low, %d at a time)' % max(1, len(pending)) if limited else ''))
@@ -2681,12 +2781,22 @@ def compile_all(runner, gen, cache, jobs, env, variant, kept=None):
             for f in pending:
                 f.cancel()
             raise
-    for t in failed:                     # again one at a time with all the memory: only a failure here is real
+    retried = []
+    for t, first in failed:              # again one at a time with all the memory: only a failure here is real
         err = one(t)
         if err:
+            for l in retried_note(retried, total)[0]:     # what the earlier second tries said first
+                print(l, flush=True)
             raise Fail(err)
+        if first:
+            retried.append(('%s/%s' % (t[0], os.path.basename(t[1])), first))
         done += 1
         progress('compile', done, total, 'Compiling: %d of %d' % (done, total))
+    lines, warning = retried_note(retried, total)
+    for l in lines:
+        print(l, flush=True)
+    if warning:
+        say('warn', warning)
     return objects
 
 
@@ -2807,9 +2917,10 @@ def link(runner, objects, obj, game, env, variant, before_replace=None, before_r
         extra.append(o)
     tmp = os.path.join(obj, 'ObeliskChamber.exe')
     # FEFW_CPU_NEEDS: what fefw_rt.dll checks the processor for before the game starts (fefw_rt_api.h)
+    record = ['-DFEFW_RENDERER_RECORD=fefw_renderer_' + MAIN_BUILD] if checks_renderer() else []
     cmd = ([ZIG, 'c++', '-target', 'x86_64-windows-gnu', '-mcpu=x86_64+cx16', '-O1', '-fno-exceptions', '-fno-rtti', '-I', SDK,
             '-DFEFW_CPU_NEEDS=' + CPU_VARIANTS[variant]['needs'], '-DFEFW_BUILD_' + MAIN_BUILD] + (['-DFEFW_PGO_GEN'] if PGO['gen'] else []) +
-           [os.path.join(SDK, 'fefw_stub.cpp'), os.path.join(SDK, 'fefw.rc')] + extra + libs + ([PGO['gen']] if PGO['gen'] else []) +
+           record + [os.path.join(SDK, 'fefw_stub.cpp'), os.path.join(SDK, 'fefw.rc')] + extra + libs + ([PGO['gen']] if PGO['gen'] else []) +
            [os.path.join(SDK, 'fefw_rt.lib'), '-o', tmp, '-Wl,--stack,134217728', '-Wl,--subsystem,windows'])
     rc, tail = runner.run(cmd, env=env, cwd=SDK)
     if rc != 0 and before_retry:
@@ -3006,6 +3117,8 @@ def lift_swap(runner, exefs, out, facts, sites, plain_ranges, layout, entries):
     cmd = [sys.executable, '-I', os.path.abspath(__file__), '--lift-one', json.dumps(args)]
     rc, tail = runner.run(cmd, cwd=RECOMP, idle=LIFT_IDLE, priority=NORMAL)
     if rc == 0:
+        if checks_renderer() and renderer_checker().swap_changes_renderer(MAIN_BUILD, Path(out)):
+            return 'a mod changes a verified renderer function, so its hooks must be checked with the game'
         return None
     last = (tail.strip().splitlines() or [''])[-1]
     return last[len('refused: '):] if rc == 3 and last.startswith('refused: ') else 'the lifter stopped (exit %s): %s' % (rc, last)
@@ -3030,11 +3143,18 @@ def build_swap(runner, src, obj, exe, jobs, env, variant, before_retry=None):
         progress('compile', len(done), len(units), 'Compiling what the mods change: %d of %d' % (len(done), len(units)))
         return None
     with ThreadPoolExecutor(max_workers=max(1, min(jobs, len(units)))) as ex:
-        failed = [u for u, err in zip(units, list(ex.map(one, units))) if err]
-    for u in failed:                     # again one at a time, as compile_all: only a failure here is real
+        failed = [(u, err) for u, err in zip(units, list(ex.map(one, units))) if err]
+    retried = []
+    for u, first in failed:              # again one at a time, as compile_all: only a failure here is real
         err = one(u)
         if err:
             raise Fail(err)
+        retried.append(('mod swap/' + os.path.basename(u), first))
+    lines, warning = retried_note(retried, len(units))
+    for l in lines:
+        print(l, flush=True)
+    if warning:
+        say('warn', warning)
     objects = sorted(done)
     for f in CPU_VARIANTS[variant]['link']:              # the compat build's fma / fmaf, as in the exe
         o = os.path.join(obj, os.path.splitext(f)[0] + '.o')
@@ -3252,19 +3372,26 @@ def main():
         zig_kept = open_zig_cache(build, shared[0])
         before_retry = (lambda: empty_zig_cache(build)) if zig_kept else None
 
+        renderer = exe_done.get('renderer') if exe_done else None
+
         def translate():
             """Lifts what ObeliskChamber.exe needs of `source` -> (lift keys, the kept modules' objects). A module with the same code as in
             the last finished build (lift_keys), compiled the same way, is not lifted: its objects are linked as they are."""
+            nonlocal renderer
             keys = lift_keys(*source, facts=bool(facts))
             kept = {} if pgo else modules_to_keep(build, cache, keys, shared)
             if facts and 'main' in kept and not facts_saved(facts, keys['main']):
                 del kept['main']
+            if checks_renderer() and 'main' in kept:
+                renderer = read_json(os.path.join(cache, 'units.json'))['modules']['main']['renderer']
             if len(kept) == len(MODULES):
                 progress('lift', len(MODULES), len(MODULES), 'The game code is unchanged since the last build: nothing to translate or compile')
                 return keys, kept
             if kept:
                 print('Unchanged since the last build, not translated or compiled again: %s' % ', '.join(kept), flush=True)
             lift(runner, source[0], gen, a.jobs, *source[1:], kept=kept, facts=facts, facts_key=keys['main'])
+            if checks_renderer() and 'main' not in kept:
+                renderer = renderer_unit(os.path.join(source[0], 'main'), source[1], Path(gen) / 'main')
             return keys, kept
 
         modded = (plain, sites, plain_ranges, layout_path, entry_paths)
@@ -3337,7 +3464,7 @@ def main():
                 raise
             prune_objects(cache, objects)
             if not pgo:
-                write_units(cache, units_keys, shared, objects)
+                write_units(cache, units_keys, shared, objects, renderer)
             times['link'] = round(time.time() - t - times.get('swap', 0), 1)
             return exe
         try:
@@ -3360,6 +3487,8 @@ def main():
             for d in ('lift', 'obj', 'zig-local', 'dump_exefs', 'exefs_base'):
                 shutil.rmtree(os.path.join(build, d), ignore_errors=True)
         done = dict(stamp, exe_sha256=sha256(exe), seconds=times, finished=time.strftime('%Y-%m-%d %H:%M:%S'))
+        if renderer:
+            done['renderer'] = renderer
         if TUNE['mod_swap']:             # base: None when the mods are in the exe
             done['swap'] = {'base': base, 'lift': base_key if facts else None, 'dll': swap_dll, 'exe': exe_header(exe)}
         write_json(os.path.join(build, 'done.json'), done)
