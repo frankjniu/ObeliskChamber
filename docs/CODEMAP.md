@@ -309,7 +309,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `menu_i18n.cpp` (186) The F1 menu's translation table (declarations in include/nxrt/menu_i18n.h).
 - `nxp_capture_sink.cpp` (85) Binds nxp.capture (nxrt/mod_nxp.h) to the renderer's presented-frame PNG path.
 - `nxp_render_sink.cpp` (30) Binds the renderer to nxp.graphics (nxrt/mod_nxp.h): the output size and kind a plugin reads.
-- `overlay.cpp` (1634) Dear ImGui overlay (declarations in include/nxrt/overlay.h).
+- `overlay.cpp` (1635) Dear ImGui overlay (declarations in include/nxrt/overlay.h).
 - `pad_diag.cpp` (139) Controller diagnostics for the log (declarations in pad_diag.h).
 - `pad_diag.h` (17) What the log says about controllers beyond the pads that were opened, for "no controller connected" reports.
 - `platform.cpp` (765) SDL3 platform layer (declarations in include/nxrt/platform.h): window, fullscreen, raw relative mouse, gamepad hot-plug, Vulkan surface, and the translation of SDL events into n...
@@ -361,8 +361,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `taau.cpp` (263) The built-in temporal upscaler of the NVN2 DLSS API (taau.h).
 - `taau.h` (84) The built-in temporal upscaler behind the NVN2 DLSS API (src/gfx/nvn/api_dlss_replay.cpp): one compute pass per frame, no SDK and no DLL.
 - `temporal.cpp` (540) Temporal upscaling: the camera from the G-buffer uniform block, the input pass (motion vectors, depth and colour copies) and the backend call (temporal.h).
-- `temporal.h` (107) Temporal upscaling / anti-aliasing on the HDR scene before the game's tone map: AMD FSR 3.1 (FidelityFX API, temporal_ffx.cpp), NVIDIA DLSS / DLAA (Streamline, temporal_dlss.cpp...
-- `temporal_dlss.cpp` (662) NVIDIA DLSS Super Resolution / DLAA through Streamline (temporal.h).
+- `temporal.h` (108) Temporal upscaling / anti-aliasing on the HDR scene before the game's tone map: AMD FSR 3.1 (FidelityFX API, temporal_ffx.cpp), NVIDIA DLSS / DLAA (Streamline, temporal_dlss.cpp...
+- `temporal_dlss.cpp` (664) NVIDIA DLSS Super Resolution / DLAA through Streamline (temporal.h).
 - `temporal_ffx.cpp` (272) AMD FSR 3.1 through the FidelityFX API (temporal.h).
 - `temporal_xess.cpp` (588) Intel XeSS Super Resolution (temporal.h).
 - `win_display.cpp` (204) Windows display HDR query (win_display.cpp), see win_display.h.

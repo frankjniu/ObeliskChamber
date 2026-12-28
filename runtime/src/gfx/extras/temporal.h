@@ -83,6 +83,7 @@ void temporal_ffx_version_changed();
 // The FSR DLL was loaded (the FSR upscaler ran) on an RDNA 4 GPU, the only one auto gives FSR 4: the FSR Version row is shown only then.
 bool temporal_ffx_fsr4_gpu();
 bool temporal_dlss_available();
+int temporal_dlss_effective_preset();   // includes the GPU-specific automatic choice, 0 leaves it to the library
 bool temporal_xess_available();   // libxess.dll is found
 bool temporal_xess_ready();       // libxess.dll is loaded and the Vulkan instance and device were made with what XeSS needs
 

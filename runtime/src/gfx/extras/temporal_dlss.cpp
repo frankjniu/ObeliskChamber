@@ -472,6 +472,8 @@ private:
 
 }  // namespace
 
+int temporal_dlss_effective_preset() { return effective_preset(); }
+
 bool temporal_dlss_available() {
     const std::wstring dir = sl_dir();
     for (const wchar_t* f : kRequired)

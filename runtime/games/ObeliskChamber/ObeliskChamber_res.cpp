@@ -98,10 +98,10 @@ struct Res {
     bool handheld_quality = false; // [fefw] quality = handheld: the first handheld config's quality fields in every config
     struct Set { uint64_t off; uint32_t bits; uint32_t size; };
     std::vector<Set> sets;         // [fefw] config_set: quality fields written into every config
-    std::atomic<float> dyn{1.0f};  // [nvn] dynres: the share of the configured render size in force
+    DynamicScale dyn;              // [nvn] dynres: the share of the configured render size in force
     std::atomic<bool> logged{false};
     // Changes while the game runs (res_live_apply): the configs as the game built them, so "the config's own" can come back, and a lock,
-    // since the main thread (the menu) and the render thread (dynres) both rewrite them.
+    // shared with the Console preview, which reads the saved profiles from the menu.
     std::mutex mu;
     bool have_orig = false;
     uint8_t orig[kConfigCount][kConfigBytes] = {};
@@ -111,8 +111,8 @@ struct Res {
     // [nvn] dynres_host: the render size is cut a little under the output (set at start with [nvn] dynres on, or when the menu turns it
     // on); dynres_wait: turned on from the menu, dynamic resolution starts once the game renders at the cut size (res_frame)
     std::atomic<bool> host_cut{false};
-    std::atomic<int> dynres_wait{0};
-    std::mutex live_mu;            // the menu's on/off (presenting thread) against res_frame's start (main thread)
+    int dynres_wait = 0;           // main thread only
+    ResolutionChanges changes;
 };
 
 // [nvn] dynres_host (default on): dynamic resolution scales the scene's targets on the host; the render size is then cut a little under
@@ -379,10 +379,10 @@ void window_output(int* w, int* h, bool wide) {
 
 // The size of the display the window is on, fitted the same way. Cut to multiples of 4, so half of it is even on every display (the SSAO
 // pass works on 2x2 blocks). Unknown display: left alone (the console's size).
-void screen_output(int* w, int* h, bool wide) {
+void screen_output(int* w, int* h, bool wide, bool log) {
     int pw = 0, ph = 0;
     if (!platform::desktop_pixel_size(&pw, &ph) || pw <= 0 || ph <= 0) {
-        NXLOG_W(kTag, "[fefw] output = screen: the display's size is not known: console");
+        if (log) NXLOG_W(kTag, "[fefw] output = screen: the display's size is not known: console");
         return;
     }
     if (!(wide && wide_aspect(pw, ph))) {
@@ -410,17 +410,16 @@ void read_live_options(Res& r) {
     r.handheld_quality = q == "handheld";
 }
 
-void read_options(Res& r) {
+void read_output(Res& r, bool wide, bool log) {
     std::string o = config_get_str("fefw", "output", "console");
     for (char& ch : o) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    const bool wide = wide_mode() != "off";
     if (o == "720p") r.out_w = 1280, r.out_h = 720;
     else if (o == "1080p") r.out_w = 1920, r.out_h = 1080;
     else if (o == "1440p") r.out_w = 2560, r.out_h = 1440;
     else if (o == "2160p" || o == "4k") r.out_w = 3840, r.out_h = 2160;
     else if (o == "window") window_output(&r.out_w, &r.out_h, wide);
-    else if (o == "screen") screen_output(&r.out_w, &r.out_h, wide);
-    else if (o != "console" && !o.empty() && !parse_wxh(o, &r.out_w, &r.out_h)) NXLOG_W(kTag, "[fefw] output = %s is not known: console", o.c_str());
+    else if (o == "screen") screen_output(&r.out_w, &r.out_h, wide, log);
+    else if (o != "console" && !o.empty() && !parse_wxh(o, &r.out_w, &r.out_h) && log) NXLOG_W(kTag, "[fefw] output = %s is not known: console", o.c_str());
     if (wide && r.out_w > 0 && wide_aspect(r.out_w, r.out_h)) {
         // [fefw] ultrawide: the shape is kept within the 3840x2160 window textures (5120x1440 -> 3840x1080; the window scales it up)
         const double s = std::min({1.0, static_cast<double>(kMaxW) / r.out_w, static_cast<double>(kMaxH) / r.out_h});
@@ -428,19 +427,23 @@ void read_options(Res& r) {
             const int w0 = r.out_w, h0 = r.out_h;
             r.out_w = 2 * static_cast<int>(std::lround(w0 * s / 2));
             r.out_h = 2 * static_cast<int>(std::lround(h0 * s / 2));
-            NXLOG_W(kTag, "[fefw] output %dx%d is above the game's %dx%d window textures: %dx%d, the same shape", w0, h0, kMaxW, kMaxH, r.out_w, r.out_h);
+            if (log) NXLOG_W(kTag, "[fefw] output %dx%d is above the game's %dx%d window textures: %dx%d, the same shape", w0, h0, kMaxW, kMaxH, r.out_w, r.out_h);
         }
     } else if (wide && r.out_w > 0 && static_cast<double>(r.out_w) * 9.0 * 1.01 < static_cast<double>(r.out_h) * 16.0) {
         // narrower than 16:9 (16:10, 4:3): the game's 16:9 picture inside it, letterboxed by the window
         const int h0 = r.out_h;
         r.out_h = (r.out_w * 9 / 16) & ~1;
-        NXLOG_I(kTag, "[fefw] output %dx%d is narrower than 16:9: %dx%d, letterboxed ([fefw] ultrawide = auto)", r.out_w, h0, r.out_w, r.out_h);
+        if (log) NXLOG_I(kTag, "[fefw] output %dx%d is narrower than 16:9: %dx%d, letterboxed ([fefw] ultrawide = auto)", r.out_w, h0, r.out_w, r.out_h);
     }
     if (r.out_w > kMaxW || r.out_h > kMaxH) {
-        NXLOG_W(kTag, "[fefw] output %dx%d is above the game's 3840x2160 window textures: 3840x2160", r.out_w, r.out_h);
+        if (log) NXLOG_W(kTag, "[fefw] output %dx%d is above the game's 3840x2160 window textures: 3840x2160", r.out_w, r.out_h);
         r.out_w = std::min(r.out_w, kMaxW);
         r.out_h = std::min(r.out_h, kMaxH);
     }
+}
+
+void read_options(Res& r) {
+    read_output(r, wide_mode() != "off", true);
     read_live_options(r);
     // [fefw] config_set = 0x3c=f0.5, 0x38=b0, 0x78=i2 : a float, byte or 32-bit integer at an offset of every render config (0x10..0x7f;
     // the offsets and the game's values are in the "render config N quality fields" log lines). An experiment key.
@@ -476,6 +479,51 @@ uint64_t config_data(const Res& r, int i) {
     if (!mem::is_mapped(slot, 8)) return 0;
     std::memcpy(&p, reinterpret_cast<const void*>(slot), 8);
     return p && mem::is_mapped(p, kConfigBytes) ? p : 0;
+}
+
+// The menu uses the same sizes as the game. Only the first real config publishes the compensation for host scaling.
+RenderSize render_size(const Res& r, const int32_t* v, bool extended, bool first, bool primary) {
+    int32_t ow = r.out_w > 0 ? r.out_w : v[0], oh = r.out_h > 0 ? r.out_h : v[1];
+    int32_t rw = v[2], rh = v[3];
+    const double ratio = r.handheld_ratio ? handheld_render_ratio(oh) : r.ratio;
+    if (r.render_w > 0) rw = r.render_w, rh = r.render_h;
+    else if (ratio > 0)   // even sizes: the SSAO pass works on 2x2 blocks
+        rw = 2 * static_cast<int32_t>(std::lround(ow * ratio / 2)), rh = 2 * static_cast<int32_t>(std::lround(oh * ratio / 2));
+    else if (r.out_w > 0) rw = (ow + 1) / 2, rh = (oh + 1) / 2;
+    rw = std::clamp(rw, 64, ow);
+    rh = std::clamp(rh, 64, oh);
+    // The game's render targets live in one 0x3f000000-byte memory pool. Above 1440p output it holds a render of at
+    // most half the output per side: 3840x2160 from 2560x1440 runs out and the game's allocator gives the HUD and post targets
+    // offset -1 (a black picture). 2560x1440 at full size fits. With room past the pool (rt_pool_install) the rest goes there.
+    const bool capped = !extended && static_cast<int64_t>(ow) * oh > 2560 * 1440 && (rw > (ow + 1) / 2 || rh > (oh + 1) / 2);
+    if (capped) {
+        if (first)
+            NXLOG_W(kTag, "render %dx%d for output %dx%d does not fit the game's render-target pool: %dx%d", rw, rh, ow, oh, (ow + 1) / 2,
+                    (oh + 1) / 2);
+        rw = (ow + 1) / 2;
+        rh = (oh + 1) / 2;
+    }
+    if (const float dyn = r.dyn.current(); dyn < 1.0f) {
+        rw = std::max(64, 2 * static_cast<int32_t>(std::lround(rw * static_cast<double>(dyn) / 2)));
+        rh = std::max(64, 2 * static_cast<int32_t>(std::lround(rh * static_cast<double>(dyn) / 2)));
+    }
+    // [nvn] dynres_host: at the output size the game draws into its scene depth and G-buffer again after the upscaler, so the host could
+    // not scale them; a little under it the game keeps its own output-size targets (inside DLSS's DLAA range).
+    const bool host_dyn = r.host_cut.load(std::memory_order_relaxed);
+    if (host_dyn && primary) nxrt::gfx::tuning().dynres_host_comp.store(1.0f, std::memory_order_relaxed);   // set again below when nudged
+    if (host_dyn && r.out_w > 0 && rw == ow && rh == oh) {   // [nvn] dynres needs [fefw] output
+        // 8 pixels under on each side keeps the sizes multiples of 8 when the output's are: the game's half- and quarter-size passes
+        // need whole blocks (3840x2160 -> 3832x2152; 1/120, 3808x2142, gave an odd half height). Under 1080 lines 8 is more than
+        // DLSS's DLAA range allows (about 1%): there the cut is the largest even number of pixels within 1/120 (720p: 6).
+        const int32_t cut = oh >= 1080 ? 8 : std::max(2, (oh / 120) & ~1);
+        rw -= cut, rh -= cut;
+        if (primary)   // scales under 1 are of the output (the larger ratio: half scale stays at least half the output on both sides)
+            nxrt::gfx::tuning().dynres_host_comp.store(std::max(static_cast<float>(ow) / static_cast<float>(rw), static_cast<float>(oh) / static_cast<float>(rh)),
+                                                       std::memory_order_relaxed);
+        if (first && primary) NXLOG_I(kTag, "[dynres] host: render %dx%d, a little under the output %dx%d (the scene's targets must differ from the output's)", rw, rh, ow, oh);
+    }
+    if (r.nudge && rh >= 128) rh -= 2;
+    return {ow, oh, rw, rh, capped};
 }
 
 // Rewrites the six configs from the game's own values (idempotent: every call with the same options gives the same values).
@@ -516,46 +564,8 @@ void apply(Res& r) {
             if (q.off < kShadow || q.off + q.size > kConfigBytes) continue;
             std::memcpy(reinterpret_cast<void*>(cfg[i] + q.off), &q.bits, q.size);
         }
-        int32_t ow = r.out_w > 0 ? r.out_w : v[0], oh = r.out_h > 0 ? r.out_h : v[1];
-        int32_t rw = v[2], rh = v[3];
-        const double ratio = r.handheld_ratio ? handheld_render_ratio(oh) : r.ratio;
-        if (r.render_w > 0) rw = r.render_w, rh = r.render_h;
-        else if (ratio > 0)   // even sizes: the SSAO pass works on 2x2 blocks
-            rw = 2 * static_cast<int32_t>(std::lround(ow * ratio / 2)), rh = 2 * static_cast<int32_t>(std::lround(oh * ratio / 2));
-        else if (r.out_w > 0) rw = (ow + 1) / 2, rh = (oh + 1) / 2;
-        rw = std::clamp(rw, 64, ow);
-        rh = std::clamp(rh, 64, oh);
-        // The game's render targets live in one 0x3f000000-byte memory pool (made at 0x646f88). Above 1440p output it holds a render of at
-        // most half the output per side: 3840x2160 from 2560x1440 runs out and the game's allocator gives the HUD and post targets
-        // offset -1 (a black picture). 2560x1440 at full size fits. With room past the pool (rt_pool_install) the rest goes there.
-        if (!rp().extended.load() && static_cast<int64_t>(ow) * oh > 2560 * 1440 && (rw > (ow + 1) / 2 || rh > (oh + 1) / 2)) {
-            if (first)
-                NXLOG_W(kTag, "render %dx%d for output %dx%d does not fit the game's render-target pool: %dx%d", rw, rh, ow, oh, (ow + 1) / 2,
-                        (oh + 1) / 2);
-            rw = (ow + 1) / 2;
-            rh = (oh + 1) / 2;
-        }
-        if (const float dyn = r.dyn.load(std::memory_order_relaxed); dyn < 1.0f) {
-            rw = std::max(64, 2 * static_cast<int32_t>(std::lround(rw * static_cast<double>(dyn) / 2)));
-            rh = std::max(64, 2 * static_cast<int32_t>(std::lround(rh * static_cast<double>(dyn) / 2)));
-        }
-        // [nvn] dynres_host: at the output size the game draws into its scene depth and G-buffer again after the upscaler, so the host could
-        // not scale them; a little under it the game keeps its own output-size targets (inside DLSS's DLAA range).
-        // The November version of [nvn] dynres did the same (dc06f124).
-        const bool host_dyn = r.host_cut.load(std::memory_order_relaxed);
-        if (host_dyn && i == 0) nxrt::gfx::tuning().dynres_host_comp.store(1.0f, std::memory_order_relaxed);   // set again below when nudged
-        if (host_dyn && r.out_w > 0 && rw == ow && rh == oh) {   // [nvn] dynres needs [fefw] output
-            // 8 pixels under on each side keeps the sizes multiples of 8 when the output's are: the game's half- and quarter-size passes
-            // need whole blocks (3840x2160 -> 3832x2152; 1/120, 3808x2142, gave an odd half height). Under 1080 lines 8 is more than
-            // DLSS's DLAA range allows (about 1%): there the cut is the largest even number of pixels within 1/120 (720p: 6).
-            const int32_t cut = oh >= 1080 ? 8 : std::max(2, (oh / 120) & ~1);
-            rw -= cut, rh -= cut;
-            if (i == 0)   // scales under 1 are of the output (the larger ratio: half scale stays at least half the output on both sides)
-                nxrt::gfx::tuning().dynres_host_comp.store(std::max(static_cast<float>(ow) / static_cast<float>(rw), static_cast<float>(oh) / static_cast<float>(rh)),
-                                                           std::memory_order_relaxed);
-            if (first && i == 0) NXLOG_I(kTag, "[dynres] host: render %dx%d, a little under the output %dx%d (the scene's targets must differ from the output's)", rw, rh, ow, oh);
-        }
-        if (r.nudge && rh >= 128) rh -= 2;
+        const RenderSize size = render_size(r, v, rp().extended.load(), first, i == 0);
+        const int ow = size.output_w, oh = size.output_h, rw = size.render_w, rh = size.render_h;
         const int32_t sizes[4] = {ow, oh, rw, rh};
         std::memcpy(reinterpret_cast<void*>(cfg[i]), sizes, sizeof sizes);
         if (r.shadow > 0) std::memcpy(reinterpret_cast<void*>(cfg[i] + kShadow), &r.shadow, 4);
@@ -567,15 +577,16 @@ void apply(Res& r) {
     }
 }
 
-// [nvn] dynres (render thread): the game renders at `scale` of the configured render size from its next frame on.
-void dynres_apply(float scale) {
-    Res& r = rs();
+// The game reads and clears its settings flag in separate calls. Request the rebuild on the main thread
+// outside that interval. Coalesce steps while it is busy, including a return to full size when switched off.
+void dynres_apply(float scale) { rs().dyn.request(std::clamp(scale, 0.25f, 1.0f)); }
+
+void apply_step(Res& r, float scale) {
     uint64_t got = 0, gfx = 0;
     int32_t cur[2] = {0, 0};
     if (mem::is_mapped(r.base + kGraphicsGot, 8)) std::memcpy(&got, reinterpret_cast<const void*>(r.base + kGraphicsGot), 8);
     if (got && mem::is_mapped(got, 8)) std::memcpy(&gfx, reinterpret_cast<const void*>(got), 8);
     if (gfx && mem::is_mapped(gfx + kCurRender, 8)) std::memcpy(cur, reinterpret_cast<const void*>(gfx + kCurRender), 8);
-    r.dyn.store(std::clamp(scale, 0.25f, 1.0f));
     apply(r);
     uint64_t c0 = config_data(r, 0);
     int32_t want[4] = {0, 0, 0, 0};
@@ -614,12 +625,66 @@ void get_current_graphics_scale(::Ctx* c) {
 
 bool res_rt_pool_extended() { return rp().extended.load(); }
 
+// The graphics object keeps the output directly after the current render size. Accept only a size
+// from the game's original profiles. Until a profile is active, use the largest Console output.
+static void console_profile(int32_t* profile) {
+    profile[0] = 2560;
+    profile[1] = 1440;
+    Res& live = rs();
+    std::lock_guard<std::mutex> lk(live.mu);
+    if (live.out_w || !live.have_orig) return;
+    uint64_t got = 0, gfx = 0;
+    if (mem::is_mapped(live.base + kGraphicsGot, 8)) std::memcpy(&got, reinterpret_cast<const void*>(live.base + kGraphicsGot), 8);
+    if (got && mem::is_mapped(got, 8)) std::memcpy(&gfx, reinterpret_cast<const void*>(got), 8);
+    int32_t out[2] = {};
+    const uint64_t address = gfx + kCurRender + sizeof out;
+    if (!gfx || !mem::is_mapped(address, sizeof out)) return;
+    std::memcpy(out, reinterpret_cast<const void*>(address), sizeof out);
+    if (out[0] < 64 || out[1] < 64) return;
+    for (const auto& saved : live.orig) {
+        if (std::memcmp(saved, out, sizeof out)) continue;
+        std::memcpy(profile, out, sizeof out);
+        return;
+    }
+}
+
+RenderSize res_preview(bool extended) {
+    Res r;
+    std::string wide = config_get_str("fefw", "ultrawide", "auto");
+    for (char& ch : wide) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    read_output(r, wide != "off" && wide != "false" && wide != "no" && wide != "0", false);
+    read_live_options(r);
+    if (r.out_w < 64 || r.out_h < 64) {
+        if (!r.render_w) return {};
+        int32_t profile[4] = {};
+        console_profile(profile);
+        auto fixed = render_size(r, profile, extended, false, false);
+        fixed.output_w = fixed.output_h = 0;   // the game chooses its profile again at startup
+        return fixed;
+    }
+    r.host_cut.store(config_get_bool("nvn", "dynres", false) && host_wanted());
+    const int32_t original[4] = {};
+    return render_size(r, original, extended, false, false);
+}
+
+void res_live_apply(bool force) {
+    if (rs().base) rs().changes.request(force);
+}
+
+bool res_dynres_live(bool on) {
+    Res& r = rs();
+    if (on && r.out_w <= 0) {
+        NXLOG_W(kTag, "[live] dynamic resolution needs an Output Size other than the console's: off until one is set and the game restarted");
+        return false;
+    }
+    if (r.base) r.changes.toggle(on);
+    return true;
+}
+
 // The menu changed [fefw] render_ratio, shadow_size or quality (main thread): the configs are rewritten and the game is asked to pick its
 // config again, as dynres does. The game only rebuilds when the render size changed, so for shadows and quality (`force`) the height goes two
 // rows short now and back a few frames later (res_frame): two rebuilds, each a short hitch.
-void res_live_apply(bool force) {
-    Res& r = rs();
-    if (!r.base) return;
+static void apply_menu(Res& r, bool force) {
     {
         std::lock_guard<std::mutex> lk(r.mu);
         read_live_options(r);
@@ -641,8 +706,10 @@ void res_live_apply(bool force) {
 }
 
 bool render_size_landed(Res& r);
+static void apply_toggle(Res& r, bool on);
 void res_frame() {
     Res& r = rs();
+    if (r.dyn.begin_frame()) apply_step(r, r.dyn.current());
     // [test] dynres_toggle_s: dynamic resolution switched on and off every N seconds through the menu's own path (testing the live switch)
     static const int64_t toggle_s = config_get_int("test", "dynres_toggle_s", 0);
     if (toggle_s > 0) {
@@ -655,23 +722,20 @@ void res_frame() {
             res_dynres_live(on);
         }
     }
-    if (r.dynres_wait.load(std::memory_order_relaxed) > 0) {   // [nvn] dynres_host turned on from the menu
-        std::lock_guard<std::mutex> live(r.live_mu);
-        if (const int w = r.dynres_wait.load(std::memory_order_relaxed); w > 0) {   // 0: turned off meanwhile
-            if (render_size_landed(r)) {
-                r.dynres_wait.store(0);
-                nxrt::nvn::backend_dynres_enable(&dynres_apply);
-                nxrt::nvn::backend_dynres_on(true);
-                NXLOG_I(kTag, "[live] dynamic resolution on: the game renders at the cut size (after %d frames)", w);
-            } else {
-                r.dynres_wait.store(w + 1);
-                if (w % 600 == 0) {   // the game did not take the rebuild (its render configs not there, or not consumed): ask again
-                    apply(r);
-                    const bool asked = ask_rebuild(r);
-                    NXLOG_W(kTag, "[live] dynamic resolution still waits for the game to render at the cut size (%d frames): %s", w,
-                            asked ? "the rebuild asked again" : "the game's render configs are not there yet");
-                }
-            }
+    const auto edit = r.changes.take_edit();
+    if (edit != ResolutionChanges::None) apply_menu(r, edit == ResolutionChanges::Force);
+    if (const int toggle = r.changes.take_toggle(); toggle >= 0) apply_toggle(r, toggle != 0);
+    if (const int w = r.dynres_wait; w > 0) {
+        if (render_size_landed(r)) {
+            r.dynres_wait = 0;
+            nxrt::nvn::backend_dynres_on(true);   // first: the render thread takes both over together
+            nxrt::nvn::backend_dynres_enable(&dynres_apply);
+            NXLOG_I(kTag, "[live] dynamic resolution on: the game renders at the cut size (after %d frames)", w);
+        } else if (++r.dynres_wait % 600 == 0) {
+            apply(r);
+            const bool asked = ask_rebuild(r);
+            NXLOG_W(kTag, "[live] dynamic resolution still waits for the game to render at the cut size (%d frames): %s", r.dynres_wait,
+                    asked ? "the rebuild asked again" : "the game's render configs are not there yet");
         }
     }
     if (r.nudge_frames.load(std::memory_order_relaxed) <= 0 || r.nudge_frames.fetch_sub(1) != 1) return;
@@ -684,19 +748,12 @@ void res_frame() {
     NXLOG_I(kTag, "[live] the render height is back: the second rebuild");
 }
 
-// [nvn] dynres switched in the menu. It needs [fefw] output (the six render configs then share one size).
-bool res_dynres_live(bool on) {
-    Res& r = rs();
-    std::lock_guard<std::mutex> live(r.live_mu);
+static void apply_toggle(Res& r, bool on) {
     if (!on) {
-        r.dynres_wait.store(0);
+        r.dynres_wait = 0;
         nxrt::nvn::backend_dynres_on(false);
         NXLOG_I(kTag, "[live] dynamic resolution off: the render size goes back to the configured one");
-        return true;
-    }
-    if (r.out_w <= 0) {
-        NXLOG_W(kTag, "[live] dynamic resolution needs an Output Size other than the console's: off until one is set and the game restarted");
-        return false;
+        return;
     }
     // [nvn] dynres_host: the render size is cut first (one game rebuild); dynamic resolution starts in res_frame once the game renders at
     // it, so the host never sees the scene's targets at the output size (they would be taken for output-side ones) and DLSS never gets a
@@ -710,15 +767,14 @@ bool res_dynres_live(bool on) {
                     asked ? " (a rebuild when the size changed)" : ": the game's render configs are not there yet");
         }
         if (!render_size_landed(r)) {   // also when it was turned off and on again before the rebuild landed
-            r.dynres_wait.store(1);
-            return true;
+            r.dynres_wait = 1;
+            return;
         }
-        r.dynres_wait.store(0);
+        r.dynres_wait = 0;
     }
     nxrt::nvn::backend_dynres_enable(&dynres_apply);
     nxrt::nvn::backend_dynres_on(true);
     NXLOG_I(kTag, "[live] dynamic resolution on");
-    return true;
 }
 
 // The game renders at the size its configs ask for (w, h of config 0): a rebuild asked for has landed.
