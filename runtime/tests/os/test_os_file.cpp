@@ -211,3 +211,27 @@ NXTEST(try_read_tells_error_from_eof) {
 #endif
     file_close(f);
 }
+
+NXTEST(create_truncates_and_syncs) {
+    std::string path = utf8_of(fs::temp_directory_path() / ("nxrt_os_create_test_" + std::to_string(process_id()) + ".bin"));
+    fs::remove(path);
+    File* f = file_create(path);
+    REQUIRE(f != nullptr);
+    CHECK_EQ(file_write_at(f, 0, "0123456789", 10), size_t(10));
+    CHECK(file_sync(f));
+    file_close(f);
+    f = file_create(path);   // an existing file is emptied
+    REQUIRE(f != nullptr);
+    uint64_t sz = 1;
+    REQUIRE(file_size(f, &sz));
+    CHECK_EQ(sz, uint64_t(0));
+    CHECK_EQ(file_write_at(f, 4, "ab", 2), size_t(2));
+    CHECK(file_sync(f));
+    file_close(f);
+    File* r = file_open_read(path);
+    REQUIRE(r != nullptr);
+    REQUIRE(file_size(r, &sz));
+    CHECK_EQ(sz, uint64_t(6));
+    file_close(r);
+    fs::remove(path);
+}

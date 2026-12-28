@@ -11,7 +11,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `fefw_fma.c` (247) fma and fmaf for the compatible build of fefw.exe (processors without FMA3: tools/build/fefw_build.py, variant "compat").
 - `fefw_hle.cpp` (2035) Native routines that the lifted game code calls in place of a lifted guest function (GameConfig.inline_replace bodies;
 - `fefw_hle_build.h` (58) The addresses of main that fefw_hle.cpp uses, and the build ID itself (fefw_stub.cpp), for each supported build of main (recomp/games/fefw/config.py BUILDS).
-- `fefw_main.cpp` (1083) ObeliskChamber.exe: Fire Emblem: Fortune's Weave (Switch 2, 04007EF01F8AE000, update 131072 or 1.2.0) as a native Windows process.
+- `fefw_main.cpp` (1085) ObeliskChamber.exe: Fire Emblem: Fortune's Weave (Switch 2, 04007EF01F8AE000, update 131072 or 1.2.0) as a native Windows process.
 - `fefw_rt_api.h` (75) The one call between fefw.exe (linked on the player's PC: the lifted game libraries + fefw_stub.cpp) and fefw_rt.dll (the runtime, shipped prebuilt with no game code).
 - `fefw_stub.cpp` (56) fefw.exe of the release package: built on the player's PC (tools/build/fefw_build.py, bundled Zig) from this file and the six libraries lifted out of their own dump.
 
@@ -51,8 +51,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `experimental.js` (34) Experimental features: the off-by-default switches of runtime/docs/experimental.json, imported at build time, so the launcher's Settings > Experimental tab, the Play page's chip...
 - `gameart.js` (349) The launcher drawn with the game's own menu art, read from the player's own game files when the launcher starts (Settings, Launcher, "Use the game's assets").
 - `i18n.js` (100)
-- `main.js` (170)
-- `menu.js` (388) Game-menu behaviour for the launcher: a cursor that follows the focus, the arrow keys and a controller to move it, confirm and back, tabs on Q / E (L / R on a pad), the help box...
+- `main.js` (171)
+- `menu.js` (396) Game-menu behaviour for the launcher: a cursor that follows the focus, the arrow keys and a controller to move it, confirm and back, tabs on Q / E (L / R on a pad), the help box...
 - `rusttext.js` (184)
 - `update.js` (29)
 - `util.js` (44)
@@ -68,10 +68,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `diskspace.rs` (72) Free disk space and whether a folder can be written, for the Setup and Play pages' warnings: Set up needs about 30 GB free the first time (README), and a launcher unpacked into ...
 - `dump.rs` (516) Checks the player's own decrypted dump. Read-only: nothing here writes to the dump.
 - `handheld.rs` (73) Whether this PC is a gaming handheld, so a first Set up can pick the Handheld graphics preset (settings.rs).
-- `ini.rs` (281) A careful line editor for the runtime's ini files (ObeliskChamber.ini, controls.ini).
+- `ini.rs` (290) A careful line editor for the runtime's ini files (ObeliskChamber.ini, controls.ini).
 - `layout.rs` (216) Each supported update of the game keeps its own saves, save backups and mods: the newest update (1.2.0) uses the plain folders (`save`, `save-backups`, `mods`), an older one the...
 - `locale.rs` (112) Language packs: plain data files next to the launcher, `<launcher folder>/locales/<code>.json`.
-- `main.rs` (1671) Launcher for the fefw recomp (ObeliskChamber.exe).
+- `main.rs` (1682) Launcher for the fefw recomp (ObeliskChamber.exe).
 - `mod_browse.rs` (872) The Mods page's Browse tab: mods from GameBanana's public apiv11 for Fire Emblem: Fortune's Weave (game 26274), and optionally a curated JSON list (the launcher's `mods_registry...
 - `mod_install.rs` (1881) Installing a mod from an archive (.zip, .7z) or a folder into mods/, for the Mods page.
 - `mods.rs` (1101) The launcher's Mods page: the installed mods as the game finds them, their parts, their RomFS clashes, and the changes a player makes to them (switch a part on or off, change wh...
@@ -81,7 +81,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `preflight.rs` (337) What Set up looks at or holds while it runs: the PC stays awake, and before the long build the player is warned about what would only show after it (no Vulkan 1.3 graphics card,...
 - `prepare.rs` (366) `ObeliskChamber-launcher.exe --prepare --game <dump folder or .nup>`: Set up without a window, for RecompLauncher (recomplauncher.json at the top of the release;
 - `saves.rs` (996) Save backups: copies of the game's save folder in `save-backups/` of the run folder, made by the launcher before Play when something changed (the first Play, a new launcher vers...
-- `settings.rs` (580) Reads and edits the runtime's ini files in the run folder: ObeliskChamber.ini (every key: runtime/docs/CONFIG.md) and controls.ini (the play-mode file the game writes on its fir...
+- `settings.rs` (584) Reads and edits the runtime's ini files in the run folder: ObeliskChamber.ini (every key: runtime/docs/CONFIG.md) and controls.ini (the play-mode file the game writes on its fir...
 - `setup.rs` (2071) First-run setup from a source checkout. The repository ships no game code: every step runs one of the repository's own scripts on the player's PC, against the player's own dump,...
 - `steam.rs` (534) Linux: adds ObeliskChamber.exe to Steam as a non-Steam game (userdata/<account>/config/shortcuts.vdf), so it can be started from Steam and from the Steam Deck's Game Mode.
 - `trinity.rs` (707) Trinity Core (XiØN's shared plugin layer, github.com/XiONDiGiTaL/Trinity) as a bundled code mod with updates.
@@ -89,16 +89,16 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## launcher/src/locales
 
-- `en.js` (788) English: the source text. Every key here is the fallback for the other packs.
-- `zh.js` (786) 简体中文。键与 en.js 一一对应；缺的键回退英文，不会显示原始 key。
+- `en.js` (792) English: the source text. Every key here is the fallback for the other packs.
+- `zh.js` (790) 简体中文。键与 en.js 一一对应；缺的键回退英文，不会显示原始 key。
 
 ## launcher/src/pages
 
 - `about.js` (161)
 - `mods.js` (826)
 - `play.js` (210)
-- `settings.js` (732)
-- `setup.js` (304)
+- `settings.js` (741)
+- `setup.js` (305)
 - `trinity.js` (92) The launcher's Trinity page (ours; see ../trinity/README.md).
 
 ## launcher/src/trinity
@@ -164,7 +164,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `audio_sink.h` (192) Host audio output for the audio services (S3c).
 - `boot_gpu.h` (15) [boot] gpu_thread (C1, a shorter start): the graphics device, the renderer and the NVN back end are made on their own thread while the main thread loads and links the game's mod...
 - `boot_timeline.h` (13) Start-up timeline (M4): the moments of a start, in seconds since the log began, gathered into one log line at the first presented frame, with the longest step named.
-- `config.h` (70) Configuration: an ini file plus environment-variable switches.
+- `config.h` (76) Configuration: an ini file plus environment-variable switches.
 - `cpu_info.h` (58) The host processor for the F1 menu's Debug page and the log: what it is (read once) and how busy the game keeps it (sampled).
 - `cpu_limit.h` (19) "Potato mode" for performance tests (M5, Road to 0.4.0): [sched] cpu_limit = N holds the whole process to N physical cores, so a fast PC runs the game the way a small one would.
 - `diag.h` (172) Diagnostics: crash report ("HOST EXCEPTION"), thread registry, recent-file ring, freeze watchdog.
@@ -189,7 +189,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `input_source.h` (144) Where the hid service gets its controller state from (S3c).
 - `ipc.h` (141) HIPC/CMIF service framework: sessions, domains, the service base class, the service registry, the `sm:` service manager and stub services that log every command and answer with ...
 - `jc2_mouse.h` (72) Switch 2 Joy-Con 2 mouse ("Nmouse" / "Jcms") from the PC mouse.
-- `kernel.h` (212) A small Horizon kernel: result codes, kernel objects and the handle table, guest threads (one Win32 thread per guest thread, console core model), and the 19.2 MHz system tick.
+- `kernel.h` (217) A small Horizon kernel: result codes, kernel objects and the handle table, guest threads (one host thread per guest thread, console core model), and the 19.2 MHz system tick.
 - `log.h` (63) Leveled logging to a file (and optionally stderr).
 - `lowlat.h` (108) Low-latency modes (S14): NVIDIA Reflex through VK_NV_low_latency2 and AMD Anti-Lag 2 through VK_AMD_anti_lag.
 - `memguard.h` (42) Memory guard: a background thread polls the process's private commit (PrivateUsage);
@@ -253,10 +253,17 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## runtime/include/nxrt/os
 
-- `file.h` (44) nxrt::os files: handle-based I/O with UTF-8 paths and explicit offsets (ReadFile/WriteFile with OVERLAPPED offsets / pread, pwrite), so concurrent readers need no seek lock.
-- `proc.h` (17) nxrt::os processes: this process's id, whether another one still runs, and a lock shared between processes.
-- `thread.h` (10) nxrt::os threads: so far only the calling thread's system id.
-- `time.h` (12) nxrt::os time: a monotonic tick counter (QueryPerformanceCounter / clock_gettime(CLOCK_MONOTONIC) in ns) and a plain sleep.
+- `dynlib.h` (18) nxrt::os dynamic libraries: LoadLibrary / dlopen with UTF-8 paths or bare names (searched by the platform loader).
+- `fault.h` (48) nxrt::os memory-fault dispatch: one place that owns the process's access-violation hook (Windows vectored exception handler, POSIX SIGSEGV/SIGBUS sigaction) and calls the regist...
+- `file.h` (48) nxrt::os files: handle-based I/O with UTF-8 paths and explicit offsets (ReadFile/WriteFile with OVERLAPPED offsets / pread, pwrite), so concurrent readers need no seek lock.
+- `futex.h` (15) nxrt::os futex: wait on a 32-bit word until it changes (WaitOnAddress / FUTEX_WAIT_PRIVATE) and wake waiters.
+- `lock.h` (134) Inline lock and condition variable types for the runtime's hot paths (the kernel lock, guest sync objects, write tracking).
+- `os.h` (13) nxrt::os: the portability layer under the runtime (docs: one header per area, a Windows implementation in src/os/win and a POSIX one in src/os/posix).
+- `proc.h` (83) nxrt::os process facts: executable path, memory use (psapi / /proc/self/status), CPU count, process id, environment.
+- `spawn.h` (35) nxrt::os child processes: start an executable with arguments, extra environment variables, a working directory and an optional CPU affinity, wait for it with a timeout, kill it.
+- `thread.h` (98) nxrt::os threads: native threads with a chosen stack size, names, priorities and affinity (Windows CreateThread + SetThreadPriority, POSIX pthreads + nice values).
+- `time.h` (19) nxrt::os time: a monotonic tick counter (QueryPerformanceCounter / clock_gettime(CLOCK_MONOTONIC) in ns) and a precise sleep to a deadline (high-resolution waitable timer / cloc...
+- `vm.h` (89) nxrt::os virtual memory: the host side of the guest address space (memory.h: guest pointers are host pointers).
 
 ## runtime/src
 
@@ -291,7 +298,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## runtime/src/diag
 
 - `boot_timeline.cpp` (65) Start-up timeline (M4, nxrt/boot_timeline.h).
-- `config.cpp` (601)
+- `config.cpp` (556)
 - `cpu_info.cpp` (304) The host processor: what it is and how busy the game keeps it (nxrt/cpu_info.h).
 - `crash.cpp` (704) Crash handler (declared in nxrt/diag.h): an unhandled-exception filter that writes the "HOST EXCEPTION" report, plus a vectored handler that catches stack overflow on a fresh he...
 - `experimental.cpp` (179) Experimental features (nxrt/experimental.h): the table from docs/experimental.json, what is on now, the start-up log line, the freeze dump and crash report lines, and <exe>_gpu....
@@ -301,7 +308,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `gauge.cpp` (1106) Gauges and the soak sampler (declared in nxrt/gauge.h).
 - `gpu_diag.cpp` (271) GPU failure diagnostics (declared in nxrt/diag.h), from metrist38's fefw-recomp #100: - the first unexpected Vulkan result, and apart from it the first VK_ERROR_DEVICE_LOST, so ...
 - `guest_snapshot.cpp` (158) A copy of the guest's memory in a file (nxrt/guest_snapshot.h).
-- `ini_merge.cpp` (245) Writing a player's ini back without losing what they wrote (nxrt/config.h ini_merge;
+- `ini_merge.cpp` (293) Writing a player's ini back without losing what they wrote (nxrt/config.h ini_merge;
 - `log.cpp` (471)
 - `memguard.cpp` (289)
 - `minidump.cpp` (148) [diag] minidump (declared in nxrt/diag.h): a Windows minidump of a crash (crash.cpp) or a freeze (watchdog.cpp) beside its text report.
@@ -466,14 +473,14 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_present.cpp` (285) nvnQueuePresentTexture: the window texture is drawn into the Renderer's frame (swapchain or headless image) and presented.
 - `nvn_present_pass.cpp` (251) Present pass (declarations in nvn_present_pass.h): one graphics pipeline with dynamic rendering, a linear and a nearest sampler, and a ring of descriptor sets.
 - `nvn_present_pass.h` (56) Present pass of the NVN-on-Vulkan back end: draws a game's window texture (a VkImageView in SHADER_READ_ONLY_OPTIMAL) onto a destination image (the swapchain image or the headle...
-- `nvn_prewarm.cpp` (1289) Pipeline prewarm (S10). A graphics pipeline is created the first time a draw needs its combination of shaders and baked state, and on the real GPU that costs from a few to a few...
+- `nvn_prewarm.cpp` (1300) Pipeline prewarm (S10). A graphics pipeline is created the first time a draw needs its combination of shaders and baked state, and on the real GPU that costs from a few to a few...
 - `nvn_proven.h` (23) How far the graphics card really is. After a failed submission the render thread signals the timeline itself, so that nobody waits for ever: the value then says nothing about ea...
 - `nvn_register.cpp` (32)
 - `nvn_replay.cpp` (8485) The command list interpreter of the NVN back end (render thread).
 - `nvn_residency.cpp` (301) Texture residency: the pool feedback marks (nvn_residency.h).
 - `nvn_residency.h` (79) Texture residency ([gfx] residency, #133, #116, #123, #137): which textures the shaders still sample, and the video memory of the ones they stopped sampling given back while thi...
-- `nvn_shaders.cpp` (1964) Also: the reflection of Wonder's runtime/src/nvn/nvn_spirv_reflect.cpp is in this file too (one source file builds it).
-- `nvn_shaders.h` (424) NVN shader stages -> the SPIR-V translated offline (SuperMarioWonderRecomp docs/nvn/TRANSLATOR.md, "Runtime side").
+- `nvn_shaders.cpp` (1977) Also: the reflection of Wonder's runtime/src/nvn/nvn_spirv_reflect.cpp is in this file too (one source file builds it).
+- `nvn_shaders.h` (430) NVN shader stages -> the SPIR-V translated offline (SuperMarioWonderRecomp docs/nvn/TRANSLATOR.md, "Runtime side").
 - `nvn_spirv_patch.cpp` (1737) SPIR-V rewrites (declarations in nvn_spirv_patch.h).
 - `nvn_spirv_patch.h` (145) SPIR-V rewrites the back end applies to the translated shaders when it builds a pipeline (render thread).
 - `nvn_subgroup.h` (55)
@@ -594,10 +601,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `pad_map.h` (45) Play mode: from a gamepad as SDL reports it to the Switch pad the game expects.
 - `pad_orient.cpp` (101) Play mode pad orientation, see pad_orient.h.
 - `pad_orient.h` (20) Play mode: the pad's orientation from its gyro and accelerometer.
-- `play.cpp` (1738) Play mode: the glue. See include/nxrt/play.h for the start-up order and docs/S8.md for the design.
+- `play.cpp` (1771) Play mode: the glue. See include/nxrt/play.h for the start-up order and docs/S8.md for the design.
 - `play_camlook.cpp` (73) Play mode camera look maths, see play_camlook.h.
 - `play_camlook.h` (39) Play mode: mouse look that moves a camera and not the player's body.
-- `play_config.cpp` (1192) Play mode: factory settings and the settings file (reader and writer).
+- `play_config.cpp` (1318) Play mode: factory settings and the settings file (reader and writer).
 - `play_display.cpp` (108) Display options of play mode: see play_display.h.
 - `play_display.h` (51) Display options of play mode (S10): internal resolution, aspect ratio, field of view, dynamic resolution, filtering and post effects.
 - `play_engine.cpp` (349) Play mode binding engine, see play_engine.h for the rules.
@@ -610,7 +617,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `play_selftest.h` (67) Play mode self-test: a tiny scripted driver for the window, used by the oracles (tools/test/suites/play.toml).
 - `play_tweaks.h` (200) [tweaks] in controls.ini: optional looks the player can change, all off by default (the game's own look).
 - `play_types.cpp` (401) Play mode: names and parsers for contexts, triggers, actions, Switch outputs and inputs.
-- `play_types.h` (392) Play mode (S8): the data model shared by the settings file, the binding engine and the settings page.
+- `play_types.h` (398) Play mode (S8): the data model shared by the settings file, the binding engine and the settings page.
 - `play_ui.cpp` (1550) Play mode settings page: the "Controls" window of the F1 overlay.
 - `play_ui.h` (63) Play mode: the settings page (the "Controls" window of the F1 overlay).
 - `play_ui_about.cpp` (112) The About page of the F1 settings menu (play_ui.h draw_about_page): which build this is and where the files in use are.
@@ -631,23 +638,23 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## runtime/src/kernel
 
-- `busy_mutex.cpp` (79) nn::os::LockBusyMutex as host code (S15, debug note 240).
-- `cpu_limit.cpp` (121) [sched] cpu_limit: the process held to N physical cores for performance tests (nxrt/cpu_limit.h).
-- `handles.cpp` (98) Kernel handle table (include/nxrt/kernel.h).
-- `host_place.cpp` (131) Placement of the runtime's own busy host threads next to the console core model (notes/threads.md).
-- `kernel_internal.h` (43) Internal to src/kernel: state shared by thread.cpp, kernel_sync.cpp and svc_thread.cpp.
-- `kernel_sync.cpp` (793) Kernel-level synchronisation with the semantics of the Horizon SVCs: ArbitrateLock/Unlock (guest mutex words), WaitProcessWideKeyAtomic/SignalProcessWideKey (condition variables...
-- `occupancy.cpp` (329) [kernel] occupancy = <seconds> (diagnostic, off by default;
-- `sched.cpp` (395) Console core model. The application cores of the console (3 on Switch 1, 6 on Switch 2) are as many host processors;
-- `starvation_guard.cpp` (329) Aging for guest threads that the host scheduler leaves ready but never runs (S20, debug note 422).
-- `svc.cpp` (303) SVC table and dispatcher (see include/nxrt/svc.h).
-- `svc_info.cpp` (283) Info SVCs (include/nxrt/svc.h): GetInfo 0x29, GetSystemInfo 0x6F, GetResourceLimitLimitValue 0x30, GetResourceLimitCurrentValue 0x31, GetResourceLimitPeakValue 0x37, GetProcessI...
+- `busy_mutex.cpp` (78) nn::os::LockBusyMutex as host code (S15, debug note 240).
+- `cpu_limit.cpp` (96) [sched] cpu_limit: the process held to N physical cores for performance tests (nxrt/cpu_limit.h).
+- `handles.cpp` (99) Kernel handle table (include/nxrt/kernel.h).
+- `host_place.cpp` (139) Placement of the runtime's own busy host threads next to the console core model (notes/threads.md).
+- `kernel_internal.h` (80) Internal to src/kernel: state shared by thread.cpp, kernel_sync.cpp and svc_thread.cpp.
+- `kernel_sync.cpp` (809) Kernel-level synchronisation with the semantics of the Horizon SVCs: ArbitrateLock/Unlock (guest mutex words), WaitProcessWideKeyAtomic/SignalProcessWideKey (condition variables...
+- `occupancy.cpp` (321) [kernel] occupancy = <seconds> (diagnostic, off by default;
+- `sched.cpp` (439) Console core model. The application cores of the console (3 on Switch 1, 6 on Switch 2) are as many host processors;
+- `starvation_guard.cpp` (454) Aging for guest threads that the host scheduler leaves ready but never runs (S20, debug note 422).
+- `svc.cpp` (311) SVC table and dispatcher (see include/nxrt/svc.h).
+- `svc_info.cpp` (303) Info SVCs (include/nxrt/svc.h): GetInfo 0x29, GetSystemInfo 0x6F, GetResourceLimitLimitValue 0x30, GetResourceLimitCurrentValue 0x31, GetResourceLimitPeakValue 0x37, GetProcessI...
 - `svc_ipc.cpp` (40) IPC SVCs: ConnectToNamedPort (0x1F), SendSyncRequest (0x21), SendSyncRequestWithUserBuffer (0x22).
 - `svc_memory.cpp` (893) Memory SVC group (include/nxrt/svc.h): heap, MapMemory/UnmapMemory, QueryMemory, permission and attribute calls, shared, transfer and physical memory views in the alias region.
 - `svc_thread.cpp` (280) Thread, event, synchronisation, time and diagnostic SVCs.
-- `thread.cpp` (291) Guest threads: one Win32 thread per guest thread, a TLS region per thread (TPIDRRO_EL0) and a static TLS block (TPIDR_EL0).
+- `thread.cpp` (362) Guest threads: one host thread per guest thread (CreateThread on Windows, pthreads on Linux), a TLS region per thread (TPIDRRO_EL0) and a static TLS block (TPIDR_EL0).
 - `thread_diag.cpp` (217) [kernel] thread_log (diagnostic, off by default): how a game sizes its thread pools.
-- `time.cpp` (89) System tick and high-resolution sleep. Pattern from smo-recomp runtime/os/os_threads.c sleep_ns and SuperMarioWonderRecomp kernel.cpp system_tick.
+- `time.cpp` (73) System tick and high-resolution sleep. Pattern from smo-recomp runtime/os/os_threads.c sleep_ns and SuperMarioWonderRecomp kernel.cpp system_tick.
 
 ## runtime/src/loader
 
@@ -671,22 +678,31 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## runtime/src/os
 
-- `sync.cpp` (594) Guest-address keyed sync objects. Contract and design: include/nxrt/sync.h.
+- `sync.cpp` (586) Guest-address keyed sync objects. Contract and design: include/nxrt/sync.h.
 
 ## runtime/src/os/posix
 
-- `file.cpp` (124) nxrt::os files on Linux: open(2) with O_CLOEXEC, pread/pwrite looped over short transfers and EINTR, fsync, statx for the times.
-- `proc.cpp` (46) nxrt::os processes on Linux: kill(pid, 0) for liveness, flock(2) on a file in the temp folder for the lock.
-- `thread.cpp` (12) nxrt::os threads on Linux.
-- `time.cpp` (28) nxrt::os time on Linux: clock_gettime(CLOCK_MONOTONIC) in nanoseconds and nanosleep.
+- `dynlib.cpp` (33) nxrt::os dynamic libraries on Linux: dlopen(RTLD_NOW / RTLD_LOCAL) / dlsym / dlclose;
+- `fault.cpp` (219) nxrt::os fault dispatch on Linux: one SIGSEGV + SIGBUS sigaction (SA_SIGINFO / SA_ONSTACK / SA_NODEFER) installed on first use.
+- `file.cpp` (127) nxrt::os files on Linux: open(2) with O_CLOEXEC, pread/pwrite looped over short transfers and EINTR, fsync, statx for the times.
+- `futex.cpp` (33) nxrt::os futex on Linux: the futex(2) syscall with FUTEX_WAIT_PRIVATE / FUTEX_WAKE_PRIVATE on the 32-bit word (relative timeout).
+- `proc.cpp` (295) nxrt::os process facts on Linux: /proc/self/exe, /proc/self/status (VmRSS, VmHWM) and getrusage for page faults, sched_getaffinity for the CPU count (honours taskset / cgroup cp...
+- `process_start.h` (19) What a new thread starts with on Linux. The kernel gives it the processors and the nice value of the thread that makes it;
+- `spawn.cpp` (168) nxrt::os child processes on Linux: fork + execve.
+- `thread.cpp` (451) nxrt::os threads on Linux: pthreads with an explicit stack size, names through pthread_setname_np (15 characters), priorities as nice values on the thread's kernel tid (setprior...
+- `time.cpp` (39) nxrt::os time on Linux: CLOCK_MONOTONIC in nanoseconds (frequency 1e9) and clock_nanosleep(TIMER_ABSTIME) for deadline sleeps.
 
 ## runtime/src/os/win
 
-- `file.cpp` (138) nxrt::os files on Windows: CreateFileW with shared read/write/delete, positional ReadFile/WriteFile through an OVERLAPPED that carries only the offset (synchronous handles compl...
-- `proc.cpp` (38) nxrt::os processes on Windows: OpenProcess for liveness, a named mutex for the lock.
-- `thread.cpp` (11) nxrt::os threads on Windows.
-- `time.cpp` (21) nxrt::os time on Windows: QueryPerformanceCounter and Sleep.
-- `win_util.h` (18) Windows-only helpers of the nxrt::os implementation: UTF-8 to UTF-16.
+- `dynlib.cpp` (41) nxrt::os dynamic libraries on Windows: LoadLibraryW (UTF-8 converted), GetProcAddress, FreeLibrary.
+- `fault.cpp` (78) nxrt::os fault dispatch on Windows: two vectored exception handlers (one added "first", one "last", as memory.cpp / write_watch.cpp and crash.cpp do with AddVectoredExceptionHan...
+- `file.cpp` (141) nxrt::os files on Windows: CreateFileW with shared read/write/delete, positional ReadFile/WriteFile through an OVERLAPPED that carries only the offset (synchronous handles compl...
+- `futex.cpp` (18) nxrt::os futex on Windows: WaitOnAddress / WakeByAddressSingle / WakeByAddressAll (synchronization.lib), 4-byte compare.
+- `proc.cpp` (190) nxrt::os process facts on Windows: GetModuleFileNameW, GetProcessMemoryInfo (psapi), GetActiveProcessorCount, the wide environment.
+- `spawn.cpp` (139) nxrt::os child processes on Windows: CreateProcessW with one quoted command line.
+- `thread.cpp` (208) nxrt::os threads on Windows: CreateThread with a stack *reservation* (STACK_SIZE_PARAM_IS_A_RESERVATION, as kernel/thread.cpp does), SetThreadPriority with the THREAD_PRIORITY_*...
+- `time.cpp` (52) nxrt::os time on Windows: QueryPerformanceCounter ticks, and a sleep to a deadline on a per-thread high-resolution waitable timer (CreateWaitableTimerExW CREATE_WAITABLE_TIMER_H...
+- `win_util.h` (52) Windows-only helpers of the nxrt::os implementation: UTF-8 <-> UTF-16 and the nxrt::os::Prot mapping.
 
 ## runtime/src/services
 
@@ -704,7 +720,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `audio_wav.cpp` (293) 16-bit PCM WAV writer (WavWriter) and the tee sink behind [audio] wav_dump (include/nxrt/audio_sink.h).
 - `audio_xaudio2.cpp` (658) XAudio2 host sink (S3c): an AudioSink that plays the guest's interleaved int16 PCM on the output device chosen by [audio] device (the default device unless it names another one).
 - `common.cpp` (619) Shared pieces of the service library: registration, events, shared memory, the title profile and the host folders.
-- `fs.cpp` (1193) fsp-srv (S3c): the file system service of the application.
+- `fs.cpp` (1201) fsp-srv (S3c): the file system service of the application.
 - `fs_romfs.cpp` (1311) Adapted from yuzu src/core/file_sys/fsmitm_romfsbuild.cpp (GPL-2.0-or-later;
 - `fs_romfs.h` (111) A RomFS image synthesised from a host folder: the byte-addressed storage nn::fs::MountRom reads (fsp-srv OpenDataStorageByCurrentProcess returns it as an IStorage;
 - `fs_volume.cpp` (923) Host-folder volumes for fsp-srv; see fs_volume.h for the model.

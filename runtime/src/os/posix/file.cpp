@@ -33,6 +33,8 @@ File* open_file(const std::string& path, int flags) {
 File* file_open_read(const std::string& path) { return open_file(path, O_RDONLY); }
 File* file_open_rw_existing(const std::string& path) { return open_file(path, O_RDWR); }
 File* file_open_rw_new(const std::string& path) { return open_file(path, O_RDWR | O_CREAT | O_EXCL); }
+File* file_open_rw_create(const std::string& path) { return open_file(path, O_RDWR | O_CREAT); }
+File* file_create(const std::string& path) { return open_file(path, O_RDWR | O_CREAT | O_TRUNC); }
 OpenError file_open_error(unsigned long* code) {
     const int err = t_open_error;
     if (code) *code = static_cast<unsigned long>(err);
@@ -81,6 +83,7 @@ bool file_size(File* f, uint64_t* out) {
     return true;
 }
 bool file_resize(File* f, uint64_t size) { return ftruncate(f->fd, static_cast<off_t>(size)) == 0; }
+bool file_sync(File* f) { return file_flush(f); }
 bool file_flush(File* f) {
     while (fsync(f->fd) != 0)
         if (errno != EINTR) return false;

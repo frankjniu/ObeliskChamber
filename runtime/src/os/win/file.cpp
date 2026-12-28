@@ -21,9 +21,9 @@ constexpr size_t kChunk = 0x40000000;
 // The error of this thread's last failed open, taken right after CreateFileW: freeing the path strings afterwards could change GetLastError.
 thread_local DWORD t_open_error = 0;
 
-File* open_file(const std::string& path, DWORD access, DWORD disposition) {
+File* open_file(const std::string& path, DWORD access, DWORD disposition, DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE) {
     const std::wstring w = win::widen(path);
-    HANDLE h = CreateFileW(w.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, disposition,
+    HANDLE h = CreateFileW(w.c_str(), access, share, nullptr, disposition,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         t_open_error = GetLastError();
@@ -44,6 +44,8 @@ OVERLAPPED at_offset(uint64_t off) {
 File* file_open_read(const std::string& path) { return open_file(path, GENERIC_READ, OPEN_EXISTING); }
 File* file_open_rw_existing(const std::string& path) { return open_file(path, GENERIC_READ | GENERIC_WRITE, OPEN_EXISTING); }
 File* file_open_rw_new(const std::string& path) { return open_file(path, GENERIC_READ | GENERIC_WRITE, CREATE_NEW); }
+File* file_open_rw_create(const std::string& path) { return open_file(path, GENERIC_READ | GENERIC_WRITE, OPEN_ALWAYS); }
+File* file_create(const std::string& path) { return open_file(path, GENERIC_READ | GENERIC_WRITE, CREATE_ALWAYS, 0); }
 OpenError file_open_error(unsigned long* code) {
     const DWORD err = t_open_error;
     if (code) *code = err;
@@ -101,6 +103,7 @@ bool file_resize(File* f, uint64_t size) {
     l.QuadPart = static_cast<LONGLONG>(size);
     return SetFilePointerEx(f->h, l, nullptr, FILE_BEGIN) && SetEndOfFile(f->h);
 }
+bool file_sync(File* f) { return FlushFileBuffers(f->h) != 0; }
 bool file_flush(File* f) { return FlushFileBuffers(f->h) != 0; }
 
 bool file_replace(const std::string& from, const std::string& to) {

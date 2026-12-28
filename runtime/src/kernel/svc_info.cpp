@@ -3,8 +3,9 @@
 // Info SVCs (include/nxrt/svc.h): GetInfo 0x29, GetSystemInfo 0x6F, GetResourceLimitLimitValue 0x30, GetResourceLimitCurrentValue 0x31,
 // GetResourceLimitPeakValue 0x37, GetProcessId 0x24, GetThreadId 0x25, GetProcessInfo 0x7C.
 // AArch64 columns per Switchbrew: inputs in x1.., result in w0, outputs in x1.
+#ifdef _WIN32
 #include <windows.h>
-
+#endif
 #include "nxrt/game.h"
 #include "nxrt/abi.h"
 #include "nxrt/config.h"
@@ -13,6 +14,7 @@
 #include "nxrt/memory.h"
 #include "nxrt/services.h"
 #include "nxrt/module.h"
+#include "nxrt/os/thread.h"
 #include "nxrt/svc.h"
 
 namespace nxrt {
@@ -60,6 +62,7 @@ uint64_t user_exception_context() {
     return page;
 }
 
+#ifdef _WIN32
 // CPU time a thread has used, in system ticks. Win32 gives kernel + user time in 100 ns units; the split keeps the product in 64 bits.
 uint64_t thread_cpu_ticks(HANDLE h) {
     if (!h) return 0;                                      // thread not started yet
@@ -71,6 +74,18 @@ uint64_t thread_cpu_ticks(HANDLE h) {
     const uint64_t hz = kernel::tick_hz();
     return (t100ns / kUnitsPerSecond) * hz + (t100ns % kUnitsPerSecond) * hz / kUnitsPerSecond;
 }
+
+#else
+// CPU time a thread has used (user + kernel, os::thread_cpu_time_ns), in system ticks; the split keeps the product in 64 bits.
+// `h` null: the calling thread.
+uint64_t thread_cpu_ticks(os::Thread* h) {
+    const uint64_t ns = os::thread_cpu_time_ns(h);
+    constexpr uint64_t kUnitsPerSecond = 1000000000;
+    const uint64_t hz = kernel::tick_hz();
+    return (ns / kUnitsPerSecond) * hz + (ns % kUnitsPerSecond) * hz / kUnitsPerSecond;
+}
+
+#endif
 
 // Returns the result code; `out` receives the value (0 on error).
 uint32_t get_info(uint32_t type, uint32_t handle, uint64_t sub, uint64_t& out) {
@@ -127,7 +142,12 @@ uint32_t get_info(uint32_t type, uint32_t handle, uint64_t sub, uint64_t& out) {
             // nxrt pins each thread to its ideal core: that core reports the total, the other cores report 0.
             if (sub != kSubAllCores && static_cast<int64_t>(sub) != t->ideal_core) return kernel::kOk;
             // The pseudo handle is GetCurrentThread() (the calling thread); any other handle uses the thread's own host handle.
-            out = thread_cpu_ticks(handle == kernel::kPseudoCurrentThread ? GetCurrentThread() : static_cast<HANDLE>(t->host_handle));
+#ifdef _WIN32
+            out = thread_cpu_ticks(handle == kernel::kPseudoCurrentThread ? GetCurrentThread() : t->host_handle);
+#else
+            if (handle == kernel::kPseudoCurrentThread) out = thread_cpu_ticks(nullptr);
+            else if (t->host_handle) out = thread_cpu_ticks(static_cast<os::Thread*>(t->host_handle));   // 0 for a thread not started yet
+#endif
             return kernel::kOk;
         }
         case 28:                                                              // AliasRegionExtraSize (18.0.0+): sub 0
