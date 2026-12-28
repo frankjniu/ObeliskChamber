@@ -489,6 +489,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `mark_inputs.h` (42)
 - `mark_pose.h` (138) Ground marks are binned before the solid pass, so their animated size and turn are needed on the CPU.
+- `own_blurs.cpp` (367) The blurs of movement (own_blurs.h).
 - `own_blurs.h` (62) Our own renderer's blurs that come from movement, not from the camera's lens (that is own_focus.h).
 - `own_capsules.cpp` (63) Our own renderer's contact shadows. Bin the world bounds in the same coordinates as the local lights.
 - `own_card.cpp` (62) What our renderer needs of a graphics card (own_card.h).
@@ -499,7 +500,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_characters_motion.h` (44) The motion of the characters (own_motion.h): each mesh with its matrices of this frame and of the last one.
 - `own_covered.h` (27) How a picture is taken with fewer points, each the mean of the pixels it covers (shaders/covered.glsl): the reads to a point in one direction, and how wide one is.
 - `own_crowd.cpp` (204) Our own renderer's crowds (nxrt/own_crowd.h): one instanced draw of flat pictures for each.
+- `own_effects.cpp` (322) Our own renderer's effects part: the sky with its clouds (nxrt/own_effects.h), drawn after the solid things and only where none is.
+- `own_final.cpp` (1487) Our own renderer's last step (own_final.h).
 - `own_final.h` (159) Our own renderer's last step: the linear scene becomes the picture that is shown, and the split view gets the game's half.
+- `own_focus.cpp` (455) The focus blur (own_focus.h).
 - `own_focus.h` (52) Our own renderer's focus blur: what lies behind the distance the game's camera is focused on gets soft, in some cutscenes also what lies before it.
 - `own_hidden.cpp` (133) Hidden ground drawn independently of grid lines and cursors.
 - `own_hidden.h` (36)
@@ -522,6 +526,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_motion.h` (110) How our own renderer's parts find and draw what moved by itself since the last frame (Part::draw_motion).
 - `own_orders.cpp` (272) The threads that make our pipelines, and what they still have to do (own_orders.h).
 - `own_orders.h` (57) Pipelines that are made by threads of ours, so that nobody who draws waits for the driver.
+- `own_overlay.cpp` (201) The picture of the effects that come after the focus blur (own_overlay.h).
 - `own_overlay.h` (41) Our own renderer's picture for the few effects that come after the focus blur and the upscaler: marks over people's heads, sparks and smoke of close shots.
 - `own_part.h` (430) What our own renderer (own_renderer.h) and its parts share.
 - `own_particle_motion.cpp` (297) Moves particles step by step (own_particle_motion.h).
@@ -539,9 +544,11 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_reading.cpp` (425) The thread that reads the game's scene for our own renderer (nxrt/own_reading.h), and the comparison of two readings.
 - `own_renderer.h` (224) Our own renderer: draws an own::FrameScene (nxrt/own_scene.h) straight to Vulkan.
 - `own_scene.cpp` (390) Our own renderer's switch, its view and the hand-over of scenes from the game's threads to the renderer (nxrt/own_scene.h).
+- `own_seen_copy.cpp` (169)
 - `own_seen_copy.h` (73) The copy of the scene's colour for water that shows it bent (Context::behind_color), made only around where that water is seen.
 - `own_sight_history.h` (47) The game's two histories of the visible area and its enlargement before projection.
 - `own_sky.h` (65) What the sky (own_effects.cpp) and the fog in the last step (own_final.cpp) share: the picture's rays and the scene's unit of light.
+- `own_sky_rim.cpp` (378) Light of the sky over the edges of far things (own_sky_rim.h).
 - `own_sky_rim.h` (49) Light of the sky that comes over the edges of far things (own::SkyRim in nxrt/own_effects.h): the smooth sky where nothing solid is, softened in four sizes.
 - `own_smooth.h` (111) Our own renderer's smooth edges and upscaling, between the linear scene and the last step (own_final.h).
 - `own_spots.cpp` (131)
@@ -555,9 +562,11 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_trace.cpp` (65) The rows of [gfx] own_effects_trace (nxrt/own_trace.h).
 - `own_vk.cpp` (361) Small Vulkan helpers for our own renderer's parts (own_vk.h).
 - `own_vk.h` (146) Small Vulkan helpers for our own renderer's parts.
+- `own_water_history.cpp` (360) The nearest water sheet, its filtered reflection and the preceding forward picture.
 - `own_water_history.h` (57) The water layer supplies coverage and normals.
 - `own_water_view.h` (34) Size and conservative visibility of the water reflection layer.
 - `own_world.cpp` (852) Our own renderer's world part: the solid objects of an own::Scene.
+- `own_world_clear.cpp` (731) The see-through things of the world (own_world_clear.h).
 - `own_world_clear.h` (102) The see-through things of the world part (Scene::clear_draws): water and fog in a mesh, the only kinds that the game has.
 - `own_world_motion.cpp` (185) What moved in the world (own_world_motion.h): the transforms of the last frame's scene, found again by the scene's stable names.
 - `own_world_motion.h` (51) The motion of the world's things that move by themselves, that the wind or a person moves, or that turn to the camera (own_motion.h).
