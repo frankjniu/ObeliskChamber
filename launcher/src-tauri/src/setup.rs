@@ -686,10 +686,28 @@ fn version_results(p: &Paths) -> PathBuf {
     p.spirv().join(format!("results-{}.tsv", shader_key(p)))
 }
 
-/// How many shaders `results` lists as translated whose .spv in `spirv` is missing or empty (an antivirus, a disk cleaner, a
-/// partial copy): the statuses that keep a .spv are the translator's (tools/shaders/harness/Batch.cs KeepsSpv).
-fn missing_spv(spirv: &Path, results: &Path) -> usize {
-    let text = fs::read_to_string(results).unwrap_or_default();
+/// A valid list can have no .spv files (all shaders crashed or were unsupported). It must still have results.
+/// Check the columns used below, allowing the translator to add more columns at the end.
+fn shader_results(path: &Path) -> Option<String> {
+    let text = fs::read_to_string(path).ok()?;
+    let mut rows = text.lines().filter(|line| !line.trim().is_empty()).peekable();
+    if !rows.next()?.split('\t').take(5).eq(["hash", "group", "stage", "stages_using", "status"]) {
+        return None;
+    }
+    rows.peek()?;
+    for row in rows {
+        let mut fields = row.split('\t');
+        if fields.next()?.is_empty() || fields.nth(3)?.is_empty() {
+            return None;
+        }
+    }
+    Some(text)
+}
+
+/// How many shaders the translator kept (tools/shaders/harness/Batch.cs KeepsSpv) whose .spv is missing or empty.
+/// A missing or broken list means the translation itself is incomplete.
+fn missing_spv(spirv: &Path, results: &Path) -> Option<usize> {
+    let text = shader_results(results)?;
     let mut want: std::collections::HashSet<String> = text
         .lines()
         .skip(1)
@@ -703,12 +721,12 @@ fn missing_spv(spirv: &Path, results: &Path) -> usize {
     if let Ok(dir) = fs::read_dir(spirv) {
         for e in dir.flatten() {
             let Ok(name) = e.file_name().into_string() else { continue };
-            if want.contains(&name) && e.metadata().is_ok_and(|m| m.len() > 0) {
+            if want.contains(&name) && e.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
                 want.remove(&name);
             }
         }
     }
-    want.len()
+    Some(want.len())
 }
 
 /// The translated shaders are this dump's: the active ones (the stamp's top level, from this main build or from a stamp of a release
@@ -734,7 +752,7 @@ fn shaders_missing(p: &Paths) -> Option<usize> {
     } else {
         return None;
     };
-    Some(missing_spv(&p.spirv(), &results))
+    missing_spv(&p.spirv(), &results)
 }
 
 /// A switch back to a version translated before: its results.tsv goes back in place (copied only when it differs, so the lighting
@@ -749,9 +767,9 @@ fn use_version_shaders(r: &Runner, p: &Paths) -> Result<(), String> {
         return Ok(());
     }
     let saved = version_results(p);
-    let Ok(want) = fs::read(&saved) else { return Ok(()) };
+    let Some(want) = shader_results(&saved) else { return Ok(()) };
     let live = p.spirv().join("results.tsv");
-    if fs::read(&live).ok().as_deref() != Some(want.as_slice()) {
+    if fs::read(&live).ok().as_deref() != Some(want.as_bytes()) {
         fs::write(&live, &want).map_err(|e| format!("{}: {e}", live.display()))?;
     }
     let rec = v["versions"][&key].clone();
@@ -1299,16 +1317,6 @@ fn corpus_marker(p: &Paths) -> serde_json::Value {
     })
 }
 
-/// Blocks the harness set aside because they crashed the translator (status "crash" in results.tsv).
-fn crashed_shaders(p: &Paths) -> usize {
-    fs::read_to_string(p.spirv().join("results.tsv"))
-        .unwrap_or_default()
-        .lines()
-        .skip(1)
-        .filter(|l| l.split('\t').nth(4) == Some("crash"))
-        .count()
-}
-
 /// Finds the shaders in the romfs and main and translates them to SPIR-V (both modes).
 fn shader_steps(r: &Runner, p: &Paths, jobs: usize, cwd: &Path) -> Result<bool, String> {
     use_version_shaders(r, p)?;
@@ -1391,13 +1399,15 @@ fn translate_shaders(r: &Runner, p: &Paths, jobs: usize, cwd: &Path) -> Result<b
             }
         }
     }
-    let crashed = crashed_shaders(p);
+    let path = p.spirv().join("results.tsv");
+    let results = shader_results(&path).ok_or_else(|| format!("Missing or invalid shader results in {}", path.display()))?;
+    let crashed = results.lines().filter(|l| l.split('\t').nth(4) == Some("crash")).count();
     if crashed > 0 {
         r.log(vec![format!("{crashed} shaders crashed the translator and were left out; the game draws without them (status \"crash\" in {}).",
                            crate::dump::fwd(&p.spirv().join("results.tsv")))]);
     }
     let rec = shader_record(p, crashed);
-    fs::copy(p.spirv().join("results.tsv"), version_results(p)).map_err(|e| format!("{}: {e}", version_results(p).display()))?;
+    fs::write(version_results(p), results).map_err(|e| format!("{}: {e}", version_results(p).display()))?;
     versions.insert(key.clone(), rec.clone());
     let mut stamp = rec;
     stamp["build"] = serde_json::Value::String(key);
@@ -1646,13 +1656,13 @@ mod tests {
         let text = "hash\tgroup\tstage\tstages_using\tstatus\tms\tspv_bytes\n".to_string()
             + &row("aa", "ok") + &row("bb", "ok-retry") + &row("cc", "invalid") + &row("dd", "crash") + &row("ee", "unsupported");
         fs::write(d.join("results.tsv"), text).unwrap();
-        assert_eq!(missing_spv(&d, &d.join("results.tsv")), 3);
+        assert_eq!(missing_spv(&d, &d.join("results.tsv")), Some(3));
         for h in ["aa", "bb", "cc"] {
             fs::write(d.join(format!("{h}.spv")), b"spv!").unwrap();
         }
-        assert_eq!(missing_spv(&d, &d.join("results.tsv")), 0);
+        assert_eq!(missing_spv(&d, &d.join("results.tsv")), Some(0));
         fs::write(d.join("bb.spv"), b"").unwrap();
-        assert_eq!(missing_spv(&d, &d.join("results.tsv")), 1);
+        assert_eq!(missing_spv(&d, &d.join("results.tsv")), Some(1));
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -1811,6 +1821,12 @@ mod tests {
         let shared = Arc::new(Shared::default());
         let (emit, emit_log) = (|_: Progress| {}, |_: Vec<String>| {});
         let r = Runner { shared: &shared, emit: &emit, emit_log: &emit_log, log_file: Mutex::new(None), log_path: root.join("setup.log") };
+        // A bad saved list must not displace another version's good active list or change the active stamp.
+        fs::write(version_results(&old), b"").unwrap();
+        use_version_shaders(&r, &old).unwrap();
+        assert_eq!(fs::read_to_string(new.spirv().join("results.tsv")).unwrap(), new_rows);
+        assert_eq!(read_shader_stamp(&new)["build"].as_str(), Some(new.build.as_str()));
+        fs::write(version_results(&old), old_rows).unwrap();
         use_version_shaders(&r, &old).unwrap();
         assert_eq!(fs::read_to_string(old.spirv().join("results.tsv")).unwrap(), old_rows);
         assert_eq!(read_shader_stamp(&old)["build"].as_str(), Some(FIRST_BUILD));
