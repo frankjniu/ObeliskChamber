@@ -113,6 +113,8 @@ void i420_to_nv12(uint8_t* o, uint32_t w, uint32_t h, const uint8_t* py, ptrdiff
 
 namespace {
 std::atomic<bool> g_enabled{false};
+MovieActivity g_activity;
+int64_t steady_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 }
 
 #if NXRT_HAVE_DAV1D
@@ -670,6 +672,7 @@ void retire(uint64_t self, Decoder* d) {
         d->pending_free.clear();
         d->free_.clear();
         d->frames.clear();
+        g_activity.ended(d);   // after `ready` is empty: no picture can follow
     }
     if (self) { wr64(self, 0); wr64(self + 8, 0); }
 }
@@ -690,6 +693,7 @@ void vd_initialize(::Ctx* c) {   // (self, void* mem, size_t size, MediaMimeType
     attach_event(c, d->out_ev, d->out_ready);
     gcall(c, fns().create_event, reinterpret_cast<uint64_t>(d->fmt_ev), kAutoClear, 0);   // the format never changes
     d->worker = std::thread(worker_main, d);
+    g_activity.picture(d, steady_ns());
     NXLOG_I(kTag, "VideoDecoder: MIME type %d%s, output format %d, mode %d", mime, mime == kMimeAv1 ? " (AV1)" : "", fmt, mode);
     RET(0);
 }
@@ -837,6 +841,8 @@ uint32_t acquire(Decoder* d, uint64_t* out, int* idx) {
         *out = d->ready.front();
         d->ready.pop_front();
         ++d->acquired_count;
+        if (rd32(*out + kVfEos) & 0xff) g_activity.ended(d);
+        else g_activity.picture(d, steady_ns());
         if (!d->ready.empty()) d->out_ready.signal();   // one signal per wait: the next ready frame needs its own
         if (!d->decoded.empty() && (!d->free_.empty() || !d->pending_free.empty())) wake = true;
         if (idx) {
@@ -1028,5 +1034,6 @@ bool install_movie_decoder_hle() {
 #endif
 
 bool movie_decoder_enabled() { return g_enabled; }
+bool movie_playing() { return g_activity.playing(steady_ns()); }
 
 }  // namespace nxrt::media

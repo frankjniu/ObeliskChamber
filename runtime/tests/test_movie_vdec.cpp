@@ -9,6 +9,7 @@
 #include <set>
 #include <vector>
 
+#include "nxrt/frame_limiter.h"
 #include "nxrt/movie_vdec.h"
 #include "test_framework.h"
 
@@ -59,6 +60,57 @@ NXTEST(i420_to_nv12_matches_scalar_reference) {
         ref_i420_to_nv12(want.data(), tc.w, tc.h, y.data(), tc.sy, u.data(), v.data(), tc.suv);
         CHECK(got == want);
     }
+}
+
+namespace {
+constexpr uint64_t kMs = 1'000'000;
+
+// A light scene opens with one 120 ms frame, then draws 15 things a frame. Returns how many of the next 2 s of frames went without the limiter,
+// which paces to 30 fps and otherwise lets a frame through every 1 ms (as measured at the start of a movie).
+int unpaced_frames(nxrt::LoadingRule& rule, uint64_t& now, nxrt::media::MovieActivity* movie) {
+    const auto present = [&](uint64_t draws) { return rule.on_present(now, draws, movie && movie->playing(static_cast<int64_t>(now))); };
+    for (int i = 0; i < 90; ++i, now += 33 * kMs) present(300);   // play: far more draws
+    if (movie) movie->picture(movie, static_cast<int64_t>(now));  // opened
+    now += 120 * kMs;
+    int n = 0;
+    for (const uint64_t end = now + 2000 * kMs; now < end;) {
+        const bool unpaced = present(15);
+        n += unpaced;
+        now += (unpaced ? 1 : 33) * kMs;
+        if (movie) movie->picture(movie, static_cast<int64_t>(now));
+    }
+    return n;
+}
+}  // namespace
+
+// The start of a movie looked like a loading screen: over 1,000 frames ran without the limiter, each a whole step for a game at 30 fps, and
+// the game's clock left the movie some 40 s early.
+NXTEST(a_movie_start_is_not_a_loading_screen) {
+    nxrt::media::MovieActivity movie;
+    nxrt::LoadingRule rule;
+    uint64_t now = 1000 * kMs;
+    CHECK_EQ(unpaced_frames(rule, now, &movie), 0);
+}
+
+NXTEST(loading_screens_still_run_without_the_limiter) {
+    nxrt::LoadingRule rule;
+    uint64_t now = 1000 * kMs;
+    CHECK(unpaced_frames(rule, now, nullptr) > 1000);
+    CHECK(!rule.on_present(now, 15, false));         // steady for more than 1.5 s: paced again
+
+    // Right after a movie ended or was closed a load is as fast as ever; one the game only stopped reading holds it for 2 s at most.
+    nxrt::media::MovieActivity movie;
+    CHECK(!movie.playing(5));                        // none yet
+    const int first = 0, second = 0;                 // two decoders
+    movie.picture(&first, static_cast<int64_t>(now));
+    CHECK(movie.playing(static_cast<int64_t>(now + 1999 * kMs)));
+    CHECK(!movie.playing(static_cast<int64_t>(now + 2000 * kMs)));
+    movie.picture(&first, static_cast<int64_t>(now));
+    movie.picture(&second, static_cast<int64_t>(now));
+    movie.ended(&first);                             // closed late, the next movie is already open
+    CHECK(movie.playing(static_cast<int64_t>(now)));
+    movie.ended(&second);
+    CHECK(!movie.playing(static_cast<int64_t>(now)));
 }
 
 #if __has_include(<dav1d/dav1d.h>)
