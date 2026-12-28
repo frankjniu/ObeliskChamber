@@ -32,7 +32,8 @@ from 1.85 ms to 1.30 ms and a walk through the town from 88.3 to 90.9 fps, with 
 
 usage: lighting_edit.py --spirv <shader cache>/spirv --out <shader cache>/edited [--spirv-cross exe] [--glslang exe] [--verify exe] [--edits a,b,..]
        lighting_edit.py --self-test
-Exit code 0: done (a shader left alone is not an error; the lines say what happened). 1: bad arguments or missing tools.
+Exit code 0: done (a shader left alone is not an error; the lines say what happened). 1 or 2: bad arguments or an unexpected error.
+3: a tool is missing, failed or took too long (the shader is under "failed" in edit.json); Set up tries again.
 """
 import argparse
 import hashlib
