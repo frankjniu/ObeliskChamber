@@ -40,6 +40,7 @@
 #include "nxrt/audio_sink.h"
 #include "nxrt/ftrace.h"
 #include "nxrt/game.h"
+#include "own/own_mark.h"
 #include "play_display.h"
 #include "nxrt/kernel.h"
 #include "nxrt/svc.h"
@@ -623,6 +624,7 @@ std::filesystem::path screenshots_dir() {
 }
 
 void shot_done(bool ok, const std::string& path) {   // the renderer's completion hook: every capture path comes here, ours are kept
+    if (own::mark_written(ok, path)) return;
     {
         ShotState& st = shots();
         std::lock_guard<std::mutex> lk(st.mu);
@@ -1601,6 +1603,11 @@ void attach_graphics_now(G& st, bool overlay) {
                     break;
                 }
         }
+    }
+    if (const std::string mark = config_get_str("gfx", "own_mark_key", ""); !mark.empty()) {   // the overlay sees a key only after these two (handle_event)
+        for (const auto& [id, what] : {std::pair{st.settings.fps.key, "[fps]"}, std::pair{st.settings.shot.key, "[screenshot]"}})
+            if (id.kind == InKind::Key && id.code == SDL_GetScancodeFromName(mark.c_str()) && id.code != SDL_SCANCODE_UNKNOWN)
+                NXLOG_W(kTag, "[gfx] own_mark_key %s is also the %s key of controls.ini: it makes no mark", mark.c_str(), what);
     }
     if (st.renderer) {
         st.limiter.set_pre_frame_hook(&pre_frame, nullptr);

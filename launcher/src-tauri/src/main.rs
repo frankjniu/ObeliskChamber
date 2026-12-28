@@ -465,7 +465,13 @@ fn save_dump(app: AppHandle, path: String, base: Option<String>, build: Option<S
 #[tauri::command]
 fn read_settings(app: AppHandle) -> Result<settings::SettingsDump, String> {
     let cfg = load_config(&app);
-    Ok(settings::read(&game_dir_of(&cfg, &need_repo(&cfg)?)))
+    let repo = need_repo(&cfg)?;
+    let version = scan_dump(&cfg, &cfg.dump_dir, &repo).scene_version();
+    let dir = game_dir_of(&cfg, &repo);
+    let exe = if package_tools().is_some() { dir.join("ObeliskChamber.exe") } else { setup::exe_path(&repo) };
+    let mut data = settings::read(&dir, version);
+    data.native_hooks = settings::native_hooks(&dir, &exe, data.game_version.as_deref());
+    Ok(data)
 }
 
 /// The GPU the game last ran on (settings::gpu_status), for the Experimental tab's vendor rows. None before the first run.
