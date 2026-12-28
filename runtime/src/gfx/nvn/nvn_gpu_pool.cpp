@@ -7,8 +7,9 @@
 //
 // Linux: nothing here is Windows-typed; the only Win32 call was VirtualQuery (now os::vm_query). The host-pointer import follows
 // mem::heap_has_section(): where the heap is private anonymous memory (Wine, and native Linux by default: amdgpu's userptr imports
-// anonymous memory only) there are no private views, so pools are imported whole at their own address, are not chunked, and have no pool
-// mirror (the mirror needs the views to arm write faults per page). Where a section exists (Windows) the views and the mirror work as before.
+// anonymous memory only) there are no private views, so pools are imported whole at their own address and are not chunked. They have a pool
+// mirror only with [nvn] mirror_unviewed (off by default, not on Windows): the pages it watches are then the imported ones themselves, which a
+// driver has to have pinned once and for all. Where a section exists (Windows) the views and the mirror work as before.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -16,6 +17,7 @@
 #include <deque>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <memory>
 #include <string>
 #include <thread>
@@ -28,12 +30,14 @@
 #include "nxrt/ftrace.h"
 #include "nxrt/log.h"
 #include "nxrt/gauge.h"
+#include "nxrt/host_device.h"
 #include "nxrt/memory.h"
 #include "nxrt/os/os.h"
 #include "nxrt/write_watch.h"
 #include "vk_gauges.h"
 #include "nvn_gpu_internal.h"
 #include "nvn_mirror_cap.h"
+#include "nvn_tex_guard.h"
 #include "../native/buffer_policy.h"
 
 namespace nxrt::nvn::be {
@@ -105,6 +109,19 @@ std::mutex g_live_mu;
 std::unordered_set<PoolGpu*> g_live;
 std::vector<std::pair<uint64_t, uint64_t>> g_changing;   // under g_live_mu: base and size of unviewed pools being imported or destroyed now
 nxrt::GaugeCounter g_gauge_pools_live("nvn.pools_live");   // pools imported and not yet destroyed (g_live)
+bool g_mirror_unviewed = false;    // [nvn] mirror_unviewed as this device allows it (pool_begin)
+bool g_pages_looked_up = false;    // the driver looks the pages of an import up again at every submission (pool_begin)
+std::shared_mutex g_watch_mu;      // with it: pages are watched holding it shared (pool_watch), so that an import is either seen there or sees them
+int64_t g_stretch_max = 0;         // [nvn] mirror_max_stretches
+#ifdef _WIN32
+constexpr bool kOpenPages = false;  // imports at a pool's own address leave watched pages alone in Windows builds; under Wine see g_open_pages
+#else
+constexpr bool kOpenPages = true;
+#endif
+bool g_open_pages = kOpenPages;    // also in the Windows build under Wine (pool_begin)
+int g_wine_for_test = -1;
+WatchTestFault g_watch_fault_for_test = WatchTestFault::None;
+bool g_out_hold = true;            // [nvn] compute_out_hold (for measurements): false sends every compute result back at the end of its submission
 
 // [nvn] pool_import_chunk_mb (default 64, rounded up to a multiple of 64; 0 = import every pool whole). A pool larger than one chunk is imported
 // in chunks of that many MiB plus a quarter of it overlapping the next chunk, each on the render thread the first time a draw, copy or texture
@@ -151,6 +168,11 @@ std::atomic<bool> g_copy_touched{false};   // the submission being recorded uses
 // import failed under memory pressure, which may be gone a minute later).
 constexpr uint32_t kImportRetryPresents = 600;
 constexpr uint32_t kImportRetryMax = kImportRetryPresents * 16;
+// The memory of a pool at its own address may be taken away by the game: copied so that a page without access is an answer, not a crash.
+bool copy_guarded(void* to, const void* from, size_t n) {
+    struct Job { void* to; const void* from; size_t n; } j{to, from, n};
+    return texture_guarded([](void* p) { const Job& k = *static_cast<const Job*>(p); std::memcpy(k.to, k.from, k.n); }, &j);
+}
 uint32_t presents_now();
 bool out_uses_buffer(VkBuffer b);
 bool out_uses_mirror_chunk(VkBuffer b);   // a held compute result lives in this chunk of a pool copy
@@ -160,7 +182,7 @@ bool log_rate(std::atomic<uint32_t>& n, uint32_t first = 16) {
     const uint32_t k = n.fetch_add(1, std::memory_order_relaxed);
     return k < first || (k - first) % 256 == 255;
 }
-std::atomic<uint32_t> g_log_import_fail{0}, g_log_headroom{0}, g_log_fallback{0};
+std::atomic<uint32_t> g_log_import_fail{0}, g_log_headroom{0}, g_log_fallback{0}, g_log_no_access{0}, g_log_unwatched{0};
 
 
 // Only batch committed pages. Pinning SEC_RESERVE gaps is invalid on AMD.
@@ -255,6 +277,28 @@ bool import_range(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size, const c
     // view the game's own view can be made read-only meanwhile: its writes to these pages wait for the import (mem::ww::ImportFreeze).
     std::optional<mem::ww::ImportFreeze> freeze;
     if (c.view) freeze.emplace(reinterpret_cast<const void*>(start), size);
+    // At the pool's own address pages of it may be read-only because they are watched (textures, another pool's copy). The driver pins pages for
+    // writing, so they are writable while it does; one that looks them up again later must find them so then, and they are not watched again.
+    std::optional<mem::ww::ImportScope> writable;
+    if (!c.view && (g_open_pages || (!g->viewed && g_mirror_unviewed))) {
+        writable.emplace(reinterpret_cast<const void*>(start), size, !g_pages_looked_up);
+        if (g_pages_looked_up && writable->watched() && log_rate(g_log_unwatched))
+            NXLOG_W(kTag, "pool %p (offset 0x%llx): %zu texture pages in it are no longer watched for writes: the GPU driver would stop at a page the "
+                    "program cannot write", static_cast<void*>(g->base), static_cast<unsigned long long>(off), writable->watched());
+    }
+    // [nvn] mirror_unviewed: the driver is not asked for pages the game itself keeps from being written. It would refuse them, and after one
+    // refusal NVIDIA's Linux driver may refuse every later allocation.
+    if (!g->viewed && g_mirror_unviewed) {
+        const bool game = mem::heap_rw_pages(start, size) == 0;
+        if (game || mem::ww::any_held(start, start + size)) {
+            if (log_rate(g_log_no_access))
+                NXLOG_W(kTag, "pool %p (offset 0x%llx, 0x%llx bytes) is not imported: %s", static_cast<void*>(g->base), static_cast<unsigned long long>(off),
+                        static_cast<unsigned long long>(size), game ? "the game does not let all of its pages be written" : "a watched page of it stayed read-only");
+            g_import_failures.add(1);
+            c.failed = true;
+            return false;
+        }
+    }
     VkMemoryHostPointerPropertiesEXT hp = {VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
     VkResult r;
     const auto tm0 = std::chrono::steady_clock::now();
@@ -313,6 +357,7 @@ bool import_range(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size, const c
         return false;
     }
     freeze.reset();
+    writable.reset();
     if (!c.view) g->direct.store(true);
     if (r == VK_SUCCESS) r = vkBindBufferMemory(dev.device(), c.buffer, c.mem, 0);
     if (r != VK_SUCCESS) {
@@ -403,6 +448,7 @@ PoolGpu* import_pool(MemoryPool* p) {
         g->clen = size;
         g->chunks.resize(1);
         if (!viewed) { std::lock_guard<std::mutex> lk(g_live_mu); g_changing.emplace_back(start, size); }
+        if (g_pages_looked_up) { g_watch_mu.lock(); g_watch_mu.unlock(); }      // from here on no page of it becomes watched
         // Failed imports become copy buffers on the render thread's first use.
         import_range(g, g->chunks[0], 0, size, "whole", 0, 1);
     }
@@ -428,6 +474,14 @@ bool copy_fallback(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size) {
                         static_cast<unsigned long long>(size >> 10), static_cast<void*>(g->base), static_cast<unsigned long long>(off));
             return false;
         }
+        const bool own_address = !g->viewed && g_mirror_unviewed;
+        if (own_address && !copy_guarded(snap.data(), g->base + off, static_cast<size_t>(size))) {
+            c.copy_tried = true;
+            if (log_rate(g_log_no_access))
+                NXLOG_W(kTag, "pool import fallback: the game took pages of pool %p away (offset 0x%llx, %llu KiB): it is not usable on the GPU",
+                        static_cast<void*>(g->base), static_cast<unsigned long long>(off), static_cast<unsigned long long>(size >> 10));
+            return false;
+        }
         destroy_chunk(c);
         c.tried = c.copy_tried = true;
         c.off = off;
@@ -449,7 +503,7 @@ bool copy_fallback(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size) {
         c.retry_wait = kImportRetryPresents;
         c.retry_at = presents_now() + kImportRetryPresents;
         c.snapshot = std::move(snap);
-        std::memcpy(c.snapshot.data(), c.host, static_cast<size_t>(size));
+        if (!own_address) std::memcpy(c.snapshot.data(), c.host, static_cast<size_t>(size));
         std::memcpy(c.copy.mapped, c.snapshot.data(), static_cast<size_t>(size));
         device().flush_buffer(c.copy);
         std::lock_guard<std::mutex> lock(g_copies_mu);
@@ -465,7 +519,17 @@ bool copy_fallback(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size) {
 
 void copy_touch(PoolChunk& c) {
     if (!c.copy.buffer || c.copy_used || !c.host) return;
-    std::memcpy(c.snapshot.data(), c.host, static_cast<size_t>(c.size));
+    if (c.owner && !c.owner->viewed && g_mirror_unviewed) {
+        if (!copy_guarded(c.snapshot.data(), c.host, static_cast<size_t>(c.size))) {
+            if (log_rate(g_log_no_access))
+                NXLOG_W(kTag, "pool import fallback: the game took pages of pool %p away: its copy buffer keeps what it held", static_cast<void*>(c.owner->base));
+            std::lock_guard<std::mutex> lock(g_copies_mu);
+            c.host = nullptr;      // as for a finalized pool: neither read nor written again
+            return;
+        }
+    } else {
+        std::memcpy(c.snapshot.data(), c.host, static_cast<size_t>(c.size));
+    }
     std::memcpy(c.copy.mapped, c.snapshot.data(), static_cast<size_t>(c.size));
     device().flush_buffer(c.copy);
     c.copy_used = true;
@@ -752,6 +816,15 @@ void pool_copy_end() {
         for (size_t p = 0; p < n; p += 4096) {
             const size_t e = std::min<size_t>(n, p + 4096);
             if (!std::memcmp(data + p, snap + p, e - p)) continue;
+            if (c->owner && !c->owner->viewed && g_mirror_unviewed) {      // the page may be gone
+                struct Job { const uint8_t *data, *snap; uint8_t* host; size_t p, e; } j{data, snap, c->host, p, e};
+                texture_guarded([](void* a) {
+                    const Job& k = *static_cast<const Job*>(a);
+                    for (size_t i = k.p; i < k.e; ++i)
+                        if (k.data[i] != k.snap[i]) const_cast<volatile uint8_t*>(k.host)[i] = k.data[i];
+                }, &j);
+                continue;
+            }
             for (size_t i = p; i < e; ++i)
                 if (data[i] != snap[i]) c->host[i] = data[i];
         }
@@ -759,6 +832,57 @@ void pool_copy_end() {
 }
 
 void spare_shutdown();   // below: the mirror chunk made ahead
+
+bool mirror_unviewed() { return g_mirror_unviewed; }
+bool imports_open_pages() { return g_open_pages || g_mirror_unviewed; }
+void pool_wine_for_test(int answer) { g_wine_for_test = answer; }
+void watch_fault_for_test(WatchTestFault f) { g_watch_fault_for_test = f; }
+
+// A watched page is read-only for the program. The kernel drivers of AMD and Intel look the pages of an import up again at a submission and refuse
+// it (device lost) when one cannot be written; NVIDIA's own Linux driver keeps them pinned from the import on, by its source, and a software driver
+// reads and writes them as the program does. On Windows an RTX 3090 Ti lost the device in its first submission over pages watched again
+// right after their import; suspected, not proven: its driver takes them only then. Windows has private views and does not need this.
+const char* mirror_unviewed_refused(os::Host host, VkDriverId driver, VkPhysicalDeviceType type) {
+    if (host == os::Host::Windows) return "it is for Linux; on Windows the pools have their copies without it";
+    if (driver != VK_DRIVER_ID_NVIDIA_PROPRIETARY && type != VK_PHYSICAL_DEVICE_TYPE_CPU) return "this driver refuses work on watched pages";
+    return nullptr;
+}
+
+void pool_begin(gfx::Device& dev) {
+    g_mirror_unviewed = false;
+    // The kernel drivers of AMD and Intel; not NVIDIA's, not Windows, and not a software driver, which has no kernel driver.
+    g_pages_looked_up = config_get_bool("diag", "import_pages_looked_up", os::host_kind() != os::Host::Windows && dev.properties().vendorID != 0x10de &&
+                                                                               dev.properties().deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU);
+    g_open_pages = kOpenPages || (g_wine_for_test < 0 ? host_is_wine() : g_wine_for_test > 0);
+    g_out_hold = config_get_bool("nvn", "compute_out_hold", true);
+    g_stretch_max = std::max<int64_t>(0, config_get_int("nvn", "mirror_max_stretches", 0));
+    const std::string v = config_get_str("nvn", "mirror_unviewed", "off");
+    if (v == "off" || v == "0" || v == "false" || v.empty()) return;
+    if (v != "on" && v != "1" && v != "true") {
+        NXLOG_W(kTag, "[nvn] mirror_unviewed = %s is neither on nor off: off is used", v.c_str());
+        return;
+    }
+    VkPhysicalDeviceDriverProperties drv = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &drv};
+    vkGetPhysicalDeviceProperties2(dev.physical(), &p2);
+    if (const char* why = mirror_unviewed_refused(os::host_kind(), drv.driverID, p2.properties.deviceType)) {
+        NXLOG_W(kTag, "[nvn] mirror_unviewed is not used: %s (%s)", why, drv.driverName);
+        return;
+    }
+    // On the disk before the first submission, for the case that the driver takes the whole program down.
+    NXLOG_W(kTag, "[nvn] mirror_unviewed: testing whether the GPU driver works with watched pages. If the game stops here, set [nvn] mirror_unviewed = off");
+    log_flush();
+    const auto t0 = std::chrono::steady_clock::now();
+    const char* const failed = watched_pages_fail(dev, g_watch_fault_for_test);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (failed) {
+        NXLOG_W(kTag, "[nvn] mirror_unviewed is not used: the test of watched pages failed after %.0f ms: %s (%s). Set it to off to start without the test", ms,
+                failed, drv.driverName);
+        return;
+    }
+    g_mirror_unviewed = true;
+    NXLOG_I(kTag, "pool copies also for pools imported at their own address ([nvn] mirror_unviewed); the test of watched pages passed in %.0f ms", ms);
+}
 
 void pool_shutdown() {
     {   // stop the importer first: a pool it is working on finishes, queued ones are dropped
@@ -848,6 +972,24 @@ void wait_prefetch(uint64_t addr, uint64_t size) {
     });
 }
 }  // namespace
+
+Watch pool_watch(mem::ww::Region* r, uint64_t first, uint64_t count, uint32_t wait_ms) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
+    for (;;) {
+        bool busy = false;
+        {
+            std::shared_lock<std::shared_mutex> lk(g_watch_mu, std::defer_lock);
+            if (g_pages_looked_up) {
+                lk.lock();
+                if (direct_import_overlap(mem::ww::region_base(r) + first * 4096, count * 4096) != Overlap::None) return Watch::Refused;
+            }
+            if (mem::ww::arm(r, first, count, &busy)) return Watch::Armed;
+        }
+        if (!busy) return Watch::No;
+        if (!wait_ms || std::chrono::steady_clock::now() >= until) return Watch::Busy;
+        os::sleep_for_ms(1);
+    }
+}
 
 bool pool_prepare_host_restrict(uint64_t addr, uint64_t size) {
     if (!size || !active()) return true;
@@ -958,7 +1100,31 @@ int64_t arm_budget_ns() {
     return ns;
 }
 
+// Every stretch of watched pages takes two of the program's memory mappings on Linux, whose number is limited (vm.max_map_count, usually
+// 65530), and at the limit the tracker watches nothing any more, textures included. So the copies of pools at their own address use half of
+// it at most ([nvn] mirror_max_stretches: another number, for every copy). Past that no more pages are armed: draws read them from the pool.
+int64_t g_stretches = 0;            // counted at the start of the submission, and one more for each arm since
+uint64_t g_st_arm_full = 0;
+std::atomic<int64_t> g_st_stretches_high{0};      // the most at the start of a submission; in the run record's summary at the end too
+int64_t stretch_limit() {
+    if (g_stretch_max) return g_stretch_max;
+    if (!g_mirror_unviewed) return 0;
+    const int64_t system = mem::ww::mapping_limit();
+    return system ? system / 4 : 16384;      // Wine does not say: a quarter of the usual 65530
+}
+int64_t count_stretches() {
+    uint64_t n = 0;
+    for (const Mirror* m : g_mirrors) n += mem::ww::armed_stretches(m->ww);
+    return static_cast<int64_t>(n);
+}
+
 bool arm_in_budget() {
+    if (const int64_t most = stretch_limit(); most && g_stretches >= most) {
+        if (!g_st_arm_full++)
+            NXLOG_W(kTag, "pool copies: %lld stretches of watched pages, the most they may use ([nvn] mirror_max_stretches): further pages are read from the pools",
+                    static_cast<long long>(most));
+        return false;
+    }
     const int64_t b = arm_budget_ns();
     if (!b || g_arm_spent_ns < b) return true;
     g_st_arm_deferred.fetch_add(1, std::memory_order_relaxed);
@@ -969,6 +1135,7 @@ bool arm_timed(mem::ww::Region* r, uint64_t first, uint64_t count) {
     const auto t0 = std::chrono::steady_clock::now();
     const bool ok = mem::ww::arm(r, first, count);
     g_arm_spent_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    if (ok) ++g_stretches;
     return ok;
 }
 
@@ -1083,8 +1250,8 @@ Mirror* mirror_for(PoolGpu* pg, MemoryPool* mp) {
     if (pg->mirror || pg->mirror_tried) return pg->mirror;
     if (!mp || mp->is_virtual || mp->is_shader_code || mp->dead.load() || pg->failed) { pg->mirror_tried = true; return nullptr; }
     // Tracked copies change the protection of the CPU's view of the pages. With [nvn] pool_view = false the GPU import is that same view;
-    // that combination is not tried: no copy.
-    if (!pg->viewed) { pg->mirror_tried = true; return nullptr; }
+    // that combination is not tried: no copy, unless [nvn] mirror_unviewed is in use (not on Windows).
+    if (!pg->viewed && !g_mirror_unviewed) { pg->mirror_tried = true; return nullptr; }
     const uint64_t budget = mirror_cap_bytes();
     if (budget == 0) { pg->mirror_tried = true; return nullptr; }
     if (!g_cap_new.take()) return nullptr;     // a later present makes it
@@ -1191,6 +1358,10 @@ void log_summary(uint32_t now) {
             static_cast<long long>(g_st_copied.load() >> 20), static_cast<unsigned long long>(mem::ww::faults()),
             static_cast<unsigned long long>(mem::ww::coalesced_pages()), static_cast<unsigned long long>(g_cap_new.refused),
             static_cast<unsigned long long>(g_cap_chunks.refused));
+    if (g_mirror_unviewed || g_stretch_max)
+        NXLOG_I(kTag, "pool mirrors: %lld stretches of watched pages, highest %lld (allowed %lld, 0: any number; system limit %lld mappings), arms put off at that limit %llu",
+                static_cast<long long>(count_stretches()), static_cast<long long>(g_st_stretches_high.load(std::memory_order_relaxed)), static_cast<long long>(stretch_limit()), static_cast<long long>(mem::ww::mapping_limit()),
+                static_cast<unsigned long long>(g_st_arm_full));
     NXLOG_I(kTag, "pool mirror binds (copy/pool/not eligible): vertex %lld/%lld/%lld index %lld/%lld/%lld uniform %lld/%lld/%lld; GPU writes (calls/pages): storage %lld/%lld "
             "stream-out %lld/%lld image copy %lld/%lld update %lld/%lld fill %lld/%lld copy %lld/%lld",
             (long long)g_use_dev[0], (long long)g_use_host[0], (long long)g_use_skip[0], (long long)g_use_dev[1], (long long)g_use_host[1], (long long)g_use_skip[1],
@@ -1231,6 +1402,7 @@ struct MirrorGauges {
         nxrt::gauge_register("nvn.mirror.dev_binds", [] { return g_st_dev_binds.load(std::memory_order_relaxed); });
         nxrt::gauge_register("nvn.mirror.host_binds", [] { return g_st_host_binds.load(std::memory_order_relaxed); });
         nxrt::gauge_register("nvn.mirror.hot_pages", [] { return g_st_hot.load(std::memory_order_relaxed); });
+        nxrt::gauge_register("nvn.mirror.stretches_high", [] { return g_st_stretches_high.load(std::memory_order_relaxed); });
         nxrt::gauge_register("nvn.mirror.spare_mb", [] { return g_st_spare_bytes.load(std::memory_order_relaxed) >> 20; });
         // the hitch log (nxrt/gauge.h): growth during a slow frame
         nxrt::hitch_add_counter("pool_mirror_copied_kb", []() -> uint64_t { return static_cast<uint64_t>(g_st_copied.load(std::memory_order_relaxed)) >> 10; });
@@ -1240,7 +1412,7 @@ struct MirrorGauges {
         nxrt::hitch_add_counter("pools_imported", []() -> uint64_t { Counters* c = counters_if(); return c ? c->pools_imported.load(std::memory_order_relaxed) : 0; });
     }
     ~MirrorGauges() {
-        for (const char* n : {"nvn.mirror.bytes", "nvn.mirror.copied_mb", "nvn.mirror.dev_binds", "nvn.mirror.host_binds", "nvn.mirror.hot_pages", "nvn.mirror.evictions", "nvn.mirror.evicted_mb", "nvn.mirror.spare_mb"}) nxrt::gauge_unregister(n);
+        for (const char* n : {"nvn.mirror.bytes", "nvn.mirror.copied_mb", "nvn.mirror.dev_binds", "nvn.mirror.host_binds", "nvn.mirror.hot_pages", "nvn.mirror.evictions", "nvn.mirror.evicted_mb", "nvn.mirror.spare_mb", "nvn.mirror.stretches_high"}) nxrt::gauge_unregister(n);
     }
 };
 MirrorGauges g_mirror_gauges;
@@ -1795,6 +1967,10 @@ void mirror_begin_submit(Frame& f, bool on) {
         }
     uint64_t budget = kCopyBudget;
     bool barrier_done = false;
+    if (g_mirror_unviewed || g_stretch_max) {
+        g_stretches = count_stretches();
+        if (g_stretches > g_st_stretches_high.load(std::memory_order_relaxed)) g_st_stretches_high.store(g_stretches, std::memory_order_relaxed);
+    }
     g_arm_spent_ns = 0;          // the arming budget is per submission (mirror_fill and mirror_span_written during recording count too)
     for (Mirror* mp : g_mirrors) {
         Mirror& m = *mp;
@@ -2413,7 +2589,8 @@ void out_end_submit(VkCommandBuffer cb, uint64_t serial) {
         for (size_t i = 0; i < g_out.size(); ++i) {
             OutEntry& e = g_out[i];
             if (!e.pending) continue;
-            bool hold = out_lazy() && e.m && e.m->ww;
+            // Never in a pool at its own address: its pages would have to be without access for the program.
+            bool hold = out_lazy() && e.m && e.m->ww && e.m->pg->viewed && g_out_hold;
             if (hold && bits_any(e.m->cpu_read.get(), e.first, e.last)) { hold = false; g_on_eager_read.fetch_add(1, std::memory_order_relaxed); }
             else if (hold && out_fault_eager() && e.size <= kEagerSmall && e.m->cpu_faults.load(std::memory_order_relaxed) >= kEagerFaults) {
                 hold = false;

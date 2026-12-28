@@ -1921,17 +1921,35 @@ mem::ww::Region* tex_ww() {
     return g_tex_ww;
 }
 
+// Arms pages for textures. False also where the driver would refuse the next submission because of it (pool_watch): what the CPU writes to a
+// texture there without a flush is then not seen. busy (optional): refused only because the system writes there or an import runs.
+bool tex_arm_pages(uint64_t first, uint64_t count, uint32_t wait_ms, bool* busy) {
+    const Watch got = pool_watch(g_tex_ww, first, count, wait_ms);
+    if (busy) *busy = got == Watch::Busy;
+    if (got == Watch::Refused) {
+        static std::atomic<uint32_t> n{0};
+        const uint32_t k = n.fetch_add(1, std::memory_order_relaxed);
+        if (k < 8 || k % 1024 == 0)
+            NXLOG_W(kTag, "texture pages at 0x%llx (+0x%llx) are not watched for writes: they lie in memory the GPU driver uses directly, and it would stop "
+                    "at a page the program cannot write (%u so far)", static_cast<unsigned long long>(mem::ww::region_base(g_tex_ww) + (first << 12)),
+                    static_cast<unsigned long long>(count << 12), k + 1);
+    }
+    return got == Watch::Armed;
+}
+
 // The caller is taking ownership for a CPU upload or explicitly restoring the watch. The previous
 // contents may still be marked GPU-written until the new upload succeeds.
 bool tex_ww_wanted(const Texture& t) { return t.cpu_coherent && t.mem && t.storage_size && tex_ww(); }
 
-bool tex_ww_arm(const Texture& t) {
+// busy (optional): refused only because the system writes there or an import runs.
+bool tex_ww_arm(const Texture& t, bool* busy = nullptr) {
+    if (busy) *busy = false;
     if (!tex_ww_wanted(t)) return false;
     mem::ww::Region* r = tex_ww();
     const uint64_t a = reinterpret_cast<uint64_t>(t.mem), base = mem::ww::region_base(r);
     if (a < base) return false;
     const uint64_t first = (a - base) >> 12, last = (a + t.storage_size - 1 - base) >> 12;
-    return mem::ww::arm(r, first, last - first + 1);   // false: a page it cannot protect (another view, a file read in progress): not watched
+    return tex_arm_pages(first, last - first + 1, 0, busy);   // false: a page it cannot protect (another view, a file read in progress): not watched
 }
 
 // ---- arming off the render thread ([nvn] tex_ww_async, default on) ---------------------------------------------------------------
@@ -1943,6 +1961,7 @@ bool tex_ww_arm(const Texture& t) {
 struct ArmJob {
     Ref<Texture> t;
     uint64_t first = 0, count = 0, hash = 0, seq = 0;
+    bool known = true;          // hash is the content the upload read
 };
 struct ArmQueue {
     std::mutex mu;
@@ -1977,9 +1996,11 @@ void arm_worker() {
         if (it == aq.latest.end() || it->second != j.seq) continue;   // a newer upload queued its own arm
         lk.unlock();
         if (!t->destroyed.load()) {
-            mem::ww::arm(g_tex_ww, j.first, j.count);   // false: a page it cannot protect: not watched (as the synchronous arm)
+            // false: a page it cannot protect: not watched (as the synchronous arm). The import of a pool at its own address
+            // may keep its pages from being armed while it runs: tried again then, up to 2 s.
+            tex_arm_pages(j.first, j.count, imports_open_pages() ? 2000 : 0, nullptr);
             uint64_t h = 0;
-            const bool same = texprep::hash_storage(*t, h) && h == j.hash;   // unreadable now: reported, as a write would be
+            const bool same = j.known && texprep::hash_storage(*t, h) && h == j.hash;   // unreadable now: reported, as a write would be
             lk.lock();
             const bool newest = aq.latest.count(t) && aq.latest[t] == j.seq;
             if (newest) aq.latest.erase(t);
@@ -2002,7 +2023,10 @@ void arm_worker() {
 // Render thread, after the storage was read for an upload of content `hash` (have_hash false: unknown). Arms the pages on the worker.
 void tex_ww_arm_later(Texture* t, bool have_hash, uint64_t hash) {
     if (!tex_ww_wanted(*t)) return;
-    if (!have_hash) { tex_ww_arm(*t); return; }      // nothing to compare with after the arm (storage not readable): as before
+    if (!have_hash) {      // nothing to compare with after the arm (storage not readable): as before
+        bool busy = false;
+        if (tex_ww_arm(*t, &busy) || !busy || !imports_open_pages()) return;      // busy: the worker waits, and the texture is uploaded again
+    }
     mem::ww::Region* r = tex_ww();
     const uint64_t a = reinterpret_cast<uint64_t>(t->mem), base = mem::ww::region_base(r);
     if (a < base) return;
@@ -2018,6 +2042,7 @@ void tex_ww_arm_later(Texture* t, bool have_hash, uint64_t hash) {
     j.first = (a - base) >> 12;
     j.count = ((a + t->storage_size - 1 - base) >> 12) - j.first + 1;
     j.hash = hash;
+    j.known = have_hash;
     j.seq = ++aq.seq;
     aq.latest[t] = j.seq;
     aq.q.push_back(std::move(j));

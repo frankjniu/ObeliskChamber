@@ -262,7 +262,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `tt_inputfile.h` (58) Input trace file (S5): the per-frame pad state of a run, recorded from a live session or written by a scripted run, replayed frame for frame.
 - `tt_script.h` (183) Scripted-run DSL (S5): text format, parser and step list.
 - `video_codec.h` (47) Host implementation of the Switch 2 SDK's hardware video decoders (nn::codec Vp9Decoder / Vp8Decoder, the decoder image pools) and of the sync objects their output is fenced wit...
-- `write_watch.h` (135) Page write tracking of guest memory (S38).
+- `write_watch.h` (161) Page write tracking of guest memory (S38).
 
 ## runtime/include/nxrt/os
 
@@ -465,12 +465,12 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_framegen.h` (39) The HUD-less colour of frame generation (FSR 3 and DLSS-G;
 - `nvn_framegen_select.h` (123) The rule that picks the HUD-less capture target of frame generation (nvn_framegen.cpp): what makes a colour target a candidate, and which of the frame's candidates the capture k...
 - `nvn_gpl.cpp` (1418) Pipelines linked from separately compiled parts (S24, VK_EXT_graphics_pipeline_library).
-- `nvn_gpu.cpp` (2270) The Vulkan side of the NVN back end: the render thread, submission slots (command buffer, descriptor pools, upload memory), the timeline semaphore, deferred destruction, barrier...
+- `nvn_gpu.cpp` (2271) The Vulkan side of the NVN back end: the render thread, submission slots (command buffer, descriptor pools, upload memory), the timeline semaphore, deferred destruction, barrier...
 - `nvn_gpu.h` (74) The boundary between the NVN entry points (host side, api_*.cpp) and the GPU back end (render thread, nvn_gpu*.cpp, nvn_replay.cpp).
-- `nvn_gpu_internal.h` (553) Internal interfaces of the Vulkan side of the NVN back end (render thread only).
-- `nvn_gpu_pool.cpp` (2700) Memory pools as Vulkan memory. A pool's storage is the game's own memory (a view of the runtime's pagefile-backed heap);
+- `nvn_gpu_internal.h` (573) Internal interfaces of the Vulkan side of the NVN back end (render thread only).
+- `nvn_gpu_pool.cpp` (2877) Memory pools as Vulkan memory. A pool's storage is the game's own memory (a view of the runtime's pagefile-backed heap);
 - `nvn_gpu_stub.cpp` (51) GPU boundary without a GPU: for unit tests of the api files (scripts\nvn_unit.ps1 links this file instead of the real back end).
-- `nvn_gpu_texture.cpp` (5483) Texture images of the NVN back end (render thread only).
+- `nvn_gpu_texture.cpp` (5508) Texture images of the NVN back end (render thread only).
 - `nvn_graph_recording.h` (15)
 - `nvn_impl.h` (34) Registration of the NVN implementations (S4d).
 - `nvn_last_settings.h` (92) What stays of a recorded pass whose draws are left out: every record that is no setting, and of several settings of the same thing the last one, in the order they were recorded.
@@ -516,6 +516,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_texup.cpp` (206) Background upgrade pool of the BC7 disk cache.
 - `nvn_texup.h` (46) Background upgrade of the ASTC -> BC7 disk cache ([gfx] astc_quality = high;
 - `nvn_verify_key.h` (35) What a shader binding is, independent of the translator's numbering: the key the shader verifier (runtime/apps/shader_verify.cpp) matches two translations' bindings by, and the ...
+- `nvn_watch_selftest.cpp` (303) [nvn] mirror_unviewed: does this driver work with pages that the program watches? Those pages are read-only for the program while the GPU uses them, and they become so right aft...
 - `texture_upload_readiness.h` (56)
 
 ## runtime/src/gfx/own
@@ -698,7 +699,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `memory.cpp` (1345) Guest address space on the host (layout and contract: include/nxrt/memory.h).
 - `unmapped.cpp` (875) Reads (and writes) of guest addresses nothing is mapped at: [memory] unmapped_access = zero (default) answers them the way the yuzu family of emulators (yuzu, Eden, Citron, Suyu...
-- `write_watch.cpp` (1300) Page write tracking by page protection (include/nxrt/write_watch.h).
+- `write_watch.cpp` (1464) Page write tracking by page protection (include/nxrt/write_watch.h).
 
 ## runtime/src/os
 

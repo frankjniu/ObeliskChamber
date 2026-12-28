@@ -55,6 +55,15 @@ void teardown(ww::Region* r) {
     mem::shutdown();
 }
 
+// Tried again for `ms` at most while the system writes there or an import runs.
+bool arm_when_free(ww::Region* r, uint64_t first, uint64_t count, uint32_t ms) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    for (bool busy = false;;) {
+        if (ww::arm(r, first, count, &busy)) return true;
+        if (!busy || std::chrono::steady_clock::now() >= until) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
 }  // namespace
 
 NXTEST(arm_then_write_releases_the_page) {
@@ -455,6 +464,210 @@ NXTEST(guarded_pages_boundaries_and_mapping_changes) {
         CHECK(!ww::guard(a, 1, 1));
     }
     teardown(a);
+}
+
+// A long write by the system looks for guarded pages only where one can be: the only one, in the last page, is still made current first, and
+// the armed pages of all the range are released whether there was a guard or not.
+NXTEST(a_long_system_write_finds_the_one_guarded_page) {
+    ww::Region* r = setup();
+    REQUIRE(r != nullptr);
+    static std::vector<uint64_t> asked;
+    asked.clear();
+    ww::set_guard_handler([](uint64_t addr) { asked.push_back(addr); });
+    void* const all = reinterpret_cast<void*>(mem::kHeapBase);
+    for (const bool guarded : {false, true}) {
+        CHECK(ww::arm(r, 0, kPages));
+        if (guarded) CHECK(ww::guard(r, kPages - 1, 1));
+        {
+            const ww::OsWriteScope scope(all, kPages * kPg);
+            for (uint64_t p = 0; p < kPages; ++p) CHECK(prot_of(mem::kHeapBase + p * kPg) == Prot::RW);
+        }
+        CHECK_EQ(asked.size(), guarded ? size_t(1) : size_t(0));
+    }
+    CHECK(!asked.empty() && asked[0] == mem::kHeapBase + (kPages - 1) * kPg);
+    std::vector<uint64_t> w;
+    ww::take_written(r, w);
+    CHECK_EQ(w.size(), static_cast<size_t>(kPages));
+    ww::set_guard_handler(nullptr);
+    teardown(r);
+}
+
+// ImportScope: the pages of an import at its own address are writable while it runs and none is armed meanwhile. The ones that were armed are
+// armed again afterwards; only what was really written is reported, also when nobody could see the write itself.
+NXTEST(an_import_scope_gives_watched_pages_back) {
+    ww::Region* r = setup();
+    REQUIRE(r != nullptr);
+    static uint64_t asked;
+    asked = 0;
+    ww::set_guard_handler([](uint64_t addr) { asked = addr; });
+    const auto word = [](uint64_t page) { return reinterpret_cast<volatile uint32_t*>(mem::kHeapBase + page * kPg + 32); };
+    CHECK(ww::arm(r, 4, 4));
+    CHECK(ww::guard(r, 7, 1));
+    std::vector<uint64_t> w;
+    ww::take_written(r, w);
+    w.clear();
+    {
+        const ww::ImportScope scope(reinterpret_cast<void*>(mem::kHeapBase), 16 * kPg);
+        CHECK_EQ(asked, mem::kHeapBase + 7 * kPg);
+        CHECK(!ww::any_held(mem::kHeapBase, mem::kHeapBase + 16 * kPg));
+        for (uint64_t p = 4; p < 8; ++p) CHECK(prot_of(mem::kHeapBase + p * kPg) == Prot::RW && !ww::page_valid(r, p));
+        bool busy = false;
+        CHECK(!ww::arm(r, 5, 1, &busy) && busy);
+        CHECK(ww::arm(r, 20, 1, &busy) && !busy);
+        CHECK(!arm_when_free(r, 5, 1, 5) && !ww::page_valid(r, 5));
+        *word(6) = 0x1234;                                    // no fault: nothing watches it now
+        *word(9) = 0x1234;                                    // it was not watched before
+        ww::take_written(r, w);
+        CHECK(w.empty());
+    }
+    for (uint64_t p = 4; p < 8; ++p) CHECK(prot_of(mem::kHeapBase + p * kPg) == Prot::R && !ww::page_valid(r, p));
+    ww::take_written_if_any(r, w);
+    CHECK(w.size() == 1 && w[0] == 6);
+    w.clear();
+    *word(4) = 1;                                             // watched again
+    ww::take_written_if_any(r, w);
+    CHECK(w.size() == 1 && w[0] == 4);
+    ww::set_guard_handler(nullptr);
+    teardown(r);
+}
+
+// The game takes a page away while the import runs, or the region goes: nothing is armed there, and nothing reads the page.
+NXTEST(an_import_scope_outlives_pages_and_regions) {
+    ww::Region* r = setup();
+    REQUIRE(r != nullptr);
+    CHECK(ww::arm(r, 4, 4));
+    std::vector<uint64_t> w;
+    ww::take_written(r, w);
+    w.clear();
+    {
+        const ww::ImportScope scope(reinterpret_cast<void*>(mem::kHeapBase), 16 * kPg);
+        CHECK(mem::heap_decommit(5 * kPg, kPg));
+    }
+    CHECK(prot_of(mem::kHeapBase + 5 * kPg) == Prot::None);
+    CHECK(ww::all_armed(r, 4, 1) && ww::all_armed(r, 6, 2));   // the others of the run are watched again
+    ww::take_written(r, w);
+    CHECK(w.size() == 1 && w[0] == 5);                        // no longer watched: its owner is told
+    w.clear();
+    {   // a write by the system that goes on after the import: only its page
+        auto import = std::make_unique<ww::ImportScope>(reinterpret_cast<void*>(mem::kHeapBase), 16 * kPg);
+        const ww::OsWriteScope read(reinterpret_cast<void*>(mem::kHeapBase + 7 * kPg), kPg);
+        import.reset();
+        CHECK(ww::all_armed(r, 4, 1) && ww::all_armed(r, 6, 1) && !ww::all_armed(r, 7, 1));
+        ww::take_written(r, w);
+        CHECK(w.size() == 1 && w[0] == 7);
+    }
+    CHECK(mem::heap_commit(5 * kPg, kPg));
+    CHECK(ww::arm(r, 4, 4));
+    {
+        const ww::ImportScope scope(reinterpret_cast<void*>(mem::kHeapBase), 16 * kPg);
+        ww::region_destroy(r);
+    }
+    for (uint64_t p = 4; p < 8; ++p) CHECK(prot_of(mem::kHeapBase + p * kPg) == Prot::RW);
+    teardown(nullptr);
+}
+
+// Regions go while imports end on another thread: no page may stay read-only without an owner.
+NXTEST(regions_go_while_import_scopes_end) {
+    mem::shutdown();
+    REQUIRE(mem::init() && mem::heap_create(kHeap) && mem::heap_commit(0, kPages * kPg));
+    std::atomic<bool> stop{false};
+    std::thread imports([&stop] {
+        while (!stop.load()) const ww::ImportScope scope(reinterpret_cast<void*>(mem::kHeapBase), kPages * kPg);
+    });
+    int kept = 0, armed = 0;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+    while (std::chrono::steady_clock::now() < until) {
+        ww::Region* r = ww::region_create(mem::kHeapBase, kPages * kPg);
+        if (!r) break;
+        for (uint64_t p = 0; p < kPages; p += 2) armed += arm_when_free(r, p, 1, 20);
+        ww::region_destroy(r);
+        for (uint64_t p = 0; p < kPages; ++p) kept += prot_of(mem::kHeapBase + p * kPg) != Prot::RW;
+    }
+    stop = true;
+    imports.join();
+    CHECK(armed > 0);
+    CHECK_EQ(kept, 0);
+    teardown(nullptr);
+}
+
+// Writers on every page while imports come and go: each last write is either reported or in the memory a later arm covers.
+NXTEST(writers_during_import_scopes_are_all_reported) {
+    ww::Region* r = setup();
+    REQUIRE(r != nullptr);
+    constexpr uint64_t kUsed = 8;
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> writers;
+    for (uint64_t p = 0; p < kUsed; ++p)
+        writers.emplace_back([p, &stop] {
+            auto* const at = reinterpret_cast<volatile uint32_t*>(mem::kHeapBase + p * kPg);
+            for (uint32_t v = 1; !stop.load(std::memory_order_relaxed); ++v) {
+                *at = v;
+                if (v % 64 == 0) std::this_thread::yield();
+            }
+        });
+    // The owner's copy: taken once at the start and whenever a page is reported, after it was armed.
+    uint32_t copy[kUsed] = {};
+    int stale = 0;
+    std::vector<uint64_t> w;
+    const auto refresh = [&] {
+        w.clear();
+        ww::take_written(r, w);
+        for (const uint64_t p : w)
+            if (p < kUsed && arm_when_free(r, p, 1, 1000)) copy[p] = *reinterpret_cast<volatile uint32_t*>(mem::kHeapBase + p * kPg);
+    };
+    CHECK(ww::arm(r, 0, kUsed));
+    for (uint64_t p = 0; p < kUsed; ++p) copy[p] = *reinterpret_cast<volatile uint32_t*>(mem::kHeapBase + p * kPg);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+    while (std::chrono::steady_clock::now() < until) {
+        { const ww::ImportScope scope(reinterpret_cast<void*>(mem::kHeapBase), kUsed * kPg); }
+        refresh();
+    }
+    stop = true;
+    for (std::thread& t : writers) t.join();
+    { const ww::ImportScope scope(reinterpret_cast<void*>(mem::kHeapBase), kUsed * kPg); }
+    refresh();
+    for (uint64_t p = 0; p < kUsed; ++p) stale += copy[p] != *reinterpret_cast<volatile uint32_t*>(mem::kHeapBase + p * kPg);
+    CHECK_EQ(stale, 0);
+    teardown(r);
+}
+
+// A thread that may wait gets its pages once the system's write into them is over, and does not wait for what no time changes.
+NXTEST(a_refused_arm_waits_for_the_write_in_progress) {
+    ww::Region* r = setup();
+    REQUIRE(r != nullptr);
+    auto scope = std::make_unique<ww::OsWriteScope>(reinterpret_cast<void*>(mem::kHeapBase), 4 * kPg);
+    CHECK(!ww::arm(r, 2, 1));
+    auto armed = std::async(std::launch::async, [r] { return arm_when_free(r, 2, 1, 20000); });
+    CHECK(armed.wait_for(std::chrono::milliseconds(30)) == std::future_status::timeout);
+    scope.reset();
+    CHECK(armed.get());
+    CHECK(ww::page_valid(r, 2));
+    CHECK(mem::heap_decommit(3 * kPg, kPg));
+    bool busy = true;
+    CHECK(!ww::arm(r, 3, 1, &busy) && !busy);
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(!arm_when_free(r, 3, 1, 20000));
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10));
+    teardown(r);
+}
+
+NXTEST(armed_stretches_are_counted_across_words) {
+    mem::shutdown();
+    REQUIRE(mem::init() && mem::heap_create(kHeap) && mem::heap_commit(0, 200 * kPg));
+    ww::Region* r = ww::region_create(mem::kHeapBase, 200 * kPg);
+    REQUIRE(r != nullptr);
+    CHECK_EQ(ww::armed_stretches(r), uint64_t(0));
+    CHECK(ww::arm(r, 0, 4));
+    CHECK(ww::arm(r, 8, 1));
+    CHECK(ww::arm(r, 60, 10));                                // over the end of a word
+    CHECK(ww::arm(r, 127, 2));
+    CHECK(ww::arm(r, 199, 1));
+    CHECK_EQ(ww::armed_stretches(r), uint64_t(5));
+    *reinterpret_cast<volatile uint32_t*>(mem::kHeapBase + 63 * kPg) = 1;
+    CHECK_EQ(ww::armed_stretches(r), uint64_t(6));
+    CHECK(ww::arm(r, 0, 200));
+    CHECK_EQ(ww::armed_stretches(r), uint64_t(1));
+    teardown(r);
 }
 
 // ImportFreeze (issue 97): while a range is frozen for a Vulkan import, a CPU write to it waits and lands after the freeze (the driver

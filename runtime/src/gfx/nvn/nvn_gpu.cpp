@@ -2046,6 +2046,7 @@ bool bring_up(gfx::Device& dev, gfx::Renderer* rend, FrameLimiter* limiter, bool
             delete gp;
             return false;
         }
+    pool_begin(dev);
     gp->stats.every = std::max<int64_t>(0, config_get_int("prof", "gpu_stats", 0));
     // frame trace, [prof] gpu_stats, or a soak ([diag] soak_csv: GPU time per submission for nvn.cnt.gpu_us)
     // [prof] submit_timeline needs the slots' stamps too
