@@ -50,6 +50,9 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
 
+      - name: Controller buttons
+        run: node --test tests/buttons.mjs
+
       - name: Unit tests (cargo test)
         working-directory: launcher/src-tauri
         run: cargo test --locked
