@@ -490,6 +490,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `mark_inputs.h` (42)
 - `mark_pose.h` (138) Ground marks are binned before the solid pass, so their animated size and turn are needed on the CPU.
 - `own_blurs.h` (62) Our own renderer's blurs that come from movement, not from the camera's lens (that is own_focus.h).
+- `own_capsules.cpp` (63) Our own renderer's contact shadows. Bin the world bounds in the same coordinates as the local lights.
 - `own_card.cpp` (62) What our renderer needs of a graphics card (own_card.h).
 - `own_card.h` (26) What our renderer needs of a graphics card beyond what Vulkan 1.3 promises of every one, in one table.
 - `own_caster_box.h` (42) Whether a sun map holds a box, and where a thing stands in one number.
@@ -500,16 +501,21 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_crowd.cpp` (204) Our own renderer's crowds (nxrt/own_crowd.h): one instanced draw of flat pictures for each.
 - `own_final.h` (159) Our own renderer's last step: the linear scene becomes the picture that is shown, and the split view gets the game's half.
 - `own_focus.h` (52) Our own renderer's focus blur: what lies behind the distance the game's camera is focused on gets soft, in some cutscenes also what lies before it.
+- `own_hidden.cpp` (133) Hidden ground drawn independently of grid lines and cursors.
 - `own_hidden.h` (36)
+- `own_lamp_shadows.cpp` (267)
 - `own_lamp_shadows.h` (48) Shadows of people in the light of single lamps (shaders/lamp_shadow.glsl).
 - `own_lamp_sides.h` (231) Shadows of people in the light of single lamps: which way each map looks, and which places a shadow can reach.
+- `own_light_cubes.cpp` (544) See own_light_cubes.h. Our cubes have 16-bit floats, which every card can write and read smoothly;
 - `own_light_cubes.h` (89) [gfx] own_light_cubes: the light cubes of a place and its rooms made by our own renderer (nxrt/own_light_cubes.h says from what).
+- `own_lighting.cpp` (1466) Set 2 of our own renderer: light, cached static depths and live maps with moving casters on top.
 - `own_lighting.h` (124) Set 2 of our own renderer: the scene's light and cached sun shadow maps (shaders/lighting.glsl).
 - `own_lines.cpp` (155) Our own renderer's lines inside clothes: shaders/lines.frag finds them in the two pictures of the solid scene (own_surfaces.h), into which the people's shader has written what i...
 - `own_lookups.h` (75) Where the shapes of a picture lie, asked for once.
 - `own_mark.h` (34) [gfx] own_mark_key: one press while our picture is shown keeps the moment for somebody who compares the two looks.
 - `own_mark_bins.h` (84) Lists of projected particle marks in drawing order.
 - `own_mark_buffer.h` (141)
+- `own_marks.cpp` (176) Our scene as a target for the game's markers (own_marks.h).
 - `own_marks.h` (40) Our scene as a target for what the game draws into its own: markers, cursors, health bars.
 - `own_mirror.h` (48)
 - `own_motion.cpp` (167) Drawing what moved by itself (own_motion.h).
@@ -521,10 +527,13 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_particle_motion.cpp` (297) Moves particles step by step (own_particle_motion.h).
 - `own_particle_motion.h` (11) Our own renderer: moves the particles whose way no formula gives (nxrt/own_particles.h, ParticleMove).
 - `own_particle_way.h` (99) Our own renderer: where a particle is by the formula of its emitter, and how far its shape can reach (nxrt/own_particles.h).
+- `own_particles.cpp` (1238) Our own renderer's particles part (nxrt/own_particles.h): fire, smoke, splashes, magic, weather.
 - `own_people_order.h` (62) The order in which CharactersPart draws. Two numbers for each mesh hold most of it, so sorting seldom has to compare whole skins.
 - `own_pipelines.cpp` (443) The pipelines of our own renderer and the file that keeps them (own_pipelines.h).
 - `own_pipelines.h` (78) Every pipeline of our own renderer is made here: timed, named in the log when it took 1 ms or more, and answered from one cache for all parts.
+- `own_place.cpp` (149) Our picture into the game's image (own_place.h).
 - `own_place.h` (51) Puts our finished picture (own_final.h) into the image that holds the game's finished 3D picture, before the game draws its menus on it.
+- `own_projected_marks.cpp` (94)
 - `own_projected_marks.h` (22)
 - `own_pushes.h` (102) How people bend the grass and leaves around their feet: a map of the ground round the camera, a cell for each 10 cm, with the way and the strength of the push.
 - `own_reading.cpp` (425) The thread that reads the game's scene for our own renderer (nxrt/own_reading.h), and the comparison of two readings.
@@ -535,6 +544,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_sky.h` (65) What the sky (own_effects.cpp) and the fog in the last step (own_final.cpp) share: the picture's rays and the scene's unit of light.
 - `own_sky_rim.h` (49) Light of the sky that comes over the edges of far things (own::SkyRim in nxrt/own_effects.h): the smooth sky where nothing solid is, softened in four sizes.
 - `own_smooth.h` (111) Our own renderer's smooth edges and upscaling, between the linear scene and the last step (own_final.h).
+- `own_spots.cpp` (131)
 - `own_spots.h` (24) Static patches of darkness that lie on the ground, in a picture of losses of the scene's full size.
 - `own_surfaces.cpp` (428) Half-size visibility from this view's surfaces, then a depth-guided multiplication of the solid scene's light.
 - `own_surfaces.h` (64) Two pictures of the solid scene and the light lost from it before the sky and see-through things go on.
