@@ -201,6 +201,13 @@ class Segments(Base):
         self.assertEqual((applied, list(left)), ([], ['m']))
         self.assertEqual(segs[0][1][0x10], 0x11)
 
+    def test_whole_main_clashing_with_a_hook_needs_the_hook_moved(self):
+        _, left, _ = self.apply([('whole', 'whole/exefs/main', [(16, b'A')])],
+                                [('_hooks/exefs/h.sites:1', 'inline', fb.MODULES[0][2] + 16)])
+        self.assertIn('move the hook mod out', left['whole'])
+        self.assertIn('Rebuild the game code', left['whole'])
+        self.assertNotIn('turn off', left['whole'].lower())
+
     def test_site_clash_leaves_the_mod_out(self):
         fb.site_addresses = lambda *a: {0x40: 'patch'}
         applied, left, _ = self.apply([('m', 'm/exefs/x.ips', [(0x41, b'\x00')]), ('n', 'n/exefs/y.ips', [(0x80, b'\x00')])])

@@ -229,6 +229,7 @@ install a mod in each folder you play. A patch may also add code in the padding 
 to the next 4 KiB page): Set up then grows that segment so the code is built in. Details for mod makers: [MODDING.md](MODDING.md).
 When a mod's hook and a code patch need the same instruction, the hook wins. To use the patch, turn off the hook mod's ExeFS
 part or move the mod out of the mods folder, then run **Set up**. Run **Set up** again if you turn the hook back on.
+For a whole `exefs/main` replacement, move the conflicting hook mod out of the mods folder and choose **Set up → Rebuild the game code**.
 
 #### DLL mods
 

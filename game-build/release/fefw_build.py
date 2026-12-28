@@ -1430,7 +1430,10 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=
                         other = site_mod(at)
                         problem = '%s patches 0x%x, where %s has a hook (%s): the two cannot be combined.' % (
                             where, a, 'the same mod' if other == name else 'the mod %s' % other, '%s, %s' % (kind, at))
-                        if other != name:
+                        if other != name and is_whole_file(where):
+                            problem += (' To use this whole file, move the hook mod out of the mods folder and choose '
+                                        'Set up > Rebuild the game code. The folder name above is from the last build.')
+                        elif other != name:
                             problem += (' To use the patch, turn off the hook mod\'s ExeFS part and run Set up again. '
                                         'The folder name above is from the last build.')
                     else:

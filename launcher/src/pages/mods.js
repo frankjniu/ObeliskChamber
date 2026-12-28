@@ -35,7 +35,7 @@ export async function render(el, ctx) {
   let previewFrom = ''; // the mod a downloaded preview came from (its source is a temporary folder)
   // the Browse tab: one list of results, and the details of one mod over it
   const br = { source: registry ? 'all' : 'gamebanana', sort: 'likes', query: '', items: [], page: 0, more: false, loading: false, loaded: false, regErr: '', gbErr: '' };
-  let detail = null; // { item, data, loading, error }
+  let detail = null; // { item, data, loading, error, replace? }
   let op = null; // a long step under way ('inspect', 'install', 'download'): shown with a progress bar (mods_progress)
   let opTimer = null;
   let lastView = '';
@@ -119,6 +119,17 @@ export async function render(el, ctx) {
   const canUpdate = (m) => browseOn && m.top_level && !!m.gamebanana_id;
   const knownNewer = (m) => br.items.some((i) => gbId(i) === m.gamebanana_id && newer(i, m));
 
+  // A single mod replaces the installed folder even if the page or the archive was renamed.
+  function updatePreview(pv, replace) {
+    if (!replace) return pv;
+    const outer = pv.candidates.filter((c) => c.inside == null);
+    if (outer.length === 1) {
+      outer[0].name = replace;
+      outer[0].exists = true;
+    }
+    return pv;
+  }
+
   async function updateMod(m) {
     busy = true;
     startOp('download');
@@ -149,20 +160,14 @@ export async function render(el, ctx) {
       endOp();
       tab = 1;
       toast(t('mods.updatePick', { name: m.name }), 'ok');
-      detail = { item: d.item, data: d, loading: false, error: '' };
+      detail = { item: d.item, data: d, loading: false, error: '', replace: m.folder };
       return draw();
     }
     if (d && isNewer && newest) {
       try {
         dl = { file_id: newest.id };
         const pv = await api('mods_download', { item: d.item, file: newest });
-        // a single mod in it replaces this folder, whatever the download names it
-        const outer = pv.candidates.filter((c) => c.inside == null);
-        if (outer.length === 1) {
-          outer[0].name = m.folder;
-          outer[0].exists = true;
-        }
-        preview = pv;
+        preview = updatePreview(pv, m.folder);
         previewFrom = d.item.name;
       } catch (e) {
         toast(errText(e), 'error');
@@ -637,13 +642,14 @@ export async function render(el, ctx) {
   }
 
   async function download(f) {
-    const item = detail.item;
+    const { item, replace } = detail;
     dl = { file_id: f.id };
     busy = true;
     startOp('download');
     draw();
     try {
-      preview = await api('mods_download', { item, file: f });
+      const pv = await api('mods_download', { item, file: f });
+      preview = updatePreview(pv, replace);
       previewFrom = item.name;
       tab = 0; // the install panel is on the Installed tab
       ctx.help(t('mods.help'));

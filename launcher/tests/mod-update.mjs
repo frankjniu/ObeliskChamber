@@ -21,26 +21,31 @@ const installed = { id: '1', name: 'desktop.zip', added_at: 20 };
 const variant = { id: '2', name: 'source.zip', added_at: 30 };
 const older = { id: '3', name: 'other.zip', added_at: 10 };
 
-async function update(files) {
+async function update(files, choose = false) {
   const item = { source: 'gamebanana', id: '7', name: 'Example' };
   const mod = { folder: '01-Example', name: item.name, gamebanana_id: item.id, top_level: true, source_file_id: installed.id };
   const downloads = [];
   globalThis.command = async (name, args) => {
     if (name === 'get_config') return { mods_browse: true };
     if (name === 'mods_list') return { mods: [mod], clashes: [] };
-    if (name === 'mods_browse_detail') return { item, files, screenshots: [] };
+    if (name === 'mods_browse_detail') return { item: { ...item, name: 'Renamed' }, files, screenshots: [] };
     if (name === 'mods_download') {
       downloads.push(args.file.id);
-      return { candidates: [{ name: 'Example' }] };
+      return { candidates: [{ name: 'Renamed' }] };
     }
     return {};
   };
-  let click;
+  let click, pick;
+  const fileButton = { dataset: { file: variant.id }, addEventListener(_, fn) { pick = fn; } };
   const button = { dataset: { act: 'update' }, addEventListener(_, fn) { click = fn; } };
   const card = { dataset: { mod: mod.folder }, querySelectorAll: () => [button] };
-  const el = { querySelector: () => null, querySelectorAll: q => q === '[data-mod]' ? [card] : [] };
+  const el = { querySelector: () => null, querySelectorAll: q => q === '[data-mod]' ? [card] : q === '[data-file]' ? [fileButton] : [] };
   await render(el, { onSetup() {}, onStatus() {}, guard() {}, help() {} });
   await click();
+  if (choose) {
+    pick();
+    await new Promise(resolve => setImmediate(resolve));
+  }
   return { html: el.innerHTML, downloads };
 }
 
@@ -50,6 +55,15 @@ test('one newer file among variants opens the chooser without downloading', asyn
     assert.deepEqual(downloads, []);
     for (const file of files) assert.ok(html.includes('data-file="' + file.id + '"'));
   }
+});
+
+test('choosing a file after the page was renamed still replaces the installed folder', async () => {
+  const { html, downloads } = await update([installed, variant], true);
+  assert.deepEqual(downloads, [variant.id]);
+  assert.match(html, /value="01-Example"/);
+  assert.match(html, /<span class="chip warn"[^>]*>mods.installReplaces/);
+  assert.doesNotMatch(html, /hidden>mods.installReplaces/);
+  assert.match(html, /id="install-go"/);
 });
 
 test('only a single replacement file goes directly to the install preview', async () => {
