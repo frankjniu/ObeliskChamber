@@ -29,7 +29,9 @@ namespace nxrt::nvn::be {
 
 // ---- reference counted host objects -----------------------------------------------------------------------------------
 enum class Kind : uint32_t {
-    None = 0, Device, Queue, CommandBuffer, MemoryPool, Texture, Program, Sync, Event, Window, TexturePool, SamplerPool, CmdList
+    None = 0, Device, Queue, CommandBuffer, MemoryPool, Texture, Program, Sync, Event, Window, TexturePool, SamplerPool, CmdList,
+    DlssEvaluation, // host-only command payload, never installed in a guest header
+    OwnMark         // the same
 };
 
 struct Obj {
@@ -137,6 +139,7 @@ inline uint8_t* host_ptr(uint64_t gpu_address) { return reinterpret_cast<uint8_t
 
 // The data of an NVNbuffer (0x30 bytes in the game's memory).
 struct BufferData {
+    static constexpr uint64_t kMagic = 0x4e58425546ull; // "NXBUF"
     uint64_t address;               // GPU address
     uint64_t size;
     uint64_t pool;                  // NVNmemoryPool*
@@ -270,6 +273,7 @@ void texture_virtual_tile_ptrs(const Texture& t, std::vector<const uint8_t*>& ou
 // renders, and the one the materials sample), and on the console they are the same bytes. Null when there is none. For a host-backed
 // texture: one at the same pool and offset.
 Ref<Texture> texture_registry_find_alias(const Texture* t);
+std::vector<Ref<Texture>> texture_registry_image_users(const void* storage, const TexGpu* image);  // render thread
 size_t texture_registry_overflow_size();   // host-backed textures registered
 // [nvn] trace_tex_events = 1: logs the life of block-compressed 128x128 cube textures (init, writes by the CPU, copies, uploads) as nvn.tev lines.
 void tev(const Texture* t, const char* what, uint64_t a = 0, uint64_t b = 0);
