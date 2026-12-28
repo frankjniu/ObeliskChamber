@@ -364,6 +364,16 @@ std::string build_report(const Crash& cr, uint32_t tid) {
     if (!any) out += " (none)";
     out += "\n";
 
+    // The processor's registers at the fault, as in crash.cpp: a bad address that lifted code went through is often only here.
+    if (cr.uc) {
+        struct Reg { const char* name; int at; };
+        constexpr Reg regs[] = {{"rax", REG_RAX}, {"rbx", REG_RBX}, {"rcx", REG_RCX}, {"rdx", REG_RDX}, {"rsi", REG_RSI}, {"rdi", REG_RDI}, {"rbp", REG_RBP}, {"rsp", REG_RSP},
+                                {"r8", REG_R8}, {"r9", REG_R9}, {"r10", REG_R10}, {"r11", REG_R11}, {"r12", REG_R12}, {"r13", REG_R13}, {"r14", REG_R14}, {"r15", REG_R15}};
+        out += "host registers:\n";
+        for (int n = 0; n < 16; ++n)
+            appendf(out, "%s%-3s %016llx%s", n % 4 ? "   " : "  ", regs[n].name, static_cast<unsigned long long>(cr.uc->uc_mcontext.gregs[regs[n].at]), n % 4 == 3 ? "\n" : "");
+    }
+
     out += "threads:\n";
     if (threads.empty()) out += "  (none)\n";
     for (const auto& t : threads) {
