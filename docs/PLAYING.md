@@ -175,6 +175,10 @@ switch a key off. An older `controls.ini` gets the keys above added at the next 
 old file is kept as `controls.ini.bak`). To go back to the default keys, delete the `[bindings.*]` sections. Controller options (stick dead zones,
 button mapping, prompts) are under **Settings** and **F1 > Controls**.
 
+If the game cannot read a line, it skips that line, says so on screen and keeps your file as `controls.ini.bad`.
+The launcher also keeps a broken `launcher.json` as `launcher.json.bad`. Both use `.bad2` through `.bad9` for different copies.
+If all nine copies differ from the damaged file, move a copy somewhere safe to make room before saving again.
+
 </details>
 
 ### Mouse
@@ -230,6 +234,8 @@ to the next 4 KiB page): Set up then grows that segment so the code is built in.
 When a mod's hook and a code patch need the same instruction, the hook wins. To use the patch, turn off the hook mod's ExeFS
 part or move the mod out of the mods folder, then run **Set up**. Run **Set up** again if you turn the hook back on.
 For a whole `exefs/main` replacement, move the conflicting hook mod out of the mods folder and choose **Set up → Rebuild the game code**.
+Removing a mod that only adds hook sites (`.sites`) normally needs just a restart. If a mod blocked verification of Tessera scene
+hooks, move its folder out of the mods folder and run **Set up** to check the remaining sites. Switching it off can leave its sites in the build.
 
 #### DLL mods
 

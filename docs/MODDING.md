@@ -123,7 +123,8 @@ When a change takes effect:
 | Data files, DLLs, switching those on or off | Next start |
 | Adding, changing or removing a code patch, switching a patch mod's `exefs` on or off, renaming or reordering a patch mod | After Set up |
 | Adding a `.sites` file or a new site to one | After Set up |
-| Removing a `.sites` mod or site, or switching the mod off | Next start unless the site blocked a code patch. Run Set up to apply that patch, and again if you restore the hook. |
+| Removing a `.sites` mod or site | Next start unless it blocked a code patch or verification of Tessera scene hooks. Run Set up in either case. |
+| Switching a `.sites` mod off | Next start unless a hook blocked a code patch. Run Set up to apply that patch, and again if you restore the hook. A disabled mod can still block Tessera. Move its folder out of the mods folder and run Set up to clear that conflict. |
 
 ### Load order
 - **Data files:** when two mods have the same file, the mod whose name sorts first by name bytes wins, as on Eden (a mod in a title ID folder, `mods/contents/<title id>/X`, sorts by its own name `X`, as in Eden's `load/<title id>/X`). Upper
