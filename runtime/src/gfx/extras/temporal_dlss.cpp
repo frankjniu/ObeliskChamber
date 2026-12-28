@@ -17,7 +17,9 @@
 #include <cstdio>
 #include <string>
 
+#include "extras/dlss_instances.h"
 #include "extras/framegen.h"
+#include "extras/framegen_ffx.h"
 #include "extras/temporal.h"
 #include "nxrt/boot_timeline.h"
 #include "nxrt/config.h"
@@ -25,6 +27,7 @@
 #include "nxrt/gfx.h"
 #include "nxrt/gfx_tuning.h"
 #include "nxrt/log.h"
+#include "nvn/nvn_gpu_internal.h"
 
 #include "../../../third_party/nvidia_streamline/include/sl.h"
 #include "../../../third_party/nvidia_streamline/include/sl_consts.h"
@@ -211,13 +214,17 @@ public:
         // After a failure of one frame's work (slEvaluateFeature 39 beside Streamline's "Exceeded VRAM budget", upstream issue 21) the caller
         // runs the built-in upscaler until the retry time; the retry starts from no history (the caller resets it when the backend changes).
         // DLSS-G consumes viewport 0 at present; keep SR tags/constants separate.
-        const sl::ViewportHandle vp(framegen_dlss() ? 1u : 0u);
+        const uint32_t first_vp = framegen_dlss() ? 1u : 0u;
+        sl::ViewportHandle vp(instances_.viewport(first_vp));
         if (retry_pending_) {
             const auto now = std::chrono::steady_clock::now();
             // DLSS's memory goes back half a second after the failure, when no frame in flight can still use it (frames_in_flight is 2)
             if (free_pending_ && now >= free_at_) {
                 free_pending_ = false;
-                if (s.free_resources && s.free_resources(sl::kFeatureDLSS, vp) == sl::Result::eOk) NXLOG_I(kTag, "DLSS's memory released until the retry");
+                if (s.free_resources && s.free_resources(sl::kFeatureDLSS, vp) == sl::Result::eOk) {
+                    instances_.freed();
+                    NXLOG_I(kTag, "DLSS's memory released until the retry");
+                }
             }
             if (now < retry_at_) return false;
         }
@@ -289,6 +296,10 @@ public:
             }
             const int preset = effective_preset();
             const bool new_opts = m != last_mode_ || !same_out || preset != last_preset_;
+            // Streamline does not see FSR 3's presents, and would keep the old instance (dlss_instances.h)
+            if (new_opts && s.free_resources && ffx_fg_owns_swapchain() && nvn::be::gpu::counters_ready() &&
+                instances_.move(first_vp, nvn::be::gpu::defer_destroy, &free_instance))
+                vp = sl::ViewportHandle(instances_.viewport(first_vp));
             if (new_opts && s.set_options(vp, options(m, f.out)) != sl::Result::eOk) return fail("slDLSSSetOptions");
             {
                 static bool modules_logged = false;
@@ -344,6 +355,7 @@ public:
         const sl::BaseStructure* inputs[] = {&vp};
         const sl::Result er = s.evaluate(sl::kFeatureDLSS, *frame, inputs, 1, slcb);
         if (er != sl::Result::eOk) return fail_frame(s, vp, "slEvaluateFeature", static_cast<int>(er));
+        instances_.made();
         if (retry_pending_) {
             NXLOG_I(kTag, "%s is back after %u failed attempt(s)", name(), fail_streak_);
             retry_pending_ = false;
@@ -393,6 +405,13 @@ private:
         }
     }
     static constexpr float kIdentity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    static void free_instance(uint32_t viewport) {
+        Sl& s = sl_state();
+        if (!s.started) return;   // slShutdown freed everything
+        const sl::Result r = s.free_resources(sl::kFeatureDLSS, sl::ViewportHandle(viewport));
+        if (r == sl::Result::eOk) NXLOG_I(kTag, "the last DLSS instance's memory released (viewport %u)", viewport);
+        else NXLOG_W(kTag, "slFreeResources failed (%d) for viewport %u: its memory stays in use", static_cast<int>(r), viewport);
+    }
     bool fail(const char* what, int code = -1) {
         NXLOG_E(kTag, "%s failed (%d): DLSS off", what, code);
         // The F1 page shows this beside the fallback: Streamline's own wording, not a guess about the DLLs.
@@ -439,6 +458,7 @@ private:
     }
     const char* last_failure() const override { return failure_; }
     [[maybe_unused]] gfx::Device* dev_;
+    DlssInstances instances_{0};
     bool dlaa_ = false, failed_ = false, retry_pending_ = false, free_pending_ = false, test_done_ = false;
     unsigned fail_streak_ = 0;
     std::chrono::steady_clock::time_point retry_at_{}, free_at_{}, first_eval_{};
