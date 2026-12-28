@@ -404,7 +404,7 @@ public:
     PresentMode requested_present_mode() const;
     PresentMode present_mode() const;                 // in use
     bool present_mode_supported(PresentMode m) const;
-    // Headless mode only: change the size of the offscreen images (the resize path without a window).
+    // Headless mode only: change the size of the offscreen images (the resize path without a window). 0 x 0: nothing is presented, as with a minimised window.
     bool resize_headless(uint32_t w, uint32_t h);
 
     // Display extras (S14). The swapchain flavour in use: SDR 8 bit, HDR10 (ST 2084 on A2B10G10R10) or scRGB (linear float16). It is decided when the

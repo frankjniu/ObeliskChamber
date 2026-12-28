@@ -29,6 +29,8 @@
 
 #include "nxrt/extras.h"
 #include "nxrt/game.h"
+#include "nxrt/kernel.h"
+#include "submit_timeline.h"
 #include "nvn_cmd.h"
 #include "nvn_gpu.h"
 #include "nvn_impl.h"
@@ -396,6 +398,13 @@ NVNsyncWaitResult nvnSyncWait(const NVNsync* sync, uint64_t timeout_ns) {
     if (!s || !s->armed.load()) return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED;
     const uint64_t serial = s->serial.load();
     if (serial == 0 || be::gpu::serial_done(serial)) return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED;
+    // Record the caller only for waits that reach the API.
+    if (gfx::timeline::recording()) {
+        const ::Ctx* ctx = kernel::current_ctx();
+        gfx::timeline::SyncSite site(serial, ctx ? ctx->x[30] : uint64_t{0}, timeout_ns);
+        return be::gpu::wait_serial(serial, timeout_ns) ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED
+                                                        : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
+    }
     return be::gpu::wait_serial(serial, timeout_ns) ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED
                                                     : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
 }
