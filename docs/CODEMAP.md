@@ -358,11 +358,11 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `extras_state.cpp` (396) Settings and runtime state of the display extras (include/nxrt/extras.h).
 - `ffx_files.cpp` (172) The FidelityFX DLL search (ffx_files.h).
 - `ffx_files.h` (28) Where the AMD FidelityFX DLLs are (FSR 3 upscaling and FSR 3 frame generation), and which one is missing when they are not.
-- `framegen.cpp` (745) Frame generation (framegen.h, notes/framegen.md): DLSS-G through Streamline, or FSR 3 (framegen_ffx.cpp).
-- `framegen.h` (69) DLSS Frame Generation through Streamline ([dlss] frame_gen = 1, notes/framegen.md): the game renders and paces as before;
+- `framegen.cpp` (809) Frame generation (framegen.h, notes/framegen.md): DLSS-G through Streamline, or FSR 3 (framegen_ffx.cpp).
+- `framegen.h` (101) DLSS Frame Generation through Streamline ([dlss] frame_gen = 1, notes/framegen.md): the game renders and paces as before;
 - `framegen_choice.h` (81) Whose depth and motion frame generation gets for a frame.
-- `framegen_ffx.cpp` (619) FSR 3 frame generation through the FidelityFX API 1.1.4 (framegen_ffx.h).
-- `framegen_ffx.h` (41) FSR 3 frame generation ([dlss] frame_gen = fsr3, notes/framegen.md): the FidelityFX API 1.1.4 (amd_fidelityfx_vk.dll;
+- `framegen_ffx.cpp` (620) FSR 3 frame generation through the FidelityFX API 1.1.4 (framegen_ffx.h).
+- `framegen_ffx.h` (44) FSR 3 frame generation ([dlss] frame_gen = fsr3, notes/framegen.md): the FidelityFX API 1.1.4 (amd_fidelityfx_vk.dll;
 - `fsr1_consts.cpp` (76) Port of the FidelityFX SDK v1.1.4 (MIT) CPU constant code in third_party/ffx_fsr1/fsr1/ffx_fsr1.h.
 - `fsr1_consts.h` (20) CPU-side constant setup for AMD FidelityFX FSR 1 (EASU upscale and RCAS sharpen), ported from the FidelityFX SDK v1.1.4 headers in third_party/ffx_fsr1 (MIT licence, see third_p...
 - `fsr1_spatial.cpp` (235) FSR 1 spatial upscaler (fsr1_spatial.h).
@@ -382,14 +382,15 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `output_pass.h` (93) Output pass (S14): draws the game's final picture into the swapchain (or the headless frame image) like the present pass of the NVN back end, but able to encode it for HDR and t...
 - `overlay_composite.cpp` (285) HDR overlay composite (overlay_composite.h).
 - `overlay_composite.h` (60) HDR overlay composite (overlay.cpp draws ImGui here when the swapchain is HDR).
+- `sl_camera.h` (34) The camera in Streamline's words, for DLSS (temporal_dlss.cpp) and DLSS-G (framegen.cpp).
 - `spatial_upscaler.h` (24) The common face of the spatial upscalers (AMD FSR 1 in fsr1_spatial.h, NVIDIA Image Scaling in nis_spatial.h), so the output pass and the scene upscaler can run either one.
-- `taau.cpp` (263) The built-in temporal upscaler of the NVN2 DLSS API (taau.h).
-- `taau.h` (84) The built-in temporal upscaler behind the NVN2 DLSS API (src/gfx/nvn/api_dlss_replay.cpp): one compute pass per frame, no SDK and no DLL.
+- `taau.cpp` (313) The built-in temporal upscaler of the NVN2 DLSS API (taau.h).
+- `taau.h` (102) The built-in temporal upscaler behind the NVN2 DLSS API (src/gfx/nvn/api_dlss_replay.cpp): one compute pass per frame, no SDK and no DLL.
 - `temporal.cpp` (540) Temporal upscaling: the camera from the G-buffer uniform block, the input pass (motion vectors, depth and colour copies) and the backend call (temporal.h).
-- `temporal.h` (117) Temporal upscaling / anti-aliasing on the HDR scene before the game's tone map: AMD FSR 3.1 (FidelityFX API, temporal_ffx.cpp), NVIDIA DLSS / DLAA (Streamline, temporal_dlss.cpp...
-- `temporal_dlss.cpp` (664) NVIDIA DLSS Super Resolution / DLAA through Streamline (temporal.h).
-- `temporal_ffx.cpp` (272) AMD FSR 3.1 through the FidelityFX API (temporal.h).
-- `temporal_xess.cpp` (588) Intel XeSS Super Resolution (temporal.h).
+- `temporal.h` (124) Temporal upscaling / anti-aliasing on the HDR scene before the game's tone map: AMD FSR 3.1 (FidelityFX API, temporal_ffx.cpp), NVIDIA DLSS / DLAA (Streamline, temporal_dlss.cpp...
+- `temporal_dlss.cpp` (649) NVIDIA DLSS Super Resolution / DLAA through Streamline (temporal.h).
+- `temporal_ffx.cpp` (281) AMD FSR 3.1 through the FidelityFX API (temporal.h).
+- `temporal_xess.cpp` (595) Intel XeSS Super Resolution (temporal.h).
 - `win_display.cpp` (204) Windows display HDR query (win_display.cpp), see win_display.h.
 - `win_display.h` (24) Windows display HDR query (win_display.h): whether the monitor under a window has Windows HDR (advanced colour) on, and its luminance numbers.
 
@@ -435,11 +436,11 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_enums.h` (54) NVN enum values -> Vulkan enum values (S4d).
 - `nvn_format.cpp` (414) NVNformat -> FormatInfo table and the vertex-attribute format map (S4d).
 - `nvn_format.h` (43) NVNformat -> storage facts and Vulkan formats (S4d).
-- `nvn_framegen.cpp` (277) HUD-less colour for frame generation (nvn_framegen.h).
-- `nvn_framegen.h` (35) The HUD-less colour of frame generation (FSR 3 and DLSS-G;
+- `nvn_framegen.cpp` (294) HUD-less colour for frame generation (nvn_framegen.h).
+- `nvn_framegen.h` (39) The HUD-less colour of frame generation (FSR 3 and DLSS-G;
 - `nvn_framegen_select.h` (123) The rule that picks the HUD-less capture target of frame generation (nvn_framegen.cpp): what makes a colour target a candidate, and which of the frame's candidates the capture k...
 - `nvn_gpl.cpp` (1415) Pipelines linked from separately compiled parts (S24, VK_EXT_graphics_pipeline_library).
-- `nvn_gpu.cpp` (2243) The Vulkan side of the NVN back end: the render thread, submission slots (command buffer, descriptor pools, upload memory), the timeline semaphore, deferred destruction, barrier...
+- `nvn_gpu.cpp` (2245) The Vulkan side of the NVN back end: the render thread, submission slots (command buffer, descriptor pools, upload memory), the timeline semaphore, deferred destruction, barrier...
 - `nvn_gpu.h` (74) The boundary between the NVN entry points (host side, api_*.cpp) and the GPU back end (render thread, nvn_gpu*.cpp, nvn_replay.cpp).
 - `nvn_gpu_internal.h` (504) Internal interfaces of the Vulkan side of the NVN back end (render thread only).
 - `nvn_gpu_pool.cpp` (2661) Memory pools as Vulkan memory. A pool's storage is the game's own memory (a view of the runtime's pagefile-backed heap);
@@ -542,6 +543,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_projected_marks.h` (22)
 - `own_pushes.h` (102) How people bend the grass and leaves around their feet: a map of the ground round the camera, a cell for each 10 cm, with the way and the strength of the push.
 - `own_reading.cpp` (425) The thread that reads the game's scene for our own renderer (nxrt/own_reading.h), and the comparison of two readings.
+- `own_renderer.cpp` (1256) Our own renderer (own_renderer.h): the frame's targets, the camera, and the order in which the parts run.
 - `own_renderer.h` (224) Our own renderer: draws an own::FrameScene (nxrt/own_scene.h) straight to Vulkan.
 - `own_scene.cpp` (390) Our own renderer's switch, its view and the hand-over of scenes from the game's threads to the renderer (nxrt/own_scene.h).
 - `own_seen_copy.cpp` (169)
@@ -550,6 +552,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_sky.h` (65) What the sky (own_effects.cpp) and the fog in the last step (own_final.cpp) share: the picture's rays and the scene's unit of light.
 - `own_sky_rim.cpp` (378) Light of the sky over the edges of far things (own_sky_rim.h).
 - `own_sky_rim.h` (49) Light of the sky that comes over the edges of far things (own::SkyRim in nxrt/own_effects.h): the smooth sky where nothing solid is, softened in four sizes.
+- `own_smooth.cpp` (614) Smooth edges and upscaling (own_smooth.h).
 - `own_smooth.h` (111) Our own renderer's smooth edges and upscaling, between the linear scene and the last step (own_final.h).
 - `own_spots.cpp` (131)
 - `own_spots.h` (24) Static patches of darkness that lie on the ground, in a picture of losses of the scene's full size.
