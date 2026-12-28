@@ -863,14 +863,16 @@ NXTEST(skipped_lines_are_comments_after_one_recovery) {
     const auto dir = fresh_test_dir("once");
     const std::string path = (dir / "controls.ini").string();
     const std::string text =
-        "[mouse]\ninvert_y = 1\nstray ; a = b\n; note\n[bindings.al]\nH = confirm\n"
+        "[display]\nfps_cap = bad\n[picture]\npreset = bad\n[switch]\nmove-forward = BAD\n[padmap]\nleft-trigger = BAD\n"
+        "[mouse]\nyaw_source = 2,5\npitch_source = 2.5\nmorph_yaw = bad\nmorph_pitch = bad\nINVERT_X = bad\n"
+        "invert_y = 1\nstray ; a = b\n; note\n[bindings.al]\nH = confirm\n"
         "[future\ninvert_y = 0\n[extension]\ncustom = keep\nword\n[bindings.all]\nG = confirm\n[bindings.bad]\nQ = back\n[meta]\ndefaults_rev = 999\n";
     write_file(dir / "controls.ini", text);
     Settings s;
     std::string err;
     std::vector<std::string> skipped;
     REQUIRE_MSG(load_settings(path, &s, &err, &skipped), err);
-    CHECK_EQ(skipped.size(), size_t(4));
+    CHECK_EQ(skipped.size(), size_t(12));
     REQUIRE(keep_bad_copy(path) == path + ".bad");
     REQUIRE_MSG(save_settings(path, s, &err), err);
     auto read = [](const std::string& name) {
@@ -879,6 +881,9 @@ NXTEST(skipped_lines_are_comments_after_one_recovery) {
     };
     CHECK_EQ(read(path + ".bad"), text);
     const std::string saved = read(path);
+    CHECK(saved.find("\n; yaw_source = 2,5\npitch_source = 2.5\n; morph_yaw = bad\n; morph_pitch = bad\nINVERT_X = 0\n") != std::string::npos);
+    for (const char* key : {"fps_cap", "preset", "move-forward", "left-trigger"})
+        CHECK(saved.find(std::string("\n; ") + key + " = ") != std::string::npos);
     CHECK(saved.find("; stray ; a = b\n; note\n; [bindings.al]\n; H = confirm\n; [future\n; invert_y = 0\n") != std::string::npos);
     CHECK(saved.find("; [bindings.bad]\n; Q = back\n") != std::string::npos);
     CHECK(saved.find("[extension]\ncustom = keep\nword\n") != std::string::npos);

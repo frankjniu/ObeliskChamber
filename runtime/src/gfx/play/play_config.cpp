@@ -921,9 +921,28 @@ bool parse_onto(const std::string& text, Settings* s, std::string* err, std::vec
     return true;
 }
 
+// The merge only corrects a bad value when the writer uses the same key in the same section.
+// Some older names are read only, and some keys are written only for particular settings.
+bool writes_key(const std::string& formatted, Sec sec, const std::string& key) {
+    std::istringstream lines(formatted);
+    std::string line;
+    bool in_section = false;
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line[0] == '[') {
+            if (in_section) break;
+            in_section = line == sec_label(sec);
+        } else if (in_section) {
+            const size_t eq = line.find('=');
+            if (eq != kNpos && lower(trim(line.substr(0, eq))) == key) return true;
+        }
+    }
+    return false;
+}
+
 // Close a known header that parse_onto could still read. Comment out only skipped lines the merge would otherwise
 // keep reporting. A bad header must take its whole block with it so its keys cannot change the preceding section.
-std::string repair_settings_lines(const std::string& text, bool* changed) {
+std::string repair_settings_lines(const std::string& text, const std::string& formatted, bool* changed) {
+    Settings scratch;
     std::string out, before;
     Sec sec = Sec::None;
     bool bad_section = false, replacing = false;
@@ -934,7 +953,7 @@ std::string repair_settings_lines(const std::string& text, bool* changed) {
         std::string line = text.substr(start, end - start);
         const std::string l = strip_inline_comment(trim(line));
         if (!l.empty() && l[0] != '#' && l[0] != ';') {
-            bool stray = false;
+            bool skipped = false;
             if (l[0] == '[' && !bracket_binding(l, sec)) {
                 const size_t close = l.find(']');
                 const std::string name = lower(trim(l.substr(1, close == kNpos ? kNpos : close - 1)));
@@ -946,10 +965,19 @@ std::string repair_settings_lines(const std::string& text, bool* changed) {
                     line.insert(line.find(l) + l.size(), "]");
                     *changed = true;
                 }
-            } else {
-                stray = sec != Sec::Bindings && sec != Sec::Unknown && l.find('=') == kNpos;
+            } else if (sec != Sec::Bindings && sec != Sec::Unknown) {
+                const size_t eq = l.find('=');
+                if (eq == kNpos) {
+                    skipped = true;
+                } else if (sec != Sec::None) {
+                    const std::string key = lower(trim(l.substr(0, eq)));
+                    bool known = false;
+                    std::string msg;
+                    skipped = !apply_fixed(sec, key, trim(l.substr(eq + 1)), &scratch, &known, &msg)
+                              && !writes_key(formatted, sec, key);
+                }
             }
-            if (bad_section || stray) {
+            if (bad_section || skipped) {
                 line.insert(0, "; ");
                 *changed = true;
             }
@@ -1259,7 +1287,7 @@ bool save_settings(const std::string& path, const Settings& s, std::string* err)
         if (!read_ini_for_update(path, &old, err)) return false;
         if (!old.empty()) {
             bool changed = false;
-            const std::string base = repair_settings_lines(old, &changed);
+            const std::string base = repair_settings_lines(old, text, &changed);
             if (changed && keep_bad_copy(path, old).empty()) {
                 if (err) *err = "cannot keep a recovery copy of " + path + " (left as it is)";
                 return false;
