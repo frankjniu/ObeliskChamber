@@ -1367,7 +1367,8 @@ void Overlay::Impl::layout_notice_text(float max_width, float size) {
     notice_lines.clear();
     ImFont* font = ImGui::GetFont();
     if (!font) return;
-    const std::string& text = notice_view.text;
+    // Startup notices can arrive before the language table is loaded. Translate host text here on the UI thread.
+    const std::string text = notice_view.owner == modnotice::kHostOwner ? tr(notice_view.text.c_str()) : notice_view.text;
     const auto width_of = [&](const std::string& t) { return font->CalcTextSizeA(size, FLT_MAX, 0.0f, t.c_str()).x; };
     const auto append_paragraph = [&](size_t from, size_t to) {
         if (from >= to) return;

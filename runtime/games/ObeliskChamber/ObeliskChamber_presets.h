@@ -16,8 +16,8 @@
 //
 // and the graphics data (ObeliskChamber_detail.cpp, applies at the next start):
 //            [fefw] reflections    ambient_occlusion    crowd_detail    scenery_detail
-//   Low      reduced (8 rays)      0                    reduced         reduced
-//   Handheld reduced (8 rays)      0                    full            reduced
+//   Low      reduced (8 steps)     0                    reduced         reduced
+//   Handheld reduced (8 steps)     0                    full            reduced
 //   others   full                  1                    full            full
 //
 // Handheld is for handheld PCs. The console's handheld mode draws the 3D picture at 960x540 and upscales it to 1080p; render_ratio = handheld
@@ -38,6 +38,13 @@
 #include "nxrt/platform.h"
 
 namespace nxrt::games::ObeliskChamber {
+
+// Restore Defaults also saves what an environment variable hides until the next start.
+enum class OptionReset { SaveOnly, Apply };
+inline OptionReset option_reset(const char* section, const char* key) {
+    if (std::string_view(config_source(section, key)) == "env") return OptionReset::SaveOnly;
+    return OptionReset::Apply;
+}
 
 struct GraphicsPreset {
     const char* name;
@@ -71,6 +78,14 @@ inline const char* preset_value(const GraphicsPreset& p, int i) {
 }
 inline constexpr const char* kPresetDefaults[7] = {"0", "0", "console", "full", "1", "full", "full"};
 inline constexpr int kGraphicsPresetCount = static_cast<int>(sizeof kGraphicsPresets / sizeof kGraphicsPresets[0]);
+
+// Stop at the first failed edit. Both menus must report partial saves even when the last key would succeed.
+template <class Write>
+int save_graphics_preset(const GraphicsPreset& p, Write write) {
+    for (int i = 0; i < 7; ++i)
+        if (!write(i, preset_value(p, i))) return i;
+    return 7;
+}
 
 namespace preset_detail {
 inline bool same_number(const std::string& a, const char* b) { return std::atof(a.c_str()) == std::atof(b); }

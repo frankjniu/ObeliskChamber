@@ -71,7 +71,8 @@ Being tested (off by default, for mods that behave differently here than on Eden
 ## Graphics presets
 
 A preset is not a key of its own. Picking one (launcher **Picture** tab, F1 **Graphics**, or Recomp Options **Graphics**) writes
-the seven keys below. If you change one of them yourself, the menus show **Custom**.
+the seven keys below. Render scale, shadows and quality change while playing. Restart for reflections, ambient occlusion,
+crowd detail and scenery detail. The menus show **Custom** when the settings do not match a preset.
 
 | Key (`[fefw]`) | Low | Handheld | Medium (the console's settings) | High | Ultra |
 |---|---|---|---|---|---|
@@ -92,7 +93,7 @@ the seven keys below. If you change one of them yourself, the menus show **Custo
 | `render` | empty | A fixed render size `WxH`; wins over `render_ratio` | You want an exact size |
 | `shadow_size` | `0` | Shadow map size, 512 to 8192. `0` is the game's (2048 docked) | Lower it on a slow GPU or with little video memory; 4096 or 8192 are a little sharper but very heavy, so no preset uses them |
 | `quality` | `console` | `docked` keeps docked shadows and detail everywhere; `handheld` uses the console's handheld cuts | `handheld` on a slow GPU |
-| `reflections` | `full` | Screen-space reflections: `full`, `reduced` (8 rays instead of 32, a little grainier) or `off`. Next start | Slow GPUs. `off` saved about 0.15 ms of GPU a frame on a 3090 Ti, more on slower cards |
+| `reflections` | `full` | Screen-space reflections: `full`, `reduced` (at most 8 steps per ray, a little grainier) or `off`. Next start | Slow GPUs. `off` saved about 0.15 ms of GPU a frame on a 3090 Ti, more on slower cards |
 | `ambient_occlusion` | `1` | `0` turns off the game's SSAO (flatter corners). Next start | Slow GPUs |
 | `crowd_detail` | `full` | `reduced`: crowds switch to simpler models twice as soon. Next start | Busy towns on a slow CPU or GPU |
 | `scenery_detail` | `full` | `reduced`: scenery detail steps down at 60 % of the distance. Next start | Slow GPUs |
@@ -123,7 +124,7 @@ Texture filtering (anisotropic filtering) is `[display] anisotropy` in `controls
 | Key | Default | What it does | Change it if... |
 |---|---|---|---|
 | `[fefw] fps60` / `fps120` | `0` / `0` | Gameplay at 60 or 120 fps at the right game speed (`fps120` wins) | Your PC and display can hold 60 or 120 |
-| `[fefw] fps240` | `0` | Testing only, in the ini (no menu shows it): a 240 fps target, so at low resolutions the frame rate is not stopped at 120 before the CPU is | Measuring how far your CPU goes; not for normal play |
+| `[fefw] fps240` | `0` | File-only 240 fps test target. F1 and Recomp Options show it when active. Choosing a normal rate or restoring defaults clears it | Measuring how far your CPU goes; not for normal play |
 | `[fefw] frame_fixes` | `1` | At 60 and 120 fps, systems made for 30 fps keep their real speed: capes and hair, physics, cutscene camera shake, animation eases, map markers, menu timers, dialogue typing. Live in F1 | Set `0` only to compare. Without it those systems run 2x fast at 60 and 4x at 120 |
 | `[fefw] frame_fixes_skip` | empty | Groups to leave alone: `dt`, `shader`, `physics`, `cloth`, `quake`, `anim`, `map`, `ui`, `text` | You're narrowing down a problem for a report |
 | `[fefw] cloth_gravity` | `match` | How gravity and wind on capes and hair are scaled at 60 and 120 fps. `match` keeps hair and capes hanging where they hang at 30 fps. `accel` is the rule up to 0.3.1, where a high ponytail or braid stood up (#160) | Set `accel` only to compare |
@@ -140,7 +141,7 @@ Texture filtering (anisotropic filtering) is `[display] anisotropy` in `controls
 |---|---|---|---|
 | `[dlss] upscaler` (`ObeliskChamber.ini`) | `taau` | The upscaler behind the game's own DLSS calls: `taau` (built in, no files), `dlss`, `fsr3`, `xess`, `bilinear`, or `auto` (the best one whose files are there). F1 > Upscaler | You have the DLSS, FSR 3 or XeSS files (see the README) |
 | `[upscale] fsr_version` (`ObeliskChamber.ini`) | `auto` | Which FSR the FSR 3 upscaler asks AMD's library for: `auto` (FSR 4 on RX 9000 cards whose driver has everything it needs, else 3.1), `3.1` or `4`. FSR 4 is AMD only and very slow on older AMD cards. Recomp Options > Graphics > FSR Version on RX 9000 cards (with the FSR 3 or Auto upscaler), applies at once | You have an RX 9000 card and want to compare the two |
-| `[dlss] preset` (`ObeliskChamber.ini`) | unset | DLSS model: `e`, `f` (lighter), `j`, `k`, `l`, `m` (newer, heavier) | You want a specific look or speed |
+| `[dlss] preset` (`ObeliskChamber.ini`) | unset | DLSS model override. When unset, the menus use `[upscale] dlss_preset` (`default`, `e`, `f`, `j`, `k`, `l`, `m`). F1 shows the requested model and its source | You want a specific look or speed |
 | `[upscale] dlss_preset_auto` | `true` | With no model chosen, RTX 20 / 30 cards use model E | You'd rather have the library's default model on an RTX 20 / 30 |
 | `[upscale] mode` | `off` | Spatial upscaling of the final picture to the window: `fsr1` or `nis`. Fortune's Weave upscales its own scene, so the temporal modes (`fsr3`, `dlss`, `dlaa`, `xess`) are ignored here | You render below your window size and want it sharper |
 | `[upscale] sharpness` | `0.8` | FSR 1 / NIS / FSR 3 sharpening, 0 to 1 | Taste |
