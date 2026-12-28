@@ -14,6 +14,9 @@ struct File;
 File* file_open_read(const std::string& utf8_path);         // an existing file, read only
 File* file_open_rw_existing(const std::string& utf8_path);  // read/write, an existing file only (OPEN_EXISTING)
 File* file_open_rw_new(const std::string& utf8_path);       // read/write, created now, fails when it already exists (CREATE_NEW)
+File* file_open_rw_create(const std::string& utf8_path);    // read/write, created when absent, not truncated
+// For the shader pack writer: read/write, created or truncated, not shared for writing (Windows: CREATE_ALWAYS, no sharing; POSIX: O_TRUNC).
+File* file_create(const std::string& utf8_path);
 // Why the calling thread's last file_open_* returned nullptr. Busy: another program holds the file (a Windows sharing or lock violation:
 // antivirus, a cloud sync), worth a retry; POSIX opens never report it. *code: GetLastError / errno.
 enum class OpenError { NotFound, Busy, Other };
@@ -27,6 +30,7 @@ size_t file_write_at(File*, uint64_t offset, const void* buf, size_t size);
 bool file_try_read_at(File*, uint64_t offset, void* buf, size_t size, size_t* got);
 bool file_size(File*, uint64_t* out);
 bool file_resize(File*, uint64_t size);
+bool file_sync(File*);                                      // as file_flush
 bool file_flush(File*);                                     // writes the file's data to the device (FlushFileBuffers / fsync)
 
 // Renames `from` over `to` (replacing it) and returns once the rename is durable (MoveFileExW with REPLACE_EXISTING | WRITE_THROUGH;
