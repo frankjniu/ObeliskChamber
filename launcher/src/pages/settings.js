@@ -105,7 +105,8 @@ const SECTIONS = [
       { id: 'fps_target', type: 'rate', label: 'settings.fpsTarget.label', sec: 'fefw', keys: ['fps60', 'fps120'],
         options: [['30', 'settings.fpsTarget.30'], ['60', 'settings.fpsTarget.60'], ['120', 'settings.fpsTarget.120']],
         hint: 'settings.fpsTarget.hint' },
-      { id: 'smooth_step', type: 'toggle', label: 'settings.smoothStep.label', sec: 'fefw', key: 'smooth_step', def: '0', hint: 'settings.smoothStep.hint' },
+      { id: 'smooth_step', type: 'select', label: 'settings.smoothStep.label', sec: 'fefw', key: 'smooth_step', def: 'auto',
+        options: [['auto', 'settings.smoothStep.auto'], ['1', 'common.on'], ['0', 'common.off']], hint: 'settings.smoothStep.hint' },
       { id: 'frame_gen', type: 'select', label: 'settings.frameGen.label', sec: 'dlss', key: 'frame_gen', def: '0',
         options: [['0', 'settings.frameGen.off'], ['dlss', 'settings.frameGen.dlss'], ['fsr3', 'settings.frameGen.fsr3']],
         hint: 'settings.frameGen.hint' },
@@ -118,9 +119,9 @@ const SECTIONS = [
         options: [['windowed', 'settings.windowMode.windowed'], ['borderless', 'settings.windowMode.borderless'], ['exclusive', 'settings.windowMode.exclusive']],
         hint: 'settings.windowMode.hint' },
       { id: 'size', type: 'size', label: 'settings.windowSize.label', sec: 'display', keys: ['width', 'height'], def: ['1280', '720'] },
-      { id: 'fps_limit', type: 'autonum', label: 'settings.fpsLimit.label', sec: 'display', key: 'fps_limit', def: 'auto',
+      { id: 'fps_limit', type: 'autonum', label: 'settings.fpsLimit.label', sec: 'display', key: 'fps_limit', def: '60',
         min: 0, max: 1000, numDefault: 60, unit: 'settings.fpsLimit.unit', autoLabel: 'settings.fpsLimit.auto', hint: 'settings.fpsLimit.hint' },
-      { id: 'vsync', type: 'toggle', label: 'settings.vsync.label', sec: 'display', key: 'vsync', def: '1' },
+      { id: 'vsync', type: 'toggle', label: 'settings.vsync.label', sec: 'display', key: 'vsync', def: '0' },
     ],
   },
   {
@@ -268,12 +269,19 @@ export async function render(el, ctx) {
 
   // ----- model: one UI value per field -----
   const READ = {
-    select: (f) => get(f, f.key, f.def),
+    select: (f) => {
+      const v = get(f, f.key, f.def);
+      if (f.id === 'smooth_step') {
+        const mode = String(v).trim().toLowerCase();
+        return !mode || mode === 'auto' ? 'auto' : truthy(mode) ? '1' : '0';
+      }
+      return v;
+    },
     toggle: (f) => (f.off !== undefined ? ![f.off, '0', 'false', 'no'].includes(String(get(f, f.key, f.def)).trim().toLowerCase()) : truthy(get(f, f.key, f.def))),
     size: (f) => ({ w: get(f, f.keys[0], f.def[0]), h: get(f, f.keys[1], f.def[1]) }),
-    rate: (f) => (truthy(get(f, f.keys[1], '0')) ? '120' : truthy(get(f, f.keys[0], '0')) ? '60' : '30'),
+    rate: (f) => truthy(get(f, 'fps240', '0')) ? '240' : truthy(get(f, f.keys[1], '0')) ? '120' : truthy(get(f, f.keys[0], '0')) ? '60' : '30',
     autonum: (f) => {
-      const v = String(get(f, f.key, f.def));
+      const v = String(get(f, f.key, get(f, 'fps_cap', f.def)));
       return v.toLowerCase() === 'auto' ? { auto: true, num: String(f.numDefault) } : { auto: false, num: v };
     },
     range: (f) => Math.round(clamp(parseFloat(get(f, f.key, f.def)) || 0, 0, f.max ?? 1) * 100),
@@ -286,7 +294,7 @@ export async function render(el, ctx) {
   };
   const WRITE = {
     select: (f, x) => [[f.sec, f.key, x]],
-    // [fefw] fps240 (testing, set in the game's F1 menu) wins over both: a choice made here turns it off
+    // The file-only fps240 override wins over both. A choice made here turns it off.
     rate: (f, x) => [[f.sec, f.keys[0], x === '60' ? '1' : '0'], [f.sec, f.keys[1], x === '120' ? '1' : '0'], [f.sec, 'fps240', '0']],
     toggle: (f, x) => [[f.sec, f.key, x ? (f.on ?? '1') : (f.off ?? '0')]],
     size: (f, x) => [
@@ -328,16 +336,17 @@ export async function render(el, ctx) {
         if (same) mark[same[0]] = t('settings.output.thisMonitor');
         else opts = [...opts, [v, label]];
       }
+      if (f.type === 'rate' && x === '240') opts = [[x, 'settings.fpsTarget.240', true], ...opts];
       if (!opts.some(([v]) => v !== '--' && String(v) === String(x))) opts = [...opts, [x, x]];
       let open = false;
-      const html = opts.map(([v, l]) => {
+      const html = opts.map(([v, l, disabled]) => {
         if (v === '--') {
           const start = `${open ? '</optgroup>' : ''}<optgroup label="${esc(optName(l))}">`;
           open = true;
           return start;
         }
         const name = optName(l) + (mark[v] ? ` \u2014 ${mark[v]}` : '');
-        return `<option value="${esc(v)}" ${String(v) === String(x) ? 'selected' : ''}>${esc(name)}</option>`;
+        return `<option value="${esc(v)}" ${String(v) === String(x) ? 'selected' : ''}${disabled ? ' disabled' : ''}>${esc(name)}</option>`;
       }).join('') + (open ? '</optgroup>' : '');
       return `<select data-f="${f.id}" ${dis(f)}>${html}</select>`;
     },
