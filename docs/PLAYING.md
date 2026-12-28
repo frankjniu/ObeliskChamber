@@ -175,6 +175,10 @@ switch a key off. An older `controls.ini` gets the keys above added at the next 
 old file is kept as `controls.ini.bak`). To go back to the default keys, delete the `[bindings.*]` sections. Controller options (stick dead zones,
 button mapping, prompts) are under **Settings** and **F1 > Controls**.
 
+If the game cannot read a line, it skips that line, says so on screen and keeps your file as `controls.ini.bad`.
+The launcher also keeps a broken `launcher.json` as `launcher.json.bad`. Both use `.bad2` through `.bad9` for different copies.
+If all nine copies differ from the damaged file, move a copy somewhere safe to make room before saving again.
+
 </details>
 
 ### Mouse
