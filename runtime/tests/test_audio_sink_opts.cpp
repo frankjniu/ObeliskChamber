@@ -261,4 +261,10 @@ NXTEST(list_output_devices_does_not_crash) {
     const auto second = nxrt::audio::list_output_devices();
     CHECK(first.size() < 4096);
     CHECK(second.size() < 4096);
+#ifndef _WIN32
+    for (const auto& device : first) {
+        CHECK(!device.id_utf8.empty());
+        CHECK_EQ(device.id_utf8, device.name);
+    }
+#endif
 }

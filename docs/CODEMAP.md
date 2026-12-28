@@ -161,7 +161,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `abi.h` (30) The generated-code ABI as the runtime sees it.
 - `atomic_read.h` (52)
 - `audio_post.h` (63) Player output processing on the final mix, after the game's own DSP and the master volume: night mode (less dynamic range), headphone crossfeed, left/right balance, speaker leve...
-- `audio_sink.h` (192) Host audio output for the audio services (S3c).
+- `audio_sink.h` (195) Host audio output for the audio services (S3c).
 - `boot_gpu.h` (15) [boot] gpu_thread (C1, a shorter start): the graphics device, the renderer and the NVN back end are made on their own thread while the main thread loads and links the game's mod...
 - `boot_timeline.h` (13) Start-up timeline (M4): the moments of a start, in seconds since the log began, gathered into one log line at the first presented frame, with the longest step named.
 - `config.h` (76) Configuration: an ini file plus environment-variable switches.
@@ -666,9 +666,15 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## runtime/src/media
 
+- `ffmpeg_dl.cpp` (99) FFmpeg loader: see ffmpeg_dl.h. dlopen by bare soname (nxrt::os::dynlib), one symbol lookup per table member;
+- `ffmpeg_dl.h` (134) FFmpeg loaded at run time (Linux movie player, movie_ffmpeg*.cpp).
 - `movie_av1.h` (29) Hands one AV1 movie packet to dav1d and collects the pictures that come out, without draining dav1d's frame pipeline between packets.
+- `movie_ffmpeg.cpp` (1354) movie:: (Nintendo's multimedia library, a port of Android's stagefright) on FFmpeg: the Linux counterpart of movie_mf.cpp, which does the same on Windows Media Foundation.
+- `movie_ffmpeg_decode.cpp` (520) libavformat + libavcodec + libswresample (+ libswscale for the odd pixel format) behind movie_ffmpeg_decode.h.
+- `movie_ffmpeg_decode.h` (76) The FFmpeg half of the Linux movie player (movie_ffmpeg.cpp): a demuxer + decoder over one MP4 held in memory, with no knowledge of the game's movie:: protocol.
 - `movie_mf.cpp` (1549) movie:: (Nintendo's multimedia library, a port of Android's stagefright) on Windows Media Foundation.
-- `movie_vdec.cpp` (1026) movie::VideoDecoder (the Switch 2 movie library;
+- `movie_none.cpp` (16) The movie player's entry points (include/nxrt/movie.h) for a Linux build without the FFmpeg backend (-DNXRT_FFMPEG=OFF): nothing is installed, so a Switch 1 game's movie:: libra...
+- `movie_vdec.cpp` (1038) movie::VideoDecoder (the Switch 2 movie library;
 - `video_codec.cpp` (952) nn::codec hardware video decoders (VP9, VP8) + their fences on the host, decoding with libvpx.
 
 ## runtime/src/mem
@@ -714,14 +720,16 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `album.cpp` (322) caps:su (IScreenShotApplicationService): the photos the game saves are written as PNG files into the album folder ([album] dir, default "album" next to the exe).
 - `am.cpp` (1459) appletOE and appletAE (S3c): the applet manager as the one application sees it.
 - `audio.cpp` (643) audren:u (S3c): the audio renderer service.
-- `audio_devices.cpp` (113) Lists the active render endpoints (IMMDeviceEnumerator) for [audio] device and for the start-up log of the XAudio2 sink.
+- `audio_devices.cpp` (192) Lists the active render endpoints for [audio] device and for the start-up log of the host sink.
 - `audio_gap_fade.h` (76) Fades over gaps in the output ([audio] gap_fades, off by default;
 - `audio_out.cpp` (745) audout:u and audin:u (S3c): the output and capture devices an application opens for PCM streams.
 - `audio_paced.cpp` (129) The paced sink: a simulated output device.
 - `audio_post.cpp` (284) Player output processing on the final mix: night mode, headphone crossfeed, balance, speaker levels and the speaker test (see include/nxrt/audio_post.h).
-- `audio_sink.cpp` (316) The active host audio sink (include/nxrt/audio_sink.h): a NullSink until replaced.
+- `audio_sdl.cpp` (388) SDL3 host sink: the AudioSink of Linux (the counterpart of the XAudio2 sink of Windows, src/services/audio_xaudio2.cpp).
+- `audio_sdl.h` (38) SDL counts its own audio references, but its subsystem calls must not overlap.
+- `audio_sink.cpp` (332) The active host audio sink (include/nxrt/audio_sink.h): a NullSink until replaced.
 - `audio_spatial.cpp` (583) Spatial audio sink ([audio] spatial = true, off by default): plays the game's mix through the Windows spatial audio API (ISpatialAudioClient), so the spatial sound format the pl...
-- `audio_wav.cpp` (293) 16-bit PCM WAV writer (WavWriter) and the tee sink behind [audio] wav_dump (include/nxrt/audio_sink.h).
+- `audio_wav.cpp` (302) 16-bit PCM WAV writer (WavWriter) and the tee sink behind [audio] wav_dump (include/nxrt/audio_sink.h).
 - `audio_xaudio2.cpp` (658) XAudio2 host sink (S3c): an AudioSink that plays the guest's interleaved int16 PCM on the output device chosen by [audio] device (the default device unless it names another one).
 - `common.cpp` (708) Shared pieces of the service library: registration, events, shared memory, the title profile and the host folders.
 - `fs.cpp` (1213) fsp-srv (S3c): the file system service of the application.
@@ -874,7 +882,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `IHardwareDevice.h` (37) Port of Ryujinx.Audio/Integration/IHardwareDevice.cs (Ryubing fork, MIT): the output device a DeviceSinkCommand writes PCM16 to.
 - `IHardwareDeviceDriver.h` (30) Port of the output side of Ryujinx.Audio/Integration/IHardwareDeviceDriver.cs (Ryubing fork, MIT).
 - `IWritableEvent.h` (19) Port of Ryujinx.Audio/Integration/IWritableEvent.cs (Ryubing fork, MIT): the system event an audio renderer session signals after each update.
-- `ThreadBoost.h` (111) Scheduling for the audio renderer's two threads (the DSP thread and the thread that paces it).
+- `ThreadBoost.h` (159) Scheduling for the audio renderer's two threads (the DSP thread and the thread that paces it).
 
 ## runtime/src/services/audren/Server
 

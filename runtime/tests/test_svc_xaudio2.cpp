@@ -1,11 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The XAudio2 host sink (src/services/audio_xaudio2.cpp). Device-dependent cases skip when open() fails (no audio device).
+// The platform host audio sink: XAudio2 on Windows (src/services/audio_xaudio2.cpp), SDL3 on Linux (src/services/audio_sdl.cpp). The
+// cases and their names are the same on both; device-dependent ones skip when open() fails (no audio device).
 #include <cmath>
 #include <cstdint>
 #include <memory>
 #include <vector>
 
 #include "nxrt/audio_sink.h"
+#include "nxrt/audio_post.h"
+#ifdef NXRT_HAVE_SDL_AUDIO
+#include <SDL3/SDL.h>
+#include <filesystem>
+#include <fstream>
+#include <thread>
+#include "nxrt/config.h"
+#include "nxrt/os/proc.h"
+#endif
 #include "test_framework.h"
 
 NXTEST_GROUP(svc_xaudio2)
@@ -13,6 +23,14 @@ NXTEST_GROUP(svc_xaudio2)
 using namespace nxrt;
 
 namespace {
+
+#ifdef _WIN32
+std::shared_ptr<audio::AudioSink> make_sink() { return audio::make_xaudio2_sink(); }
+constexpr const char* kSinkName = "xaudio2";
+#else
+std::shared_ptr<audio::AudioSink> make_sink() { return audio::make_sdl_sink(); }
+constexpr const char* kSinkName = "sdl";
+#endif
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr uint32_t kRate = 48000;
@@ -32,14 +50,66 @@ void fill_sine(std::vector<int16_t>& out, uint32_t frames, uint32_t channels, do
 
 }  // namespace
 
+#ifdef NXRT_HAVE_SDL_AUDIO
+NXTEST(sdl_applies_mono_before_balance_and_keeps_the_input) {
+    namespace fs = std::filesystem;
+    const auto file = fs::temp_directory_path() / ("nxrt_audio_" + std::to_string(os::process_id()) + ".raw");
+    struct Reset {
+        fs::path path;
+        ~Reset() {
+            SDL_ResetHint(SDL_HINT_AUDIO_DRIVER);
+            SDL_ResetHint(SDL_HINT_AUDIO_DISK_OUTPUT_FILE);
+            audio::set_mono(false);
+            config_clear();
+            audio::post_reload();
+            std::error_code ec;
+            fs::remove(path, ec);
+        }
+    } reset{file};
+    REQUIRE(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "disk", SDL_HINT_OVERRIDE));
+    REQUIRE(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DISK_OUTPUT_FILE, file.c_str(), SDL_HINT_OVERRIDE));
+    auto s = make_sink();
+    REQUIRE(s && s->open(kRate, 2));
+    REQUIRE(std::string(SDL_GetCurrentAudioDriver()) == "disk");
+    audio::set_mono(true);
+    config_set("audio", "balance", "50");
+    audio::post_reload();
+    std::vector<int16_t> pcm(2 * 4096, 1000);
+    for (size_t i = 1; i < pcm.size(); i += 2) pcm[i] = 3000;
+    const auto original = pcm;
+    CHECK_EQ(s->write(pcm.data(), 4096), 4096u);
+    CHECK(pcm == original);
+    for (int i = 0; i < 200 && s->queued_frames(); ++i) SDL_Delay(10);
+    s->close();
+    std::ifstream raw(file, std::ios::binary);
+    int16_t frame[2];
+    size_t matched = 0;
+    while (raw.read(reinterpret_cast<char*>(frame), sizeof frame))
+        if (frame[0] == 1000 && frame[1] == 2000) ++matched;
+    CHECK(matched >= 2048);   // ignore leading/trailing silence and SDL's buffer boundaries
+}
+
+NXTEST(sdl_enumeration_and_reopening_share_the_audio_subsystem) {
+    auto s = make_sink();
+    REQUIRE(s);
+    std::thread menu([] { for (int i = 0; i < 8; ++i) audio::list_output_devices(); });
+    for (int i = 0; i < 4; ++i) {
+        s->open(kRate, 2);
+        s->close();
+    }
+    menu.join();
+    CHECK(!s->device_playing());
+}
+#endif
+
 NXTEST(xaudio2_factory_returns_sink) {
-    std::shared_ptr<audio::AudioSink> s = audio::make_xaudio2_sink();
+    std::shared_ptr<audio::AudioSink> s = make_sink();
     CHECK(s != nullptr);
-    if (s) CHECK_EQ(std::string(s->name()), std::string("xaudio2"));
+    if (s) CHECK_EQ(std::string(s->name()), std::string(kSinkName));
 }
 
 NXTEST(xaudio2_stereo_100ms_queues_and_accepts_all) {
-    auto s = audio::make_xaudio2_sink();
+    auto s = make_sink();
     REQUIRE(s != nullptr);
     if (!s->open(kRate, 2)) {
         nxtest::skip("no audio device");
@@ -61,7 +131,7 @@ NXTEST(xaudio2_stereo_100ms_queues_and_accepts_all) {
 }
 
 NXTEST(xaudio2_overfill_drops_and_does_not_crash) {
-    auto s = audio::make_xaudio2_sink();
+    auto s = make_sink();
     REQUIRE(s != nullptr);
     if (!s->open(kRate, 2)) {
         nxtest::skip("no audio device");
@@ -82,7 +152,7 @@ NXTEST(xaudio2_overfill_drops_and_does_not_crash) {
 }
 
 NXTEST(xaudio2_reopen_six_channels) {
-    auto s = audio::make_xaudio2_sink();
+    auto s = make_sink();
     REQUIRE(s != nullptr);
     if (!s->open(kRate, 2)) {
         nxtest::skip("no audio device");
@@ -102,20 +172,33 @@ NXTEST(xaudio2_reopen_six_channels) {
 }
 
 NXTEST(xaudio2_double_close_is_safe) {
-    auto s = audio::make_xaudio2_sink();
+    auto s = make_sink();
     REQUIRE(s != nullptr);
     s->close();   // never opened
     s->close();
     CHECK_EQ(s->queued_frames(), 0u);
+#ifndef _WIN32
+    CHECK(!s->device_playing());
+#endif
     if (s->open(kRate, 2)) {
+#ifndef _WIN32
+        CHECK(s->device_playing());
+        CHECK_EQ(audio::output_roles().size(), size_t{2});
+        CHECK(audio::output_status().find("SDL, stereo") != std::string::npos);
+#endif
         s->close();
         s->close();
+#ifndef _WIN32
+        CHECK(!s->device_playing());
+        CHECK(audio::output_roles().empty());
+        CHECK(audio::output_status().empty());
+#endif
         CHECK_EQ(s->queued_frames(), 0u);
     }
 }
 
 NXTEST(xaudio2_rejects_bad_channel_count) {
-    auto s = audio::make_xaudio2_sink();
+    auto s = make_sink();
     REQUIRE(s != nullptr);
     CHECK(!s->open(kRate, 4));
     CHECK_EQ(s->write(nullptr, 0), 0u);
