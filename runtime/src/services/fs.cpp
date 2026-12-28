@@ -28,6 +28,9 @@
 #include <map>
 #include <mutex>
 #include <sstream>
+#ifndef _WIN32
+#include <strings.h>
+#endif
 
 #include "fs_romfs.h"
 #include "nxrt/boot_timeline.h"
@@ -50,6 +53,15 @@ using ipc::Request;
 using ipc::Response;
 using ipc::Service;
 using fs::Volume;
+
+// strcmp ignoring the case of ASCII letters.
+int cmp_nocase(const char* a, const char* b) {
+#ifdef _WIN32
+    return _stricmp(a, b);
+#else
+    return strcasecmp(a, b);
+#endif
+}
 
 constexpr size_t kPathBuf = 0x301;
 constexpr uint32_t kUnsupportedWrite = fs::rc::kReadOnlyFileSystem;
@@ -605,8 +617,8 @@ std::shared_ptr<fs::RomfsImage> rom_image() {
     std::stable_sort(romfs_mods.begin(), romfs_mods.end(), [&](const RomfsMod& x, const RomfsMod& y) {
         const std::string nx = mod_name_in_title(x.name), ny = mod_name_in_title(y.name);
         if (prio == "last") {
-            const int c = _stricmp(nx.c_str(), ny.c_str());
-            return c != 0 ? c < 0 : _stricmp(x.name.c_str(), y.name.c_str()) < 0;
+            const int c = cmp_nocase(nx.c_str(), ny.c_str());
+            return c != 0 ? c < 0 : cmp_nocase(x.name.c_str(), y.name.c_str()) < 0;
         }
         return nx != ny ? nx > ny : x.name > y.name;
     });
@@ -706,8 +718,8 @@ std::shared_ptr<fs::RomfsImage> aoc_image(uint64_t id) {
             std::stable_sort(mods.begin(), mods.end(), [&](const RomfsMod& x, const RomfsMod& y) {
                 const std::string nx = mod_name_in_title(x.name), ny = mod_name_in_title(y.name);
                 if (prio == "last") {
-                    const int c = _stricmp(nx.c_str(), ny.c_str());
-                    return c != 0 ? c < 0 : _stricmp(x.name.c_str(), y.name.c_str()) < 0;
+                    const int c = cmp_nocase(nx.c_str(), ny.c_str());
+                    return c != 0 ? c < 0 : cmp_nocase(x.name.c_str(), y.name.c_str()) < 0;
                 }
                 return nx != ny ? nx > ny : x.name > y.name;
             });

@@ -167,7 +167,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `config.h` (76) Configuration: an ini file plus environment-variable switches.
 - `cpu_info.h` (58) The host processor for the F1 menu's Debug page and the log: what it is (read once) and how busy the game keeps it (sampled).
 - `cpu_limit.h` (19) "Potato mode" for performance tests (M5, Road to 0.4.0): [sched] cpu_limit = N holds the whole process to N physical cores, so a fast PC runs the game the way a small one would.
-- `diag.h` (172) Diagnostics: crash report ("HOST EXCEPTION"), thread registry, recent-file ring, freeze watchdog.
+- `diag.h` (179) Diagnostics: crash report ("HOST EXCEPTION"), thread registry, recent-file ring, freeze watchdog.
 - `dispatch.h` (71) Indirect-call dispatch: guest address -> lifted function (hash table), and HLE thunks (placeholder guest addresses for host functions: imports, run-time handed-out function poin...
 - `eh.h` (160) C++ exception support for lifted code: the unwinder (the runtime IS _Unwind_RaiseException / _Unwind_Resume), Itanium-ABI typeinfo matching (__do_catch semantics) and the catch ...
 - `entry_patch.h` (23) Jumps from lifted functions to their replacements (mod_swap.h): the first 5 bytes of each function are overwritten with a jump, once, before any guest thread runs, so no call pa...
@@ -195,7 +195,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `memguard.h` (42) Memory guard: a background thread polls the process's private commit (PrivateUsage);
 - `memory.h` (230) Guest address space on the host. Guest pointers are host pointers (identity map): the loader reserves each module's image at the address it was lifted for;
 - `menu_i18n.h` (18) Runtime menu translation (F1 overlay). Load a key = value table once and translate strings through nxrt::gfx::tr().
-- `mod_api.h` (295) Code mods as DLLs: the interface between the runtime and a mod (services/mods_dll.cpp loads them).
+- `mod_api.h` (308) Code mods as DLLs: the interface between the runtime and a mod (services/mods_dll.cpp loads them).
 - `mod_interfaces.h` (77) Named interface tables for code mods (NxModApi version 6, nxrt/mod_api.h).
 - `mod_notice.h` (89) Host-owned player notifications (NxModApi v7 `notice`).
 - `mod_nxp.h` (389) The optional NXP v1 host interfaces this runtime answers through get_interface (NxModApi 7): nxp.host, nxp.input, nxp.capture, nxp.render, nxp.notice and nxp.graphics (Trinity i...
@@ -237,7 +237,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `services.h` (174) Horizon system services at IPC level (S3c): what the recompiled SDK's own service client code (nn::fs, nn::oe, nn::account, nn::time, nn::hid, nn::audio, nn::vi, ...) gets back ...
 - `services_api.h` (108) Cross-service and host-facing entry points of the service library (S3c): what one service asks of another, and what the PC layers (window focus, settings UI) call to change cons...
 - `svc.h` (62) SVC dispatch table. Calling convention of every handler (Switchbrew "SVC" page, AArch64 column): inputs in x0..x7, the result code in w0 (x0 upper half zero) and further outputs...
-- `symbols.h` (35) Host-code symbolisation from the MSVC-format linker map (link.exe /MAP) that sits next to the exe.
+- `symbols.h` (37) Host-code symbolisation from the MSVC-format linker map (link.exe /MAP) that sits next to the exe.
 - `sync.h` (49) Guest-address-keyed synchronisation objects (the smo "side table" model, used where nn::os is answered by the host instead of by recompiled SDK code): the guest's MutexType / Co...
 - `tex_block_edit.h` (36) Texture block edit: lets the host change the blocks of a block-compressed game texture that the PC uses as the game stores it (BC1..BC7 uploaded as they are, no transcode), befo...
 - `tex_edit.h` (53) Texture pixel edit (S45): lets the host change the pixels of game textures that are ASTC in the game and become BC7 (or RGBA8) on the PC, whole mip chains included.
@@ -267,20 +267,20 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## runtime/src
 
-- `host_device.cpp` (89) The machine the runtime runs on (include/nxrt/host_device.h).
+- `host_device.cpp` (97) The machine the runtime runs on (include/nxrt/host_device.h).
 
 ## runtime/src/core
 
-- `abi_glue.cpp` (100) The runtime-provided half of the generated-code ABI (recomp/include/nxrecomp/ctx.h, ABI version 2, section "runtime-provided"): call_indirect, host_import, guest_trap, guest_uni...
+- `abi_glue.cpp` (98) The runtime-provided half of the generated-code ABI (recomp/include/nxrecomp/ctx.h, ABI version 2, section "runtime-provided"): call_indirect, host_import, guest_trap, guest_uni...
 - `boot_gpu.cpp` (18) [boot] gpu_thread: the wait every graphics entry point takes first (nxrt/boot_gpu.h).
 - `build_info.cpp` (16)
-- `dispatch.cpp` (455) Function table + HLE thunks. Pattern from smo-recomp runtime/core/hostrt.c (open-addressing hash, hostfn thunks) and SuperMarioWonderRecomp runtime/src/loader.cpp (thunks, loggi...
-- `entry_patch.cpp` (96) Jumps from lifted functions to their replacements (include/nxrt/entry_patch.h): each function's first 5 bytes become `jmp rel32` to a 14-byte `jmp [rip+0];
+- `dispatch.cpp` (458) Function table + HLE thunks. Pattern from smo-recomp runtime/core/hostrt.c (open-addressing hash, hostfn thunks) and SuperMarioWonderRecomp runtime/src/loader.cpp (thunks, loggi...
+- `entry_patch.cpp` (98) Jumps from lifted functions to their replacements (include/nxrt/entry_patch.h): each function's first 5 bytes become `jmp rel32` to a 14-byte `jmp [rip+0];
 - `hooks.cpp` (293) Site hooks (hooks.h): nx_site_inline / nx_site_midhook / nx_hook_entry, the runtime half of the lifter's site lists.
 - `interp_glue.cpp` (100) [mods] interp_fallback: guest code with no lifted function runs in the guest interpreter (core/interp/interp.h) instead of stopping the game.
-- `mod_swap.cpp` (162) Mod swap (include/nxrt/mod_swap.h): loads the DLL with the functions the installed mods change and puts them in place of the exe's.
-- `nxmodule.cpp` (299) Registry of lifted modules (nxmodule.h) and import resolution for host_import(c, import_id).
-- `pgo.cpp` (32) Profile-guided builds (docs/PGO.md). See nxrt/pgo.h.
+- `mod_swap.cpp` (178) Mod swap (include/nxrt/mod_swap.h): loads the DLL with the functions the installed mods change and puts them in place of the exe's.
+- `nxmodule.cpp` (297) Registry of lifted modules (nxmodule.h) and import resolution for host_import(c, import_id).
+- `pgo.cpp` (43) Profile-guided builds (docs/PGO.md). See nxrt/pgo.h.
 - `runtime.cpp` (144)
 - `switch2.cpp` (276) Switch 2 platform pieces that replace guest SDK code (game::Platform::Switch2 only).
 
@@ -298,36 +298,37 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## runtime/src/diag
 
 - `boot_timeline.cpp` (65) Start-up timeline (M4, nxrt/boot_timeline.h).
-- `config.cpp` (556)
-- `cpu_info.cpp` (304) The host processor: what it is and how busy the game keeps it (nxrt/cpu_info.h).
-- `crash.cpp` (704) Crash handler (declared in nxrt/diag.h): an unhandled-exception filter that writes the "HOST EXCEPTION" report, plus a vectored handler that catches stack overflow on a fresh he...
+- `config.cpp` (552)
+- `cpu_info.cpp` (541) The host processor: what it is and how busy the game keeps it (nxrt/cpu_info.h).
+- `crash.cpp` (713) Crash handler (declared in nxrt/diag.h): an unhandled-exception filter that writes the "HOST EXCEPTION" report, plus a vectored handler that catches stack overflow on a fresh he...
+- `crash_posix.cpp` (707) Crash handler on Linux (declared in nxrt/diag.h;
 - `experimental.cpp` (179) Experimental features (nxrt/experimental.h): the table from docs/experimental.json, what is on now, the start-up log line, the freeze dump and crash report lines, and <exe>_gpu....
-- `fault_watch.cpp` (218) [diag] fault_watch: where the process' page faults land and which code takes them (declared in nxrt/gauge.h).
-- `fn_record.cpp` (333) Call recorder for the lifter's whole-function tests (recomp/oracle/fncheck, [diag] fn_record;
-- `ftrace.cpp` (300) Frame trace recorder (include/nxrt/ftrace.h).
-- `gauge.cpp` (1106) Gauges and the soak sampler (declared in nxrt/gauge.h).
-- `gpu_diag.cpp` (271) GPU failure diagnostics (declared in nxrt/diag.h), from metrist38's fefw-recomp #100: - the first unexpected Vulkan result, and apart from it the first VK_ERROR_DEVICE_LOST, so ...
-- `guest_snapshot.cpp` (158) A copy of the guest's memory in a file (nxrt/guest_snapshot.h).
+- `fault_watch.cpp` (238) [diag] fault_watch: where the process' page faults land and which code takes them (declared in nxrt/gauge.h).
+- `fn_record.cpp` (329) Call recorder for the lifter's whole-function tests (recomp/oracle/fncheck, [diag] fn_record;
+- `ftrace.cpp` (331) Frame trace recorder (include/nxrt/ftrace.h).
+- `gauge.cpp` (1181) Gauges and the soak sampler (declared in nxrt/gauge.h).
+- `gpu_diag.cpp` (277) GPU failure diagnostics (declared in nxrt/diag.h), from metrist38's fefw-recomp #100: - the first unexpected Vulkan result, and apart from it the first VK_ERROR_DEVICE_LOST, so ...
+- `guest_snapshot.cpp` (261) A copy of the guest's memory in a file (nxrt/guest_snapshot.h).
 - `ini_merge.cpp` (293) Writing a player's ini back without losing what they wrote (nxrt/config.h ini_merge;
-- `log.cpp` (471)
-- `memguard.cpp` (289)
-- `minidump.cpp` (148) [diag] minidump (declared in nxrt/diag.h): a Windows minidump of a crash (crash.cpp) or a freeze (watchdog.cpp) beside its text report.
-- `registry.cpp` (168) Thread registry and recent-file ring (declared in nxrt/diag.h).
-- `runlog.cpp` (741) Run record for tests (include/nxrt/runlog.h, docs/TESTING.md): the event file, the in-memory ring of the last events, the exit summary, machine telemetry, hitch stack captures a...
-- `sampler.cpp` (290) In-process sampling profiler (S34), for machines where no profiler can run without administrator rights.
-- `stackwalk.cpp` (123) Pattern from smo-recomp runtime/core/hostrt.c crash_filter (RtlVirtualUnwind loop).
-- `stackwalk.h` (22) Internal: host stack capture without allocation (safe to call while another thread is suspended).
-- `symbols.cpp` (370) Host-code symbolisation from the MSVC-format linker map that lld-link writes next to the exe (/MAP).
+- `log.cpp` (467)
+- `memguard.cpp` (282) Linux: the footprint is the process's resident anonymous + shared memory (os::private_bytes), the limit report and the system line read /proc through the os layer;
+- `minidump.cpp` (167) [diag] minidump (declared in nxrt/diag.h): a Windows minidump of a crash (crash.cpp) or a freeze (watchdog.cpp) beside its text report.
+- `registry.cpp` (185) Thread registry and recent-file ring (declared in nxrt/diag.h).
+- `runlog.cpp` (854) Run record for tests (include/nxrt/runlog.h, docs/TESTING.md): the event file, the in-memory ring of the last events, the exit summary, machine telemetry, hitch stack captures a...
+- `sampler.cpp` (339) In-process sampling profiler (S34), for machines where no profiler can run without administrator rights.
+- `stackwalk.cpp` (201) Pattern from smo-recomp runtime/core/hostrt.c crash_filter (RtlVirtualUnwind loop).
+- `stackwalk.h` (48) Internal: host stack capture without allocation (safe to call while another thread is suspended, or from a signal handler).
+- `symbols.cpp` (541) Host-code symbolisation from the MSVC-format linker map that lld-link writes next to the exe (/MAP).
 - `trace_sites.cpp` (91) Bring-up probe ([diag] trace_sites / NXRT_DIAG_TRACE_SITES = "0x7100ba3bd8,0x7100ba3db0,..."): a mid hook at each listed address logs x0-x3, x19-x20, lr and sp the first [diag] ...
-- `watchdog.cpp` (443) Freeze watchdog (declared in nxrt/diag.h): a thread that notices when diag_frame_tick() stops advancing and then dumps every registered thread's host stack and guest registers t...
+- `watchdog.cpp` (506) Freeze watchdog (declared in nxrt/diag.h): a thread that notices when diag_frame_tick() stops advancing and then dumps every registered thread's host stack and guest registers t...
 
 ## runtime/src/eh
 
 - `catch_call.cpp` (36) nx_catch_call: the catch frames of lifted functions that contain a catch clause (recomp ctx.h;
-- `eh_internal.h` (24) Internal to src/eh: the per-thread stack of catch frames shared by the unwinder (landing) and nx_catch_call (establishing).
+- `eh_internal.h` (39) Internal to src/eh: the per-thread stack of catch frames shared by the unwinder (landing) and nx_catch_call (establishing).
 - `handlers.cpp` (36) The runtime's _Unwind_* entry points as HLE thunks, entry hooks and lifter function overrides (eh.h).
 - `typeinfo.cpp` (308) Itanium C++ ABI typeinfo matching: the personality routine's decision "does this handler catch the thrown type" (can_catch) over the guest's std::type_info objects, read in place.
-- `unwind.cpp` (580) The C++ unwinder for lifted code: _Unwind_RaiseException / _Unwind_Resume semantics over the NxModule.eh tables.
+- `unwind.cpp` (591) The C++ unwinder for lifted code: _Unwind_RaiseException / _Unwind_Resume semantics over the NxModule.eh tables.
 
 ## runtime/src/gfx
 
@@ -651,7 +652,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `svc_info.cpp` (303) Info SVCs (include/nxrt/svc.h): GetInfo 0x29, GetSystemInfo 0x6F, GetResourceLimitLimitValue 0x30, GetResourceLimitCurrentValue 0x31, GetResourceLimitPeakValue 0x37, GetProcessI...
 - `svc_ipc.cpp` (40) IPC SVCs: ConnectToNamedPort (0x1F), SendSyncRequest (0x21), SendSyncRequestWithUserBuffer (0x22).
 - `svc_memory.cpp` (910) Memory SVC group (include/nxrt/svc.h): heap, MapMemory/UnmapMemory, QueryMemory, permission and attribute calls, shared, transfer and physical memory views in the alias region.
-- `svc_thread.cpp` (280) Thread, event, synchronisation, time and diagnostic SVCs.
+- `svc_thread.cpp` (279) Thread, event, synchronisation, time and diagnostic SVCs.
 - `thread.cpp` (362) Guest threads: one host thread per guest thread (CreateThread on Windows, pthreads on Linux), a TLS region per thread (TPIDRRO_EL0) and a static TLS block (TPIDR_EL0).
 - `thread_diag.cpp` (216) [kernel] thread_log (diagnostic, off by default): how a game sizes its thread pools.
 - `time.cpp` (73) System tick and high-resolution sleep. Pattern from smo-recomp runtime/os/os_threads.c sleep_ns and SuperMarioWonderRecomp kernel.cpp system_tick.
@@ -710,7 +711,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## runtime/src/services
 
 - `acc.cpp` (309) acc:u0 (nn::account::IAccountServiceForApplication) and acc:u1 (the same answers for the system side), with the interfaces they return: IProfile (nn::account::profile), IManager...
-- `album.cpp` (214) caps:su (IScreenShotApplicationService): the photos the game saves are written as PNG files into the album folder ([album] dir, default "album" next to the exe).
+- `album.cpp` (322) caps:su (IScreenShotApplicationService): the photos the game saves are written as PNG files into the album folder ([album] dir, default "album" next to the exe).
 - `am.cpp` (1459) appletOE and appletAE (S3c): the applet manager as the one application sees it.
 - `audio.cpp` (643) audren:u (S3c): the audio renderer service.
 - `audio_devices.cpp` (113) Lists the active render endpoints (IMMDeviceEnumerator) for [audio] device and for the start-up log of the XAudio2 sink.
@@ -722,8 +723,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `audio_spatial.cpp` (583) Spatial audio sink ([audio] spatial = true, off by default): plays the game's mix through the Windows spatial audio API (ISpatialAudioClient), so the spatial sound format the pl...
 - `audio_wav.cpp` (293) 16-bit PCM WAV writer (WavWriter) and the tee sink behind [audio] wav_dump (include/nxrt/audio_sink.h).
 - `audio_xaudio2.cpp` (658) XAudio2 host sink (S3c): an AudioSink that plays the guest's interleaved int16 PCM on the output device chosen by [audio] device (the default device unless it names another one).
-- `common.cpp` (619) Shared pieces of the service library: registration, events, shared memory, the title profile and the host folders.
-- `fs.cpp` (1201) fsp-srv (S3c): the file system service of the application.
+- `common.cpp` (708) Shared pieces of the service library: registration, events, shared memory, the title profile and the host folders.
+- `fs.cpp` (1213) fsp-srv (S3c): the file system service of the application.
 - `fs_romfs.cpp` (1311) Adapted from yuzu src/core/file_sys/fsmitm_romfsbuild.cpp (GPL-2.0-or-later;
 - `fs_romfs.h` (111) A RomFS image synthesised from a host folder: the byte-addressed storage nn::fs::MountRom reads (fsp-srv OpenDataStorageByCurrentProcess returns it as an IStorage;
 - `fs_volume.cpp` (923) Host-folder volumes for fsp-srv; see fs_volume.h for the model.
@@ -731,8 +732,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `hid.cpp` (1422) hid service (IHidServer, S3c): the applet resource, the shared memory the SDK reads controller state from, the sampling that fills it from nxrt::hid::input_source(), and the com...
 - `hid_shm.h` (169) HID shared memory (S3c): the 0x40000-byte block the guest reads controller state from, and the sampling hooks of the hid service.
 - `input_source.cpp` (46) The input source the hid service reads (include/nxrt/input_source.h), and the vibration sink the hid service forwards to.
-- `logfault.cpp` (474) Log and fatal services (S3c): lm (ILogService / ILogger), fatal:u (fatal service) and fatal:p (private fatal service).
-- `misc.cpp` (999) Small Horizon services of the title's Service Access Control list (S3c): csrng, ldr:ro, mm:u, hwopus, aoc:u, caps:u, caps:su, mii:u, irs, nfc:user, nfc:mf:u, nfp:user, ectx:aw, ...
+- `logfault.cpp` (482) Log and fatal services (S3c): lm (ILogService / ILogger), fatal:u (fatal service) and fatal:p (private fatal service).
+- `misc.cpp` (1019) Small Horizon services of the title's Service Access Control list (S3c): csrng, ldr:ro, mm:u, hwopus, aoc:u, caps:u, caps:su, mii:u, irs, nfc:user, nfc:mf:u, nfp:user, ectx:aw, ...
 - `mod_interfaces.cpp` (123) Named interface tables for NxModApi version 6: contract in nxrt/mod_interfaces.h, rules in docs/MOD_INTERFACES.md.
 - `mod_notice.cpp` (477) Host-owned notification queue behind NxModApi::notice and nxp.notice.
 - `mod_nxp_capture.cpp` (212) nxp.capture v1: request ids, path validation and status around the renderer's existing presented-frame PNG writer.
@@ -740,15 +741,15 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `mod_nxp_host.cpp` (103) nxp.host version 1: this runtime's identity as a versioned interface (NxModApi get_interface).
 - `mod_nxp_input.cpp` (160) nxp.input v1: exclusive, idempotent, recoverable ownership of player input.
 - `mod_nxp_render.cpp` (162) nxp.render v1: host-owned frame effects. A plugin sets parameters;
-- `mods_dll.cpp` (844) Code mods as DLLs (nxrt/mod_api.h): every *.dll in the exefs/ folder of an installed mod (installed_mods(), common.cpp) is loaded when play mode starts;
+- `mods_dll.cpp` (880) Code mods as DLLs (nxrt/mod_api.h): every *.dll (Linux: *.so) in the exefs/ folder of an installed mod (installed_mods(), common.cpp) is loaded when play mode starts;
 - `network.cpp` (1312) Offline network services (S3c): nifm, bsd, bsdcfg, ssl, nim:eca, friend, prepo, pctl, bcat, ldn, nsd, sfdnsres, ntc, ngct, ngc, notif.
-- `pl.cpp` (324) nn::pl:u and pl:s (S3c): the six shared system fonts in the 0x1100000-byte shared memory.
+- `pl.cpp` (328) nn::pl:u and pl:s (S3c): the six shared system fonts in the 0x1100000-byte shared memory.
 - `power.cpp` (255) Power services (S3c): apm (IManager), apm:am (IManager, 8.0+), apm:p (IManagerPrivileged, 1.0-7.0.1), apm:sys (ISystemManager), psm (IPsmServer) with its IPsmSession, and the ap...
-- `services_internal.h` (85) Internal to src/services/: the per-service registration hooks that services::register_all() / reset_all() call.
+- `services_internal.h` (87) Internal to src/services/: the per-service registration hooks that services::register_all() / reset_all() call.
 - `settings.cpp` (309) Settings services set (nn::settings::ISettingsServer) and set:sys (nn::settings::ISystemSettingsServer), IPC level (S3c).
 - `swkbd_prompt.cpp` (59) The software keyboard's question to the player (am.cpp, swkbdui in services_api.h).
-- `time.cpp` (738) time:u, time:a, time:s, time:r (S3c): the standard clocks, the steady clock, the time zone service and the time shared memory.
-- `timezone.cpp` (486) Time zone rules and calendar conversion (see timezone.h).
+- `time.cpp` (736) time:u, time:a, time:s, time:r (S3c): the standard clocks, the steady clock, the time zone service and the time shared memory.
+- `timezone.cpp` (576) Time zone rules and calendar conversion (see timezone.h).
 - `timezone.h` (41) Time zone rules and calendar conversion for the time services (time.cpp uses it;
 - `vi_nv.cpp` (1406) vi:u, vi:s, vi:m (the display services and the binder driver of a layer's buffer queue) and nvdrv, nvdrv:a, nvdrv:s, nvdrv:t (the nvhost devices), as far as the SDK uses them be...
 
@@ -979,17 +980,17 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## runtime/src/testtools
 
-- `tt_core.cpp` (772) Test tooling core (S5): configuration, the frame boundary, virtual clock, seeded RNG, per-frame hash and trace, result file, input recording / replay, crash and freeze plumbing.
-- `tt_game.cpp` (217) The test tooling's side of the game boundary (docs/GAME_BOUNDARY.md): the guest memory helpers every probe uses, the generic script steps @peek and @poke, and the entry points t...
+- `tt_core.cpp` (759) Test tooling core (S5): configuration, the frame boundary, virtual clock, seeded RNG, per-frame hash and trace, result file, input recording / replay, crash and freeze plumbing.
+- `tt_game.cpp` (210) The test tooling's side of the game boundary (docs/GAME_BOUNDARY.md): the guest memory helpers every probe uses, the generic script steps @peek and @poke, and the entry points t...
 - `tt_hid.cpp` (100) The adapter between the test tooling and the hid service's input source (S3c: include/nxrt/input_source.h, on the `services` branch).
 - `tt_inputfile.cpp` (276) Input trace file: text serialisation and recording logic.
 - `tt_internal.h` (121) Private header of the testtools implementation (tt_core.cpp, tt_game.cpp, tt_runner.cpp, tt_hid.cpp).
-- `tt_runner.cpp` (602) The scripted-run executor (S5): runs the steps of a parsed script (tt_script.h) one frame boundary at a time.
+- `tt_runner.cpp` (608) The scripted-run executor (S5): runs the steps of a parsed script (tt_script.h) one frame boundary at a time.
 - `tt_script.cpp` (970) Scripted-run DSL: parser, region table and GUID helpers.
 
 ## runtime/src/timestep
 
-- `timestep.cpp` (516) Frame-time policy and the guest hooks that feed it to the game.
+- `timestep.cpp` (532) Frame-time policy and the guest hooks that feed it to the game.
 
 ## tools/ci
 

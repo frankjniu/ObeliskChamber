@@ -6,10 +6,12 @@
 // asked of players nor attached to issues, and the launcher's bug-report zip leaves it out.
 #include "nxrt/diag.h"
 
+#ifdef _WIN32
 #include <windows.h>
 // dbghelp.h after windows.h; the library is already linked for the symboliser (symbols.cpp)
 #include <dbghelp.h>
 #pragma comment(lib, "dbghelp.lib")
+#endif
 
 #include <atomic>
 #include <cctype>
@@ -20,6 +22,22 @@
 #include "nxrt/config.h"
 #include "nxrt/log.h"
 
+#ifndef _WIN32
+// Linux has no minidumps: the switch says so once in the log, and the reports are text only (crash_posix.cpp).
+namespace nxrt {
+bool minidump_enabled() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        const std::string v = config_get_str("diag", "minidump", "off");
+        if (!(v.empty() || v == "off" || v == "0" || v == "false"))
+            NXLOG_W("crash", "[diag] minidump = %s: minidumps are written on Windows only", v.c_str());
+    });
+    return false;
+}
+std::string minidump_base(const std::string&, const char*) { return {}; }
+bool minidump_write(const char*, void*, unsigned long, const char*) { return false; }
+}  // namespace nxrt
+#else
 namespace nxrt {
 namespace {
 
@@ -146,3 +164,4 @@ bool minidump_write(const char* base, void* exception_pointers, unsigned long ti
 }
 
 }  // namespace nxrt
+#endif

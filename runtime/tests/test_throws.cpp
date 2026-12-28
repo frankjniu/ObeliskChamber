@@ -2,7 +2,9 @@
 // What a failed case says about exceptions (test_framework.h, throws): the stack of the throw, also when something has caught it since.
 #include "test_framework.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <cstring>
 #include <stdexcept>
@@ -10,6 +12,7 @@
 
 NXTEST_GROUP(throws)
 
+#ifdef _WIN32
 namespace {
 __declspec(noinline) void thrower() { throw std::length_error("a test"); }
 void caught() {
@@ -52,3 +55,18 @@ NXTEST(only_the_last_few) {
     const std::string s = nxtest::throws();
     CHECK_MSG(s.find("(2 of 6") == std::string::npos && s.find("(3 of 6") != std::string::npos && s.find("(6 of 6") != std::string::npos, s);
 }
+#else
+// The Linux test runner has no first-chance exception handler.
+NXTEST(caught_exceptions_leave_no_trace) {
+    const auto caught = [] {
+        try {
+            throw std::length_error("a test");
+        } catch (const std::length_error&) {
+            CHECK(nxtest::throws().empty());
+        }
+    };
+    caught();
+    std::thread(caught).join();
+    CHECK(nxtest::throws().empty());
+}
+#endif

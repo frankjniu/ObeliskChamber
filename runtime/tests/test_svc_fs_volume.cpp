@@ -2,7 +2,11 @@
 // Host-folder volumes (fs_volume.h): plain file operations, the journalled save semantics (copy on write, tombstones, two-phase commit,
 // recovery after a crash between the phases) and path hygiene.
 #define _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING
+#include "test_platform.h"
+
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <cstring>
 #include <filesystem>
@@ -21,7 +25,7 @@ namespace {
 struct TempDir {
     stdfs::path p;
     explicit TempDir(const char* tag) {
-        p = stdfs::temp_directory_path() / (std::string("nxrt_fsv_") + tag + "_" + std::to_string(GetCurrentProcessId()));
+        p = stdfs::temp_directory_path() / (std::string("nxrt_fsv_") + tag + "_" + std::to_string(nxtest::process_id()));
         std::error_code ec;
         stdfs::remove_all(p, ec);
         stdfs::create_directories(p, ec);
@@ -338,6 +342,8 @@ NXTEST(journal_crash_after_folder_recreate_keeps_new_files) {
 // A delete the commit could not do (the file held open by another program) is not counted as done: the marker stays and the next
 // commit finishes it, instead of the deleted file coming back (outside review, Dec 2026).
 NXTEST(journal_failed_delete_keeps_the_commit) {
+    NXTEST_WINDOWS_ONLY("an open file can be deleted on Linux");
+#ifdef _WIN32
     TempDir t("faildel");
     Volume v(t.root("save"), true, false, 0);
     CHECK(put(v, "/f", "F"));
@@ -356,6 +362,7 @@ NXTEST(journal_failed_delete_keeps_the_commit) {
     CHECK(!stdfs::exists(t.p / "save" / "f"));
     CHECK(!stdfs::exists(t.p / "save.commit"));
     CHECK_EQ(read_all(v, "/g"), std::string("G2"));
+#endif
 }
 
 // A file the marker moves that is neither in the work folder nor in the committed one is lost: the marker is not removed as finished.
@@ -430,9 +437,9 @@ NXTEST(journal_crash_before_decision_changes_nothing) {
         CHECK_EQ(v.commit(), 0u);
         CHECK(put(v, "/f", "wip", false));
         // process killed with only a half written journal and no marker
-        std::ofstream(t.p / ("save.journal." + std::to_string(GetCurrentProcessId()))) << "W x\nR y\nD f\n";
+        std::ofstream(t.p / ("save.journal." + std::to_string(nxtest::process_id()))) << "W x\nR y\nD f\n";
     }
-    stdfs::remove(t.p / ("save.journal." + std::to_string(GetCurrentProcessId())));
+    stdfs::remove(t.p / ("save.journal." + std::to_string(nxtest::process_id())));
     Volume v(t.root("save"), true, false, 0);
     CHECK_EQ(read_all(v, "/f"), std::string("base"));
 }

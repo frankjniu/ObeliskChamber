@@ -2,7 +2,9 @@
 // Mod swap (include/nxrt/mod_swap.h): loads the DLL with the functions the installed mods change and puts them in place of the exe's.
 #include "nxrt/mod_swap.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -17,6 +19,7 @@
 #include "nxrt/entry_patch.h"
 #include "nxrt/log.h"
 #include "nxrt/nxmodule.h"
+#include "nxrt/os/proc.h"
 
 namespace nxrt {
 namespace {
@@ -76,9 +79,13 @@ std::string read_record(const std::filesystem::path& file) {
 }  // namespace
 
 ExeStamp exe_stamp() {
+#ifdef _WIN32
     const auto* base = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
     return {nt->FileHeader.TimeDateStamp, nt->OptionalHeader.SizeOfImage, nt->OptionalHeader.AddressOfEntryPoint};
+#else
+    return {0, 0, 0};                              // Set up makes no swap library for Linux (mod_swap_load)
+#endif
 }
 
 bool mod_swap_apply(const NxSwap& s, std::string* why) {
@@ -132,14 +139,22 @@ bool mod_swap_apply(const NxSwap& s, std::string* why) {
 
 bool mod_swap_load(const std::string& exefs, std::string* why) {
     namespace stdfs = std::filesystem;
+#ifdef _WIN32
     std::wstring exe(32768, L'\0');                // the longest path Windows has
     exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));
     const stdfs::path record = stdfs::path(exe).replace_extension(L".swap");
+#else
+    stdfs::path record = stdfs::u8path(os::exe_path());
+    record += ".swap";                             // the executable has no extension to replace
+#endif
     const std::string name = read_record(record), files = read_record(stdfs::u8path(exefs) / "mod_swap.txt");
     if (name.empty() && files.empty()) return true;
     if (name == "?" || files == "?") return fail(why, "%s can't be read", name == "?" ? "the .swap file next to the exe" : "mod_swap.txt in the exefs folder");
     if (name.empty()) return fail(why, "the .swap file next to the exe is missing");
     if (name != files) return fail(why, "the exe and the exefs folder are set up for different mods (Set up was stopped, or [fs] exefs names another game folder)");
+#ifndef _WIN32
+    return fail(why, "mod_swap/%s can't be loaded: the Linux build has no mod swaps, run Set up again", name.c_str());
+#else
     const auto t0 = std::chrono::steady_clock::now();
     const stdfs::path file = record.parent_path() / L"mod_swap" / name;
     HMODULE dll = LoadLibraryExW(file.wstring().c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
@@ -157,6 +172,7 @@ bool mod_swap_load(const std::string& exefs, std::string* why) {
     fn_add_host(0, reinterpret_cast<GuestFn>(reinterpret_cast<uint64_t>(image) + nt->OptionalHeader.SizeOfImage));
     NXLOG_I(kTag, "%s in place (%.1f ms)", name.c_str(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     return true;
+#endif
 }
 
 }  // namespace nxrt
