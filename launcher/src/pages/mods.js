@@ -641,6 +641,16 @@ export async function render(el, ctx) {
     if (detail === shown) draw(); // not if the player went back (or opened another mod) meanwhile
   }
 
+  // Reordering can renumber folders while the chooser is open. Only follow an unambiguous move.
+  function updateFolder(item, folder) {
+    const id = gbId(item);
+    if (!folder || !id) return;
+    const matches = snap.mods.filter((m) => m.gamebanana_id === id);
+    if (matches.some((m) => m.folder === folder)) return folder;
+    const tops = matches.filter((m) => m.top_level);
+    if (tops.length === 1) return tops[0].folder;
+  }
+
   async function download(f) {
     const { item, replace } = detail;
     dl = { file_id: f.id };
@@ -649,7 +659,7 @@ export async function render(el, ctx) {
     draw();
     try {
       const pv = await api('mods_download', { item, file: f });
-      preview = updatePreview(pv, replace);
+      preview = updatePreview(pv, updateFolder(item, replace));
       previewFrom = item.name;
       tab = 0; // the install panel is on the Installed tab
       ctx.help(t('mods.help'));
