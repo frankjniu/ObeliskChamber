@@ -62,6 +62,8 @@ struct Config {
     runner: String,
     /// The launcher's own interface language ("en", "zh", or the code of a language pack in locales/). Empty: English.
     lang: String,
+    /// Use the Nintendo face button layout in launcher menus only.
+    nintendo_buttons: bool,
     /// Draw the launcher with the game's own menu art, read from the dump when the launcher starts (read_game_layout).
     game_art: bool,
     /// "Build pipelines before play" (pipelines.rs, S1): Play first builds the recorded pipelines when a build is due. Off unless ticked.
@@ -1574,6 +1576,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::page_url_ok;
+
+    #[test]
+    fn nintendo_buttons_are_opt_in_and_survive_a_restart() {
+        let mut cfg: super::Config = serde_json::from_str("{}").unwrap();
+        assert!(!cfg.nintendo_buttons);
+        cfg.nintendo_buttons = true;
+        let saved = serde_json::to_string(&cfg).unwrap();
+        assert!(serde_json::from_str::<super::Config>(&saved).unwrap().nintendo_buttons);
+    }
 
     #[test]
     fn a_transient_read_error_cannot_reset_settings_after_a_pipeline_build() {

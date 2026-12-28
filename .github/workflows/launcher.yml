@@ -54,6 +54,9 @@ jobs:
       - name: Settings page tests
         run: npm test
 
+      - name: Controller buttons
+        run: node --test tests/buttons.mjs
+
       - name: Unit tests (cargo test)
         working-directory: launcher/src-tauri
         run: cargo test --locked

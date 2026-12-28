@@ -324,6 +324,7 @@ when `ObeliskChamber.ini` doesn't set the same key.
 
 | Key | Default | What it does | Change it if... |
 |---|---|---|---|
+| `nintendo_buttons` in `launcher.json` | `false` | **Settings > Launcher > Nintendo button layout** puts A on the right, B at the bottom, X at the top and Y on the left. Takes effect on Save and leaves in-game controls alone. | Your controller has Nintendo face buttons and the launcher prompts are reversed |
 | `[fefw] system_menu_entry` | `true` | **Recomp Options** under **+ > System** | `false` to hide it |
 | `[fefw] native_options` | `true` | Recomp Options is a screen in the game's own style. `false` opens the F1 menu instead | You prefer the F1 menu |
 | `[fefw] system_menu_quit` | `true` | **Quit Game** under **+ > System**, after the game's own yes / no prompt (cursor on No) | `false` to hide it |
