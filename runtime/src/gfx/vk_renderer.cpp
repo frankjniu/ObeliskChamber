@@ -942,7 +942,7 @@ bool Renderer::begin_frame(FrameInfo* out) {
     if (s.in_frame) end_frame();   // a forgotten end_frame must not wedge the slot
     int pw = static_cast<int>(s.headless_w), ph = static_cast<int>(s.headless_h);
     if (!s.headless) platform::pixel_size(&pw, &ph);
-    if (!s.headless && (pw == 0 || ph == 0)) {
+    if (pw == 0 || ph == 0) {
         s.st.skipped++;
         return false;
     }
@@ -1322,7 +1322,7 @@ bool Renderer::present_mode_supported(PresentMode m) const {
 
 bool Renderer::resize_headless(uint32_t w, uint32_t h) {
     Impl& s = *impl_;
-    if (!s.headless || !w || !h) return false;
+    if (!s.headless || (w == 0) != (h == 0)) return false;
     s.headless_w = w;
     s.headless_h = h;
     s.dirty = true;

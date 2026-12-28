@@ -390,6 +390,7 @@ void render_loop() {
     nxrt::hitch_set_render_thread();
     for (;;) {
         std::function<void()> job;
+        uint64_t idle_start = 0, idle_end = 0, idle_reserved = 0;
         {
             std::unique_lock<std::mutex> lk(g->qmu);
             if (!g->batch.empty() && (batch_flush_wanted() || (!g->frame_batch && !g->stop && g->queue.empty()))) {
@@ -399,8 +400,17 @@ void render_loop() {
             }
             if (!g->stop && g->queue.empty()) {
                 nxrt::HitchTimer ht(nxrt::kHpRenderIdle);      // the hitch line: the render thread waited for the game
+                if (gfx::timeline::recording()) idle_start = gfx::timeline::cpu_now();
                 g->qcv.wait(lk, [] { return g->stop || !g->queue.empty() || batch_flush_wanted(); });
-                if (g->queue.empty() && !g->stop) continue;    // woken to flush
+                if (idle_start) {
+                    idle_end = gfx::timeline::cpu_now();
+                    idle_reserved = g->reserved.load();
+                }
+                if (g->queue.empty() && !g->stop) {
+                    lk.unlock();
+                    if (idle_start) gfx::timeline::queue_idle(idle_start, idle_end, idle_reserved, false);
+                    continue;    // woken to flush
+                }
             }
             if (g->queue.empty()) {   // stop requested and drained
                 lk.unlock();
@@ -411,6 +421,7 @@ void render_loop() {
             g->queue.pop_front();
             g_gauge_render_queue.sub(1);
         }
+        if (idle_start) gfx::timeline::queue_idle(idle_start, idle_end, idle_reserved, true);
         try {
             job();
         } catch (const std::exception& e) {
@@ -1642,6 +1653,8 @@ bool wait_serial(uint64_t serial, uint64_t timeout_ns) {
     const uint64_t rec = g->last_submitted.load(std::memory_order_relaxed);
     const int kind = serial > rec ? 0 : 1;
     const int age = presents_since(serial);
+    const uint64_t trace_start = gfx::timeline::recording() ? gfx::timeline::cpu_now() : 0;
+    const uint64_t trace_flushed = trace_start ? g->flushed_pub.load() : 0;
     if (kind == 0) w_behind.fetch_add(serial - rec, std::memory_order_relaxed);
     const auto tw0 = std::chrono::steady_clock::now();
     VkSemaphoreWaitInfo wi = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
@@ -1668,6 +1681,7 @@ bool wait_serial(uint64_t serial, uint64_t timeout_ns) {
             want_flush(serial, true);
         }
     }
+    const uint64_t trace_driver = trace_start ? gfx::timeline::cpu_now() : 0;
     if (r != VK_SUCCESS && r != VK_TIMEOUT) nxrt::diag_vk_note(static_cast<int>(r), "vkWaitSemaphores (nvn timeline)", __FILE__, __LINE__);
     if (r == VK_SUCCESS && !on_render_thread()) {
         std::unique_lock<std::mutex> lock(g_copy_done_mu);
@@ -1680,6 +1694,9 @@ bool wait_serial(uint64_t serial, uint64_t timeout_ns) {
     }
     read_completed();
     const auto tw1 = std::chrono::steady_clock::now();
+    if (trace_start)
+        gfx::timeline::serial_wait(serial, static_cast<unsigned>(age), rec, trace_flushed, trace_start,
+                                   trace_driver, gfx::timeline::cpu_now(), on_render_thread(), r == VK_SUCCESS);
     w_n[kind].fetch_add(1, std::memory_order_relaxed);
     const uint64_t us_w = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(tw1 - tw0).count());
     w_us[kind].fetch_add(us_w, std::memory_order_relaxed);
