@@ -70,7 +70,7 @@ class SetUp:
     def collect_module_patches(self, game, exefs, notes=None):
         return {}
 
-    def collect_mod_sites(self, game, bid):
+    def collect_mod_sites(self, game, bid, code=None, left_out=None):
         return self.sites
 
     def layered_exefs(self, game):
@@ -208,6 +208,9 @@ def renderer_flows(game):
     assert done.get('renderer') == 'verified' and s.current()[0]
     s.sites.clear()
     assert s.current()[0]  # unused extra sites are safe after verification
+    # A verified renderer does not make a previously blocked patch current.
+    f.write_json(path, dict(done, patch_blockers=[0x100]))
+    assert not s.current()[0]
     del done['renderer']
     f.write_json(path, done)
     assert not s.current()[0]  # without the outcome we cannot take that shortcut
