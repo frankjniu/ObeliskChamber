@@ -187,7 +187,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `log.h` (63) Leveled logging to a file (and optionally stderr).
 - `lowlat.h` (108) Low-latency modes (S14): NVIDIA Reflex through VK_NV_low_latency2 and AMD Anti-Lag 2 through VK_AMD_anti_lag.
 - `memguard.h` (42) Memory guard: a background thread polls the process's private commit (PrivateUsage);
-- `memory.h` (132) Guest address space on the host. Guest pointers are host pointers (identity map): the loader reserves each module's image at the address it was lifted for;
+- `memory.h` (139) Guest address space on the host. Guest pointers are host pointers (identity map): the loader reserves each module's image at the address it was lifted for;
 - `menu_i18n.h` (15) Runtime menu translation (F1 overlay). Load a key = value table once and translate strings through nxrt::gfx::tr().
 - `mod_api.h` (295) Code mods as DLLs: the interface between the runtime and a mod (services/mods_dll.cpp loads them).
 - `mod_interfaces.h` (77) Named interface tables for code mods (NxModApi version 6, nxrt/mod_api.h).
@@ -330,6 +330,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## runtime/src/gfx/extras
 
+- `dlss_instances.h` (51) Gives DLSS's memory back after a change of its mode, size or model while FSR 3 makes the frames in between (temporal_dlss.cpp).
 - `extras_state.cpp` (396) Settings and runtime state of the display extras (include/nxrt/extras.h).
 - `ffx_files.cpp` (172) The FidelityFX DLL search (ffx_files.h).
 - `ffx_files.h` (28) Where the AMD FidelityFX DLLs are (FSR 3 upscaling and FSR 3 frame generation), and which one is missing when they are not.
@@ -361,7 +362,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `taau.h` (84) The built-in temporal upscaler behind the NVN2 DLSS API (src/gfx/nvn/api_dlss_replay.cpp): one compute pass per frame, no SDK and no DLL.
 - `temporal.cpp` (540) Temporal upscaling: the camera from the G-buffer uniform block, the input pass (motion vectors, depth and colour copies) and the backend call (temporal.h).
 - `temporal.h` (107) Temporal upscaling / anti-aliasing on the HDR scene before the game's tone map: AMD FSR 3.1 (FidelityFX API, temporal_ffx.cpp), NVIDIA DLSS / DLAA (Streamline, temporal_dlss.cpp...
-- `temporal_dlss.cpp` (642) NVIDIA DLSS Super Resolution / DLAA through Streamline (temporal.h).
+- `temporal_dlss.cpp` (662) NVIDIA DLSS Super Resolution / DLAA through Streamline (temporal.h).
 - `temporal_ffx.cpp` (272) AMD FSR 3.1 through the FidelityFX API (temporal.h).
 - `temporal_xess.cpp` (588) Intel XeSS Super Resolution (temporal.h).
 - `win_display.cpp` (204) Windows display HDR query (win_display.cpp), see win_display.h.
@@ -398,7 +399,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_cmd_handles.cpp` (225) NVNcommandHandle table and the command-memory lifetime rule.
 - `nvn_cmdq.cpp` (787) Deferred Vulkan command recording on a worker thread: [nvn] replay_threads (nvn_cmdq.h).
 - `nvn_cmdq.h` (47)
-- `nvn_core.h` (368) Host objects of the NVN back end (S4d). Design (see docs/S4d.md): * The game allocates every NVN object.
+- `nvn_core.h` (369) Host objects of the NVN back end (S4d). Design (see docs/S4d.md): * The game allocates every NVN object.
 - `nvn_decoded.h` (204) The "plain data" NVN objects: builders, state objects, samplers and texture views.
 - `nvn_enums.cpp` (399) NVN enum values -> Vulkan enum values (S4d).
 - `nvn_enums.h` (54) NVN enum values -> Vulkan enum values (S4d).
@@ -408,10 +409,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_framegen.h` (35) The HUD-less colour of frame generation (FSR 3 and DLSS-G;
 - `nvn_framegen_select.h` (123) The rule that picks the HUD-less capture target of frame generation (nvn_framegen.cpp): what makes a colour target a candidate, and which of the frame's candidates the capture k...
 - `nvn_gpl.cpp` (1399) Pipelines linked from separately compiled parts (S24, VK_EXT_graphics_pipeline_library).
-- `nvn_gpu.cpp` (2120) The Vulkan side of the NVN back end: the render thread, submission slots (command buffer, descriptor pools, upload memory), the timeline semaphore, deferred destruction, barrier...
+- `nvn_gpu.cpp` (2126) The Vulkan side of the NVN back end: the render thread, submission slots (command buffer, descriptor pools, upload memory), the timeline semaphore, deferred destruction, barrier...
 - `nvn_gpu.h` (74) The boundary between the NVN entry points (host side, api_*.cpp) and the GPU back end (render thread, nvn_gpu*.cpp, nvn_replay.cpp).
-- `nvn_gpu_internal.h` (480) Internal interfaces of the Vulkan side of the NVN back end (render thread only).
-- `nvn_gpu_pool.cpp` (2492) Memory pools as Vulkan memory. A pool's storage is the game's own memory (a view of the runtime's pagefile-backed heap);
+- `nvn_gpu_internal.h` (484) Internal interfaces of the Vulkan side of the NVN back end (render thread only).
+- `nvn_gpu_pool.cpp` (2578) Memory pools as Vulkan memory. A pool's storage is the game's own memory (a view of the runtime's pagefile-backed heap);
 - `nvn_gpu_stub.cpp` (46) GPU boundary without a GPU: for unit tests of the api files (scripts\nvn_unit.ps1 links this file instead of the real back end).
 - `nvn_gpu_texture.cpp` (5091) Texture images of the NVN back end (render thread only).
 - `nvn_impl.h` (34) Registration of the NVN implementations (S4d).
@@ -419,7 +420,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_mask_clear.cpp` (284) Masked colour clear (declarations in nvn_mask_clear.h): one layout with a fragment push constant range, one pipeline per (format, attachment count, attachment, mask, kind, sampl...
 - `nvn_mask_clear.h` (67) Masked colour clear of the NVN-on-Vulkan back end (src/gfx/nvn/nvn_mask_clear.cpp).
 - `nvn_mirror_cap.h` (36) S38: how much video memory the device-local pool copies ([nvn] pool_mirror) may take.
-- `nvn_objects.cpp` (173) Guest/host object binding and the memory pool registry (GPU address -> pool).
+- `nvn_objects.cpp` (183) Guest/host object binding and the memory pool registry (GPU address -> pool).
 - `nvn_pipeline.cpp` (2382) Pipeline layouts, shader modules and pipelines (see nvn_pipeline.h).
 - `nvn_pipeline.h` (324) Pipeline layouts and pipelines of the NVN back end (render thread only).
 - `nvn_pipeline_stats.cpp` (154) [nvn] pipeline_stats: the driver's statistics of chosen pipelines next to the console's register counts (nvn_pipeline_stats.h).
@@ -510,7 +511,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `svc.cpp` (303) SVC table and dispatcher (see include/nxrt/svc.h).
 - `svc_info.cpp` (283) Info SVCs (include/nxrt/svc.h): GetInfo 0x29, GetSystemInfo 0x6F, GetResourceLimitLimitValue 0x30, GetResourceLimitCurrentValue 0x31, GetResourceLimitPeakValue 0x37, GetProcessI...
 - `svc_ipc.cpp` (40) IPC SVCs: ConnectToNamedPort (0x1F), SendSyncRequest (0x21), SendSyncRequestWithUserBuffer (0x22).
-- `svc_memory.cpp` (806) Memory SVC group (include/nxrt/svc.h): heap, MapMemory/UnmapMemory, QueryMemory, permission and attribute calls, shared, transfer and physical memory views in the alias region.
+- `svc_memory.cpp` (893) Memory SVC group (include/nxrt/svc.h): heap, MapMemory/UnmapMemory, QueryMemory, permission and attribute calls, shared, transfer and physical memory views in the alias region.
 - `svc_thread.cpp` (280) Thread, event, synchronisation, time and diagnostic SVCs.
 - `thread.cpp` (288) Guest threads: one Win32 thread per guest thread, a TLS region per thread (TPIDRRO_EL0) and a static TLS block (TPIDR_EL0).
 - `thread_diag.cpp` (217) [kernel] thread_log (diagnostic, off by default): how a game sizes its thread pools.
@@ -531,7 +532,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## runtime/src/mem
 
-- `memory.cpp` (1088) Guest address space on the host (layout and contract: include/nxrt/memory.h).
+- `memory.cpp` (1097) Guest address space on the host (layout and contract: include/nxrt/memory.h).
 - `unmapped.cpp` (724) Reads (and writes) of guest addresses nothing is mapped at: [memory] unmapped_access = zero (default) answers them the way the yuzu family of emulators (yuzu, Eden, Citron, Suyu...
 - `write_watch.cpp` (1052) Page write tracking by page protection (include/nxrt/write_watch.h).
 
