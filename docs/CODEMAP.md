@@ -525,8 +525,9 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## runtime/src/media
 
+- `movie_av1.h` (29) Hands one AV1 movie packet to dav1d and collects the pictures that come out, without draining dav1d's frame pipeline between packets.
 - `movie_mf.cpp` (1549) movie:: (Nintendo's multimedia library, a port of Android's stagefright) on Windows Media Foundation.
-- `movie_vdec.cpp` (1032) movie::VideoDecoder (the Switch 2 movie library;
+- `movie_vdec.cpp` (1019) movie::VideoDecoder (the Switch 2 movie library;
 - `video_codec.cpp` (952) nn::codec hardware video decoders (VP9, VP8) + their fences on the host, decoding with libvpx.
 
 ## runtime/src/mem
