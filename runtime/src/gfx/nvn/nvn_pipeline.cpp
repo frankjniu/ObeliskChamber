@@ -3,6 +3,7 @@
 // VkPipelineCache persists between runs ([nvn] pipeline_cache, default "pipeline_cache.bin").
 #include "nvn_pipeline.h"
 #include "../native/pipeline_lifecycle.h"
+#include <process.h>
 
 #include <algorithm>
 #include <atomic>
@@ -138,18 +139,6 @@ std::string cache_identity() {
     return s;
 }
 
-// The file's header (VkPipelineCacheHeaderVersionOne): length 32 or more, version 1, then vendor, device and the driver's cache UUID.
-PipelineCacheOrigin check_header(const std::vector<char>& data, std::string* why) {
-    struct Hdr { uint32_t len, ver, vendor, device; uint8_t uuid[VK_UUID_SIZE]; } h;
-    if (data.size() < sizeof h) { *why = "shorter than its header"; return PipelineCacheOrigin::unreadable; }
-    std::memcpy(&h, data.data(), sizeof h);
-    if (h.len < sizeof h || h.ver != VK_PIPELINE_CACHE_HEADER_VERSION_ONE) { *why = "not a pipeline cache header"; return PipelineCacheOrigin::unreadable; }
-    const VkPhysicalDeviceProperties& p = device().properties();
-    if (h.vendor != p.vendorID || h.device != p.deviceID) { *why = "made on another GPU"; return PipelineCacheOrigin::stale; }
-    if (std::memcmp(h.uuid, p.pipelineCacheUUID, VK_UUID_SIZE) != 0) { *why = "made by another driver build (a driver update)"; return PipelineCacheOrigin::stale; }
-    return PipelineCacheOrigin::loaded;
-}
-
 void ensure_cache() {
     if (g_cache_ready.load(std::memory_order_acquire)) return;
     std::lock_guard<std::mutex> lk(g_cache_mu);       // the prewarm workers and the render thread may get here together
@@ -158,20 +147,11 @@ void ensure_cache() {
     g_cache_path = config_get_str("nvn", "pipeline_cache", "pipeline_cache.bin");
     std::vector<char> data;
     if (!g_cache_path.empty()) {
-        if (FILE* f = std::fopen(g_cache_path.c_str(), "rb")) {          // one read: the file can be hundreds of MB after a shader preparation
-            _fseeki64(f, 0, SEEK_END);                                   // 64-bit: std::ftell is a long, 32 bits on Windows
-            const int64_t len = _ftelli64(f);
-            _fseeki64(f, 0, SEEK_SET);
-            if (len > 0) {
-                data.resize(static_cast<size_t>(len));
-                if (std::fread(data.data(), 1, data.size(), f) != data.size()) data.clear();
-            }
-            std::fclose(f);
-        }
+        data = pipeline_file_read(g_cache_path);
     }
     if (!data.empty()) {
         std::string why;
-        g_cache_origin = check_header(data, &why);
+        g_cache_origin = pipeline_cache_check(data, device().properties(), &why);
         if (g_cache_origin != PipelineCacheOrigin::loaded) {
             NXLOG_W(kTag, "pipeline cache %s (%zu bytes) is %s: not used, pipelines build again from scratch this time (%s)", g_cache_path.c_str(), data.size(),
                     g_cache_origin == PipelineCacheOrigin::stale ? "out of date" : "unreadable", why.c_str());
@@ -229,24 +209,88 @@ bool save_cache() {
             return failed();
         }
     }
-    // written to a temporary file and renamed, so a process that ends in the middle of it leaves the old cache intact
-    const std::string tmp = g_cache_path + ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f) return failed();
-        f.write(data.data(), static_cast<std::streamsize>(n));
-        if (!f) return failed();
-    }
+    data.resize(n);
+    return pipeline_file_write(g_cache_path, data) || failed();
+}
+
+// The temporary files of programs that ended in the middle of a write. A program that writes now had its file in hand a moment ago.
+void drop_leftovers(const std::string& path) {
+    namespace fs = std::filesystem;
     std::error_code ec;
-    std::filesystem::rename(tmp, g_cache_path, ec);
-    if (ec) {
-        std::filesystem::remove(g_cache_path, ec);
-        std::filesystem::rename(tmp, g_cache_path, ec);
+    const fs::path file(path), folder = file.has_parent_path() ? file.parent_path() : fs::path(".");
+    const std::wstring name = file.filename().wstring() + L".";
+    const std::wstring legacy = name + L"tmp";
+    const auto old = fs::file_time_type::clock::now() - std::chrono::minutes(10);
+    for (fs::directory_iterator i(folder, ec), end; !ec && i != end; i.increment(ec)) {
+        std::error_code e;
+        const std::wstring n = i->path().filename().wstring();
+        if (n != legacy) {
+            if (!n.starts_with(name) || !n.ends_with(L".tmp")) continue;
+            const size_t dot = n.size() - 4;
+            if (dot <= name.size() || n.find_first_not_of(L"0123456789", name.size()) != dot) continue;
+        }
+        if (!fs::is_regular_file(i->symlink_status(e)) || e) continue;
+        if (i->last_write_time(e) < old && !e) fs::remove(i->path(), e);
     }
-    return ec ? failed() : true;
 }
 
 }  // namespace
+
+std::vector<char> pipeline_file_read(const std::string& path, size_t most) {
+    std::vector<char> data;
+    drop_leftovers(path);
+    if (FILE* f = std::fopen(path.c_str(), "rb")) {                  // one read: the file can be hundreds of MB after a shader preparation
+        _fseeki64(f, 0, SEEK_END);                                   // 64-bit: std::ftell is a long, 32 bits on Windows
+        const int64_t len = _ftelli64(f);
+        _fseeki64(f, 0, SEEK_SET);
+        if (len > 0 && static_cast<uint64_t>(len) <= most) {
+            data.resize(static_cast<size_t>(len));
+            if (std::fread(data.data(), 1, data.size(), f) != data.size()) data.clear();
+        }
+        std::fclose(f);
+    }
+    return data;
+}
+
+bool pipeline_file_write(const std::string& path, const std::vector<char>& data) {
+    const std::string tmp = path + "." + std::to_string(_getpid()) + ".tmp";   // another program may write the same file now
+    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    f.write(data.data(), static_cast<std::streamsize>(data.size()));
+    f.close();                                                       // the last bytes go out here, and can fail too
+    std::error_code ec, ignored;
+    if (f) std::filesystem::rename(tmp, path, ec);                   // over the old one, which stays when this fails
+    if (f && !ec) return true;
+    std::filesystem::remove(tmp, ignored);
+    return false;
+}
+
+PipelineCacheOrigin pipeline_cache_check(const std::vector<char>& data, const VkPhysicalDeviceProperties& p, std::string* why) {
+    struct Hdr { uint32_t len, ver, vendor, device; uint8_t uuid[VK_UUID_SIZE]; } h;
+    if (data.size() < sizeof h) { *why = "shorter than its header"; return PipelineCacheOrigin::unreadable; }
+    std::memcpy(&h, data.data(), sizeof h);
+    if (h.len < sizeof h || h.ver != VK_PIPELINE_CACHE_HEADER_VERSION_ONE) { *why = "not a pipeline cache header"; return PipelineCacheOrigin::unreadable; }
+    if (h.vendor != p.vendorID || h.device != p.deviceID) { *why = "made on another GPU"; return PipelineCacheOrigin::stale; }
+    if (std::memcmp(h.uuid, p.pipelineCacheUUID, VK_UUID_SIZE) != 0) { *why = "made by another driver build (a driver update)"; return PipelineCacheOrigin::stale; }
+    return PipelineCacheOrigin::loaded;
+}
+
+std::vector<uint32_t> salted_spirv(const uint32_t* code, size_t words, const std::string& salt) {
+    std::vector<uint32_t> salted(code, code + words);
+    if (salt.empty() || words <= 5) return salted;
+    size_t at = 5;
+    while (at < salted.size()) {
+        const uint32_t op = salted[at] & 0xffff, len = salted[at] >> 16;
+        if (len == 0) break;
+        if (op != 17 && op != 10 && op != 11 && op != 14 && op != 15 && op != 16 && op != 331) break;   // capability .. execution mode
+        at += len;
+    }
+    std::vector<uint32_t> ins((salt.size() + 1 + 3) / 4 + 1, 0);
+    ins[0] = (static_cast<uint32_t>(ins.size()) << 16) | 4u;                 // OpSourceExtension
+    std::memcpy(&ins[1], salt.c_str(), salt.size());
+    salted.insert(salted.begin() + static_cast<std::ptrdiff_t>(at), ins.begin(), ins.end());
+    return salted;
+}
 
 std::shared_mutex& pipeline_cache_mutex() {
     static std::shared_mutex m;
@@ -287,7 +331,7 @@ PipelineCacheOrigin pipeline_cache_peek() {
     if (n == 0) return PipelineCacheOrigin::none;                 // ensure_cache treats an empty file as no file
     head.resize(n);
     std::string why;
-    return check_header(head, &why);
+    return pipeline_cache_check(head, device().properties(), &why);
 }
 // The write at the end of a session: skipped when the cache is the big one of a preparation and little was added.
 void pipeline_cache_flush() {
@@ -470,18 +514,7 @@ static VkShaderModule create_module(const std::vector<uint32_t>& words_in, const
     static const std::string salt = config_get_str("nvn", "spirv_salt", "");
     std::vector<uint32_t> salted;
     if (!salt.empty() && code->size() > 5) {
-        salted = *code;
-        size_t at = 5;
-        while (at < salted.size()) {
-            const uint32_t op = salted[at] & 0xffff, len = salted[at] >> 16;
-            if (len == 0) break;
-            if (op != 17 && op != 10 && op != 11 && op != 14 && op != 15 && op != 16 && op != 331) break;   // capability .. execution mode
-            at += len;
-        }
-        std::vector<uint32_t> ins((salt.size() + 1 + 3) / 4 + 1, 0);
-        ins[0] = (static_cast<uint32_t>(ins.size()) << 16) | 4u;                 // OpSourceExtension
-        std::memcpy(&ins[1], salt.c_str(), salt.size());
-        salted.insert(salted.begin() + static_cast<std::ptrdiff_t>(at), ins.begin(), ins.end());
+        salted = salted_spirv(code->data(), code->size(), salt);
         code = &salted;
     }
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};

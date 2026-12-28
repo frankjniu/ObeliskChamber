@@ -116,6 +116,8 @@ int main(int argc, char** argv) {
     // The graphics validation oracles count every validation error: [gfx] validation_fixes on (its two fixes are SyncVal/VUID errors
     // otherwise) unless the environment says otherwise. Players get it once the A/B says so (runtime/docs/config/frame-rate.md).
     if (!std::getenv("NXRT_GFX_VALIDATION_FIXES")) _putenv_s("NXRT_GFX_VALIDATION_FIXES", "1");
+    // A shader of our own renderer that reads a texture where there is none shows magenta instead of white.
+    if (!std::getenv("NXRT_GFX_OWN_LOUD_GAPS")) _putenv_s("NXRT_GFX_OWN_LOUD_GAPS", "1");
     if (argc >= 2 && !std::strcmp(argv[1], "--list")) {
         std::set<std::string> groups;
         for (auto& c : cases()) groups.insert(c.group);

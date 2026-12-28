@@ -150,6 +150,13 @@ std::string pipeline_cache_identity();              // "vendor:device:uuid" of t
 // What pipeline_cache_open would find, from the file's header alone (32 bytes read; the cache is not created). For the pipeline build
 // (S1), which decides from it whether anything needs building before it reads a cache of hundreds of MB.
 PipelineCacheOrigin pipeline_cache_peek();
+// For such a file of others (own/own_pipelines.cpp). check: whether the driver's header is of this GPU and driver build. write: to a temporary
+// file of this process that is then renamed, so one that ends in the middle of it leaves the old file intact, and two do not mix theirs. read also
+// removes temporary files that were left behind.
+std::vector<char> pipeline_file_read(const std::string& path, size_t most = SIZE_MAX);   // empty: there is none, or one of more bytes than that
+bool pipeline_file_write(const std::string& path, const std::vector<char>& data);
+PipelineCacheOrigin pipeline_cache_check(const std::vector<char>& data, const VkPhysicalDeviceProperties& p, std::string* why);
+std::vector<uint32_t> salted_spirv(const uint32_t* code, size_t words, const std::string& salt);   // [nvn] spirv_salt
 
 // ---- prewarm (nvn_prewarm.cpp) ----------------------------------------------------------------------------------------------
 // Every pipeline that had to be created at a draw is recorded in a key file ([nvn] pipeline_keys). The next run compiles the recorded
@@ -268,6 +275,8 @@ struct GplStats {
     double link_ms = 0, draw_part_ms = 0, wait_ms = 0, worker_ms = 0;
 };
 GplStats gpl_stats();
+void* compile_thread();                                 // the calling thread, for boost_compile_thread while it lives
+void boost_compile_thread(void* thread);                // a scene of ours waits for what it makes: as fast as the game's usual threads, never above them, and not with compile_priority = idle. Until it calls set_compile_thread_priority again
 void set_compile_thread_priority(bool background = true);                                  // [nvn] compile_priority for the threads that build pipelines in the background
 // [nvn] compile_pace_ms / compile_pace_after_ms: called by a background compile thread after each speculative job (a cold part, a
 // key-file build ahead, an upgrade). When the last presented frame (or the one in progress) is over compile_pace_after_ms, the thread

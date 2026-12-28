@@ -29,6 +29,15 @@ struct TemporalImage {
     uint32_t x = 0, y = 0;                              // where the region used starts in the image (DLSS only: [dlss] sdk_direct, sdk_direct_inputs)
     VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL;     // the layout it is in when the upscaler runs
 };
+// The scene's camera without its jitter. y goes up to the picture's first row.
+struct TemporalCamera {
+    float near_z = 0.1f, far_z = 1000.0f, fov_y = 1.0f, aspect = 1.0f;
+    bool infinite_far = false;       // the depth is 0 only at no end: far_z is then just a large number. Reversed depth only
+    // column-vector convention, stored column-major: the memory layout of a row-major matrix in row-vector convention, as Streamline wants
+    float view_to_clip[16] = {}, clip_to_view[16] = {}, clip_to_prev_clip[16] = {}, prev_clip_to_clip[16] = {};
+    float cam_pos[3] = {}, cam_up[3] = {}, cam_right[3] = {}, cam_fwd[3] = {};
+};
+
 struct TemporalFrame {
     TemporalImage color, depth, motion, output;
     VkExtent2D render = {}, out = {};
