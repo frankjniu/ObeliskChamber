@@ -18,7 +18,7 @@ extern const FefwRendererHooks FEFW_RENDERER_RECORD;
 #endif
 }
 
-#ifdef FEFW_PGO_GEN
+#if defined(FEFW_PGO_GEN) && defined(_WIN32)
 // An instrumented build for a profile-guided one (fefw_build.py --pgo-gen): the game ends with TerminateProcess, so the profile
 // runtime's exit hook never runs; write the counters to LLVM_PROFILE_FILE every 15 seconds instead (each write replaces the last).
 #include <windows.h>
@@ -33,7 +33,7 @@ static DWORD WINAPI pgo_writer(void*) {
 
 // The manifest (res/fefw.manifest) sets the UTF-8 code page, so argv is UTF-8 as the runtime expects.
 int main(int argc, char** argv) {
-#ifdef FEFW_PGO_GEN
+#if defined(FEFW_PGO_GEN) && defined(_WIN32)
     CloseHandle(CreateThread(nullptr, 0, pgo_writer, nullptr, 0, nullptr));
 #endif
     static const FefwRtModules mods = {

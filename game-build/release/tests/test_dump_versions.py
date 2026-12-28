@@ -280,7 +280,7 @@ class ShaderStampCheck(unittest.TestCase):
         self.addCleanup(shutil.rmtree, game, True)
         os.makedirs(os.path.join(game, 'build'))
         os.makedirs(os.path.join(game, 'shader_cache'))
-        open(os.path.join(game, 'ObeliskChamber.exe'), 'wb').close()
+        open(os.path.join(game, fb.EXE), 'wb').close()
         with open(os.path.join(game, 'build', 'done.json'), 'w') as f:
             json.dump({'format': fb.FORMAT, 'tools': {'k': 'v'}, 'main_build_id': OLD, 'exe_sha256': sha(b'')}, f)
         if stamp is not None:
@@ -291,6 +291,11 @@ class ShaderStampCheck(unittest.TestCase):
                                  layered_exefs=mock.Mock(return_value=False), exefs_patch_stamp=mock.DEFAULT,
                                  mod_sites_stamp=mock.DEFAULT, collect_mod_sites=mock.DEFAULT, tool_stamp=mock.Mock(return_value={'k': 'v'})):
             return fb.check(game, 'fma')
+
+    def test_renderer_check_hashes_the_linux_executable(self):
+        from unittest import mock
+        with mock.patch.multiple(fb, EXE='ObeliskChamber', checks_renderer=mock.Mock(return_value=True)):
+            self.assertEqual(self.run_check(None), (True, 'ObeliskChamber matches this release'))
 
     def test_unfinished_stamp_keeps_the_exe(self):
         self.assertTrue(self.run_check({'complete': False, 'versions': {}})[0])

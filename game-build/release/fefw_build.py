@@ -58,8 +58,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 RECOMP = os.path.join(HERE, 'recomp')
 SDK = os.path.join(HERE, 'sdk')
 WINDOWS = os.name == 'nt'
-# the same Windows target from either host: on Linux the launcher starts ObeliskChamber.exe through Wine/Proton
-ZIG = os.path.join(HERE, 'zig', 'zig.exe' if WINDOWS else 'zig')
+# What the package builds: ObeliskChamber.exe for Windows (sdk/fefw_rt.lib; from a Linux host too, which starts it through Wine/Proton), or
+# the ELF ObeliskChamber for Linux (sdk/libfefw_rt.a, glibc 2.31 floor, one non-PIE executable). The package decides; FEFW_TARGET=linux|windows
+# overrides it (development).
+LINUX_TARGET = {'linux': True, 'windows': False}.get(os.environ.get('FEFW_TARGET', ''),
+                                                       os.path.isfile(os.path.join(SDK, 'libfefw_rt.a')) and not os.path.isfile(os.path.join(SDK, 'fefw_rt.lib')))
+ZIG_TARGET = 'x86_64-linux-gnu.2.31' if LINUX_TARGET else 'x86_64-windows-gnu'
+EXE = 'ObeliskChamber' if LINUX_TARGET else 'ObeliskChamber.exe'    # the file name of the game's executable
+# FEFW_ZIG: a zig other than the bundled one (development on a machine with a system Zig)
+ZIG = os.environ.get('FEFW_ZIG') or os.path.join(HERE, 'zig', 'zig.exe' if WINDOWS else 'zig')
 FORMAT = 2          # bump when the build layout or the stamp changes: older builds (partial or done) are then started over
 # the lifter as game-build/scripts/make-release.ps1 ships it: paths under RECOMP, the same in the zip (tools/build/recomp/...)
 # and in the repo (recomp/...)
@@ -160,6 +167,8 @@ select_build((hash_builds() or [{'main_build_id': FIRST_BUILD}])[0]['main_build_
 # what the link takes from sdk/ besides the lifted objects and fefw_rt.lib (stamped on its own, as 'runtime')
 SDK_FILES = ['fefw_stub.cpp', 'fefw_rt_api.h', 'fefw_fma.c', 'fefw.rc', 'fefw.manifest', 'fefw.ico', 'fefw_hle.cpp', 'fefw_hle_build.h',
              'zstd']
+if LINUX_TARGET:
+    SDK_FILES = ['fefw_stub.cpp', 'fefw_rt_api.h', 'fefw_fma.c', 'fefw_hle.cpp', 'fefw_hle_build.h', 'zstd', 'libfefw_rt.syslibs']
 # fefw_hle.cpp: native routines the lifted code calls (GameConfig.inline_replace), with the addresses of main per build in
 # fefw_hle_build.h; zstd/: zstd 1.5.7's decoder sources (lib/zstd.h, lib/common, lib/decompress; BSD), which fefw_hle.cpp uses. Both are
 # compiled into fefw.exe at the link step.
@@ -189,6 +198,13 @@ CPU_VARIANTS = {
     'compat': {'mcpu': 'x86_64+cx16+sse4_2+popcnt', 'needs': 'FEFW_CPU_NEEDS_COMPAT_BUILD', 'features': ('cx16', 'sse4_2', 'popcnt'),
                'link': ['fefw_fma.c']},
 }
+# Builds for one processor family (native Linux; --cpu names one, 'auto' never picks one): the lifted code is compiled with -mcpu=<family>, so it may use whatever that family has beyond FMA3 (AVX2, BMI2, and AVX-512 on
+# znver5). fefw_rt checks only the FMA build's features at start (FEFW_CPU_NEEDS_FMA_BUILD): running one on an older processor is the
+# builder's mistake to avoid (build/done.json names the variant), the host does not stop it before an illegal instruction.
+#   znver2  AMD Zen 2: Steam Deck (Van Gogh), Ryzen 3000 / 4000     znver3  Zen 3 and 3+: Ryzen 5000 / 6000 / 7035
+#   znver4  Zen 4: Steam Machine, Ryzen 7000 (AVX-512)     znver5  Zen 5: Ryzen 9000 (AVX-512)
+for _v in ('znver2', 'znver3', 'znver4', 'znver5'):
+    CPU_VARIANTS[_v] = {'mcpu': _v, 'needs': 'FEFW_CPU_NEEDS_FMA_BUILD', 'features': ('cx16', 'sse4_2', 'avx', 'fma'), 'link': [], 'family': True}
 # recomp/cmake/NxRecomp.cmake flags for the lifted code, in clang (not clang-cl) syntax, plus NX_INLINE_INDIRECT
 # (recomp/games/fefw/CMakeLists.txt); -mcpu per variant. -ffp-contract=off: no multiply and add is fused that the guest kept apart.
 # The bundled zig c++ turns -O1, -O2 and -O3 alike into clang -O2 (plus loop and SLP vectorisation; `zig c++ -###` shows it). -g0: no
@@ -278,6 +294,8 @@ def load_tune(game, quiet=False):
         elif k in ('fast_fma', 'mod_swap'):
             if not isinstance(v, bool):
                 raise Fail('build_options.json: "%s" is true or false' % k)
+            if k == 'mod_swap' and v and LINUX_TARGET:
+                raise Fail('build_options.json: "mod_swap" is for Windows only; take the line out')
         TUNE[k] = v
     changed = {k: TUNE[k] for k in TUNE if TUNE[k] != TUNE_DEFAULTS[k]}
     if changed and not quiet:
@@ -320,7 +338,7 @@ def cxxflags(variant):
                   '-mllvm', '-enable-ext-tsp-block-placement']   # profile-driven block order (ext-TSP) for the instruction cache
     if variant == 'compat' and TUNE['fast_fma'] and not TUNE['cpu']:
         extra += ['-DNX_FAST_FMA']   # recomp fpexact.h / cxx.h / neon.h: fused multiply-adds as a multiply and an add (no FMA3 here)
-    return ['-target', 'x86_64-windows-gnu', '-mcpu=' + mcpu(variant)] + common + extra
+    return ['-target', ZIG_TARGET, '-mcpu=' + mcpu(variant)] + common + extra
 CREATE_NO_WINDOW = 0x08000000
 # subprocess's creationflags exist on Windows only: elsewhere a non-zero value raises ValueError (fefw-recomp #172, metrist38)
 NO_WINDOW = {'creationflags': CREATE_NO_WINDOW} if WINDOWS else {}
@@ -388,10 +406,12 @@ def tool_stamp(variant, patch_stamp=None, sites_stamp=None):
     the installed mods (exefs_patch_stamp) and their hook sites (mod_sites_stamp) are in it only when there are any, so a build without
     them keeps its old stamp."""
     stamp = {'lifter': tree_hash(RECOMP, LIFTER), 'sites': tree_hash(RECOMP, [SITES]), 'sdk': tree_hash(SDK, SDK_FILES),
-             'runtime': sha256(os.path.join(SDK, 'fefw_rt.lib')), 'cxxflags': cxxflags(variant), 'cpu': variant,
+             'runtime': sha256(os.path.join(SDK, 'libfefw_rt.a' if LINUX_TARGET else 'fefw_rt.lib')), 'cxxflags': cxxflags(variant), 'cpu': variant,
              'modules': [list(m) for m in MODULES]}
     if checks_renderer():
         stamp['renderer'] = [sha256(HOOK_CHECK), RENDERER_RECORD_VERSION]
+    if LINUX_TARGET:
+        stamp['target'] = ZIG_TARGET     # (the Windows stamp stays as it was; cxxflags carries its target)
     if patch_stamp:
         stamp['exefs_patches'] = patch_stamp
     if sites_stamp:
@@ -434,7 +454,7 @@ def pick_variant(want):
     if want in CPU_VARIANTS:
         return want, None
     if want != 'auto':
-        return None, 'unknown --cpu %s (fma, compat or auto)' % want
+        return None, 'unknown --cpu %s (%s or auto)' % (want, ', '.join(CPU_VARIANTS))
     feats = host_features()
     if feats is None:
         return 'fma', None
@@ -448,23 +468,23 @@ def pick_variant(want):
 
 def check(game, variant, want_bid=None):
     """Whether ObeliskChamber.exe and <game>/build/done.json were built with this package's tools for this processor: (current, reason)."""
-    if not os.path.isfile(os.path.join(game, 'ObeliskChamber.exe')):
-        return False, 'ObeliskChamber.exe is not built yet'
+    if not os.path.isfile(os.path.join(game, EXE)):
+        return False, '%s is not built yet' % EXE
     done = read_json(os.path.join(game, 'build', 'done.json'))
     if not isinstance(done, dict):
-        return False, 'ObeliskChamber.exe has no finished build record'
+        return False, '%s has no finished build record' % EXE
     if done.get('format') != FORMAT or not isinstance(done.get('tools'), dict):
-        return False, 'ObeliskChamber.exe was built by an older release'
+        return False, '%s was built by an older release' % EXE
     try:
         load_tune(game, quiet=True)
         bid = done.get('main_build_id') or ''
         if not hash_build(bid):
-            return False, 'ObeliskChamber.exe was built for a version this release does not support'
+            return False, '%s was built for a version this release does not support' % EXE
         select_build(bid)
         if want_bid and want_bid[:40].lower() != bid[:40].lower():
             e = hash_build(want_bid)
-            return False, 'the game files are %s, ObeliskChamber.exe is built for %s' % (e['version'] if e else 'another version',
-                                                                                   hash_build(bid)['version'])
+            return False, 'the game files are %s, %s is built for %s' % (e['version'] if e else 'another version', EXE,
+                                                                        hash_build(bid)['version'])
         rules_by_mod = {}
         found, left_out, _ = collect_exefs_patches(game, bid, None, rules_by_mod)
         main_patches = found  # other modules have their own offsets, and whole-file stamps contain hashes
@@ -499,18 +519,20 @@ def check(game, variant, want_bid=None):
     if changed and set(changed) <= {'tune', 'cxxflags'}:
         return False, 'build_options.json changed (Set up builds with it)'
     if 'cpu' in changed and done['tools'].get('cpu') in CPU_VARIANTS:
-        return False, ('ObeliskChamber.exe was built for processors with FMA3; this one needs the compatible build' if variant == 'compat'
-                       else 'ObeliskChamber.exe is the compatible build; this processor runs the faster FMA3 build')
+        if CPU_VARIANTS[variant].get('family') or CPU_VARIANTS[done['tools']['cpu']].get('family'):
+            return False, '%s was built for the %s build; this one is %s' % (EXE, done['tools']['cpu'], variant)
+        return False, ('%s was built for processors with FMA3; this one needs the compatible build' % EXE if variant == 'compat'
+                       else '%s is the compatible build; this processor runs the faster FMA3 build' % EXE)
     if changed:
         return False, 'this release changes ' + ', '.join(changed)
-    if checks_renderer() and sha256(os.path.join(game, 'ObeliskChamber.exe')) != done.get('exe_sha256'):
-        return False, 'ObeliskChamber.exe does not match the last completed build'
+    if checks_renderer() and sha256(os.path.join(game, EXE)) != done.get('exe_sha256'):
+        return False, '%s does not match the last completed build' % EXE
     shaders = read_json(os.path.join(game, 'shader_cache', 'setup.json'))
     # an unfinished stamp (translate_shaders marks the shaders {"complete": false} while it works) has no translator_version: the
     # translation is only resumed, as when the stamp was deleted at that point before the per-version records, so the exe stays
     if isinstance(shaders, dict) and 'translator_version' in shaders and shaders['translator_version'] != SHADER_TRANSLATOR_VERSION:
         return False, 'this release changes the shader translator (shaders are translated again)'
-    return True, 'ObeliskChamber.exe matches this release'
+    return True, '%s matches this release' % EXE
 
 
 def read_json(path):
@@ -1914,7 +1936,7 @@ def write_lifted_sites(game, sites, build_id):
     dst = os.path.join(game, 'ObeliskChamber.sites')
     tmp = dst + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
-        f.write('# The hook sites ObeliskChamber.exe was built with (written by Set up)\n@nsobid %s\n' % build_id)
+        f.write('# The hook sites %s was built with (written by Set up)\n@nsobid %s\n' % (EXE, build_id))
         f.write(open(sites, encoding='utf-8').read())
     os.replace(tmp, dst)
 
@@ -2918,6 +2940,17 @@ def replace_retry(src, dst):
             delay *= 2
 
 
+def check_elf_exec(exe):
+    """The Linux ObeliskChamber must be a non-PIE executable (ELF type ET_EXEC): the static data and the brk heap are then below 39 bits, where
+    host pointers that reach the guest (IPC descriptors) must stay. Reads the ELF header; no tool needed."""
+    with open(exe, 'rb') as f:
+        h = f.read(20)
+    if h[:4] != b'\x7fELF' or h[4] != 2:
+        raise Fail('ObeliskChamber is not a 64-bit ELF file')
+    if int.from_bytes(h[16:18], 'little') != 2:
+        raise Fail('ObeliskChamber was linked as a position-independent executable (ELF type %d, not EXEC)' % int.from_bytes(h[16:18], 'little'))
+
+
 def clear_high_entropy_va(exe):
     """ObeliskChamber.exe keeps host allocations low (the guest ranges at 0x71_0000_0000 must stay free): no high-entropy ASLR,
     as /HIGHENTROPYVA:NO does for the clang-cl build. zig's linker has no flag for it, so clear the PE bit."""
@@ -2970,7 +3003,7 @@ def empty_zig_cache(build):
 
 def fma_object(runner, src, o, env, variant):
     """Compiles sdk/<src>, one of the variant's own link sources (CPU_VARIANTS 'link'), to o."""
-    rc, tail = runner.run([ZIG, 'cc', '-target', 'x86_64-windows-gnu', '-mcpu=' + mcpu(variant), '-O1', '-ffp-contract=off',
+    rc, tail = runner.run([ZIG, 'cc', '-target', ZIG_TARGET, '-mcpu=' + mcpu(variant), '-O1', '-ffp-contract=off',
                            '-fno-math-errno', '-c', os.path.join(SDK, src), '-o', o], env=env)
     if rc != 0:
         raise Fail('Compiling %s failed (exit %d):\n%s' % (src, rc, tail))
@@ -2980,7 +3013,7 @@ def link(runner, objects, obj, game, env, variant, before_replace=None, before_r
     """ObeliskChamber.exe from the lifted code's objects (compile_all) and the SDK; the archives and other objects go to obj.
     before_replace: called with the new exe's path once it is linked, before it goes to <game>.
     before_retry: called when the link command fails, which is then run once more (empty_zig_cache)."""
-    progress('link', 0, 1, 'Linking ObeliskChamber.exe')
+    progress('link', 0, 1, 'Linking %s' % EXE)
     os.makedirs(obj, exist_ok=True)
     libs = []
     for name, _, _, _, _ in MODULES:
@@ -3005,7 +3038,7 @@ def link(runner, objects, obj, game, env, variant, before_replace=None, before_r
                                                        for f in sorted(os.listdir(os.path.join(zdir, sub))) if f.endswith('.c')]
     for src, lang in hle:
         o = os.path.join(obj, 'hle_' + os.path.basename(src) + '.o')
-        cmd = [ZIG, lang, '-target', 'x86_64-windows-gnu', '-mcpu=' + CPU_VARIANTS[variant]['mcpu'], '-O2', '-g0', '-w', '-DZSTD_DISABLE_ASM',
+        cmd = [ZIG, lang, '-target', ZIG_TARGET, '-mcpu=' + CPU_VARIANTS[variant]['mcpu'], '-O2', '-g0', '-w', '-DZSTD_DISABLE_ASM',
                '-DZSTD_LEGACY_SUPPORT=0', '-I', zdir, '-I', os.path.join(RECOMP, 'include')]
         if lang == 'c++':
             cmd += ['-std=c++20', '-fno-exceptions', '-fno-rtti', '-DFEFW_BUILD_' + MAIN_BUILD]   # fefw_hle_build.h: main's addresses
@@ -3019,13 +3052,27 @@ def link(runner, objects, obj, game, env, variant, before_replace=None, before_r
         o = os.path.join(obj, os.path.splitext(src)[0] + '.o')
         fma_object(runner, src, o, env, variant)
         extra.append(o)
-    tmp = os.path.join(obj, 'ObeliskChamber.exe')
+    tmp = os.path.join(obj, EXE)
     # FEFW_CPU_NEEDS: what fefw_rt.dll checks the processor for before the game starts (fefw_rt_api.h)
     record = ['-DFEFW_RENDERER_RECORD=fefw_renderer_' + MAIN_BUILD] if checks_renderer() else []
-    cmd = ([ZIG, 'c++', '-target', 'x86_64-windows-gnu', '-mcpu=x86_64+cx16', '-O1', '-fno-exceptions', '-fno-rtti', '-I', SDK,
-            '-DFEFW_CPU_NEEDS=' + CPU_VARIANTS[variant]['needs'], '-DFEFW_BUILD_' + MAIN_BUILD] + (['-DFEFW_PGO_GEN'] if PGO['gen'] else []) +
-           record + [os.path.join(SDK, 'fefw_stub.cpp'), os.path.join(SDK, 'fefw.rc')] + extra + libs + ([PGO['gen']] if PGO['gen'] else []) +
-           [os.path.join(SDK, 'fefw_rt.lib'), '-o', tmp, '-Wl,--stack,134217728', '-Wl,--subsystem,windows'])
+    needs = ['-DFEFW_CPU_NEEDS=' + CPU_VARIANTS[variant]['needs'], '-DFEFW_BUILD_' + MAIN_BUILD]
+    if LINUX_TARGET:
+        # one non-PIE executable: stub + lifted code + libfefw_rt.a (the whole runtime, no shared library of ours), so every host address is low.
+        # -rdynamic: the runtime's symbols are in the dynamic table for .so code mods and dladdr. Zig links its libc++ statically; the system
+        # libraries are the ones libfefw_rt.syslibs lists (libc, libm, libdl, libpthread of the glibc 2.31 floor). The 128 MiB game thread is
+        # fefw_rt_main's, so there is no stack option.
+        try:
+            syslibs = open(os.path.join(SDK, 'libfefw_rt.syslibs'), encoding='utf-8').read().split()
+        except OSError:
+            syslibs = ['dl', 'pthread', 'm']
+        cmd = ([ZIG, 'c++', '-target', ZIG_TARGET, '-mcpu=x86_64+cx16', '-O1', '-g0', '-fno-exceptions', '-fno-rtti', '-I', SDK] + needs + record +
+               [os.path.join(SDK, 'fefw_stub.cpp')] + extra + libs + [os.path.join(SDK, 'libfefw_rt.a')] +
+               ['-no-pie', '-rdynamic', '-o', tmp] + ['-l' + l for l in syslibs])
+    else:
+        cmd = ([ZIG, 'c++', '-target', ZIG_TARGET, '-mcpu=x86_64+cx16', '-O1', '-fno-exceptions', '-fno-rtti', '-I', SDK] + needs +
+               (['-DFEFW_PGO_GEN'] if PGO['gen'] else []) + record +
+               [os.path.join(SDK, 'fefw_stub.cpp'), os.path.join(SDK, 'fefw.rc')] + extra + libs + ([PGO['gen']] if PGO['gen'] else []) +
+               [os.path.join(SDK, 'fefw_rt.lib'), '-o', tmp, '-Wl,--stack,134217728', '-Wl,--subsystem,windows'])
     rc, tail = runner.run(cmd, env=env, cwd=SDK)
     if rc != 0 and before_retry:
         print('The link failed (exit %d):\n%s' % (rc, tail), flush=True)
@@ -3033,17 +3080,21 @@ def link(runner, objects, obj, game, env, variant, before_replace=None, before_r
         before_retry()
         rc, tail = runner.run(cmd, env=env, cwd=SDK)
     if rc != 0:
-        raise Fail('Linking ObeliskChamber.exe failed (exit %d):\n%s' % (rc, tail))
-    clear_high_entropy_va(tmp)
+        raise Fail('Linking %s failed (exit %d):\n%s' % (EXE, rc, tail))
+    if LINUX_TARGET:
+        check_elf_exec(tmp)
+        os.chmod(tmp, 0o755)
+    else:
+        clear_high_entropy_va(tmp)
     if before_replace:
         before_replace(tmp)            # the other version's finished build is set aside only now (shelve_other)
-    dst = os.path.join(game, 'ObeliskChamber.exe')
+    dst = os.path.join(game, EXE)
     replace_retry(tmp, dst)
-    progress('link', 1, 1, 'ObeliskChamber.exe built')
+    progress('link', 1, 1, '%s built' % EXE)
     return dst
 
 
-SHELVED = ['ObeliskChamber.exe', 'ObeliskChamber.sites', 'ObeliskChamber.swap', 'exefs', 'mod_swap']   # in <game>; with build/done.json, the finished build of one version
+SHELVED = [EXE, 'ObeliskChamber.sites', 'ObeliskChamber.swap', 'exefs', 'mod_swap']   # in <game>; with build/done.json, the finished build of one version
 
 
 def shelve_other(game, bid):
@@ -3079,7 +3130,7 @@ def unshelve(game, shelf, stamp):
     ObeliskChamber.exe is the one it recorded; the finished build of the other version is shelved first. -> whether it was put back
     (nothing else to build then)."""
     done = read_json(os.path.join(shelf, 'done.json'))
-    exe = os.path.join(shelf, 'ObeliskChamber.exe')
+    exe = os.path.join(shelf, EXE)
     if not isinstance(done, dict) or any(done.get(k) != v for k, v in stamp.items()) or not os.path.isfile(exe):
         return False
     if sha256(exe) != done.get('exe_sha256') or not swap_in_place(shelf, done.get('swap')):
@@ -3145,7 +3196,7 @@ def swap_exe_current(game, stamp, base, facts):
         return None
     done = read_json(os.path.join(game, 'build', 'done.json'))
     swap = done.get('swap') if isinstance(done, dict) else None
-    exe = os.path.join(game, 'ObeliskChamber.exe')
+    exe = os.path.join(game, EXE)
     if not isinstance(swap, dict) or swap.get('base') != base or any(done.get(k) != stamp[k] for k in ('format', 'main_build_id', 'sha256')):
         return None
     if not facts_saved(facts, swap.get('lift')) or not os.path.isfile(exe) or sha256(exe) != done.get('exe_sha256'):
@@ -3183,7 +3234,7 @@ def swap_in_place(game, swap):
     name = read_swap(os.path.join(game, SWAP_RECORDS[0]))
     try:
         return (name == read_swap(os.path.join(game, SWAP_RECORDS[1])) == swap.get('dll') and (not name or sha256(os.path.join(game, 'mod_swap', name))[:12] == name.split('.')[1])
-                and (not swap or list(exe_header(os.path.join(game, 'ObeliskChamber.exe'))) == swap.get('exe')))
+                and (not swap or list(exe_header(os.path.join(game, EXE))) == swap.get('exe')))
     except (OSError, IndexError, Fail):
         return False
 
@@ -3320,7 +3371,7 @@ def main():
     ap.add_argument('--keep', action='store_true', help='keep the generated sources and all build files (of the modules this build lifts: all of them with '
                     'FEFW_BUILD_ALWAYS_LIFT=1)')
     ap.add_argument('--check', action='store_true', help='only say whether <game>/build/done.json matches these tools')
-    ap.add_argument('--cpu', default='auto', help='the build for the processor: fma, compat or auto (CPU_VARIANTS)')
+    ap.add_argument('--cpu', default='auto', help='the build for the processor: fma, compat, auto, or one processor family (only for that family or newer): znver2, znver3, znver4, znver5 (CPU_VARIANTS)')
     ap.add_argument('--pgo-gen', help='developer: build instrumented for a profile, linking this profile runtime library (.a)')
     ap.add_argument('--pgo-use', help='developer: build with this profile (.profdata)')
     ap.add_argument('--mcpu', help='developer: -mcpu for the lifted code instead of the variant one (e.g. znver2: this PC only)')
@@ -3444,7 +3495,7 @@ def main():
         if PATCH_BLOCKERS:               # check(): once one of these hooks is gone, the patch can go in
             stamp['patch_blockers'] = sorted(PATCH_BLOCKERS)
         if unshelve(game, shelf, stamp):
-            progress('finish', 1, 1, 'ObeliskChamber.exe for %s is ready: the earlier build with these tools was kept' % want['version'])
+            progress('finish', 1, 1, '%s for %s is ready: the earlier build with these tools was kept' % (EXE, want['version']))
             return 0
         # mod swap: the exe is built from the game without the mods (`source`), whose changes then become a DLL
         source = (plain, sites, plain_ranges, layout_path, entry_paths)
@@ -3455,7 +3506,7 @@ def main():
         if TUNE['mod_swap']:
             why = swap_blocked(plain_ranges, entry_paths, grows)
             if why:
-                progress('verify', 0, 1, 'Note: the mods are built into ObeliskChamber.exe: %s' % why)
+                progress('verify', 0, 1, 'Note: the mods are built into %s: %s' % (EXE, why))
             else:
                 facts, base = cache_dir + '.facts', swap_base(variant)
                 exe_done = swap_exe_current(game, stamp, base, facts)
@@ -3526,7 +3577,7 @@ def main():
         def into_exe(why):
             """The other way: the mods are built into the exe."""
             nonlocal source, facts, base, exe_done, units_keys, kept, swap_dll, swap_new
-            progress('lift', 0, 1, 'Note: the mods are built into ObeliskChamber.exe, which takes longer: %s' % why)
+            progress('lift', 0, 1, 'Note: the mods are built into %s, which takes longer: %s' % (EXE, why))
             source, facts, base, exe_done, swap_dll, swap_new = modded, None, None, None, None, None
             units_keys, kept = translate()
         if why:
@@ -3558,10 +3609,10 @@ def main():
         def make_exe():
             if exe_done:
                 times['compile'], times['link'] = 0.0, 0.0
-                print('ObeliskChamber.exe is unchanged since the last build', flush=True)
-                make_swap(os.path.join(game, 'ObeliskChamber.exe'))
+                print('%s is unchanged since the last build' % EXE, flush=True)
+                make_swap(os.path.join(game, EXE))
                 place_swap(game, swap_dll, swap_new)
-                return os.path.join(game, 'ObeliskChamber.exe')
+                return os.path.join(game, EXE)
             t = time.time()
             objects = kept if len(kept) == len(MODULES) else compile_all(runner, gen, cache, a.jobs, env, variant, kept)
             times['compile'] = round(time.time() - t, 1)
@@ -3604,7 +3655,7 @@ def main():
         if TUNE['mod_swap']:             # base: None when the mods are in the exe
             done['swap'] = {'base': base, 'lift': base_key if facts else None, 'dll': swap_dll, 'exe': exe_header(exe)}
         write_json(os.path.join(build, 'done.json'), done)
-        progress('finish', 1, 1, '%s ready (%d s)' % ('The mods are' if exe_done else 'ObeliskChamber.exe is', time.time() - t0))
+        progress('finish', 1, 1, '%s ready (%d s)' % ('The mods are' if exe_done else EXE + ' is', time.time() - t0))
         return 0
     except Cancelled:
         say('cancelled', 'Build paused. Set up again continues where it stopped.')

@@ -7,17 +7,18 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## game-build/fefw/src
 
 - `fefw_build_pipelines.h` (74) `ObeliskChamber.exe --build-pipelines` (S1): the lines it prints and the status file it keeps, for the launcher (launcher/src-tauri/src/ pipelines.rs reads the file) and for a p...
-- `fefw_cpu.h` (118) The CPU features the game needs, checked before any game code runs (fefw_main.cpp check_cpu_or_exit, first thing).
+- `fefw_cpu.h` (133) The CPU features the game needs, checked before any game code runs (fefw_main.cpp check_cpu_or_exit, first thing).
 - `fefw_fma.c` (247) fma and fmaf for the compatible build of fefw.exe (processors without FMA3: tools/build/fefw_build.py, variant "compat").
-- `fefw_hle.cpp` (2035) Native routines that the lifted game code calls in place of a lifted guest function (GameConfig.inline_replace bodies;
+- `fefw_hle.cpp` (2044) Native routines that the lifted game code calls in place of a lifted guest function (GameConfig.inline_replace bodies;
 - `fefw_hle_build.h` (58) The addresses of main that fefw_hle.cpp uses, and the build ID itself (fefw_stub.cpp), for each supported build of main (recomp/games/fefw/config.py BUILDS).
-- `fefw_main.cpp` (1085) ObeliskChamber.exe: Fire Emblem: Fortune's Weave (Switch 2, 04007EF01F8AE000, update 131072 or 1.2.0) as a native Windows process.
+- `fefw_main.cpp` (1217) ObeliskChamber.exe (Linux: the ELF ObeliskChamber): Fire Emblem: Fortune's Weave (Switch 2, 04007EF01F8AE000, update 131072 or 1.2.0) as a native Windows process.
 - `fefw_rt_api.h` (75) The one call between fefw.exe (linked on the player's PC: the lifted game libraries + fefw_stub.cpp) and fefw_rt.dll (the runtime, shipped prebuilt with no game code).
+- `fefw_save_lock.h` (41)
 - `fefw_stub.cpp` (56) fefw.exe of the release package: built on the player's PC (tools/build/fefw_build.py, bundled Zig) from this file and the six libraries lifted out of their own dump.
 
 ## game-build/release
 
-- `fefw_build.py` (3621) First-run game build of the release package: turns the player's own dump into ObeliskChamber.exe on their PC.
+- `fefw_build.py` (3672) First-run game build of the release package: turns the player's own dump into ObeliskChamber.exe on their PC.
 - `object_cache_test.py` (200) Ported from fefw-recomp #208 (metrist38).
 
 ## game-build/release/tests
@@ -25,7 +26,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `lift_stall_test.py` (60) Runner.run(idle=...): a silent process and what it started are killed and reported STALLED;
 - `mod_swap_test.py` (601) Mod swap (build_options.json "mod_swap"): what Set up builds when mods come, change and go.
 - `renderer_stub_test.cpp` (50) Link the real release stub to a stand-in for the runtime, without any game files.
-- `test_dump_versions.py` (311) Tests of Set up's handling of more than one supported version (fefw_build.py): the dump check of a complete dump and of a patch dump (the update's main and main.npdm, the other ...
+- `test_dump_versions.py` (316) Tests of Set up's handling of more than one supported version (fefw_build.py): the dump check of a complete dump and of a patch dump (the update's main and main.npdm, the other ...
 - `test_exefs_patches.py` (1500) Tests of Set up's exefs patch handling (fefw_build.py) on a synthetic NSO: patches inside a segment, code caves in the padding after text, mods left out instead of failing Set u...
 - `test_setup_finishes.py` (119) Tests of what keeps Set up from failing for reasons that look like something else (fefw_build.py): a PC that slept during the lift, compilers that have not taken their memory ye...
 - `zig_cache_test.py` (123) Zig's kept libraries (build/zig-cache): when a build may use an earlier build's, and the link's second try when one of them is damaged.
@@ -33,9 +34,13 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## game-build/scripts
 
 - `build_fefw.ps1` (42) Configure + build ObeliskChamber.exe into game-build\fefw\build\<config> (runtime sources are compiled in;
+- `build_fefw.sh` (37)
+- `build_fefw_rt.sh` (93)
+- `build_harness_linux.sh` (20)
 - `check_renderer_hooks.py` (216) Verify the source build's renderer callouts in the final lifted functions and write their linked inventory.
 - `make-release-linux.sh` (166)
 - `make-release.ps1` (274) Packs the player zip: no game code or data in it.
+- `stage_release_linux.sh` (39)
 
 ## launcher
 
@@ -1040,7 +1045,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `frag_to_compute.py` (277)
 - `inspect_subgroups.py` (64) Count subgroup-dependent modules in a translated shader cache.
 - `instruction_forms.py` (139)
-- `lighting_edit.py` (777)
+- `lighting_edit.py` (811)
 - `pipeline_stats_report.py` (185)
 - `redux_or_edit.py` (167)
 - `remat_edit.py` (376)
