@@ -7,7 +7,7 @@
 #
 # Separate native Linux beta (no Windows input). Use the SDK made by build_fefw_rt.sh from this checkout.
 # Put the tools from build_shader_tools_linux.sh on PATH (see docs/BUILDING.md).
-#   game-build/scripts/make-release-linux.sh --native game-build/fefw/build/linux-rt/sdk --version 0.6.0
+#   game-build/scripts/make-release-linux.sh --native game-build/fefw/build/linux-rt/sdk --version <version>
 # Output: <out>/ObeliskChamber-<version>-linux-native-x64.tar.gz
 #
 # Input: the zip game-build/scripts/make-release.ps1 made. Kept from it as they are: fefw_rt.dll and tools/build/sdk (fefw_rt.lib
