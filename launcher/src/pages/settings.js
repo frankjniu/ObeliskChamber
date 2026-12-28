@@ -1,3 +1,4 @@
+import { nativeLinux } from '../target.js';
 import { api, esc, icon, refreshIcons, toast, errText } from '../util.js';
 import { setNintendoButtons } from '../menu.js';
 import { t, getLang, listLangs, setLang } from '../i18n.js';
@@ -197,6 +198,14 @@ const SECTIONS = [
     fields: FEATURES.map((e) => ({ id: `exp.${e.section}.${e.key}`, type: 'exp', sec: e.section, key: e.key, exp: e })),
   },
 ];
+if (nativeLinux) {
+  const hidden = new Set(['runner', 'game_dir', 'fsr_dll', 'dlss_dll', 'xess_dll', 'frame_gen']);
+  for (const section of SECTIONS) {
+    section.fields = section.fields.filter(f => !hidden.has(f.id));
+    const scaler = section.fields.find(f => f.id === 'upscaler');
+    if (scaler) scaler.options = scaler.options.filter(([value]) => ['taau', 'bilinear'].includes(value));
+  }
+}
 const EXP_TAB = SECTIONS.findIndex((s) => s.experimental);
 const EXP_GROUPS = [['speed', 'settings.exp.group.speed'], ['picture', 'settings.exp.group.picture'], ['amd_intel', 'settings.exp.group.amdIntel']];
 const VENDOR_NAMES = { nvidia: 'NVIDIA', amd: 'AMD', intel: 'Intel' };
@@ -564,6 +573,7 @@ export async function render(el, ctx) {
   // The upscaler files the game will find with the folders as typed (found only when every file a feature needs is in one folder).
   let checkSeq = 0;
   async function checkFiles() {
+    if (nativeLinux) return;
     const seq = ++checkSeq;
     const r = await api('upscaler_files', { fsrDir: fwd(model.fsr_dll || ''), dlssDir: fwd(model.dlss_dll || ''), xessDir: fwd(model.xess_dll || ''), frameGenDlss: model.frame_gen === 'dlss' })
       .catch(() => null);

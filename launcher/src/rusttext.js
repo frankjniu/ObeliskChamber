@@ -44,7 +44,8 @@ const BUILD_REASONS = {
   'this release changes the shader translator (shaders are translated again)': 'setup.reason.translator',
 };
 export function buildReason(text) {
-  if (BUILD_REASONS[text]) return t(BUILD_REASONS[text]);
+  const key = text.replace(/^ObeliskChamber (?=(?:is|has|was|does) )/, 'ObeliskChamber.exe ');
+  if (BUILD_REASONS[key]) return t(BUILD_REASONS[key]);
   const m = /^this release changes (.+)$/.exec(text);
   return m ? t('setup.reason.release', { what: m[1] }) : text;
 }
@@ -91,18 +92,18 @@ export function warnText(m) {
 /** The line a run of the game ends with (play.rs). */
 export function statusText(s) {
   const m = (s && s.message) || '';
-  if (m === 'Starting ObeliskChamber.exe...') return t('play.starting');
-  if (m === 'ObeliskChamber.exe exited normally.') return t('play.exitedOk');
-  if (m === 'ObeliskChamber.exe was ended by the system.') return t('play.killedBySystem');
-  let x = /^ObeliskChamber\.exe started \(process (\d+)\)$/.exec(m);
+  if (/^Starting ObeliskChamber(?:\.exe)?\.\.\.$/.test(m)) return t('play.starting');
+  if (/^ObeliskChamber(?:\.exe)? exited normally\.$/.test(m)) return t('play.exitedOk');
+  if (/^ObeliskChamber(?:\.exe)? was ended by the system\.$/.test(m)) return t('play.killedBySystem');
+  let x = /^ObeliskChamber(?:\.exe)? started \(process (\d+)\)$/.exec(m);
   if (x) return t('play.started', { pid: x[1] });
-  x = /^Could not start ObeliskChamber\.exe: (.+)$/.exec(m);
+  x = /^Could not start ObeliskChamber(?:\.exe)?: (.+)$/.exec(m);
   if (x) return t('play.startFailed', { error: x[1] });
-  x = /^Lost track of ObeliskChamber\.exe: (.+)$/.exec(m);
+  x = /^Lost track of ObeliskChamber(?:\.exe)?: (.+)$/.exec(m);
   if (x) return t('play.lostTrack', { error: x[1] });
   if (m.startsWith('ObeliskChamber.exe could not start: a file it needs (fefw_rt.dll')) return t('play.dllMissing');
   if (m.startsWith('ObeliskChamber.exe could not start: it and fefw_rt.dll are from different versions')) return t('play.dllMismatch');
-  x = /^ObeliskChamber\.exe exited with code (-?\d+) \(0x([0-9A-Fa-f]+)\)\.$/.exec(m);
+  x = /^ObeliskChamber(?:\.exe)? exited with code (-?\d+) \(0x([0-9A-Fa-f]+)\)\.$/.exec(m);
   if (x) return t('play.exitedCode', { code: x[1], hex: x[2].toUpperCase() });
   x = /^The game stopped inside the code mod (.+) \((.+)\)\. Switch its exefs part off on the Mods page and play again; if the game then runs, the mod may not work with this version\.$/.exec(m);
   if (x) return t('play.crashedInMod', { mod: x[1], dll: x[2] });

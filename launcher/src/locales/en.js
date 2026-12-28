@@ -274,6 +274,12 @@ export const en = {
     'common.todo': 'to do: {list}',
 
     // ----- play -----
+    'linux.settings.jobs.hint': "With 0, Set up uses one process per 2 GiB of available memory, up to one fewer than the CPU thread count. It always uses at least one.",
+    'linux.mods': "Linux beta supports file mods. If a mod contains a Windows DLL, keep the entire mod in the Proton package.",
+    'linux.updates': "Unpack each Linux beta in a new folder. Test it before importing saves from the same game update. Keep the old folder to go back.",
+    'linux.play.addToSteamHint': "Adds the Linux launcher to Steam with direct play. Leave compatibility tools off.",
+    'linux.play.exeGone': "The Linux game is missing. Run Set up again to rebuild it.",
+    'linux.settings.upscaler.hint': "Choose built-in temporal smoothing or bilinear scaling.",
     'play.exeGone': "ObeliskChamber.exe was built but is no longer there. An antivirus may have removed it (it is built on this PC, so it is not signed): restore it from the antivirus's quarantine and allow the game's folder, or open Setup and press Set up to build it again.",
     'play.dllMissing': "ObeliskChamber.exe could not start: a file it needs (fefw_rt.dll next to it) is missing. An antivirus may have removed it: restore it from the antivirus's quarantine and allow the game's folder, or unpack the release package again.",
     'play.dllMismatch': "ObeliskChamber.exe could not start: it and fefw_rt.dll are from different versions. Open Setup: if it asks for a build, press Set up; if not, unpack the release package again.",

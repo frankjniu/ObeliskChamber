@@ -101,7 +101,7 @@ impl Paths {
     }
     pub fn exe(&self) -> PathBuf {
         match &self.package {
-            Some(_) => self.in_game(&["ObeliskChamber.exe"]),
+            Some(_) => self.in_game(&[crate::GAME]),
             None => exe_path(&self.repo),
         }
     }
@@ -487,6 +487,7 @@ fn package_build_ok(p: &Paths) -> bool {
         }
     }
     let mut cmd = python_cmd(&p.python());
+    crate::native::build_env(&mut cmd);
     cmd.arg(tools.join("build").join("fefw_build.py")).arg("--check").arg("--game").arg(&p.game_dir);
     cmd.arg("--exefs").arg(&p.exefs);   // the dump's version: an ObeliskChamber.exe built for the other one is not current
     // the build for this processor (cpu.rs): an ObeliskChamber.exe built for the other one is not current, so Set up rebuilds it
@@ -509,10 +510,10 @@ fn package_build_ok(p: &Paths) -> bool {
 /// Why the package build is not current ("" when it is): the same first two reasons as fefw_build.py check(), else the last check's.
 fn build_reason(p: &Paths) -> String {
     if !p.exe().is_file() {
-        return "ObeliskChamber.exe is not built yet".into();
+        return format!("{} is not built yet", crate::GAME);
     }
     if !p.in_game(&["build", "done.json"]).is_file() {
-        return "ObeliskChamber.exe has no finished build record".into();
+        return format!("{} has no finished build record", crate::GAME);
     }
     BUILD_CHECK.lock().unwrap().as_ref().filter(|(_, ok, _)| !ok).map(|(_, _, r)| r.clone()).unwrap_or_default()
 }
@@ -889,11 +890,24 @@ fn lighting_stamp(p: &Paths) -> PathBuf {
     p.edited().join("setup.json")
 }
 
-/// The edit is wanted and the tool ran on these shaders, or it is not wanted and no edited module is left.
+/// The marker written when the tool ran but a tool it needs failed (it exits with EXIT_RETRY and lists them under "failed" in edit.json):
+/// the game plays with the translated shader, and the next Set up runs the tool again.
+fn lighting_retry_marker(p: &Paths) -> serde_json::Value {
+    let mut m = lighting_marker(p);
+    m["retry"] = serde_json::Value::Bool(true);
+    m
+}
+
+fn lighting_have(p: &Paths) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(lighting_stamp(p)).unwrap_or_default()).unwrap_or_default()
+}
+
+/// The edit is wanted and the tool ran on these shaders (a run waiting for a retry counts: the lighting edit never holds back Play), or
+/// it is not wanted and no edited module is left.
 fn lighting_ok(p: &Paths) -> bool {
     if p.lighting_edit {
-        let have: serde_json::Value = serde_json::from_str(&fs::read_to_string(lighting_stamp(p)).unwrap_or_default()).unwrap_or_default();
-        lighting_current(p, &have, &lighting_marker(p))
+        let have = lighting_have(p);
+        lighting_current(p, &have, &lighting_marker(p)) || have == lighting_retry_marker(p)
     } else {
         !edited_modules(p).iter().any(|f| f.is_file())
     }
@@ -929,7 +943,8 @@ fn remove_tool_edits(p: &Paths, keep_report: bool) -> usize {
 /// cannot run or leaves the shader alone, the log says so and the game uses the translated shader.
 fn lighting_step(r: &Runner, p: &Paths, cwd: &Path) -> Result<bool, String> {
     // (lighting_edit is always true from the launcher now; false is left for tests and for a caller that wants the translated shader)
-    if lighting_ok(p) {
+    // a run that is waiting for a retry is not done here: every Set up tries it again
+    if lighting_ok(p) && !lighting_retry_pending(p) {
         return Ok(true);
     }
     if !p.lighting_edit {
@@ -946,26 +961,48 @@ fn lighting_step(r: &Runner, p: &Paths, cwd: &Path) -> Result<bool, String> {
         // made from an older translation (it matches edited modules by file name only).
         let removed = remove_tool_edits(p, false);
         r.log(vec![format!(
-            "Lighting shader edit: {} is missing, so no edit was made{}. The game uses the translated shader.",
+            "Lighting shader edit: {} is missing, so no edit was made{}. The game uses the translated shader; Set up tries again next time it runs.",
             crate::dump::fwd(&p.lighting_tool()),
             if removed > 0 { " and the earlier edit was removed" } else { "" }
         )]);
-    } else {
-        let mut c = python_cmd(&p.python());
-        c.arg(p.lighting_tool()).arg("--spirv").arg(p.spirv()).arg("--out").arg(p.edited());
-        match r.run("shaders", "Editing the lighting shader", c, cwd) {
-            Ok(true) => {}
-            Ok(false) => return Ok(false),
-            Err(e) => {
-                // Python missing or the tool stopped before it removed its earlier edit: remove it here (edit.json lists it)
-                remove_tool_edits(p, true);
-                r.log(vec![format!("Lighting shader edit: the tool did not finish ({}). The game uses the translated shader.", e.lines().next().unwrap_or(""))])
+        return write_lighting_retry(p);
+    }
+    let mut c = python_cmd(&p.python());
+    c.arg(p.lighting_tool()).arg("--spirv").arg(p.spirv()).arg("--out").arg(p.edited());
+    // no marker while the tool runs; a pause puts the old marker back, so a finished install paused during Check again still plays
+    let before = fs::read(lighting_stamp(p)).ok();
+    let _ = fs::remove_file(lighting_stamp(p));
+    match r.run("shaders", "Editing the lighting shader", c, cwd) {
+        Ok(true) => {}
+        Ok(false) => {
+            if let Some(b) = before {
+                let _ = fs::write(lighting_stamp(p), b);
             }
+            return Ok(false);
+        }
+        Err(e) => {
+            // Python missing or the tool stopped before it removed its earlier edit: remove it here (edit.json lists it). Any run that
+            // did not succeed is retried by the next Set up run (Check again, or the next release's --prepare); Play is not held back.
+            remove_tool_edits(p, true);
+            let first = e.lines().next().unwrap_or("").to_string();
+            r.log(vec![format!("Lighting shader edit: the tool did not finish ({first}). The game uses the translated shader; Set up tries again next time it runs.")]);
+            return write_lighting_retry(p);
         }
     }
     let _ = fs::create_dir_all(p.edited());
     fs::write(lighting_stamp(p), lighting_marker(p).to_string()).map_err(|e| e.to_string())?;
     Ok(true)
+}
+
+fn write_lighting_retry(p: &Paths) -> Result<bool, String> {
+    let _ = fs::create_dir_all(p.edited());
+    fs::write(lighting_stamp(p), lighting_retry_marker(p).to_string()).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// A lighting run is waiting for a retry (its tools failed last time): --prepare runs Set up again for it.
+pub fn lighting_retry_pending(p: &Paths) -> bool {
+    p.lighting_edit && lighting_have(p) == lighting_retry_marker(p)
 }
 
 /// What is done already, step by step (the page's checklist).
@@ -1338,6 +1375,7 @@ fn run_package_steps(r: &Runner, p: &Paths, tools: &Path, jobs: usize) -> Result
     }
     if !package_build_ok(p) {
         let mut c = python_cmd(&p.python());
+        crate::native::build_env(&mut c);
         c.arg(tools.join("build").join("fefw_build.py")).arg("--exefs").arg(&p.exefs).arg("--game").arg(game);
         if let Some(b) = &p.base_exefs {
             c.arg("--base-exefs").arg(b);
@@ -2066,6 +2104,36 @@ mod tests {
         fs::create_dir_all(game.join("exefs")).unwrap();
         fs::write(game.join("exefs").join("main"), &nso).unwrap();
         assert_eq!(hooks_left_out(&game, &p.mods()), mod_sites(&p).1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A lighting run that did not succeed leaves a retry marker: Play is not held back, but the step runs again.
+    #[test]
+    fn lighting_retry_marker_counts_for_play_not_for_the_step() {
+        let root = std::env::temp_dir().join(format!("fefw-lighting-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let p = Paths {
+            repo: root.join("repo"),
+            exefs: root.join("dump"),
+            base_exefs: None,
+            romfs: root.join("dump"),
+            romfs_patch: None,
+            build: String::new(),
+            dlc: None,
+            game_dir: root.join("play"),
+            package: None,
+            lighting_edit: true,
+        };
+        fs::create_dir_all(p.edited()).unwrap();
+        assert!(!lighting_ok(&p)); // no marker
+        fs::write(lighting_stamp(&p), lighting_retry_marker(&p).to_string()).unwrap();
+        assert!(lighting_ok(&p)); // Set up counts as finished: the game uses the translated shader
+        assert!(lighting_retry_pending(&p)); // --prepare runs Set up again for it
+        assert_ne!(lighting_have(&p), lighting_marker(&p)); // lighting_step's own check: it runs the tool again
+        fs::write(lighting_stamp(&p), lighting_marker(&p).to_string()).unwrap();
+        assert!(lighting_ok(&p));
+        assert_eq!(lighting_have(&p), lighting_marker(&p));
+        assert!(!lighting_retry_pending(&p));
         let _ = fs::remove_dir_all(&root);
     }
 }

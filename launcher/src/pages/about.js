@@ -1,3 +1,4 @@
+import { nativeLinux } from '../target.js';
 import { getVersion } from '@tauri-apps/api/app';
 import { api, esc, icon, refreshIcons, toast, errText } from '../util.js';
 import { upd, checkNow, available } from '../update.js';
@@ -34,6 +35,7 @@ function notesHtml(md) {
 }
 
 function updateCard(cfg) {
+  if (nativeLinux) return `<div class="card"><h2>${esc(t('about.updates'))}</h2><p>${esc(t('linux.updates'))}</p></div>`;
   const c = upd.check;
   const s = upd.status;
   const running = s.state === 'running';

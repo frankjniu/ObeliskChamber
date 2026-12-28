@@ -1,3 +1,4 @@
+import { nativeLinux } from './target.js';
 import { invoke } from '@tauri-apps/api/core';
 import rendererNames from '../../runtime/docs/renderer.json' with { type: 'json' };
 import { en } from './locales/en.js';
@@ -37,10 +38,12 @@ export const langName = (code) => (langs.find((l) => l.code === code) || {}).nam
  * Falls back to English (also for an empty entry), then to the key itself, so a missing entry is visible but harmless.
  */
 export function t(key, vars) {
+  if (nativeLinux && ['play.addToSteamHint', 'play.exeGone', 'settings.upscaler.hint', 'settings.jobs.hint'].includes(key)) key = 'linux.' + key;
   let s = table[key];
   if (s === undefined || s === '') s = en.strings[key];   // a pack made from template.json keeps "" for what it has not translated yet
   if (s === undefined) return key;
   if (s.includes('{renderer}')) s = s.replaceAll('{renderer}', () => rendererNames[current] || rendererNames.en);
+  if (nativeLinux) s = s.replaceAll('ObeliskChamber.exe', 'ObeliskChamber');
   if (vars) s = s.replace(/\{(\w+)\}/g, (m, k) => (vars[k] === undefined ? m : String(vars[k])));
   return s;
 }

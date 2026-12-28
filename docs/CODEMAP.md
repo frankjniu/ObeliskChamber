@@ -37,9 +37,11 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `build_fefw.sh` (37)
 - `build_fefw_rt.sh` (93)
 - `build_harness_linux.sh` (20)
+- `build_shader_tools_linux.sh` (39)
 - `check_renderer_hooks.py` (216) Verify the source build's renderer callouts in the final lifted functions and write their linked inventory.
-- `make-release-linux.sh` (166)
+- `make-release-linux.sh` (248)
 - `make-release.ps1` (274) Packs the player zip: no game code or data in it.
+- `stage_native_player.sh` (67)
 - `stage_release_linux.sh` (39)
 
 ## launcher
@@ -55,10 +57,11 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `bugreport.js` (12)
 - `experimental.js` (34) Experimental features: the off-by-default switches of runtime/docs/experimental.json, imported at build time, so the launcher's Settings > Experimental tab, the Play page's chip...
 - `gameart.js` (349) The launcher drawn with the game's own menu art, read from the player's own game files when the launcher starts (Settings, Launcher, "Use the game's assets").
-- `i18n.js` (100)
-- `main.js` (171)
+- `i18n.js` (103)
+- `main.js` (174)
 - `menu.js` (396) Game-menu behaviour for the launcher: a cursor that follows the focus, the arrow keys and a controller to move it, confirm and back, tabs on Q / E (L / R on a pad), the help box...
-- `rusttext.js` (184)
+- `rusttext.js` (185)
+- `target.js` (2) Set by make-release-linux.sh --native together with Cargo's native-linux feature.
 - `update.js` (29)
 - `util.js` (44)
 
@@ -76,39 +79,44 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `ini.rs` (290) A careful line editor for the runtime's ini files (ObeliskChamber.ini, controls.ini).
 - `layout.rs` (216) Each supported update of the game keeps its own saves, save backups and mods: the newest update (1.2.0) uses the plain folders (`save`, `save-backups`, `mods`), an older one the...
 - `locale.rs` (112) Language packs: plain data files next to the launcher, `<launcher folder>/locales/<code>.json`.
-- `main.rs` (1682) Launcher for the fefw recomp (ObeliskChamber.exe).
+- `main.rs` (1726) Launcher for the fefw recomp (ObeliskChamber.exe).
 - `mod_browse.rs` (872) The Mods page's Browse tab: mods from GameBanana's public apiv11 for Fire Emblem: Fortune's Weave (game 26274), and optionally a curated JSON list (the launcher's `mods_registry...
 - `mod_install.rs` (1881) Installing a mod from an archive (.zip, .7z) or a folder into mods/, for the Mods page.
-- `mods.rs` (1101) The launcher's Mods page: the installed mods as the game finds them, their parts, their RomFS clashes, and the changes a player makes to them (switch a part on or off, change wh...
+- `mods.rs` (1102) The launcher's Mods page: the installed mods as the game finds them, their parts, their RomFS clashes, and the changes a player makes to them (switch a part on or off, change wh...
+- `native.rs` (180) The native Linux tar is portable. Its config and build belong to this install, even if the player already has the Proton launcher configured.
 - `nup.rs` (361) Reads a `.nup` package (https://github.com/a55uka/nup, format 1) and unpacks it into the folder layout the rest of the launcher expects: `<out>/base/{exefs,romfs}`, `<out>/updat...
 - `pipelines.rs` (403) The pipeline build before play (S1). `ObeliskChamber.exe --build-pipelines` builds every pipeline the player's own earlier sessions recorded (pipeline_keys.bin in the run folder...
-- `play.rs` (487) Starts ObeliskChamber.exe in the run folder, watches it, and reports how it ended.
+- `play.rs` (499) Starts ObeliskChamber.exe in the run folder, watches it, and reports how it ended.
 - `preflight.rs` (337) What Set up looks at or holds while it runs: the PC stays awake, and before the long build the player is warned about what would only show after it (no Vulkan 1.3 graphics card,...
-- `prepare.rs` (366) `ObeliskChamber-launcher.exe --prepare --game <dump folder or .nup>`: Set up without a window, for RecompLauncher (recomplauncher.json at the top of the release;
-- `saves.rs` (996) Save backups: copies of the game's save folder in `save-backups/` of the run folder, made by the launcher before Play when something changed (the first Play, a new launcher vers...
-- `settings.rs` (584) Reads and edits the runtime's ini files in the run folder: ObeliskChamber.ini (every key: runtime/docs/CONFIG.md) and controls.ini (the play-mode file the game writes on its fir...
-- `setup.rs` (2071) First-run setup from a source checkout. The repository ships no game code: every step runs one of the repository's own scripts on the player's PC, against the player's own dump,...
-- `steam.rs` (534) Linux: adds ObeliskChamber.exe to Steam as a non-Steam game (userdata/<account>/config/shortcuts.vdf), so it can be started from Steam and from the Steam Deck's Game Mode.
+- `prepare.rs` (402) `ObeliskChamber-launcher.exe --prepare --game <dump folder or .nup>`: Set up without a window, for RecompLauncher (recomplauncher.json at the top of the release;
+- `saves.rs` (1147) Save backups: copies of the game's save folder in `save-backups/` of the run folder, made by the launcher before Play when something changed (the first Play, a new launcher vers...
+- `settings.rs` (592) Reads and edits the runtime's ini files in the run folder: ObeliskChamber.ini (every key: runtime/docs/CONFIG.md) and controls.ini (the play-mode file the game writes on its fir...
+- `setup.rs` (2139) First-run setup from a source checkout. The repository ships no game code: every step runs one of the repository's own scripts on the player's PC, against the player's own dump,...
+- `steam.rs` (587) Linux: adds ObeliskChamber.exe to Steam as a non-Steam game (userdata/<account>/config/shortcuts.vdf), so it can be started from Steam and from the Steam Deck's Game Mode.
 - `trinity.rs` (707) Trinity Core (XiØN's shared plugin layer, github.com/XiONDiGiTaL/Trinity) as a bundled code mod with updates.
 - `update.rs` (772) Updates of the release package from inside the launcher: asks GitHub for the latest release, downloads its package for this platform (the -win64.zip, or the -linux-x64.tar.gz) w...
 
 ## launcher/src/locales
 
-- `en.js` (792) English: the source text. Every key here is the fallback for the other packs.
-- `zh.js` (790) 简体中文。键与 en.js 一一对应；缺的键回退英文，不会显示原始 key。
+- `en.js` (798) English: the source text. Every key here is the fallback for the other packs.
+- `zh.js` (796) 简体中文。键与 en.js 一一对应；缺的键回退英文，不会显示原始 key。
 
 ## launcher/src/pages
 
-- `about.js` (161)
+- `about.js` (163)
 - `mods.js` (826)
 - `play.js` (210)
-- `settings.js` (741)
-- `setup.js` (305)
+- `settings.js` (751)
+- `setup.js` (307)
 - `trinity.js` (92) The launcher's Trinity page (ours; see ../trinity/README.md).
 
 ## launcher/src/trinity
 
 - `trinity-ui.js` (227) The launcher's Trinity page (ObeliskChamber's own, from XiØN's Trinity launcher surface, github.com/XiONDiGiTaL/Trinity, MIT: see LICENSE in this folder).
+
+## launcher/tests
+
+- `native-linux.py` (125) Exercise a native launcher binary or AppImage with no game files, network or display.
 
 ## recomp/include/nxrecomp
 

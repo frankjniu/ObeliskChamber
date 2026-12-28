@@ -97,7 +97,7 @@ FSR 3 in a source build: put AMD's DLLs in `upscalers\fsr` next to `ObeliskChamb
 `PrebuiltSignedDLL` of tag v1.1.4 for frame generation. `game-build\scripts\make-release.ps1` downloads the same files (sha256 and AMD
 signature checked) into the release package; they are never committed.
 
-## Linux package
+## Linux package for Proton
 
 On Linux the game still runs as `ObeliskChamber.exe` through Proton or Wine; the launcher, the first-run build and the shader translator run
 natively. `fefw_build.py` builds the same `x86_64-windows-gnu` executable with the Linux build of Zig, and Play starts it through
@@ -117,17 +117,90 @@ It keeps the runtime (`fefw_rt.dll`, `tools/build/sdk`), the lifter and the rest
 built there), Python (a relocatable CPython from python-build-standalone with the same packages), Zig (same version) and the shader
 translator (`dotnet publish -r linux-x64`). It writes `work/release/ObeliskChamber-<version>-linux-x64.tar.gz`.
 
-It needs Node 20+, Rust, the .NET 10 SDK and Tauri's Linux packages. On Debian/Ubuntu (tried on Ubuntu 26.04, in WSL2):
+Build the AppImage on **Ubuntu 22.04 x86-64**. Tauri bundles libraries from the host, including WebKitGTK.
+The packager checks the extracted AppImage for dependencies newer than glibc 2.35. Start with a clean
+checkout when changing build hosts. This amd64 container base pins Ubuntu 22.04.
 
-```
-sudo apt install build-essential file curl git rsync unzip python3 nodejs npm dotnet-sdk-10.0 \
+```dockerfile
+FROM ubuntu:22.04@sha256:9040fa528ca1bf83869d9572c53fa2047335e980ac5606774b369d3363d97591
+RUN apt-get update && apt-get install -y build-essential ca-certificates file curl git rsync unzip python3 pkg-config \
     libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
+
+Install Node 22 with npm, Rust via rustup and the .NET 10 SDK in that environment. Ubuntu 22.04's default
+Node is too old. With WebKitGTK 2.50.4, the launcher opens on Ubuntu 24.04 and Arch Linux under Xvfb.
 
 Other distributions need the equivalent packages. In WSL2 the Windows `PATH` is appended to the Linux one; the script drops those
 `/mnt/...` entries, because `linuxdeploy` (the AppImage step) crashes on an unreadable one. Build from a checkout on the Linux
 filesystem (`~/fefw-recomp`), not `/mnt/c/...`: it is much faster.
+
+## Native Linux build
+
+### Player package (beta)
+
+Use the Ubuntu 22.04 environment above, Rust 1.89 or newer, the native runtime dependencies and Zig
+0.17.0. Ubuntu 22.04's `glslang-tools` provides only `glslangValidator`. Build the lighting tools with
+the helper below. It verifies the source archives for glslang 15.1.0 and SPIRV-Cross 1.3.239, then
+installs both programs and their licence notices under the chosen prefix. It needs Ninja and CMake
+3.27 or newer. The native packager checks the entire package and the extracted AppImage for glibc
+requirements above 2.35.
+
+```sh
+sudo apt install ninja-build python3-venv xz-utils
+python3 -m venv work/cmake-env
+work/cmake-env/bin/pip install cmake==3.28.4
+PATH="$PWD/work/cmake-env/bin:$PATH" game-build/scripts/build_shader_tools_linux.sh work/shader-tools
+export PATH="$PWD/work/shader-tools/bin:$PATH"
+game-build/scripts/build_fefw_rt.sh --build-dir work/rt --sdk work/sdk
+game-build/scripts/make-release-linux.sh --native work/sdk --version 0.6.0
+```
+
+The last command builds the native launcher and translator. It bundles them with the static SDK,
+Python, Zig and the lifter in `work/release/ObeliskChamber-0.6.0-linux-native-x64.tar.gz`.
+Unpack into a fresh folder. The AppImage uses the same Set up flow from its window and from
+`--prepare --game "/path/to/dump"`. Play, `--play` and the Steam shortcut run the generated Linux
+executable. Managed launches use `RECOMPLAUNCHER_DATA` for writable files. Standalone beta updates
+go into separate folders. See the package README for moving saves between versions.
+
+To test the launcher without a dump, build the front end with `VITE_NATIVE_LINUX=1`, run
+`cargo test --locked --features native-linux` in `launcher/src-tauri`, then run
+`python3 launcher/tests/native-linux.py /path/to/ObeliskChamber-launcher.AppImage` from the checkout.
+The last test runs a temporary package with stand-ins for the build tools and game.
+
+### Developer build
+
+For graphics tests with software rendering, use Mesa 26 or newer. Mesa 26.2.4 passes the two material fade tests
+that older versions of lavapipe skip because they can lose Vulkan push constants when switching pipelines.
+It skips two pipeline cache tests instead, because it gives no pipelines back to keep.
+
+For an x86_64 Linux build from a checkout, use the repository's `tools/.venv`, the .NET 10 SDK and Zig 0.17.0.
+Point `dump` at a decrypted dump with `exefs` and a complete `romfs`. Use a fresh output folder for each update.
+
+```bash
+export FEFW_ZIG=/absolute/path/to/zig FEFW_TARGET=linux
+dump=/absolute/path/to/dump
+game="$PWD/work/game"
+tools="$PWD/work/stage/tools"
+game-build/scripts/build_fefw_rt.sh --build-dir work/rt --sdk work/sdk
+game-build/scripts/build_harness_linux.sh work/harness-linux
+game-build/scripts/stage_release_linux.sh work/sdk work/stage work/harness-linux
+tools/.venv/bin/python -I "$tools/build/fefw_build.py" --exefs "$dump/exefs" --game "$game" --jobs 8
+tools/.venv/bin/python -I "$tools/shaders/extract_corpus.py" --romfs "$dump/romfs" --main "$game/exefs/main" \
+    --exefs "$game/exefs" --out "$game/corpus" --jobs 8 --progress
+"$tools/spirv_harness/spirv_harness" --batch "$game/corpus" --out "$game/shader_cache/spirv" --jobs 8 --no-val
+cp -r work/stage/fonts work/stage/locales "$game/"
+```
+
+In `$game/ObeliskChamber.ini`, set `[fs] exefs` to the built `$game/exefs`, `romfs` to `$dump/romfs` and
+`mods` to `$game/mods` (1.2.0) or `$game/mods-131072` (131072). Set `[nvn] shader_cache` to
+`$game/shader_cache/spirv`. Write absolute paths in place of the shell variables. Run `./ObeliskChamber`
+from the game folder. To check just the executable, repeat the `fefw_build.py` command with `--check`.
+
+CPU variants: `fma` (what `auto` picks on a processor with FMA3) and `compat` are the portable builds. `znver2` (Steam Deck, Ryzen
+3000/4000), `znver3` (Ryzen 5000/6000), `znver4` (Ryzen 7000) and `znver5` (Ryzen 9000) compile the lifted code with `-mcpu=znverN`:
+faster, but they run only on that family or newer, and `auto` never picks them. The runtime checks only the FMA build's features at start,
+so a family build on an older processor stops at an illegal instruction. The variant is recorded in `build/done.json`; changing `--cpu`
+recompiles (the lift is kept).
 
 ## Repository layout
 

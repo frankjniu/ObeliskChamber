@@ -80,7 +80,7 @@ pub fn fwd(p: &Path) -> String {
 /// is drive Z: (every Wine and Proton prefix maps it), so an absolute path becomes `Z:/...`; a relative one stays as it is.
 pub fn game_path(p: &Path) -> String {
     let s = fwd(p);
-    if cfg!(windows) || !s.starts_with('/') {
+    if cfg!(windows) || crate::NATIVE || !s.starts_with('/') {
         s
     } else {
         format!("Z:{s}")
@@ -355,7 +355,7 @@ mod tests {
         if cfg!(windows) {
             assert_eq!(game_path(Path::new(r"C:\games\fefw\exefs")), "C:/games/fefw/exefs");
         } else {
-            assert_eq!(game_path(Path::new("/home/deck/fefw/exefs")), "Z:/home/deck/fefw/exefs");
+            assert_eq!(game_path(Path::new("/home/deck/fefw/exefs")), if crate::NATIVE { "/home/deck/fefw/exefs" } else { "Z:/home/deck/fefw/exefs" });
         }
     }
 

@@ -213,7 +213,10 @@ pub fn relative_play_paths(dir: &Path, p: &Paths) -> Result<(), String> {
 
 pub fn play_paths_ok(dir: &Path, p: &Paths) -> bool {
     let Some(ini) = load(&game_ini(dir)) else { return false };
-    owned(p).iter().all(|(s, k, v)| ini.get(s, k).unwrap_or_default().replace('\\', "/") == *v)
+    owned(p).iter().all(|(s, k, v)| {
+        let actual = ini.get(s, k).unwrap_or_default().replace('\\', "/");
+        actual == *v || (crate::NATIVE && !actual.is_empty() && dir.join(&actual) == Path::new(v))
+    })
 }
 
 /// The shipped language tables (`locales\*.ini`), from the package next to the launcher or from the checkout.
@@ -288,7 +291,7 @@ fn ensure_play_paths_on(dir: &Path, p: &Paths, is_handheld: impl Fn() -> bool) -
     let path = game_ini(dir);
     let new = !path.exists();
     let mut ini = load_for_write(&path)?.unwrap_or_else(|| {
-        Ini::parse("; ObeliskChamber.ini: settings of ObeliskChamber.exe. Every key is described in runtime/docs/CONFIG.md. The launcher writes [fs], [aoc] and [nvn] paths.\n")
+        Ini::parse(&format!("; ObeliskChamber.ini: settings of {}. Every key is described in runtime/docs/CONFIG.md. The launcher writes [fs], [aoc] and [nvn] paths.\n", crate::GAME))
     });
     // never set up: no file, or one that Settings (or a language change) made before the first Set up
     let first = ini.get("fs", "exefs").is_none();
@@ -438,7 +441,12 @@ mod tests {
             lighting_edit: false,
         };
         ensure_play_paths(&dir, &p).unwrap();
+        let text = fs::read_to_string(game_ini(&dir)).unwrap();
+        assert!(text.contains(&format!("settings of {}.", crate::GAME)));
         relative_play_paths(&dir, &p).unwrap();
+        if crate::NATIVE {
+            assert!(play_paths_ok(&dir, &p), "headless prepare must leave a playable Linux build");
+        }
         let ini = load(&game_ini(&dir)).unwrap();
         assert_eq!(ini.get("fs", "exefs").unwrap_or_default(), "exefs");
         assert_eq!(ini.get("fefw", "output").unwrap_or_default(), "screen");

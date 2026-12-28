@@ -66,6 +66,14 @@ fn fail(reason: &str) -> i32 {
 /// The launcher's own options that change what Set up builds (its Settings page: build processes) and the Linux runner `--play` uses, read from its launcher.json in the app config folder as Tauri keeps it, without Tauri. A player who uses both launchers
 /// then gets the same build from either; without the file, the defaults.
 fn launcher_options(cfg: &mut Config) {
+    if crate::NATIVE {
+        let Ok(text) = std::fs::read_to_string(crate::native::data_dir().join(crate::native::CONFIG)) else { return };
+        let Ok(own) = serde_json::from_str::<Config>(&text) else { return };
+        let dump = std::mem::take(&mut cfg.dump_dir);
+        *cfg = own;
+        if !dump.is_empty() { cfg.dump_dir = dump; }
+        return;
+    }
     const ID: &str = "io.github.goldoire.fefw-launcher";   // tauri.conf.json "identifier"
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
@@ -146,6 +154,10 @@ pub fn run(args: &[String]) -> i32 {
     if let Some(why) = cpu::check() {
         return fail(&why);
     }
+    #[cfg(target_os = "linux")]
+    if crate::NATIVE && crate::native::running_in(&crate::native::data_dir()) {
+        return fail("The game is running. Close it before Set up.");
+    }
     let mut cfg = Config { dump_dir: game.clone(), ..Default::default() };
     launcher_options(&mut cfg);
     // a .nup takes the first tenth of the bar; setup the rest
@@ -162,15 +174,19 @@ pub fn run(args: &[String]) -> i32 {
         Ok(p) => p,
         Err(e) => return fail(&e),
     };
+    if let Err(e) = crate::native::preflight(&p) {
+        return fail(&e);
+    }
     // each update's own saves and mods (layout.rs): the folders of the layout before change once, before Set up reads the mods
     match crate::saves::flip_folders_or_stop(&p.game_dir) {
         Ok(lines) => lines.iter().for_each(|l| say(l)),
         Err(e) => return fail(&e),
     }
 
-    // A new release runs this step again: when the game in the folder is already built for it, there is nothing to do but the paths.
-    if setup::complete(&p) {
-        if let Err(e) = play_paths(&p) {
+    // A new release runs this step again: when the game in the folder is already built for it, there is nothing to do but the paths
+    // (unless the lighting edit's tools failed last time: then Set up runs, and only that step has work).
+    if setup::complete(&p) && !setup::lighting_retry_pending(&p) {
+        if let Err(e) = play_paths(&p, &cfg) {
             return fail(&e);
         }
         progress(1.0, "Already built");
@@ -225,7 +241,7 @@ pub fn run(args: &[String]) -> i32 {
     if !setup::complete(&p) {
         return fail("Set up ended, but the game is not ready. See setup.log in the game's folder.");
     }
-    if let Err(e) = play_paths(&p) {
+    if let Err(e) = play_paths(&p, &cfg) {
         return fail(&e);
     }
     progress(1.0, "Ready to play");
@@ -246,18 +262,34 @@ pub fn play(args: &[String]) -> i32 {
     if package_tools().is_none() {
         return fail("--play runs from the release package (tools/build/fefw_build.py next to the launcher).");
     }
-    let dir = exe_dir();
-    let exe = dir.join("ObeliskChamber.exe");
+    let dir = if crate::NATIVE { crate::native::data_dir() } else { exe_dir() };
+    let exe = dir.join(crate::GAME);
     if !exe.is_file() {
+        if crate::NATIVE { return fail("The Linux game has not been built. Run Set up first."); }
         return fail("ObeliskChamber.exe is not built yet, or an antivirus removed it. Set the game up again.");
     }
     let mut cfg = Config::default();
     launcher_options(&mut cfg);
+    if crate::NATIVE {
+        let check = paths(&cfg).and_then(|p| {
+            crate::native::preflight(&p)?;
+            if !setup::complete(&p) {
+                return Err("Run Set up again before playing this Linux build.".into());
+            }
+            settings::ensure_play_paths(&dir, &p)
+        });
+        if let Err(e) = check { return fail(&e); }
+        if !cfg.no_save_backups && !crate::under_recomplauncher() {
+            if let Err(e) = crate::saves::auto_backup(&dir, &exe, env!("CARGO_PKG_VERSION")) {
+                eprintln!("saves: no backup before play: {e}");
+            }
+        }
+    }
     let runner = match super::play::runner(&cfg.runner) {
         Ok(r) => r,
         Err(e) => return fail(&e),
     };
-    let mut cmd = super::play::game_command(&exe, &dir, &dir, &runner);
+    let mut cmd = super::play::game_command(&exe, &dir, &exe_dir(), &runner);
     cmd.args(args.iter().filter(|a| *a != "--play"));
     // RecompLauncher's Stop ends the program it started, this one: the game goes with it, or it would play on unseen while
     // RecompLauncher backs the saves up
@@ -272,7 +304,7 @@ pub fn play(args: &[String]) -> i32 {
     let started = std::time::SystemTime::now();
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => return fail(&format!("ObeliskChamber.exe could not be started: {e}")),
+        Err(e) => return fail(&format!("{} could not be started: {e}", crate::GAME)),
     };
     #[cfg(windows)]
     end_with_us(&child);
@@ -315,7 +347,11 @@ fn end_with_us(child: &std::process::Child) {
 
 /// What Play does before it starts ObeliskChamber.exe (ObeliskChamber.ini points at the game code, the dump, the mods and the caches),
 /// with the paths inside the game folder written relative to it, so the folder can move (settings.rs relative_play_paths).
-fn play_paths(p: &setup::Paths) -> Result<(), String> {
+fn play_paths(p: &setup::Paths, cfg: &Config) -> Result<(), String> {
+    if crate::NATIVE {
+        let text = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+        settings::write_atomic(&p.game_dir.join(crate::native::CONFIG), &text)?;
+    }
     settings::ensure_play_paths(&p.game_dir, p)?;
     settings::relative_play_paths(&p.game_dir, p)
 }

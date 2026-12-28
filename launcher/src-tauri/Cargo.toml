@@ -6,6 +6,9 @@ edition = "2021"
 authors = ["Goldoire"]
 license = "GPL-3.0-or-later"
 
+[features]
+native-linux = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
