@@ -276,8 +276,8 @@ bool read_ini_for_update(const std::string& path, std::string* base, std::string
     return true;
 }
 
-bool write_file_flushed(const std::string& path, const std::string& text) {
-    std::FILE* f = std::fopen(path.c_str(), "wb");
+bool write_file_flushed(const std::string& path, const std::string& text, bool exclusive) {
+    std::FILE* f = std::fopen(path.c_str(), exclusive ? "wbx" : "wb");
     if (!f) return false;
     bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size() && std::fflush(f) == 0;
 #ifdef _WIN32

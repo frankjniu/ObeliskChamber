@@ -1002,16 +1002,18 @@ std::string keep_bad_copy(const std::string& path) {
     std::string now;
     if (!read_ini_for_update(path, &now, nullptr)) return std::string();
     // .bad, then .bad2 ... .bad9: an earlier copy may be the only one that still has the player's lines, so it is not replaced
-    for (int n = 1;; ++n) {
+    for (int n = 1; n <= 9; ++n) {
         const std::string bad = path + ".bad" + (n == 1 ? std::string() : std::to_string(n));
         std::error_code ec;
         if (fs::exists(bad, ec)) {
             std::string old;
             if (read_ini_for_update(bad, &old, nullptr) && old == now) return bad;
-            if (n < 9) continue;
+            continue;
         }
-        return write_file_flushed(bad, now) ? bad : std::string();
+        if (ec) return {};
+        return write_file_flushed(bad, now, true) ? bad : std::string();
     }
+    return {};   // no free recovery slot, so the caller leaves the original file alone
 }
 
 std::string format_settings(const Settings& s) {

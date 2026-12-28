@@ -101,9 +101,23 @@ fn read_config(path: &Path) -> Result<Config, String> {
     match serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)) {
         Ok(c) => Ok(c),
         Err(_) => {
-            let bad = path.with_extension("json.bad");
-            fs::write(&bad, &bytes).map_err(|e| format!("cannot keep {}: {e}", bad.display()))?;
-            Ok(Config::default())
+            use std::io::Write;
+            for n in 1..=9 {
+                let bad = path.with_extension(if n == 1 { "json.bad".to_string() } else { format!("json.bad{n}") });
+                match fs::File::create_new(&bad) {
+                    Ok(mut file) => {
+                        file.write_all(&bytes).and_then(|_| file.sync_all()).map_err(|e| format!("cannot keep {}: {e}", bad.display()))?;
+                        return Ok(Config::default());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        if fs::read(&bad).is_ok_and(|old| old == bytes) {
+                            return Ok(Config::default());
+                        }
+                    }
+                    Err(e) => return Err(format!("cannot keep {}: {e}", bad.display())),
+                }
+            }
+            Err(format!("Cannot keep another recovery copy of {}. Move one of the .bad files and try again.", path.display()))
         }
     }
 }
@@ -255,15 +269,20 @@ struct Overview {
 }
 
 #[tauri::command]
-fn get_config(app: AppHandle) -> Config {
-    load_config(&app)
+fn get_config(app: AppHandle) -> Result<Config, String> {
+    // Pages can send this whole object back to save_config. Never give them defaults on a read error.
+    read_config(&config_path(&app)?)
 }
+
+// The UI and a finished pipeline build both update launcher.json through the same temporary file.
+static CONFIG_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[tauri::command]
 fn save_config(app: AppHandle, mut config: Config) -> Result<(), String> {
     // The pages send the whole Config as it was when they opened. The pipeline-build fields are written in the background
     // (start_pipeline_build), so the copy on disk wins for them: an older copy would make the next Play build the pipelines again.
     let path = config_path(&app)?;
+    let _guard = CONFIG_WRITE.lock().unwrap();
     let disk = read_config(&path).map_err(|e| format!("cannot save launcher settings: {e}"))?;
     if path.is_file() {
         config.pipelines_driver = disk.pipelines_driver;
@@ -426,7 +445,7 @@ fn validate_dump(app: AppHandle, path: String, base: Option<String>, build: Opti
 
 #[tauri::command]
 fn save_dump(app: AppHandle, path: String, base: Option<String>, build: Option<String>) -> Result<dump::DumpReport, String> {
-    let mut cfg = with_choice(load_config(&app), base, build);
+    let mut cfg = with_choice(read_config(&config_path(&app)?)?, base, build);
     let report = scan_dump(&cfg, &path, &need_repo(&cfg)?);
     if report.chosen.is_none() {
         return Err(report.errors.join(" "));
@@ -711,20 +730,18 @@ fn rebuild_game_code(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result
     setup::forget_build(&paths(&cfg)?)
 }
 
-fn remember_pipeline(path: &Path, driver: Option<String>, log_seen: u64, read: impl Fn(&Path) -> Result<Config, String>) {
-    let mut c = read(path).unwrap_or_default();
-    let before = (c.pipelines_driver.clone(), c.pipelines_cold_log);
+fn remember_pipeline(path: &Path, driver: Option<String>, log_seen: u64, read: impl FnOnce(&Path) -> Result<Config, String>) {
+    let _guard = CONFIG_WRITE.lock().unwrap();
+    let Ok(mut c) = read(path) else { return };
+    if c.pipelines_cold_log == log_seen && driver.as_ref().map_or(true, |d| d == &c.pipelines_driver) {
+        return;
+    }
     c.pipelines_cold_log = log_seen;
     if let Some(d) = driver {
         c.pipelines_driver = d;
     }
-    if (c.pipelines_driver.clone(), c.pipelines_cold_log) != before {
-        if let Ok(text) = serde_json::to_string_pretty(&c) {
-            if read(path).is_err() {
-                return;
-            }
-            let _ = settings::write_atomic(path, &text);
-        }
+    if let Ok(text) = serde_json::to_string_pretty(&c) {
+        let _ = settings::write_atomic(path, &text);
     }
 }
 
@@ -734,6 +751,7 @@ fn start_pipeline_build(app: &AppHandle, p: &setup::Paths, cfg: &Config, driver:
     let log_seen = pipelines::log_stamp(&p.game_dir);
     let remember = Box::new(move |st: &pipelines::BuildStatus| {
         if let Ok(path) = config_path(&app2) {
+            // A stopped build must resume on the next Play, so keep the previous driver.
             remember_pipeline(&path, driver.filter(|_| st.state != "stopped"), log_seen, read_config);
         }
     });
@@ -1549,6 +1567,10 @@ mod tests {
         assert_eq!(saved.game_dir, "keep");
         assert_eq!(saved.pipelines_driver, "old");
         assert_eq!(saved.pipelines_cold_log, 42);
+        remember_pipeline(&path, Some("new".into()), 42, read_config);
+        let saved = read_config(&path).unwrap();
+        assert_eq!(saved.game_dir, "keep");
+        assert_eq!(saved.pipelines_driver, "new");
         let _ = fs::remove_dir_all(d);
     }
 

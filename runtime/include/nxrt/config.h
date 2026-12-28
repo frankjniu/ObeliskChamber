@@ -60,8 +60,8 @@ std::string ini_merge(const std::string& base, const std::string& updates, const
 // read whole (held by another program) is false, so the caller does not write over it.
 bool read_ini_for_update(const std::string& path, std::string* base, std::string* err);
 // Writes `text` as the whole file and flushes it to the disk, for a temp file that is then renamed over a settings file: without the
-// flush, a power cut can leave the renamed file empty.
-bool write_file_flushed(const std::string& path, const std::string& text);
+// flush, a power cut can leave the renamed file empty. For recovery copies, exclusive creation protects an existing file.
+bool write_file_flushed(const std::string& path, const std::string& text, bool exclusive = false);
 // Writes `key = value` into config_file_path() (merged as ini_merge does; a temp file renamed over it) and config_set()s it so later reads
 // see it (an environment variable still wins). False, with *err, when there is no ini path or the file cannot be written.
 bool config_write(const char* section, const char* key, const std::string& value, std::string* err = nullptr);
