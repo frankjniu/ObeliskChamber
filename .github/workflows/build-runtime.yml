@@ -52,7 +52,7 @@ jobs:
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev \
             libxcb1-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev \
             libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev libusb-1.0-0-dev \
-            libdrm-dev libegl1-mesa-dev libgl1-mesa-dev
+            libdrm-dev libegl1-mesa-dev libgl1-mesa-dev xvfb xauth
           # proves the software Vulkan device the gfx tests need is there before a 30-minute build fails at test time
           vulkaninfo --summary
 
@@ -145,7 +145,13 @@ jobs:
         # On software Vulkan a frame can take over a second, so the renderer may skip the next picture.
         # Large shaders can exhaust device memory (VkResult -2) and the groups can hit the 15-minute timeout.
         # Run these nine groups on hardware. Keep the other gfx_own_ tests here.
-        run: ctest --test-dir build/linux-zig -j "$(nproc)" --timeout 900 --output-on-failure -E '^(gfx_pacing|gfx_limiter|gfx_own_(effects|lighting|marks|materials|pipelines|renderer|smooth|stages|takeover))$'
+        # Some tests open a window and need a screen, here a virtual one that stays when the last window closes.
+        env:
+          SDL_VIDEO_DRIVER: x11
+          SDL_AUDIO_DRIVER: dummy
+        run: >-
+          xvfb-run -a -s '-noreset -screen 0 1280x720x24'
+          ctest --test-dir build/linux-zig -j "$(nproc)" --timeout 900 --output-on-failure -E '^(gfx_pacing|gfx_limiter|gfx_own_(effects|lighting|marks|materials|pipelines|renderer|smooth|stages|takeover))$'
 
   fefw_rt:
     runs-on: windows-latest
