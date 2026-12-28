@@ -19,10 +19,12 @@
 #include <volk.h>
 
 #include "nxrt/gfx.h"
+#include "nxrt/os/proc.h"
 #include "nxrt/own_scene.h"
 #include "nvn_present_pass.h"
 
 namespace nxrt::extras { class OutputPass; }
+namespace nxrt::mem::ww { struct Region; }
 #include "nvn_core.h"
 #include "nvn_gpu.h"
 
@@ -184,6 +186,24 @@ void pool_shutdown();             // destroys every imported pool still alive an
 // size), after the submissions that use them; it waits for the render thread and the GPU only then. False: a pool still needs the pages, one the game
 // has not finalized (known without a wait) or a finalized one that something still references (a texture pool, a command list).
 bool pool_prepare_host_restrict(uint64_t addr, uint64_t size);
+// Watches pages of r (mem::ww::arm). Refused: no page there may become read-only for the program. A pool is imported there at its own address,
+// and this driver (AMD and Intel outside Windows) looks the pages up again at every submission and refuses it, a lost device, when one cannot
+// be written. Busy: the system writes there or an import runs, also after wait_ms of trying again. Any thread.
+enum class Watch { Armed, Busy, Refused, No };
+Watch pool_watch(mem::ww::Region* r, uint64_t first, uint64_t count, uint32_t wait_ms = 0);
+void pool_begin(gfx::Device& dev);   // the back end comes up: the pools' settings that depend on the driver
+// [nvn] mirror_unviewed: pools without private views (no heap section) get device-local copies too. Any thread.
+bool mirror_unviewed();
+// Watched pages are made writable around an import at their own address, and cannot be armed while it runs: whoever needs them tries again.
+bool imports_open_pages();
+// Why the setting is not even tried there; null: it is, after the test below.
+const char* mirror_unviewed_refused(os::Host host, VkDriverId driver, VkPhysicalDeviceType type);
+// nvn_watch_selftest.cpp: whether the GPU can use imported pages that are read-only for the program from right after the import on, tried on a
+// Vulkan instance and device of its own. Null: yes; else why not. Up to 20 s when the driver does not answer.
+enum class WatchTestFault { None, Wrong, Lost, Late };      // for tests: made-up failures
+const char* watched_pages_fail(gfx::Device& dev, WatchTestFault fault = WatchTestFault::None);
+void watch_fault_for_test(WatchTestFault f);          // for the test at the next start of the back end
+void pool_wine_for_test(int answer);   // before the back end comes up: 1 as under Wine, 0 as not, -1 as it is
 // Device-local copies of pool pages (S38, [nvn] pool_mirror). resolve_read is resolve_buffer for data draws only read (vertex and index
 // buffers, uniform blocks): it gives the device-local copy when every page of the range is current there, else the pool. The replay calls
 // note_gpu_write for every range a command may write in pool memory (true: a copied page there went stale, so bindings must be made again),

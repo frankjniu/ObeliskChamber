@@ -296,6 +296,8 @@ void mapping_limit() {
     if (!r) return;
     CHECK(mem::ww::arm(r, 0, 4096));
     CHECK(mem::ww::arm(r, 6000, 1));
+    CHECK(mem::ww::mapping_limit() == most);
+    CHECK(mem::ww::armed_stretches(r) == 2);
     const size_t page = os::page_size(), want = static_cast<size_t>(most) + 16;
     auto* fill = static_cast<uint8_t*>(os::vm_reserve(0, want * page));
     CHECK(fill != nullptr);

@@ -35,8 +35,8 @@ uint64_t region_base(const Region* r);
 uint64_t region_pages(const Region* r);
 
 // Owner: arms pages [first, first + count): read-only, and valid until written. False when a page could not be protected (not committed
-// read-write, banned): nothing in the run is armed then.
-bool arm(Region* r, uint64_t first, uint64_t count);
+// read-write, banned): nothing in the run is armed then. *busy (optional): refused only because the system writes there or an import runs.
+bool arm(Region* r, uint64_t first, uint64_t count, bool* busy = nullptr);
 // Owner: true when every page of the run is armed and nobody wrote it since.
 bool all_valid(const Region* r, uint64_t first, uint64_t count);
 bool page_valid(const Region* r, uint64_t page);
@@ -52,6 +52,10 @@ void take_written(Region* r, std::vector<uint64_t>& out);
 void take_written_if_any(Region* r, std::vector<uint64_t>& out);
 // Valid pages of the region (a popcount of the valid bitmap).
 uint64_t count_valid(const Region* r);
+// Separate stretches of armed pages in the region. On Linux each one takes two of the program's memory mappings.
+uint64_t armed_stretches(const Region* r);
+// Linux: the system's limit of memory mappings per program (vm.max_map_count), once a region exists. 0: not known, or there is none.
+int64_t mapping_limit();
 
 // Any thread: the operating system is about to write [p, p + n) (a file read into guest memory): armed pages in the range become writable
 // and count as written. Cheap when no region exists.
@@ -85,6 +89,28 @@ public:
     ImportFreeze& operator=(const ImportFreeze&) = delete;
 private:
     int slot_ = -1;
+};
+// Any thread: some page of [lo, hi) is armed or guarded by a region.
+bool any_held(uint64_t lo, uint64_t hi);
+// Around a Vulkan import of [p, p + n) at its own address, where no other view of the pages exists (nvn_gpu_pool.cpp): the driver pins them
+// for writing, which fails on a read-only page. Armed pages there become writable, and until the end none is armed or guarded. Then they are
+// armed again, not valid (the owner copies them anew), and count as written only if their bytes changed: a texture the GPU drew into must not
+// be taken for one the CPU wrote (OsWriteScope would report every page). The CPU's writes do not wait: a driver that writes the pinned
+// pages back as they were can lose one, as with every import at its own address. again = false: they stay writable and are no longer watched (a
+// driver that looks them up again at every submission); a change until the end of the scope is still reported.
+class ImportScope {
+public:
+    ImportScope(const void* p, uint64_t n, bool again = true);
+    ~ImportScope();
+    size_t watched() const { return kept_.size(); }      // pages that were watched when it began
+    ImportScope(const ImportScope&) = delete;
+    ImportScope& operator=(const ImportScope&) = delete;
+private:
+    struct Kept { Region* r; uint64_t base, page; };
+    int slot_ = -1;
+    bool again_;
+    std::vector<Kept> kept_;          // the pages that were armed, by region and page
+    std::vector<uint8_t> bytes_;      // what they held, a page each
 };
 // Any thread: the operating system is about to read [p, p + n) (WriteFile from guest memory): guarded pages in the range are made
 // current by the guard handler and become readable. Armed pages stay armed. Cheap when no region exists.
