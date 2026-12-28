@@ -54,6 +54,7 @@
 #include "vk_gauges.h"
 #include "video_alloc_stats.h"
 #include "nxrt/lowlat.h"
+#include "nxrt/movie_vdec.h"
 #include "extras/hdr_nvn.h"
 #include "extras/fsr1_spatial.h"
 #include "extras/spatial_upscaler.h"
@@ -7942,28 +7943,23 @@ void load_census(CensusEvent ev, uint64_t present) {
 // [display] unpaced_loading (default on): the limiter stops waiting while the game loads, since its loading code advances once per
 // presented frame. Loading = presented frames with fewer than 16 draws (boot's black screen draws 3: exposure, bloom, tone map; the
 // loading screen a few more) AND the game still stalling: a present gap over 100 ms in the last 1.5 s. A light screen that presents
-// steadily (the title screen, a menu) is paced again within 1.5 s, so it does not run at 1000 fps; so is any frame with 16+ draws.
+// steadily (the title screen, a menu) is paced again within 1.5 s, so it does not run at 1000 fps; so is any frame with 16+ draws, and
+// one while a movie plays (media::movie_playing()). The rule is nxrt::LoadingRule (frame_limiter.h).
 // With [gfx] own_renderer_only the draws of the game's 3D scene are missing, and the things in it count in their place.
 void note_frame_for_pacing() {
     static const bool on = nxrt::config_get_bool("display", "unpaced_loading", true);
     if (!on) return;
-    using clk = std::chrono::steady_clock;
     static uint64_t last_p = 0, last_d = 0;
-    static int low = 0;
-    static clk::time_point last_present{}, last_stall{};
+    static nxrt::LoadingRule rule;
     const uint64_t p = counters().presents.load(std::memory_order_relaxed);
     if (p == last_p) return;
-    const auto now = clk::now();
     const uint64_t d = counters().draws.load(std::memory_order_relaxed) + counters().draws_skipped.load(std::memory_order_relaxed) + own_things_left_out();
     const uint64_t per = (d - last_d) / (p - last_p);
     last_p = p;
     last_d = d;
     nxrt::note_frame_draws(static_cast<uint32_t>(std::min<uint64_t>(per, UINT32_MAX)));   // for a scripted run's @loaded draws=<n>
-    if (last_present == clk::time_point{} || now - last_present > std::chrono::milliseconds(100)) last_stall = now;
-    last_present = now;
-    low = per < 16 ? low + 1 : 0;
-    nxrt::note_load_frame(per < 16, last_stall == now);   // the load breakdown: where a load starts and its last stall
-    const bool want = low >= 3 && now - last_stall < std::chrono::milliseconds(1500);
+    const bool want = rule.on_present(nxrt::FrameLimiter::now_ns(), per, nxrt::media::movie_playing());
+    nxrt::note_load_frame(per < nxrt::LoadingRule::kLowDraws, rule.stalled());   // the load breakdown: where a load starts and its last stall
     if (want != nxrt::frame_limiter_unpaced()) {
         nxrt::frame_limiter_set_unpaced(want);
         nxrt::note_loading(want);                        // for a scripted run's @loaded
