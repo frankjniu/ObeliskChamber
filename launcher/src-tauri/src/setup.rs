@@ -1791,17 +1791,28 @@ mod tests {
             fs::write(p.shader_stamp(), top.to_string()).unwrap();
         };
         assert!(!shaders_ok(&old));
-        finish(&old, "old\n");
+        let old_rows = "hash\tgroup\tstage\tstages_using\tstatus\tms\tspv_bytes\nold\tg\tvs\t1\tunsupported\t1\t0\n";
+        let new_rows = "hash\tgroup\tstage\tstages_using\tstatus\tms\tspv_bytes\nnew\tg\tvs\t1\tcrash\t1\t0\n";
+        finish(&old, old_rows);
         assert!(shaders_ok(&old));
         assert!(!shaders_ok(&new));
-        finish(&new, "new\n");
+        finish(&new, new_rows);
         assert!(shaders_ok(&new));
         assert!(shaders_ok(&old)); // its record and results are kept
+        for (p, list) in [(&new, new.spirv().join("results.tsv")), (&old, version_results(&old))] {
+            let good = fs::read(&list).unwrap();
+            for invalid in [b"".as_slice(), b"\xff", b" \n", b"hash\tgroup\tstage\tstages_using\tstatus\n"] {
+                fs::write(&list, invalid).unwrap();
+                assert!(!shaders_ok(p), "accepted {invalid:?} in {list:?}");
+            }
+            fs::write(&list, good).unwrap();
+            assert!(shaders_ok(p));
+        }
         let shared = Arc::new(Shared::default());
         let (emit, emit_log) = (|_: Progress| {}, |_: Vec<String>| {});
         let r = Runner { shared: &shared, emit: &emit, emit_log: &emit_log, log_file: Mutex::new(None), log_path: root.join("setup.log") };
         use_version_shaders(&r, &old).unwrap();
-        assert_eq!(fs::read_to_string(old.spirv().join("results.tsv")).unwrap(), "old\n");
+        assert_eq!(fs::read_to_string(old.spirv().join("results.tsv")).unwrap(), old_rows);
         assert_eq!(read_shader_stamp(&old)["build"].as_str(), Some(FIRST_BUILD));
         assert!(shaders_ok(&old) && shaders_ok(&new));
         // a translation of the other version that stopped: the stamp says not complete, results.tsv may be anything
@@ -1810,7 +1821,7 @@ mod tests {
         fs::write(old.shader_stamp(), serde_json::json!({ "complete": false, "versions": versions }).to_string()).unwrap();
         fs::write(old.spirv().join("results.tsv"), "other\n").unwrap();
         use_version_shaders(&r, &old).unwrap();
-        assert_eq!(fs::read_to_string(old.spirv().join("results.tsv")).unwrap(), "old\n");
+        assert_eq!(fs::read_to_string(old.spirv().join("results.tsv")).unwrap(), old_rows);
         assert!(shaders_ok(&old));
         // the harness started over (another translator build or other options: a new journal line): the version that is not active
         // is translated again
