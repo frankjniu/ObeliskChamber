@@ -143,8 +143,8 @@ export async function render(el, ctx) {
     const newest = newerFiles[0];
     const isNewer = !!newest;
     if (d && !isNewer) toast(t('mods.upToDate', { name: m.name }), 'ok');
-    if (d && isNewer && newerFiles.length > 1) {
-      // several files (versions, variants, optional parts): the player picks on the details page
+    if (d && isNewer && files.length > 1) {
+      // Even the only newer file can be another variant. Show all the choices before downloading.
       busy = false;
       endOp();
       tab = 1;

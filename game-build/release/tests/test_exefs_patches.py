@@ -332,6 +332,13 @@ class ModSites(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.game, ignore_errors=True)
 
+    def test_patch_across_instructions_keeps_enabled_duplicates(self):
+        base = fb.MODULES[0][2]
+        sites = [('_off/exefs/h.sites:2', 'inline', base + i) for i in (0, 4, 8, 12)]
+        sites.append(('on/exefs/h.sites:2', 'inline', base + 4))
+        patches = [('p', 'p/exefs/p.ips', [(7, b'ab')])]
+        self.assertEqual(fb.sites_for_patches(sites, patches, {'on': 'recomp'}), [sites[0], sites[3], sites[4]])
+
     def test_switched_off_mods_keep_their_sites(self):
         # as EmblemWeave's sites.rs: a switched-off mod's sites stay, so switching it back on needs no Set up
         self.assertEqual(sorted(a for _, _, a in fb.collect_mod_sites(self.game, BID)), [0x7100002000, 0x7100003000])
@@ -488,7 +495,7 @@ class ExefsOrder(Base):
         def build(winner):
             rules = {}
             patches, left, _ = fb.collect_exefs_patches(self.game, BID, None, rules)
-            sites = fb.collect_mod_sites(self.game, BID)
+            sites = fb.sites_for_patches(fb.collect_mod_sites(self.game, BID), patches, rules)
             with open(self.main, 'wb') as f:
                 f.write(make_nso())
             _, refused, segs = self.apply(patches, sites)

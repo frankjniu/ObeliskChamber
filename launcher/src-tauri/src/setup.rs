@@ -284,7 +284,7 @@ fn one_mods_sites(name: &str, exefs: &Path, header: Option<&(String, u64, u64)>)
             }
             let addr = (t.len() == 2)
                 .then(|| t[1].strip_prefix("0x").or(t[1].strip_prefix("0X")).unwrap_or(t[1]))
-                .filter(|h| h.bytes().all(|c| c.is_ascii_hexdigit())) // from_str_radix takes a sign too
+                .filter(|h| (1..=16).contains(&h.len()) && h.bytes().all(|c| c.is_ascii_hexdigit())) // from_str_radix takes a sign too
                 .and_then(|h| u64::from_str_radix(h, 16).ok());
             match addr {
                 Some(a) => recs.push((ln, t[0].to_string(), a)),

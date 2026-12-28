@@ -40,6 +40,7 @@ Output for the launcher, one per line on stdout:  @progress <phase> <done> <tota
 Exit codes: 0 done, 1 error, 2 cancelled.
 """
 import argparse
+import bisect
 import hashlib
 import json
 import os
@@ -428,6 +429,9 @@ def check(game, variant, want_bid=None):
                                                                                    hash_build(bid)['version'])
         rules_by_mod = {}
         found, left_out, _ = collect_exefs_patches(game, bid, None, rules_by_mod)
+        main_patches = found  # other modules have their own offsets, and whole-file stamps contain hashes
+        mod_sites = collect_mod_sites(game, bid, code_range(os.path.join(game, 'exefs', 'main')))     # the main of the last Set up
+        mod_sites = sites_for_patches(mod_sites, main_patches, rules_by_mod)
         if module_patches(game):         # as main() adds them; the build IDs come from the NSOs the last Set up put in <game>/exefs
             for mname, (mp, mleft, mrules) in collect_module_patches(game, os.path.join(game, 'exefs')).items():
                 found = found + mp
@@ -436,7 +440,6 @@ def check(game, variant, want_bid=None):
         if layered_exefs(game):          # as main(): the whole files themselves are stamped
             found = found + layered_stamp(layered_picks(game, rules_by_mod), module_patches(game))
         patch_stamp = exefs_patch_stamp(found, left_out, rules_by_mod, bss_patches(game), cross_file_jumps_on(game))
-        mod_sites = collect_mod_sites(game, bid, code_range(os.path.join(game, 'exefs', 'main')))     # the main of the last Set up
         sites_stamp = mod_sites_stamp(mod_sites)
     except Fail as e:
         return False, str(e)
@@ -444,7 +447,7 @@ def check(game, variant, want_bid=None):
     changed = [k for k in sorted(set(want) | set(done['tools'])) if done['tools'].get(k) != want.get(k)]
     here = {addr for _, _, addr in mod_sites}
     freed = [a for a in done.get('patch_blockers') or () if a not in here]     # a hook that kept a mod's patch out is gone
-    if changed == ['mod_sites'] and not freed and mod_sites_lifted(game, mod_sites, bid):
+    if changed == ['mod_sites'] and not freed and mod_sites_lifted(game, mod_sites, bid, main_patches):
         changed = []                     # mods only took sites away: the build still has every site the installed mods need
     if not swap_in_place(game, done.get('swap')):
         return False, 'the code of the installed mods is missing or damaged (mod_swap)'
@@ -1428,8 +1431,8 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=
                         problem = '%s patches 0x%x, where %s has a hook (%s): the two cannot be combined.' % (
                             where, a, 'the same mod' if other == name else 'the mod %s' % other, '%s, %s' % (kind, at))
                         if other != name:
-                            problem += (' To use the patch, delete %s and run Set up again. Switching it off is not enough: Set up keeps '
-                                        'the hooks of switched-off mods.' % other)
+                            problem += (' To use the patch, turn off the hook mod\'s ExeFS part and run Set up again. '
+                                        'The folder name above is from the last build.')
                     else:
                         problem = ('%s patches 0x%x, where this release has a main.sites %s site: the two cannot be combined. '
                                    'Remove the patch or ask for the site to be moved.' % (where, a, sites[a]))
@@ -1581,7 +1584,8 @@ def write_exefs_record(exefs, applied, left_out, unused, notes=()):
 # of the build stamp, so installing, updating or removing such a mod lifts again. The sites of a mod with exefs = off in mod.ini,
 # or switched off by a - or _ at the start of its folder name, are kept (as EmblemWeave's sites.rs keeps them): a site no hook is
 # attached to only passes through, so switching the mod on or off (the game's Mods menu, or renaming it) needs no Set up, only the
-# next start, like any DLL mod. A mod whose .sites file cannot be used has its sites left out with a note. The list main was lifted
+# next start, unless the site would block a patch (sites_for_patches). A mod whose .sites file cannot be used has its sites
+# left out with a note. The list main was lifted
 # with is written next to ObeliskChamber.exe (ObeliskChamber.sites, write_lifted_sites), so the runtime can tell a mod whose sites are missing from this build.
 MOD_SITE_KINDS = ('inline', 'midhook', 'entryhook')
 WARNED_SITES = set()   # (file:line) of the sites of an unknown kind already reported (collect_mod_sites)
@@ -1688,6 +1692,27 @@ def one_mods_sites(name, d, build_id):
                     raise Fail('%s:%d: 0x%x is not an instruction address in main (main is at 0x%x)' % (where, ln, addr, MODULES[0][2]))
                 found.append(('%s:%d' % (where, ln), kind, addr))
     return found
+
+
+def patched_sites(addresses, patches):
+    """Guest instruction addresses touched by main's patches, including writes to part of an instruction."""
+    sites = sorted(addresses)
+    hits = set()
+    if sites:
+        for _, _, records in patches:
+            for off, data in records:
+                start = MODULES[0][2] + off
+                hits.update(sites[bisect.bisect_left(sites, start & ~3):bisect.bisect_left(sites, start + len(data))])
+    return hits
+
+
+def sites_for_patches(sites, patches, rules_by_mod):
+    """Keep disabled mods' sites for quick switching unless they would block an enabled patch. collect_exefs_patches
+    records rules for every enabled exefs folder, including those with only hooks. Built-in sites always take priority."""
+    if not patches:
+        return sites
+    hits = patched_sites((a for _, _, a in sites), patches)
+    return [s for s in sites if s[2] not in hits or site_mod(s[0]) in rules_by_mod]
 
 
 def mod_sites_stamp(mod_sites):
@@ -1804,11 +1829,10 @@ def write_sites(main_path, mod_sites, build):
     return out
 
 
-def mod_sites_lifted(game, mod_sites, build_id):
+def mod_sites_lifted(game, mod_sites, build_id, patches=()):
     """Whether ObeliskChamber.sites (the list main was lifted with, write_lifted_sites) is for this main and has every site the
     installed mods add. Mod sites only add a call into the runtime at an instruction lifted as before, and a site no hook is
-    attached to passes through, so a build with more sites than the mods need is current: removing or switching off a mod with
-    .sites does not lift again (ranbinrang-rgb, fefw-recomp #88)."""
+    attached to passes through. Removing a site needs another lift only if it frees a patched instruction."""
     try:
         text = open(os.path.join(game, 'ObeliskChamber.sites'), encoding='utf-8').read()
     except OSError:
@@ -1825,7 +1849,17 @@ def mod_sites_lifted(game, mod_sites, build_id):
                 pass
     if bid is None or not bid_matches(bid, build_id):
         return False
-    return all((kind, addr) in have for _, kind, addr in mod_sites)
+    # A removed hook may have kept a whole mod's patches out of the last build, including builds from older releases.
+    wanted = {(kind, addr) for _, kind, addr in mod_sites}
+    if not wanted <= have:
+        return False
+    removed = {a for k, a in have if k in MOD_SITE_KINDS} - {a for _, a in wanted}
+    hits = patched_sites(removed, patches)
+    if not hits:
+        return True
+    # The lifted list also contains built-in hooks. These still block the patch even without the mod.
+    built_in = site_addresses()
+    return all(a - MODULES[0][2] in built_in for a in hits)
 
 
 def write_lifted_sites(game, sites, build_id):
@@ -3236,6 +3270,7 @@ def main():
         sites_left = {}
         # a site in the padding after the code counts only once a patch has put code there (below)
         mod_sites = collect_mod_sites(game, want['main_build_id'], code_range(os.path.join(a.exefs, 'main'), True), sites_left)
+        mod_sites = sites_for_patches(mod_sites, patches, rules_by_mod)
         stamp_patches, stamp_left, stamp_rules = list(patches), dict(left_out), dict(rules_by_mod)
         for mname, (mp, mleft, mrules) in modules.items():
             stamp_patches += mp
