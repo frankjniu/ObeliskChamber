@@ -6,7 +6,12 @@
 #include "nxrt/config.h"
 #include "nxrt/experimental.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include <cstring>
 #include <filesystem>
@@ -78,6 +83,13 @@ NXTEST(config_remove_takes_the_key_out_of_the_file_and_the_values) {
 // An ini that is there but cannot be read (another program holds it without read sharing) is left as it is: the write and the removal fail
 // instead of replacing every setting in it with the one key written (outside review, Dec 2026). A file not there yet is still created.
 NXTEST(config_write_and_remove_leave_an_unreadable_ini_alone) {
+    // held without sharing on Windows; on Linux no permission to read (root reads it all the same)
+#ifndef _WIN32
+    if (geteuid() == 0) {
+        nxtest::skip("root can read every file");
+        return;
+    }
+#endif
     const std::string path = (std::filesystem::temp_directory_path() / "nxrt_config_locked.ini").string();
     const std::string before = config_file_path();
     const std::string text = "[a]\nx = 1\n[b]\ny = 2\n";
@@ -89,14 +101,22 @@ NXTEST(config_write_and_remove_leave_an_unreadable_ini_alone) {
     std::string err;
     {
         // held without read sharing, but with delete sharing: a rename over it would still go through, as it did before this fix
+#ifdef _WIN32
         HANDLE h = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         CHECK(h != INVALID_HANDLE_VALUE);
+#else
+        CHECK(chmod(path.c_str(), 0) == 0);
+#endif
         CHECK(!config_write("fefw", "save_slot", "003", &err));
         CHECK(!err.empty());
         err.clear();
         CHECK(!config_remove("a", "x", &err));
         CHECK(!err.empty());
+#ifdef _WIN32
         CloseHandle(h);
+#else
+        CHECK(chmod(path.c_str(), 0644) == 0);
+#endif
     }
     CHECK_EQ(read_all(path), text);
     CHECK(config_write("fefw", "save_slot", "003", &err));   // readable again: merged into the settings already there

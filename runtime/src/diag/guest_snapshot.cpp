@@ -8,15 +8,26 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <winioctl.h>
+#else
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cerrno>
+
+#include "nxrt/os/vm.h"
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000
+#endif
+#endif
 
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <vector>
-#endif
 
 namespace nxrt::snapshot {
-#ifdef _WIN32
 namespace {
 constexpr char kMagic[8] = {'N', 'X', 'S', 'N', 'A', 'P', '0', '1'};
 constexpr uint64_t kUnit = mem::kAllocGranularity;
@@ -31,55 +42,162 @@ struct Piece {
     uint64_t address, size, offset;       // offset: in the file
 };
 
-struct Handle {
-    HANDLE h = INVALID_HANDLE_VALUE;
-    ~Handle() { if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h); }
-};
-
-bool fail(std::string* err, const char* what) {
-    if (err) *err = std::string(what) + ": error " + std::to_string(GetLastError());
-    return false;
-}
-
-bool put(HANDLE f, uint64_t offset, const void* data, uint64_t bytes) {
-    const auto* p = static_cast<const uint8_t*>(data);
-    while (bytes) {
-        OVERLAPPED o = {};
-        o.Offset = static_cast<DWORD>(offset);
-        o.OffsetHigh = static_cast<DWORD>(offset >> 32);
-        DWORD done = 0;
-        if (!WriteFile(f, p, static_cast<DWORD>(std::min<uint64_t>(bytes, 1u << 20)), &done, &o) || !done) return false;
-        p += done;
-        offset += done;
-        bytes -= done;
-    }
-    return true;
-}
-
 bool empty(const uint8_t* p) {
     const auto* w = reinterpret_cast<const uint64_t*>(p);
     for (uint64_t i = 0; i < kUnit / 8; i += 8)
         if (w[i] | w[i + 1] | w[i + 2] | w[i + 3] | w[i + 4] | w[i + 5] | w[i + 6] | w[i + 7]) return false;
     return true;
 }
+
+// What the system is asked for. Each of these says in err which step failed.
+#ifdef _WIN32
+bool fail(std::string* err, const char* what) {
+    if (err) *err = std::string(what) + ": error " + std::to_string(GetLastError());
+    return false;
+}
+struct File {
+    HANDLE h = INVALID_HANDLE_VALUE, section = nullptr;
+    ~File() {
+        if (section) CloseHandle(section);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    }
+    bool create(const std::string& file, std::string* err) {
+        h = CreateFileW(std::filesystem::path(file).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return fail(err, "create the file");
+        DWORD got = 0;
+        return DeviceIoControl(h, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &got, nullptr) || fail(err, "make the file sparse");
+    }
+    bool open(const std::string& file, std::string* err) {
+        h = CreateFileW(std::filesystem::path(file).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        return h != INVALID_HANDLE_VALUE || fail(err, "open the file");
+    }
+    bool put(uint64_t offset, const void* data, uint64_t bytes) {
+        const auto* p = static_cast<const uint8_t*>(data);
+        while (bytes) {
+            OVERLAPPED o = {};
+            o.Offset = static_cast<DWORD>(offset);
+            o.OffsetHigh = static_cast<DWORD>(offset >> 32);
+            DWORD done = 0;
+            if (!WriteFile(h, p, static_cast<DWORD>(std::min<uint64_t>(bytes, 1u << 20)), &done, &o) || !done) return false;
+            p += done;
+            offset += done;
+            bytes -= done;
+        }
+        return true;
+    }
+    bool get(uint64_t offset, void* data, uint64_t bytes) {
+        OVERLAPPED o = {};
+        o.Offset = static_cast<DWORD>(offset);
+        o.OffsetHigh = static_cast<DWORD>(offset >> 32);
+        DWORD got = 0;
+        return ReadFile(h, data, static_cast<DWORD>(bytes), &got, &o) && got == bytes;
+    }
+    bool resize(uint64_t bytes) {
+        LARGE_INTEGER size;
+        size.QuadPart = static_cast<LONGLONG>(bytes);
+        return SetFilePointerEx(h, size, nullptr, FILE_BEGIN) && SetEndOfFile(h);
+    }
+    bool size(uint64_t& bytes) {
+        LARGE_INTEGER length;
+        if (!GetFileSizeEx(h, &length)) return false;
+        bytes = static_cast<uint64_t>(length.QuadPart);
+        return true;
+    }
+    bool ready_to_map(std::string* err) {
+        section = CreateFileMappingW(h, nullptr, PAGE_READONLY, 0, 0, nullptr);
+        return section || fail(err, "map the file");
+    }
+    bool map(const Piece& p) {
+        return MapViewOfFileEx(section, FILE_MAP_READ, static_cast<DWORD>(p.offset >> 32), static_cast<DWORD>(p.offset), p.size, reinterpret_cast<void*>(p.address)) != nullptr;
+    }
+};
+// Up to where memory is as it is at `at`, and whether it can be read.
+bool region(uint64_t at, uint64_t& end, bool& readable) {
+    MEMORY_BASIC_INFORMATION m = {};
+    if (VirtualQuery(reinterpret_cast<void*>(at), &m, sizeof m) != sizeof m || !m.RegionSize) return false;
+    end = reinterpret_cast<uint64_t>(m.BaseAddress) + m.RegionSize;
+    readable = m.State == MEM_COMMIT && (m.Protect & 0xff) != PAGE_NOACCESS && (m.Protect & 0xff) != PAGE_EXECUTE && !(m.Protect & PAGE_GUARD);
+    return true;
+}
+#else
+bool fail(std::string* err, const char* what) {
+    if (err) *err = std::string(what) + ": error " + std::to_string(errno);
+    return false;
+}
+struct File {
+    int fd = -1;
+    ~File() { if (fd >= 0) close(fd); }
+    bool create(const std::string& file, std::string* err) {   // what is not written stays a hole
+        fd = ::open(file.c_str(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        return fd >= 0 || fail(err, "create the file");
+    }
+    bool open(const std::string& file, std::string* err) {
+        fd = ::open(file.c_str(), O_RDONLY | O_CLOEXEC);
+        return fd >= 0 || fail(err, "open the file");
+    }
+    bool put(uint64_t offset, const void* data, uint64_t bytes) {
+        const auto* p = static_cast<const uint8_t*>(data);
+        while (bytes) {
+            const ssize_t done = pwrite(fd, p, std::min<uint64_t>(bytes, 1u << 20), static_cast<off_t>(offset));
+            if (done < 0 && errno == EINTR) continue;
+            if (done <= 0) return false;
+            p += done;
+            offset += static_cast<uint64_t>(done);
+            bytes -= static_cast<uint64_t>(done);
+        }
+        return true;
+    }
+    bool get(uint64_t offset, void* data, uint64_t bytes) {
+        auto* p = static_cast<uint8_t*>(data);
+        while (bytes) {
+            const ssize_t done = pread(fd, p, bytes, static_cast<off_t>(offset));
+            if (done < 0 && errno == EINTR) continue;
+            if (done <= 0) return false;
+            p += done;
+            offset += static_cast<uint64_t>(done);
+            bytes -= static_cast<uint64_t>(done);
+        }
+        return true;
+    }
+    bool resize(uint64_t bytes) { return ftruncate(fd, static_cast<off_t>(bytes)) == 0; }
+    bool size(uint64_t& bytes) {
+        struct stat st = {};
+        if (fstat(fd, &st) != 0) return false;
+        bytes = static_cast<uint64_t>(st.st_size);
+        return true;
+    }
+    bool ready_to_map(std::string*) { return true; }
+    bool map(const Piece& p) {
+        void* const want = reinterpret_cast<void*>(p.address);
+        void* const got = mmap(want, p.size, PROT_READ, MAP_PRIVATE | MAP_FIXED_NOREPLACE, fd, static_cast<off_t>(p.offset));
+        if (got == want) return true;
+        if (got != MAP_FAILED) munmap(got, p.size), errno = EEXIST;      // a kernel that does not know the flag has put it elsewhere
+        return false;
+    }
+};
+bool region(uint64_t at, uint64_t& end, bool& readable) {
+    os::VmInfo m;
+    if (!os::vm_query(reinterpret_cast<const void*>(at), &m) || !m.size) return false;
+    end = reinterpret_cast<uint64_t>(m.base) + m.size;
+    readable = m.committed && m.prot != os::Prot::None && m.prot != os::Prot::X;
+    return true;
+}
+#endif
 }  // namespace
 
 bool write(const std::string& file, const Registers& regs, std::string* err) {
-    Handle f;
-    f.h = CreateFileW(std::filesystem::path(file).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f.h == INVALID_HANDLE_VALUE) return fail(err, "create the file");
-    DWORD got = 0;
-    if (!DeviceIoControl(f.h, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &got, nullptr)) return fail(err, "make the file sparse");
+    File f;
+    if (!f.create(file, err)) return false;
 
     const uint64_t heap = kUnit;                              // the heap's place in the file
     uint64_t next = heap + mem::kHeapMax;
     std::vector<Piece> pieces;
     std::vector<uint8_t> unit(kUnit);
     for (uint64_t at = kFirst; at < kEnd;) {
-        MEMORY_BASIC_INFORMATION m = {};
-        if (VirtualQuery(reinterpret_cast<void*>(at), &m, sizeof m) != sizeof m || !m.RegionSize) break;
-        const uint64_t end = std::min<uint64_t>(reinterpret_cast<uint64_t>(m.BaseAddress) + m.RegionSize, kEnd);
-        const bool readable = m.State == MEM_COMMIT && (m.Protect & 0xff) != PAGE_NOACCESS && (m.Protect & 0xff) != PAGE_EXECUTE && !(m.Protect & PAGE_GUARD);
+        uint64_t end = 0;
+        bool readable = false;
+        if (!region(at, end, readable)) break;
+        end = std::min(end, kEnd);
         if (readable) {
             const uint64_t base = at & ~(kUnit - 1), size = (end - base + kUnit - 1) & ~(kUnit - 1);
             uint64_t section = 0, offset;
@@ -101,7 +219,7 @@ bool write(const std::string& file, const Registers& regs, std::string* err) {
                 const uint64_t from = std::max(u, at), to = std::min(u + kUnit, end);
                 std::memset(unit.data(), 0, kUnit);
                 std::memcpy(unit.data(), reinterpret_cast<const void*>(from), to - from);
-                if (!empty(unit.data()) && !put(f.h, offset + (from - base), unit.data(), to - from)) return fail(err, "write the memory");
+                if (!empty(unit.data()) && !f.put(offset + (from - base), unit.data(), to - from)) return fail(err, "write the memory");
             }
         }
         at = end;
@@ -111,48 +229,33 @@ bool write(const std::string& file, const Registers& regs, std::string* err) {
     h.pieces = pieces.size();
     h.table = next;
     h.regs = regs;
-    LARGE_INTEGER size;
-    size.QuadPart = static_cast<LONGLONG>(next + ((pieces.size() * sizeof(Piece) + kUnit) & ~(kUnit - 1)));
-    if (!SetFilePointerEx(f.h, size, nullptr, FILE_BEGIN) || !SetEndOfFile(f.h) || !put(f.h, next, pieces.data(), pieces.size() * sizeof(Piece)) ||
-        !put(f.h, 0, &h, sizeof h))
+    if (!f.resize(next + ((pieces.size() * sizeof(Piece) + kUnit) & ~(kUnit - 1))) || !f.put(next, pieces.data(), pieces.size() * sizeof(Piece)) || !f.put(0, &h, sizeof h))
         return fail(err, "write the table");
     return true;
 }
 
 bool map(const std::string& file, Registers* regs, std::string* err) {
-    Handle f, section;
-    f.h = CreateFileW(std::filesystem::path(file).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f.h == INVALID_HANDLE_VALUE) return fail(err, "open the file");
+    File f;
+    if (!f.open(file, err)) return false;
     Header h = {};
-    DWORD got = 0;
-    if (!ReadFile(f.h, &h, sizeof h, &got, nullptr) || got != sizeof h || std::memcmp(h.magic, kMagic, sizeof kMagic) || h.pieces > 1u << 20) {
+    if (!f.get(0, &h, sizeof h) || std::memcmp(h.magic, kMagic, sizeof kMagic) || h.pieces > 1u << 20) {
         if (err) *err = "not a snapshot of this version";
         return false;
     }
     std::vector<Piece> pieces(h.pieces);
-    const auto bytes = static_cast<DWORD>(pieces.size() * sizeof(Piece));
-    LARGE_INTEGER at;
-    at.QuadPart = static_cast<LONGLONG>(h.table);
-    if (!SetFilePointerEx(f.h, at, nullptr, FILE_BEGIN) || !ReadFile(f.h, pieces.data(), bytes, &got, nullptr) || got != bytes) return fail(err, "read the table");
-    section.h = CreateFileMappingW(f.h, nullptr, PAGE_READONLY, 0, 0, nullptr);
-    if (!section.h) return fail(err, "map the file");
-    LARGE_INTEGER length;
-    if (!GetFileSizeEx(f.h, &length)) return fail(err, "size of the file");
+    if (!f.get(h.table, pieces.data(), pieces.size() * sizeof(Piece))) return fail(err, "read the table");
+    if (!f.ready_to_map(err)) return false;
+    uint64_t total = 0;
+    if (!f.size(total)) return fail(err, "size of the file");
     for (const Piece& p : pieces) {
-        const auto total = static_cast<uint64_t>(length.QuadPart);
         if (!p.size || (p.address | p.offset | p.size) % kUnit || p.address < kFirst || p.address >= kEnd || p.size > kEnd - p.address || p.offset > total ||
             p.size > total - p.offset) {
             if (err) *err = "damaged table";
             return false;
         }
-        if (!MapViewOfFileEx(section.h, FILE_MAP_READ, static_cast<DWORD>(p.offset >> 32), static_cast<DWORD>(p.offset), p.size, reinterpret_cast<void*>(p.address)))
-            return fail(err, "place a piece at its address");
+        if (!f.map(p)) return fail(err, "place a piece at its address");
     }
     *regs = h.regs;
     return true;
 }
-#else
-bool write(const std::string&, const Registers&, std::string* err) { if (err) *err = "only on Windows"; return false; }
-bool map(const std::string&, Registers*, std::string* err) { if (err) *err = "only on Windows"; return false; }
-#endif
 }  // namespace nxrt::snapshot

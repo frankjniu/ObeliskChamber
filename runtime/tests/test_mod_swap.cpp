@@ -2,6 +2,7 @@
 // Mod swap (nxrt/mod_swap.h): replaced functions run their new copies through the exe's own addresses, from near and from far away, new
 // ones are registered, the DLL's pointers to the exe are filled, and a swap that does not fit changes nothing.
 #include "test_framework.h"
+#include "test_platform.h"
 
 #include "nxrt/dispatch.h"
 #include "nxrt/entry_patch.h"
@@ -9,7 +10,13 @@
 #include "nxrt/module.h"
 #include "nxrt/nxmodule.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 #include <cstddef>
 #include <cstdint>
@@ -109,12 +116,16 @@ NXTEST(far_copy) {
     static const FnEntry fns[] = {{kBase + 0x100, orig_far}};
     static const NxModule nx = {"main", 0u, kBase, kBase + 0x1000, fns, 1, nullptr, 0, nullptr, 0, nullptr};
     CHECK(nxrt::nxmodule_register(nullptr, &nx, nxrt::kAbiVersion).ok());
-    // mov qword ptr [rcx + offsetof(Ctx, x)], 7 ; ret, in a page high in the address space
-    void* page = VirtualAlloc(reinterpret_cast<void*>(0x7FF000000000ull), 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
-    if (!page) page = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
-    CHECK(page != nullptr);
+    // mov qword ptr [rcx + offsetof(Ctx, x)], 7 ; ret, in a page high in the address space (rdi, the first argument there, on Linux)
+    void* page = nxrt::os::vm_reserve(0x7FF000000000ull, 4096);
+    if (!page) page = nxrt::os::vm_reserve(0, 4096);
+    CHECK(page != nullptr && nxrt::os::vm_commit(page, 4096, nxrt::os::Prot::RWX));
     if (!page) return;
+#ifdef _WIN32
     uint8_t code[12] = {0x48, 0xC7, 0x81};
+#else
+    uint8_t code[12] = {0x48, 0xC7, 0x87};
+#endif
     const uint32_t off = static_cast<uint32_t>(offsetof(::Ctx, x)), seven = 7;
     std::memcpy(code + 3, &off, 4);
     std::memcpy(code + 7, &seven, 4);
@@ -162,10 +173,10 @@ NXTEST(refused_changes_nothing) {
 NXTEST(records_must_agree) {
     // <exe>.swap next to this test's exe and mod_swap.txt in an exefs folder: one alone, or two names, never starts the game
     namespace stdfs = std::filesystem;
-    wchar_t exe[MAX_PATH];
-    CHECK(GetModuleFileNameW(nullptr, exe, MAX_PATH) != 0);
-    const stdfs::path record = stdfs::path(exe).replace_extension(L".swap");
-    const stdfs::path exefs = stdfs::temp_directory_path() / (L"nxrt_mod_swap_" + std::to_wstring(GetCurrentProcessId()));
+    const std::string exe = nxrt::os::exe_path();
+    CHECK(!exe.empty());
+    const stdfs::path record = stdfs::path(std::u8string(exe.begin(), exe.end())).replace_extension(".swap");   // Linux: no extension to replace
+    const stdfs::path exefs = stdfs::temp_directory_path() / ("nxrt_mod_swap_" + std::to_string(nxtest::process_id()));
     const stdfs::path note = exefs / "mod_swap.txt";
     stdfs::create_directories(exefs);
     const auto put = [](const stdfs::path& p, const char* text) {
@@ -194,12 +205,21 @@ NXTEST(records_must_agree) {
 
 NXTEST(jumps_are_taken_back) {
     // the second address is in a view that can't be made writable, so the first keeps its code
+    void* view = nullptr;
+    const auto exe = static_cast<uint64_t>(nxrt::os::exe_image_base());
+#ifdef _WIN32
     HANDLE map = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 65536, nullptr);
     CHECK(map != nullptr);
-    void* view = nullptr;
-    const auto exe = reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));
     for (uint64_t at = (exe & ~0xFFFFull) + 0x20000000; !view && at < exe + 0x60000000; at += 0x1000000)
         view = MapViewOfFileEx(map, FILE_MAP_READ, 0, 0, 0, reinterpret_cast<void*>(at));
+#else
+    const int fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);       // a shared view of a file opened for reading stays read-only
+    CHECK(fd >= 0);
+    for (uint64_t at = (exe & ~0xFFFFull) + 0x20000000; !view && at < exe + 0x60000000; at += 0x1000000) {
+        void* p = mmap(reinterpret_cast<void*>(at), 65536, PROT_READ, MAP_SHARED | MAP_FIXED_NOREPLACE, fd, 0);
+        if (p != MAP_FAILED) view = p;
+    }
+#endif
     CHECK(view != nullptr);
     if (!view) return;
     std::string why;
@@ -207,6 +227,11 @@ NXTEST(jumps_are_taken_back) {
     CHECK(!nxrt::entry_jumps_write({{reinterpret_cast<void*>(&orig_kept), to}, {view, to}}, &why));
     CHECK(!why.empty());
     CHECK_EQ(run(g_kept), uint64_t(5));
+#ifdef _WIN32
     UnmapViewOfFile(view);
     CloseHandle(map);
+#else
+    munmap(view, 65536);
+    close(fd);
+#endif
 }

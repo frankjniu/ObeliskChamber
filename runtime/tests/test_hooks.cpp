@@ -6,6 +6,9 @@
 #include "test_framework.h"
 
 #include "nxrt/hooks.h"
+#include "nxrt/config.h"
+#include "nxrt/os/proc.h"
+#include <filesystem>
 
 #include <atomic>
 #include <cstdint>
@@ -92,6 +95,24 @@ int replace_entry(::Ctx* c, uint64_t, void*) {
 }
 
 }  // namespace
+
+namespace nxrt { void fn_record_install(); }
+
+NXTEST(recorded_call_is_in_the_requested_directory) {
+    namespace fs = std::filesystem;
+    const auto dir = fs::temp_directory_path() / ("nxrt_record_" + std::to_string(nxrt::os::process_id()));
+    nxrt::hooks_clear();
+    nxrt::config_set("diag", "fn_record_dir", dir.string().c_str());
+    nxrt::config_set("diag", "fn_record", "1000,");
+    nxrt::fn_record_install();
+    ::Ctx c{};
+    nx_hook_entry(&c, 0x1000);
+    nxrt::hooks_clear();
+    nxrt::config_clear();
+    CHECK(fs::is_regular_file(dir / "1000_000.fnc"));
+    fs::remove(dir / "1000_000.fnc");
+    fs::remove(dir);
+}
 
 NXTEST(entry_hook_runs_with_addr_and_user) {
     nxrt::hooks_clear();

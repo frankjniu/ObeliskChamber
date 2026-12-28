@@ -1,12 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Gauges and the soak sampler (declared in nxrt/gauge.h).
+// Linux: frame ticks are os::time_ticks (nanoseconds); the game thread's CPU time (the "cycles" of a hitch event) is its CLOCK_THREAD_CPUTIME
+// in ns and the "TSC" it is divided by is the same monotonic clock, so the conversion to milliseconds stays right; the soak sampler's
+// Windows-only fields (GDI / USER objects) are 0 and its handle count is the number of open file descriptors.
 #include "nxrt/gauge.h"
 #include "nxrt/memguard.h"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <intrin.h>
 #include <psapi.h>
 #include <tlhelp32.h>
+#else
+#include <dirent.h>
+#include <pthread.h>
+#include <sys/resource.h>
+#include <time.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -22,6 +32,9 @@
 #include "nxrt/log.h"
 #include "nxrt/module.h"
 #include "nxrt/runlog.h"
+#include "nxrt/os/proc.h"
+#include "nxrt/os/thread.h"
+#include "nxrt/os/time.h"
 #include "nxrt/svc.h"
 
 namespace nxrt {
@@ -41,14 +54,21 @@ constexpr size_t kRing = 1 << 16;           // frames kept between two samples (
 std::atomic<uint64_t> g_ring_n{0};
 std::atomic<uint64_t> g_ring[kRing];        // QueryPerformanceCounter ticks of each presented frame
 
-uint64_t qpc() {
-    LARGE_INTEGER v;
-    QueryPerformanceCounter(&v);
-    return (uint64_t)v.QuadPart;
-}
+uint64_t qpc() { return os::time_ticks(); }   // QueryPerformanceCounter on Windows
 double qpc_freq() {
-    static double f = [] { LARGE_INTEGER v; QueryPerformanceFrequency(&v); return (double)v.QuadPart; }();
+    static double f = static_cast<double>(os::time_frequency());
     return f;
+}
+// The cycle counter the game thread's cycles are measured against: the TSC on Windows (QueryThreadCycleTime counts TSC-rate cycles), the
+// monotonic clock on Linux (the thread's CPU time in ns, see the file comment).
+// milliseconds on a monotonic clock (GetTickCount64 on Windows)
+inline uint64_t tick_ms() { return os::time_ticks() / (os::time_frequency() / 1000); }
+inline uint64_t tsc_now() {
+#ifdef _WIN32
+    return __rdtsc();
+#else
+    return os::time_ticks();
+#endif
 }
 
 // ---- hitch log -------------------------------------------------------------------------------------------------------------
@@ -76,7 +96,7 @@ struct GameWait { uint64_t t0 = 0, t1 = 0, site0 = 0, site1 = 0, what = 0, timeo
 std::atomic_flag g_gw_lock = ATOMIC_FLAG_INIT;
 void gw_lock() {   // held for a few stores; yields if the holder was preempted (guest threads share cores under the console core model)
     for (int n = 0; g_gw_lock.test_and_set(std::memory_order_acquire); ++n) {
-        if (n < 64) YieldProcessor();
+        if (n < 64) os::cpu_relax();
         else std::this_thread::yield();
     }
 }
@@ -85,20 +105,35 @@ thread_local bool t_render_thread = false;
 thread_local bool t_game_present_thread = false;  // this thread has called hitch_note_game_present
 // The game's presenting thread (a handle opened at its first present) and the TSC rate, for its CPU time inside a slow frame: a frame where
 // the render thread idles and the game thread is "guest CPU" but was not on the CPU (page faults, preempted) shows it here.
+#ifdef _WIN32
 std::atomic<HANDLE> g_game_thread{nullptr};
+#else
+std::atomic<int> g_game_thread{0};                // the CPU-time clock id of the thread (pthread_getcpuclockid; negative), 0 until its first present
+#endif
 uint64_t g_prev_game_cycles = 0;                  // the presenting thread only
 uint64_t g_prev_faults = 0;
 uint64_t g_tsc0 = 0, g_qpc0 = 0;
 uint64_t game_cycles() {
+#ifdef _WIN32
     HANDLE h = g_game_thread.load(std::memory_order_acquire);
     ULONG64 c = 0;
     if (h) QueryThreadCycleTime(h, &c);
     return c;
+#else
+    const int clk = g_game_thread.load(std::memory_order_acquire);
+    timespec ts{};
+    if (!clk || clock_gettime(static_cast<clockid_t>(clk), &ts) != 0) return 0;
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
+#endif
 }
 uint64_t process_faults() {
-    PROCESS_MEMORY_COUNTERS pmc{};
-    pmc.cb = sizeof pmc;
-    return GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc) ? pmc.PageFaultCount : 0;
+#ifdef _WIN32
+    os::MemUse mu{};
+    return os::mem_use(&mu) ? mu.page_faults : 0;   // PageFaultCount
+#else
+    rusage ru{};                                    // asked for every frame: mem_use reads a whole file of /proc as well
+    return getrusage(RUSAGE_SELF, &ru) == 0 ? static_cast<uint64_t>(ru.ru_minflt + ru.ru_majflt) : 0;
+#endif
 }
 
 struct HitchEvent {
@@ -146,7 +181,7 @@ void hitch_on_frame(uint64_t t, uint64_t prev_t, uint64_t n) {
         ev.frame_t0 = prev_t;
         if (gc && g_prev_game_cycles && gc >= g_prev_game_cycles && g_tsc0) {   // cycles -> ms at the TSC rate measured since the monitor started
             const double qms = static_cast<double>(t - g_qpc0) * 1000.0 / qpc_freq();
-            const double tsc_per_ms = qms > 100 ? static_cast<double>(__rdtsc() - g_tsc0) / qms : 0;
+            const double tsc_per_ms = qms > 100 ? static_cast<double>(tsc_now() - g_tsc0) / qms : 0;
             if (tsc_per_ms > 0) ev.game_cpu_ms = static_cast<double>(gc - g_prev_game_cycles) / tsc_per_ms;
         }
         ev.faults = pf >= g_prev_faults ? pf - g_prev_faults : 0;
@@ -389,6 +424,16 @@ Sampler& smp() {
     return *s;
 }
 
+#ifndef _WIN32
+uint32_t thread_count() {
+    uint32_t n = 0;
+    if (DIR* d = opendir("/proc/self/task")) {
+        while (const dirent* e = readdir(d)) n += e->d_name[0] != '.';
+        closedir(d);
+    }
+    return n;
+}
+#else
 uint32_t thread_count() {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap == INVALID_HANDLE_VALUE) return 0;
@@ -400,6 +445,7 @@ uint32_t thread_count() {
     CloseHandle(snap);
     return n;
 }
+#endif
 
 void run(double interval_s, double t0) {
     Sampler& s = smp();
@@ -428,6 +474,7 @@ void run(double interval_s, double t0) {
             p99 = dt[std::min(dt.size() - 1, (size_t)(dt.size() * 0.99))];
             mx = dt.back();
         }
+#ifdef _WIN32
         PROCESS_MEMORY_COUNTERS_EX pm{};
         pm.cb = sizeof pm;
         GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pm, sizeof pm);
@@ -436,14 +483,31 @@ void run(double interval_s, double t0) {
         FILETIME c, e, k, u;
         GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u);
         const double cpu_ms = (((uint64_t)k.dwHighDateTime << 32 | k.dwLowDateTime) + ((uint64_t)u.dwHighDateTime << 32 | u.dwLowDateTime)) / 10000.0;
+        const unsigned long long m_ws = pm.WorkingSetSize, m_private = memguard_commit_bytes(pm.PrivateUsage, pm.PagefileUsage),
+                                 m_peak_ws = pm.PeakWorkingSetSize, m_pagefile = pm.PagefileUsage;
+        const unsigned long m_handles = (unsigned long)handles, m_gdi = (unsigned long)GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS),
+                           m_user = (unsigned long)GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+#else
+        os::MemUse mu{};
+        os::mem_use(&mu);
+        struct rusage ru{};
+        getrusage(RUSAGE_SELF, &ru);
+        const double cpu_ms = static_cast<double>(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1000.0 +
+                              static_cast<double>(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) / 1000.0;
+        unsigned long fds = 0;
+        if (DIR* d = opendir("/proc/self/fd")) {
+            while (const dirent* e = readdir(d)) fds += e->d_name[0] != '.';
+            closedir(d);
+        }
+        const unsigned long long m_ws = mu.resident, m_private = os::private_bytes(), m_peak_ws = mu.peak_resident, m_pagefile = m_private;
+        const unsigned long m_handles = fds, m_gdi = 0, m_user = 0;
+#endif
         char buf[640];
         snprintf(buf, sizeof buf,
                  "{\"t\":%.1f,\"frame\":%llu,\"win_frames\":%llu,\"ft_p50\":%.3f,\"ft_p99\":%.3f,\"ft_max\":%.2f,\"ws\":%llu,\"private\":%llu,\"peak_ws\":%llu,"
                  "\"pagefile\":%llu,\"handles\":%lu,\"threads\":%u,\"gdi\":%lu,\"user\":%lu,\"cpu_ms\":%.0f",
-                 now - t0, (unsigned long long)diag_frame_count(), (unsigned long long)window_frames, p50, p99, mx, (unsigned long long)pm.WorkingSetSize,
-                 (unsigned long long)memguard_commit_bytes(pm.PrivateUsage, pm.PagefileUsage), (unsigned long long)pm.PeakWorkingSetSize, (unsigned long long)pm.PagefileUsage, (unsigned long)handles,
-                 thread_count(), (unsigned long)GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS), (unsigned long)GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS),
-                 cpu_ms);
+                 now - t0, (unsigned long long)diag_frame_count(), (unsigned long long)window_frames, p50, p99, mx, m_ws, m_private, m_peak_ws, m_pagefile, m_handles,
+                 thread_count(), m_gdi, m_user, cpu_ms);
         std::string line = buf;
         for (auto& kv : gauge_read_all()) {
             snprintf(buf, sizeof buf, ",\"%s\":%lld", kv.first.c_str(), (long long)kv.second);
@@ -714,7 +778,7 @@ void load_snap(LoadSnap& sn) {
     for (size_t i = 0; i < ns; i++) sn.val[i] = g_src[i].counter ? g_src[i].counter() : 0;
     sn.faults = process_faults();
     sn.game_cycles = game_cycles();
-    sn.tsc = __rdtsc();
+    sn.tsc = tsc_now();
 }
 
 std::string load_line(const LoadEpisode& ep) {
@@ -780,7 +844,7 @@ void load_episode_tick() {
     std::string line, ev;
     {
         std::lock_guard<std::mutex> lk(g_load_mu);
-        if (!g_load_ep.open || !g_load_ep.end_ms || GetTickCount64() - g_load_ep.end_ms < kLoadQuietMs) return;
+        if (!g_load_ep.open || !g_load_ep.end_ms || tick_ms() - g_load_ep.end_ms < kLoadQuietMs) return;
         line = load_line(g_load_ep);
         load_event_fields(g_load_ep, ev);
         g_load_ep.open = false;
@@ -869,10 +933,10 @@ void note_loading(bool loading) {
         } else if (ep.open) {
             if (g_load_low && g_load_stall_ok) ep.end = g_load_last_stall;   // ended on a light screen: the load ended at its last stall
             else load_snap(ep.end);
-            ep.end_ms = GetTickCount64();
+            ep.end_ms = tick_ms();
         }
     }
-    const uint64_t now = GetTickCount64();
+    const uint64_t now = tick_ms();
     if (loading) {
         g_load_start_ms.store(now, std::memory_order_relaxed);
         g_load_starts.fetch_add(1, std::memory_order_relaxed);
@@ -931,10 +995,21 @@ void hitch_note_game_wait(uint32_t svc, uint64_t t0, uint64_t t1, uint64_t site0
     g_gw_lock.clear(std::memory_order_release);
 }
 void hitch_note_game_present() {
-    if (!t_game_present_thread && !g_game_thread.load(std::memory_order_relaxed)) {
+#ifdef _WIN32
+    const bool game_thread_unset = !g_game_thread.load(std::memory_order_relaxed);
+#else
+    const bool game_thread_unset = !g_game_thread.load(std::memory_order_relaxed);
+#endif
+    if (!t_game_present_thread && game_thread_unset) {
+#ifdef _WIN32
         HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, GetCurrentThreadId());
         HANDLE expected = nullptr;
         if (h && !g_game_thread.compare_exchange_strong(expected, h)) CloseHandle(h);
+#else
+        clockid_t clk = 0;
+        int expected = 0;
+        if (pthread_getcpuclockid(pthread_self(), &clk) == 0) g_game_thread.compare_exchange_strong(expected, static_cast<int>(clk));
+#endif
     }
     t_game_present_thread = true;
     const uint64_t t = qpc();
@@ -988,7 +1063,7 @@ void hitch_start() {
     g_gw = GameWait{};   // [diag] hitch_waits: nothing from before the monitor started
     g_gw_lock.clear(std::memory_order_release);
     g_qpc0 = qpc();
-    g_tsc0 = __rdtsc();
+    g_tsc0 = tsc_now();
     g_hitch_ticks.store(hitch_ms > 0 ? (uint64_t)(hitch_ms / 1000.0 * qpc_freq()) : 0);
     {
         std::lock_guard<std::mutex> lk(g_ev_mu);
