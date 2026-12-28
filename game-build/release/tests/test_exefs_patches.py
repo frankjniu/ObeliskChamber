@@ -405,7 +405,8 @@ class HookNotes(Base):
         applied, left, _ = self.apply([('good', 'good/exefs/a.ips', [(0x10, b'\xAA')])], [('_hooks/exefs/h.sites:2', 'inline', 0x7100000010)])
         self.assertEqual(applied, [])
         self.assertIn('the mod _hooks has a hook (inline, _hooks/exefs/h.sites:2)', left['good'])
-        self.assertIn('delete _hooks and run Set up again', left['good'])
+        self.assertIn('turn off', left['good'])
+        self.assertNotIn('delete', left['good'])
         _, left, _ = self.apply([('own', 'own/exefs/a.ips', [(0x10, b'\xAA')])], [('own/exefs/h.sites:2', 'inline', 0x7100000010)])
         self.assertIn('the same mod has a hook', left['own'])
         self.assertNotIn('delete', left['own'])
@@ -466,6 +467,68 @@ class ExefsOrder(Base):
     def test_default_is_ignoring_case(self):
         self.assertEqual([n for n, _ in fb.find_mod_dirs(os.path.join(self.game, 'mods'))], ['a', 'B'])
         self.assertEqual(self.winner(), 0x0B)
+
+    def test_disable_reenable_remove_and_reorder(self):
+        """A hook used to keep both IPS patches out even after it was switched off or removed."""
+        from unittest import mock
+        hooks = os.path.join(self.game, 'mods', 'Pack', 'Hooks')
+        os.makedirs(os.path.join(hooks, 'exefs'))
+        os.makedirs(os.path.join(self.game, 'build'))
+        open(os.path.join(self.game, 'ObeliskChamber.exe'), 'wb').close()
+        base = fb.MODULES[0][2]
+        with open(os.path.join(hooks, 'exefs', 'h.sites'), 'w') as f:
+            f.write('@nsobid %s\nentryhook %x\ninline %x\n' % (BID, base + 16, base + 20))
+
+        def stamp(variant, patches, sites):
+            return {k: v for k, v in [('exefs_patches', patches), ('mod_sites', sites)] if v}
+
+        def current():
+            return fb.check(self.game, 'fma')[0]
+
+        def build(winner):
+            rules = {}
+            patches, left, _ = fb.collect_exefs_patches(self.game, BID, None, rules)
+            sites = fb.collect_mod_sites(self.game, BID)
+            with open(self.main, 'wb') as f:
+                f.write(make_nso())
+            _, refused, segs = self.apply(patches, sites)
+            self.assertEqual(len(refused), 2 if winner is None else 0)
+            self.assertEqual(segs[0][1][16], 0x11 if winner is None else winner)
+            self.assertIn(base + 20, [a for _, _, a in sites])  # unrelated sites stay
+            with open(os.path.join(self.game, 'ObeliskChamber.sites'), 'w') as f:
+                f.write('@nsobid %s\n' % BID)
+                for _, kind, a in sites:
+                    f.write('%s %x\n' % (kind, a))
+            tools = stamp('fma', fb.exefs_patch_stamp(patches, left, rules), fb.mod_sites_stamp(sites))
+            with open(os.path.join(self.game, 'build', 'done.json'), 'w') as f:
+                json.dump(dict(format=fb.FORMAT, main_build_id=BID, tools=tools), f)
+            self.assertTrue(current())
+
+        with mock.patch.object(fb, 'hash_builds', return_value=[dict(main_build_id=BID)]), mock.patch.object(fb, 'tool_stamp', stamp):
+            build(None)
+            ini = os.path.join(hooks, 'mod.ini')
+            for value, winner in [('off', 11), ('on', None), ('off', 11)]:
+                with open(ini, 'w') as f:
+                    f.write('exefs = ' + value)
+                self.assertFalse(current())
+                build(winner)
+            os.environ['NXRT_MODS_EXEFS_ORDER'] = 'case_sensitive'
+            self.assertFalse(current())
+            build(10)
+            os.remove(ini)
+            self.assertFalse(current())
+            build(None)
+            os.rename(hooks, hooks + '-renamed')
+            self.assertTrue(current())
+            os.rename(hooks + '-renamed', os.path.join(os.path.dirname(hooks), '_Hooks'))
+            self.assertFalse(current())
+            build(10)
+            os.rename(os.path.join(os.path.dirname(hooks), '_Hooks'), hooks)
+            build(None)
+            shutil.rmtree(hooks)
+            self.assertFalse(current())
+            fb.site_addresses = lambda *args: {16: 'entryhook'}
+            self.assertTrue(current())  # a built-in hook there would still block both patches
 
     def test_case_sensitive_is_name_bytes(self):
         os.environ['NXRT_MODS_EXEFS_ORDER'] = 'case_sensitive'

@@ -1788,6 +1788,7 @@ mod tests {
             assert!(mod_sites(&p).1.is_empty());
         }
         check(&format!("{us}midhook zz\n"), "bad.sites:2: expected \"<kind> <guest address in hex>\"");
+        check(&format!("{us}midhook 0x{MAIN_BASE:017x}\n"), "bad.sites:2: expected");
         check("midhook 0x71016f21f4\n", "Some_Mod/exefs/bad.sites has no @nsobid line");
         check("@nsobid\n", "bad.sites:1: @nsobid takes one build ID");
         check(&format!("{us}midhook 0x71016f21f2\n"), "is not an instruction address in main");

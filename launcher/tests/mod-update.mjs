@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Run with node --test tests/mod-update.mjs in launcher/. No network or installed mods needed.
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import test from 'node:test';
+
+const hooks = registerHooks({
+  load(url, context, next) {
+    if (url === new URL('../src/util.js', import.meta.url).href)
+      return { format: 'module', shortCircuit: true, source:
+        'export const api = (...args) => globalThis.command(...args), esc = String, icon = () => "", refreshIcons = () => {}, toast = () => {}, errText = String;' };
+    if (url === new URL('../src/i18n.js', import.meta.url).href)
+      return { format: 'module', shortCircuit: true, source: 'export const t = key => key;' };
+    return next(url, context);
+  },
+});
+const { render } = await import('../src/pages/mods.js');
+hooks.deregister();
+
+const installed = { id: '1', name: 'desktop.zip', added_at: 20 };
+const variant = { id: '2', name: 'source.zip', added_at: 30 };
+const older = { id: '3', name: 'other.zip', added_at: 10 };
+
+async function update(files) {
+  const item = { source: 'gamebanana', id: '7', name: 'Example' };
+  const mod = { folder: '01-Example', name: item.name, gamebanana_id: item.id, top_level: true, source_file_id: installed.id };
+  const downloads = [];
+  globalThis.command = async (name, args) => {
+    if (name === 'get_config') return { mods_browse: true };
+    if (name === 'mods_list') return { mods: [mod], clashes: [] };
+    if (name === 'mods_browse_detail') return { item, files, screenshots: [] };
+    if (name === 'mods_download') {
+      downloads.push(args.file.id);
+      return { candidates: [{ name: 'Example' }] };
+    }
+    return {};
+  };
+  let click;
+  const button = { dataset: { act: 'update' }, addEventListener(_, fn) { click = fn; } };
+  const card = { dataset: { mod: mod.folder }, querySelectorAll: () => [button] };
+  const el = { querySelector: () => null, querySelectorAll: q => q === '[data-mod]' ? [card] : [] };
+  await render(el, { onSetup() {}, onStatus() {}, guard() {}, help() {} });
+  await click();
+  return { html: el.innerHTML, downloads };
+}
+
+test('one newer file among variants opens the chooser without downloading', async () => {
+  for (const files of [[installed, variant], [older, installed, variant], [variant, older]]) {
+    const { html, downloads } = await update(files);
+    assert.deepEqual(downloads, []);
+    for (const file of files) assert.ok(html.includes('data-file="' + file.id + '"'));
+  }
+});
+
+test('only a single replacement file goes directly to the install preview', async () => {
+  const { html, downloads } = await update([variant]);
+  assert.deepEqual(downloads, [variant.id]);
+  assert.match(html, /value="01-Example"/);
+  assert.match(html, /id="install-go"/);
+});
+
+test('no newer file keeps the installed list open', async () => {
+  for (const files of [[], [installed], [installed, older]]) {
+    const { html, downloads } = await update(files);
+    assert.deepEqual(downloads, []);
+    assert.doesNotMatch(html, /data-file=|id="install-go"/);
+  }
+});
