@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The reader of the sky, the fog and the picture's settings ([gfx] own_renderer, ObeliskChamber_own_effects.cpp) on a made-up render graph: what a
 // view gets, and that it does not get an earlier place's after a read that failed.
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
 
 #include <array>
 #include <cmath>
@@ -19,6 +15,7 @@
 #include "nxrt/memory.h"
 #include "nxrt/own_color.h"
 #include "nxrt/own_takeover.h"
+#include "own_test_memory.h"
 #include "test_framework.h"
 NXTEST_GROUP(gfx_own_effects_read)
 
@@ -136,9 +133,9 @@ NXTEST(a_sky_with_one_look) {
 NXTEST(the_eye_goes_by_the_games_clock) {
     constexpr Addr kClock = kMain + 0x22a6130, kPage = kClock & ~Addr{0xffff};
     // Another test of this process may have the page already.
-    void* const page = VirtualAlloc(reinterpret_cast<void*>(kPage), 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    MEMORY_BASIC_INFORMATION is = {};
-    REQUIRE(VirtualQuery(reinterpret_cast<void*>(kPage), &is, sizeof is) && is.State == MEM_COMMIT && is.Protect == PAGE_READWRITE);
+    void* const page = nxtest::guest_pages(kPage);
+    os::VmInfo is = {};
+    REQUIRE(os::vm_query(reinterpret_cast<void*>(kPage), &is) && is.committed && is.prot == os::Prot::RW);
     Addr& pointer = *reinterpret_cast<Addr*>(kClock);
     const Addr before = pointer;
     auto g = std::make_unique<Game>();
@@ -183,7 +180,7 @@ NXTEST(the_eye_goes_by_the_games_clock) {
     e = show(1, 0.02f, 0.03f);
     CHECK(e.starts == from.starts + 1 && show(1, 0.02f, 0.03f).starts == e.starts);
     pointer = before;
-    if (page) VirtualFree(page, 0, MEM_RELEASE);
+    if (page) os::vm_release(page, 65536);
 }
 
 // The width of our glows goes with every scene that is read, by the setting at start and as it is changed later.
@@ -211,7 +208,7 @@ NXTEST(tone_and_what_the_pictures_lose) {
     auto e = g->effects();
     REQUIRE(e != nullptr);
     CHECK(e->tone.cut_before == 0 && e->tone.cut_after == 0);   // nothing to read there
-    const auto page = [](Addr at) { return VirtualAlloc(reinterpret_cast<void*>(at), 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); };
+    const auto page = [](Addr at) { return nxtest::guest_pages(at); };
     void* const shape = page(kMain + 0x1ab0000);
     void* const range = page(kMain + 0x21a0000);
     if (shape && range) {
@@ -228,7 +225,7 @@ NXTEST(tone_and_what_the_pictures_lose) {
     }
     CHECK(shape && range);
     for (void* const p : {shape, range})
-        if (p) VirtualFree(p, 0, MEM_RELEASE);
+        if (p) os::vm_release(p, 65536);
 }
 
 NXTEST(exposure_for_people) {
@@ -341,9 +338,9 @@ NXTEST(soft_glow) {
 // based on. Fewer than two points make no trails, and without a strength or a radius there is nothing.
 NXTEST(motion_blur_streaks_and_a_soft_picture) {
     constexpr Addr kClock = kMain + 0x22a5d20, kPage = kClock & ~Addr{0xffff};
-    void* const page = VirtualAlloc(reinterpret_cast<void*>(kPage), 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    MEMORY_BASIC_INFORMATION is = {};
-    REQUIRE(VirtualQuery(reinterpret_cast<void*>(kPage), &is, sizeof is) && is.State == MEM_COMMIT && is.Protect == PAGE_READWRITE);
+    void* const page = nxtest::guest_pages(kPage);
+    os::VmInfo is = {};
+    REQUIRE(os::vm_query(reinterpret_cast<void*>(kPage), &is) && is.committed && is.prot == os::Prot::RW);
     Addr& pointer = *reinterpret_cast<Addr*>(kClock);
     const Addr before = pointer;
     auto g = std::make_unique<Game>();
@@ -404,7 +401,7 @@ NXTEST(motion_blur_streaks_and_a_soft_picture) {
     e = g->effects();
     CHECK(e->shutter.open == 0 && e->streaks.strength == 0);
     pointer = before;
-    if (page) VirtualFree(page, 0, MEM_RELEASE);
+    if (page) os::vm_release(page, 65536);
 }
 
 // Hot air counts with its switch only, wherever a value stands.
@@ -935,17 +932,11 @@ NXTEST(a_failed_read_brings_nothing_back) {
 
 namespace {
 bool outside(Addr at) { return at < mem::kAliasBase || at >= mem::kKernelBase; }   // of the game's memory: this test's own
-Addr nothing_there() {                       // where the game's memory could be, and is not. 0: there is no such place
-    MEMORY_BASIC_INFORMATION info = {};
-    Addr gone = mem::kAliasBase;
-    while (VirtualQuery(reinterpret_cast<const void*>(gone), &info, sizeof info) && info.State != MEM_FREE) gone = addr(info.BaseAddress) + info.RegionSize;
-    return info.State == MEM_FREE && gone < mem::kKernelBase ? gone : 0;
-}
 }  // namespace
 
 // The game gives memory back while the settings are read: there are none then, which is not the same as settings of a kind that we do not know.
 NXTEST(settings_that_are_cut_short) {
-    const Addr gone = nothing_there();
+    const Addr gone = nxtest::unmapped_guest_address();
     REQUIRE(gone);
     auto g = std::make_unique<Game>();
     const auto start = [&] {
@@ -1097,7 +1088,7 @@ NXTEST(many_graphs_start_before_a_depth_pass) {
         p.number = number;
         own_read::own_keep_pushes(addr(g.graph.bytes.data()), p);
     };
-    const Addr gone = nothing_there();
+    const Addr gone = nxtest::unmapped_guest_address();
     REQUIRE(gone);
     for (size_t again = 0; again < 8; ++again) {
         for (const bool cut : {false, true}) {

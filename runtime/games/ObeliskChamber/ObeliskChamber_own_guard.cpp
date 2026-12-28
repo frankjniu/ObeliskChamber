@@ -2,10 +2,16 @@
 // [gfx] own_uncalled_guard (ObeliskChamber_own_guard.h): the fault handler that answers for the lookup.
 #include "ObeliskChamber_own_guard.h"
 
+#ifdef _WIN32
 #include <Windows.h>
+#else
+#include <ucontext.h>
+#include <unwind.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -19,6 +25,12 @@
 #include "nxrt/dispatch.h"
 #include "nxrt/log.h"
 #include "nxrt/memory.h"
+#ifndef _WIN32
+#include "nxrt/os/fault.h"
+#include "nxrt/os/proc.h"
+#include "nxrt/os/time.h"
+#include "nxrt/os/vm.h"
+#endif
 
 namespace nxrt::games::ObeliskChamber::own_guard {
 namespace {
@@ -38,12 +50,29 @@ std::array<std::atomic<uint64_t>, 8> g_places{};       // that had a full line: 
 // How Windows names an access violation (seen on Windows 11). With a value that is no address at all (upper bits neither all 0 nor all 1) the processor does not
 // say what it was about: Windows then reports a read, also for a write, or the second of these when the value was in rbp, and no address. So this alone does not
 // tell a write. But once its frame is made the lookup writes only to the guest's registers, which cannot fault (Lookup::after).
+#ifdef _WIN32
 constexpr ULONG_PTR kRead = 0, kThroughStackRegister = 3;
+#else
+// Linux: the same names for the same things, filled from what the signal brings. A value that is no address comes without one here too (a general protection
+// fault, or a stack fault when the value was in rbp), and does not tell a read from a write either: it is passed on as Windows does, as a read of ~0.
+//
+// All of this runs in the signal handler, which may take no lock that the thread holds already. It cannot hold one: a fault is only answered when the
+// instruction lies in a function of the game (on_fault), so the thread is in none of our functions, nor in malloc or the log, when it is interrupted.
+using ULONG_PTR = uint64_t;
+using DWORD64 = uint64_t;
+constexpr ULONG_PTR kRead = 0;
+struct CONTEXT { DWORD64 Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, Rip; };
+struct EXCEPTION_RECORD { ULONG_PTR ExceptionInformation[2]; };
+#endif
 
 // Reads without a fault of its own, so that no other handler has to look at one while this fault is being answered.
 bool peek(uint64_t at, void* to, size_t bytes) {
+#ifdef _WIN32
     SIZE_T n = 0;
     return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(at), to, bytes, &n) && n == bytes;
+#else
+    return os::vm_read_guarded(reinterpret_cast<const void*>(at), to, bytes);
+#endif
 }
 bool peek(uint64_t at, uint64_t& to) { return peek(at, &to, sizeof to); }
 // As many of these words (less than a page) as there are: memory can end behind the first of them. Returns their number.
@@ -54,6 +83,7 @@ size_t peek_words(uint64_t at, std::span<uint64_t> to) {
 }
 // Writes `right` if `was` is still there. False too when nothing can be written there: then the fault that is being answered stays the one that is reported.
 // In a function of its own: clang only guards the calls in a __try, not what stands in it.
+#ifdef _WIN32
 __declspec(noinline) bool exchange(uint64_t at, uint64_t was, uint64_t right) {
     return static_cast<uint64_t>(InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(at), static_cast<LONG64>(right), static_cast<LONG64>(was))) == was;
 }
@@ -64,8 +94,18 @@ __declspec(noinline) bool put_back(uint64_t at, uint64_t was, uint64_t right) {
         return false;
     }
 }
+#else
+bool put_back(uint64_t at, uint64_t was, uint64_t right) {
+    struct Exchange { uint64_t at, was, right; bool done; } x{at, was, right, false};
+    return os::fault_guarded([](void* p) {
+        auto& e = *static_cast<Exchange*>(p);
+        e.done = std::atomic_ref(*reinterpret_cast<uint64_t*>(e.at)).compare_exchange_strong(e.was, e.right);
+    }, &x) && x.done;
+}
+#endif
 unsigned long long u(uint64_t v) { return v; }
 
+#ifdef _WIN32
 // The function that this place lies in, as the unwinder knows it. nullptr: none.
 RUNTIME_FUNCTION* function_at(uint64_t place, uint64_t& base) {
     DWORD64 b = 0;
@@ -82,6 +122,53 @@ uint64_t begin_of(uint64_t base, const RUNTIME_FUNCTION* f) {
     }
     return 0;
 }
+uint64_t begin_of(uint64_t place) {
+    uint64_t base = 0;
+    const RUNTIME_FUNCTION* const f = function_at(place, base);
+    return f ? begin_of(base, f) : 0;
+}
+// The registers as they are when the function that was interrupted has returned.
+bool returned(const CONTEXT& at, CONTEXT& back) {
+    uint64_t base = 0;
+    RUNTIME_FUNCTION* const f = function_at(at.Rip, base);
+    void* data = nullptr;
+    DWORD64 establisher = 0;
+    back = at;
+    RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, at.Rip, f, &back, &data, &establisher, nullptr);
+    return back.Rip && back.Rsp > at.Rsp;
+}
+uint64_t milliseconds() { return GetTickCount64(); }
+void let_others_run() { Sleep(0); }
+uint64_t program() { return reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr)); }
+#else
+// Where the function begins that this place lies in, as the unwinder knows it. 0: none. A piece that the compiler has split off is a function of its own here,
+// which is none of the game's: a fault in it is not answered.
+uint64_t begin_of(uint64_t place) { return reinterpret_cast<uint64_t>(_Unwind_FindEnclosingFunction(reinterpret_cast<void*>(place))); }
+// The registers as they are when the function that was interrupted has returned. The unwinder goes from here through the signal to that function and one further.
+// Only what a function has to keep for its caller is taken from there (rbx, rbp and r12 to r15 by their numbers in DWARF).
+bool returned(const CONTEXT& at, CONTEXT& back) {
+    struct Walk { uint64_t from; CONTEXT* back; bool there, done; } walk{at.Rip, &back, false, false};
+    back = at;
+    _Unwind_Backtrace([](_Unwind_Context* c, void* p) {
+        auto& w = *static_cast<Walk*>(p);
+        const uint64_t ip = _Unwind_GetIP(c);
+        if (!w.there) {
+            w.there = ip == w.from;
+            return _URC_NO_REASON;
+        }
+        CONTEXT& b = *w.back;
+        b.Rbx = _Unwind_GetGR(c, 3), b.Rbp = _Unwind_GetGR(c, 6);
+        b.R12 = _Unwind_GetGR(c, 12), b.R13 = _Unwind_GetGR(c, 13), b.R14 = _Unwind_GetGR(c, 14), b.R15 = _Unwind_GetGR(c, 15);
+        b.Rsp = _Unwind_GetCFA(c), b.Rip = ip;
+        w.done = true;
+        return _URC_END_OF_STACK;
+    }, &walk);
+    return walk.done && back.Rip && back.Rsp > at.Rsp;
+}
+uint64_t milliseconds() { return os::time_ticks() / (os::time_frequency() / 1000); }
+void let_others_run() { os::sleep_for_ms(0); }
+uint64_t program() { return os::exe_image_base(); }
+#endif
 
 // Which entry of which table, and what it holds now. The table's address is in one of the processor's registers, and which one is the compiler's choice: it is
 // the one that points to a table which has the entry for this hash. An entry that holds an address again was read wrongly, or written once more in the meantime,
@@ -124,8 +211,8 @@ struct Room {
     static inline std::array<Mended, 16> last;         // the last entries that were put back
     bool ours = false;
     Room() {
-        const uint64_t end = GetTickCount64() + 50;
-        while (!(ours = !taken.exchange(true, std::memory_order_acquire)) && GetTickCount64() < end) Sleep(0);
+        const uint64_t end = milliseconds() + 50;
+        while (!(ours = !taken.exchange(true, std::memory_order_acquire)) && milliseconds() < end) let_others_run();
     }
     ~Room() { if (ours) taken.store(false, std::memory_order_release); }
 };
@@ -306,22 +393,15 @@ void tell(const EXCEPTION_RECORD& fault, const Registers& in, uint64_t rip, cons
             u(rip - reinterpret_cast<uint64_t>(g_lookup.host)), held.c_str());
 }
 
-LONG CALLBACK on_fault(EXCEPTION_POINTERS* ep) {
-    if (!g_on.load(std::memory_order_acquire) || !ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
-    const EXCEPTION_RECORD& fault = *ep->ExceptionRecord;
-    CONTEXT& at = *ep->ContextRecord;
-    if (fault.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || fault.ExceptionFlags & EXCEPTION_NONCONTINUABLE || fault.NumberParameters < 2 ||
-        (fault.ExceptionInformation[0] != kRead && fault.ExceptionInformation[0] != kThroughStackRegister))
-        return EXCEPTION_CONTINUE_SEARCH;
+// True: `at` is now where the thread goes on.
+bool answer(const EXCEPTION_RECORD& fault, CONTEXT& at) {
     ::Ctx* const c = diag_thread_ctx();
-    if (!c) return EXCEPTION_CONTINUE_SEARCH;
+    if (!c) return false;
     const Registers in = registers(at);
     const uint64_t rip = at.Rip;
-    uint64_t base = 0;
-    RUNTIME_FUNCTION* const f = function_at(rip, base);
-    const uint64_t begin = f ? begin_of(base, f) : 0;
+    const uint64_t begin = begin_of(rip);
     const bool guarded = begin && begin == reinterpret_cast<uint64_t>(g_lookup.host);
-    if (!guarded && !std::ranges::binary_search(g_game, begin)) return EXCEPTION_CONTINUE_SEARCH;   // our own code can read what is not there, and has its own answer
+    if (!guarded && !std::ranges::binary_search(g_game, begin)) return false;   // our own code can read what is not there, and has its own answer
     // The lookup in its frame, with the hash behind it?
     const uint64_t sp = c->x[31];
     std::array<uint64_t, kFrame.size()> kept;
@@ -333,26 +413,23 @@ LONG CALLBACK on_fault(EXCEPTION_POINTERS* ep) {
     if (const Way way = mend(fault, at, e, right); way != Way::None) {
         if (way == Way::PutBack)
             NXLOG_E(kTag, "the entry at %llx was put back: %016llx -> %016llx, as the rest of its table says. It was read %s, at %llx; %s. Please report this line", u(e.at),
-                    u(e.holds), u(right), guarded ? "by the lookup" : "by another function", u(rip - reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr))), from().c_str());
+                    u(e.holds), u(right), guarded ? "by the lookup" : "by another function", u(rip - program()), from().c_str());
         else
             NXLOG_W(kTag, "the entry at %llx had been put back already when a second thread used %016llx from it: it goes on with %016llx", u(e.at), u(e.holds), u(right));
         counted();
-        return EXCEPTION_CONTINUE_EXECUTION;
+        return true;
     }
-    if (!framed) return EXCEPTION_CONTINUE_SEARCH;
+    if (!framed) return false;
     const bool hashed = c->x[30] == g_lookup.after[0];     // later, x0 to x2 belong to the comparison of two names
     if (hashed) e = entry_of(in, c->x[0]);
     if (hashed && read_again(at, e, value, right)) {
         NXLOG_E(kTag, "a lookup of the game had read %016llx, which is nowhere in the table %llx: the table is whole, so it was read wrongly. It begins again with %016llx from the "
                 "entry at %llx; %s. Please report this line", u(value), u(e.table), u(right), u(e.at), from().c_str());
         counted();
-        return EXCEPTION_CONTINUE_EXECUTION;
+        return true;
     }
-    CONTEXT back = at;
-    void* data = nullptr;
-    DWORD64 establisher = 0;
-    RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, at.Rip, f, &back, &data, &establisher, nullptr);
-    if (!back.Rip || back.Rsp <= at.Rsp) return EXCEPTION_CONTINUE_SEARCH;
+    CONTEXT back;
+    if (!returned(at, back)) return false;
 
     counted();
     tell(fault, in, rip, *c, hashed, hashed ? e : Entry(), kept[0], kept[1]);
@@ -364,8 +441,36 @@ LONG CALLBACK on_fault(EXCEPTION_POINTERS* ep) {
         if (kFrame[i] != 31) c->x[kFrame[i]] = kept[i];
     c->x[31] = sp + g_lookup.frame;
     at = back;
-    return EXCEPTION_CONTINUE_EXECUTION;
+    return true;
 }
+
+#ifdef _WIN32
+LONG CALLBACK on_fault(EXCEPTION_POINTERS* ep) {
+    if (!g_on.load(std::memory_order_acquire) || !ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
+    const EXCEPTION_RECORD& fault = *ep->ExceptionRecord;
+    if (fault.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || fault.ExceptionFlags & EXCEPTION_NONCONTINUABLE || fault.NumberParameters < 2 ||
+        (fault.ExceptionInformation[0] != kRead && fault.ExceptionInformation[0] != kThroughStackRegister))
+        return EXCEPTION_CONTINUE_SEARCH;
+    return answer(fault, *ep->ContextRecord) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+}
+#else
+os::FaultAction on_fault(const os::FaultInfo& f, void*) {
+    if (!g_on.load(std::memory_order_acquire) || !f.context || f.is_write || f.is_exec) return os::FaultAction::Continue;
+    auto& g = static_cast<ucontext_t*>(f.context)->uc_mcontext.gregs;
+    constexpr greg_t kStackFault = 12, kProtection = 13, kPageFault = 14;      // the processor's numbers
+    if (g[REG_TRAPNO] != kPageFault && g[REG_TRAPNO] != kProtection && g[REG_TRAPNO] != kStackFault) return os::FaultAction::Continue;
+    const EXCEPTION_RECORD fault{{kRead, g[REG_TRAPNO] == kPageFault ? f.address : ~ULONG_PTR{0}}};
+    constexpr std::array<int, 17> kWhere{REG_RAX, REG_RCX, REG_RDX, REG_RBX, REG_RSP, REG_RBP, REG_RSI, REG_RDI, REG_R8, REG_R9, REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15, REG_RIP};
+    std::array<DWORD64, kWhere.size()> r;
+    for (size_t i = 0; i < r.size(); ++i) r[i] = static_cast<DWORD64>(g[kWhere[i]]);
+    static_assert(sizeof(CONTEXT) == sizeof r);
+    auto at = std::bit_cast<CONTEXT>(r);
+    if (!answer(fault, at)) return os::FaultAction::Continue;
+    r = std::bit_cast<decltype(r)>(at);
+    for (size_t i = 0; i < r.size(); ++i) g[kWhere[i]] = static_cast<greg_t>(r[i]);
+    return os::FaultAction::Retry;
+}
+#endif
 }  // namespace
 
 bool install(const Lookup& lookup) {
@@ -376,7 +481,12 @@ bool install(const Lookup& lookup) {
     for (auto& place : g_places) place = 0;
     Room::mends = Room::written = 0;
     Room::last = {};
-    g_handler = AddVectoredExceptionHandler(0, on_fault);  // after those that give memory back or watch it
+    // after those that give memory back or watch it
+#ifdef _WIN32
+    g_handler = AddVectoredExceptionHandler(0, on_fault);
+#else
+    g_handler = os::fault_add_handler(-1, on_fault);
+#endif
     g_on.store(g_handler != nullptr, std::memory_order_release);
     return g_handler != nullptr;
 }
@@ -399,7 +509,11 @@ bool install_for_game() {
 
 void remove() {
     g_on.store(false, std::memory_order_release);
+#ifdef _WIN32
     if (g_handler) RemoveVectoredExceptionHandler(g_handler);
+#else
+    os::fault_remove_handler(g_handler);
+#endif
     g_handler = nullptr;
     g_given_up = false;
 }

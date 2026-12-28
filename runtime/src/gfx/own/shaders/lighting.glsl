@@ -568,9 +568,10 @@ bool lamp_arrives(Lamp light, vec3 world, out vec3 way, out float share) {
     }
     return share > 0.0;
 }
-// The lamps that may reach this pixel, 32 to a word.
+// The lamps that may reach this pixel, 32 to a word. Beside a triangle seen nearly edge-on w can fall below 0, and a negative number has no
+// unsigned one: those pixels are not drawn, but they run.
 uvec3 lamp_tile() {
-    return uvec3(min(uvec2(ON_SCENE * vec2(32, 18)), uvec2(31, 17)), uint(min(0.5 / gl_FragCoord.w, 31.0)));
+    return uvec3(min(uvec2(ON_SCENE * vec2(32, 18)), uvec2(31, 17)), uint(clamp(0.5 / gl_FragCoord.w, 0.0, 31.0)));
 }
 uint lamp_bits(uvec3 tile, uint word) { return grid.mask[tile.x][word] & grid.mask[32u + tile.y][word] & grid.mask[50u + tile.z][word]; }
 

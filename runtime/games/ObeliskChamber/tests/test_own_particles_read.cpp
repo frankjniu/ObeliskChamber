@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The reader of the game's particles ([gfx] own_renderer, ObeliskChamber_own_particles.cpp) on a made-up effect system: what it reads, and that damaged
 // lists, settings and meshes, and effects that are not loaded yet, end well.
-#include <windows.h>
 
 #include <algorithm>
 #include <array>
@@ -19,7 +18,8 @@
 #include "own/mark_pose.h"
 #include "own/own_particle_motion.h"
 #include "gfx/out_of_memory.h"
-#include "test_framework.h"
+#include "own_test_memory.h"
+#include "test_platform.h"
 NXTEST_GROUP(gfx_own_particles_read)
 
 using namespace nxrt;
@@ -158,7 +158,7 @@ struct Game {
 
     Game() {
         const Addr start = kManagerPointer & ~Addr{0xffff};
-        if (!page) page = static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(start), 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (!page) page = nxtest::guest_pages(start);
         if (!page) return;
         ok = true;
         const Addr m = manager.at();
@@ -294,7 +294,7 @@ NXTEST(lists_end) {
 NXTEST(one_set_that_goes_away) {
     auto g = std::make_unique<Game>(), other = std::make_unique<Game>(), last = std::make_unique<Game>();
     REQUIRE(g->ok);
-    static void* const gone = VirtualAlloc(reinterpret_cast<void*>((kManagerPointer & ~Addr{0xffff}) + 0x200000), 65536, MEM_RESERVE, PAGE_NOACCESS);
+    static void* const gone = os::vm_reserve((kManagerPointer & ~Addr{0xffff}) + 0x200000, 65536);
     REQUIRE(gone);
     for (Game* one : {other.get(), last.get(), g.get()}) {   // the system is that of g, which was the last to say so
         one->add(4).live(0, 1);
@@ -603,21 +603,20 @@ NXTEST(a_list_that_goes_away_between_two_readings) {
     Emitter &stays = g->add(4), &goes = g->add(4);
     stays.live(0, 1);
     goes.live(0, 2);
-    void* const block = VirtualAlloc(nullptr, 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    void* const block = nxtest::host_alloc(65536);
     REQUIRE(block);
     std::memcpy(block, goes.place.data(), 4 * sizeof(Four));
     goes.emitter.put(200, block);
     CHECK_EQ(g->drawn(12), size_t{2});
     CHECK_EQ(g->drawn(), size_t{2});
     const uint64_t faults = own_read::faults();
-    DWORD was = 0;
-    REQUIRE(VirtualProtect(block, 65536, PAGE_NOACCESS, &was));
+    REQUIRE(os::vm_protect(block, 65536, os::Prot::None));
     CHECK_EQ(g->drawn(), size_t{1});
     CHECK_EQ(own_read::faults(), faults);
-    REQUIRE(VirtualProtect(block, 65536, PAGE_READWRITE, &was));
+    REQUIRE(os::vm_protect(block, 65536, os::Prot::RW));
     CHECK_EQ(g->drawn(), size_t{2});
     goes.emitter.put(200, goes.place.data());
-    VirtualFree(block, 0, MEM_RELEASE);
+    os::vm_release(block, 65536);
 }
 
 NXTEST(born_in_this_step) {

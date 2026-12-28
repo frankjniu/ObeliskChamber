@@ -2,10 +2,14 @@
 // What our own renderer's readers on the game's side share (ObeliskChamber_own_reader.h).
 #include "ObeliskChamber_own_reader.h"
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include "nxrt/os/fault.h"
+#endif
 
 #include <volk.h>
 
@@ -21,12 +25,18 @@ namespace nxrt::games::ObeliskChamber::own_read {
 namespace {
 
 // Only a failed read of the game's memory: any other is a mistake of ours and must be seen.
+#ifdef _WIN32
 int read_fault(const EXCEPTION_RECORD& e) {
     const bool memory = e.ExceptionCode == EXCEPTION_ACCESS_VIOLATION || e.ExceptionCode == EXCEPTION_IN_PAGE_ERROR;
     const bool read = memory && e.NumberParameters >= 2 && e.ExceptionInformation[0] == 0;
     const uint64_t at = read ? e.ExceptionInformation[1] : 0;
     return at >= mem::kAliasBase && at < mem::kKernelBase + mem::kKernelSize ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH;
 }
+#else
+bool read_fault(const os::FaultInfo& f) {
+    return !f.is_write && !f.is_exec && f.address >= mem::kAliasBase && f.address < mem::kKernelBase + mem::kKernelSize;
+}
+#endif
 
 // The arrays that say where a mesh's attributes are, checked once for all of them.
 class Vertices {
@@ -72,12 +82,17 @@ static void tell_fault() noexcept {
     if (const uint32_t n = ++all; n <= 4 || n % 1000 == 0) own::say_quietly([&] { NXLOG_W("own", "the game gave memory back while it was read (%u times): what was being read is left out of this frame", n); });
 }
 
+// Linux: nothing between the fault and here is unwound, so what f makes must not have to be given back (no lock, no counter).
 bool guarded(void (*f)(void*), void* arg) {
+#ifdef _WIN32
     __try {
         f(arg);
         return true;
     } __except (read_fault(*GetExceptionInformation()->ExceptionRecord)) {
     }
+#else
+    if (os::fault_guarded_if(f, arg, read_fault)) return true;
+#endif
     ++t_faults;
     tell_fault();
     return false;

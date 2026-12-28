@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Who pushes plants aside: the game's list, and our map of the ground that remembers it for a moment.
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
 
 #include "ObeliskChamber_own_pushes.h"
 #include "nxrt/config.h"
 #include "nxrt/memory.h"
 #include "own/own_pushes.h"
+#include "own_test_memory.h"
 #include "test_framework.h"
 
 #include <condition_variable>
@@ -280,9 +277,8 @@ NXTEST(pushes_that_are_cut_short) {
     auto c = std::make_unique<::Ctx>();
     c->x[20] = reinterpret_cast<uint64_t>(task);
     static uint64_t gone;                                 // where the game's memory could be, and is not
-    MEMORY_BASIC_INFORMATION info = {};
-    for (gone = mem::kAliasBase; VirtualQuery(reinterpret_cast<const void*>(gone), &info, sizeof info) && info.State != MEM_FREE;) gone = reinterpret_cast<uint64_t>(info.BaseAddress) + info.RegionSize;
-    REQUIRE(info.State == MEM_FREE && gone < mem::kKernelBase);
+    gone = nxtest::unmapped_guest_address();
+    REQUIRE(gone);
     const auto outside = [](uint64_t at, uint64_t bytes) { return (at < mem::kAliasBase || at >= mem::kKernelBase) && mem::recording_readable(at, bytes); };
     const auto with_gone = [](uint64_t at, uint64_t bytes) { return at - gone < 4096 || ((at < mem::kAliasBase || at >= mem::kKernelBase) && mem::recording_readable(at, bytes)); };
     const auto usual = std::exchange(reading::snapshot_span, with_gone);
@@ -341,12 +337,11 @@ NXTEST(pushes_of_two_threads) {
     config_set("gfx", "own_renderer", "true");
     own::configure();
     constexpr uint64_t kPlace = reading::kMain + 0x216a678;
-    uint8_t* const page = static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(kPlace & ~0xffffull), 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    uint8_t* const page = nxtest::guest_pages(kPlace & ~0xffffull);
     REQUIRE(page);
     static uint64_t gone;                                 // where the game's memory could be, and is not
-    MEMORY_BASIC_INFORMATION info = {};
-    for (gone = mem::kAliasBase; VirtualQuery(reinterpret_cast<const void*>(gone), &info, sizeof info) && info.State != MEM_FREE;) gone = reinterpret_cast<uint64_t>(info.BaseAddress) + info.RegionSize;
-    REQUIRE(info.State == MEM_FREE && gone < mem::kKernelBase);
+    gone = nxtest::unmapped_guest_address();
+    REQUIRE(gone);
     const auto usual = std::exchange(reading::snapshot_span, [](uint64_t at, uint64_t) { return at >= 0x10000; });
     const auto addr = [](const void* p) { return reinterpret_cast<uint64_t>(p); };
     const auto put = [](void* to, size_t at, auto v) { std::memcpy(static_cast<uint8_t*>(to) + at, &v, sizeof v); };
@@ -443,7 +438,7 @@ NXTEST(pushes_of_two_threads) {
     const Got first = start(a, many[0]);
     CHECK(first.whole && first.pushes.count == 0);
     reading::snapshot_span = usual;
-    VirtualFree(page, 0, MEM_RELEASE);
+    os::vm_release(page, 65536);
     config_set("gfx", "own_renderer", "false");
     own::configure();
 }

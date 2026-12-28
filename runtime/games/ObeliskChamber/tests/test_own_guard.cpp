@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // [gfx] own_uncalled_guard (ObeliskChamber_own_guard.h): a lookup of our own, made the way lifted code is, goes through a table with a broken entry. The guard
 // answers for it and for nothing else.
+#ifdef _WIN32
 #include <Windows.h>
+#else
+#include "nxrt/os/fault.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -20,15 +24,22 @@
 #include "nxrt/dispatch.h"
 #include "nxrt/log.h"
 #include "nxrt/memory.h"
+#include "nxrt/os/vm.h"
 #include "test_framework.h"
 NXTEST_GROUP(gfx_own_guard)
 
 using namespace nxrt::games::ObeliskChamber;
+#ifndef _WIN32                                          // the few words of Windows that the tests are written with
+using DWORD = uint32_t;
+using ULONG_PTR = uint64_t;
+constexpr DWORD EXCEPTION_ACCESS_VIOLATION = 0xc0000005;
+static void SecureZeroMemory(void* p, size_t bytes) { std::memset(p, 0, bytes), std::atomic_signal_fence(std::memory_order_seq_cst); }
+#endif
 
 namespace {
 constexpr uint64_t kAfterHash = 0x71000a0044, kAfterCompare = 0x71000a00f4, kAfterOther = 0x71000a0178, kCaller = 0x71000b0010, kCallersCaller = 0x71000b0020;
 constexpr uint64_t kBroken = 0xc3a51b22d00f1ee8;       // no address: its upper bits are neither all 0 nor all 1
-constexpr uint64_t kNothingThere = 0x1008;             // an address, with nothing at it: Windows gives out nothing below 64 KiB
+constexpr uint64_t kNothingThere = 0x1008;             // an address, with nothing at it: nothing is given out below 64 KiB
 constexpr uint64_t kBuckets = 47;
 uint64_t addr(const void* p) { return reinterpret_cast<uint64_t>(p); }
 uint64_t load(uint64_t a) { return *reinterpret_cast<const volatile uint64_t*>(a); }
@@ -75,12 +86,12 @@ struct Table {
 };
 
 // What the lookup calls, out of the compiler's sight.
-__declspec(noinline) void hash_like(::Ctx* c) {
+[[gnu::noinline]] void hash_like(::Ctx* c) {
     const uint64_t text = c->x[0], length = c->x[1];
     c->x[0] = hash_of(reinterpret_cast<const char*>(text), length);
     c->x[1] = text, c->x[2] = length;
 }
-__declspec(noinline) void compare_like(::Ctx* c) { c->x[0] = std::memcmp(reinterpret_cast<const void*>(c->x[0]), reinterpret_cast<const void*>(c->x[1]), c->x[2]) != 0; }
+[[gnu::noinline]] void compare_like(::Ctx* c) { c->x[0] = std::memcmp(reinterpret_cast<const void*>(c->x[0]), reinterpret_cast<const void*>(c->x[1]), c->x[2]) != 0; }
 void (*volatile g_hash)(::Ctx*) = hash_like;
 void (*volatile g_compare)(::Ctx*) = compare_like;
 
@@ -90,7 +101,7 @@ volatile Way g_way = Way::Read;                        // set before the threads
 uint64_t kept_at(int r) { return r == 25 ? 16 : 32 + 8 * static_cast<uint64_t>(24 - r); }
 
 // The body, for two functions: the lookup that is guarded, and one like it that is not.
-__forceinline void body(::Ctx* c) {
+NXRT_FORCEINLINE void body(::Ctx* c) {
     c->x[31] -= 80;
     store(c->x[31], c->x[29]);
     store(c->x[31] + 8, c->x[30]);
@@ -124,14 +135,14 @@ __forceinline void body(::Ctx* c) {
     c->x[30] = load(c->x[31] + 8);
     c->x[31] += 80;
 }
-__declspec(noinline) void lookup(::Ctx* c) { body(c); }
+[[gnu::noinline]] void lookup(::Ctx* c) { body(c); }
 volatile int g_other = 0;
-__declspec(noinline) void unguarded(::Ctx* c) { g_other = g_other + 1, body(c); }
+[[gnu::noinline]] void unguarded(::Ctx* c) { g_other = g_other + 1, body(c); }
 // A function of the game that has the table in an object of its own, and no frame that the guard knows.
 struct Object { std::array<uint64_t, 21> before{}; Table table; };
 std::function<void()> g_between;                       // after it has read the entry
-__declspec(noinline) void between() { if (g_between) g_between(); }
-__declspec(noinline) void by_object(::Ctx* c) {
+[[gnu::noinline]] void between() { if (g_between) g_between(); }
+[[gnu::noinline]] void by_object(::Ctx* c) {
     const uint64_t object = c->x[0], hash = c->x[1];
     uint64_t node = load(load(object + 0xa8) + hash % load(object + 0xb0) * 8);
     between();
@@ -168,7 +179,7 @@ struct Guest {
 };
 
 // The call with values of the caller in the registers that a function has to keep, whole and floating point.
-__declspec(noinline) bool keeps_the_callers(nxrt::GuestFn f, ::Ctx* c, volatile uint64_t* seed, volatile double* part) {
+[[gnu::noinline]] bool keeps_the_callers(nxrt::GuestFn f, ::Ctx* c, volatile uint64_t* seed, volatile double* part) {
     const uint64_t a = seed[0], b = seed[1], d = seed[2], e = seed[3], g = seed[4], h = seed[5];
     const double p = part[0], q = part[1], r = part[2], s = part[3];
     f(c);
@@ -181,6 +192,7 @@ bool call(nxrt::GuestFn f, ::Ctx* c) {
 }
 // 0: it returned. Else the code of the fault that reached the caller.
 ULONG_PTR g_kind = 0;                                  // of the last one: 0 a read, 1 a write
+#ifdef _WIN32
 int kind_of(const EXCEPTION_POINTERS* ep) { return g_kind = ep->ExceptionRecord->ExceptionInformation[0], EXCEPTION_EXECUTE_HANDLER; }
 DWORD fault_of(nxrt::GuestFn f, ::Ctx* c) {
     __try {
@@ -190,6 +202,13 @@ DWORD fault_of(nxrt::GuestFn f, ::Ctx* c) {
         return GetExceptionCode();
     }
 }
+#else
+DWORD fault_of(nxrt::GuestFn f, ::Ctx* c) {
+    struct Call { nxrt::GuestFn f; ::Ctx* c; } call{f, c};
+    return nxrt::os::fault_guarded_if([](void* p) { auto& x = *static_cast<Call*>(p); x.f(x.c); }, &call,
+                                      [](const nxrt::os::FaultInfo& i) { return g_kind = i.is_write, true; }) ? 0 : EXCEPTION_ACCESS_VIOLATION;
+}
+#endif
 
 // `known`: the other two are functions of the game too.
 struct Installed {
@@ -305,7 +324,7 @@ NXTEST(a_broken_entry_is_put_back) {
     const auto whole = t.buckets;
     uint64_t broken = 0;
     for (uint64_t i = 0; i < t.used; ++i)
-        for (const uint64_t value : {kBroken + i, whole[&t.bucket(t.nodes[i].text) - t.buckets.data()] ^ 1ull << 45}) {
+        for (const uint64_t value : {kBroken + i, whole[&t.bucket(t.nodes[i].text) - t.buckets.data()] ^ uint64_t{1} << 45}) {
             t.bucket(t.nodes[i].text) = value;
             const Lines lines;
             g.ask(t, t.nodes[i].text);
@@ -481,8 +500,9 @@ NXTEST(two_tables_have_to_agree) {
 
 // A table whose head ends where memory ends, and one that cannot be written to.
 NXTEST(at_the_edge_of_memory) {
-    auto* const page = static_cast<uint8_t*>(VirtualAlloc(nullptr, 8192, MEM_RESERVE, PAGE_READWRITE));
-    REQUIRE(page && VirtualAlloc(page, 4096, MEM_COMMIT, PAGE_READWRITE));
+    namespace os = nxrt::os;
+    auto* const page = static_cast<uint8_t*>(os::vm_reserve(0, 8192));
+    REQUIRE(page && os::vm_commit(page, 4096, os::Prot::RW));
     Table t;
     Guest g;
     const Installed on;
@@ -500,19 +520,18 @@ NXTEST(at_the_edge_of_memory) {
     o.table.bucket("Rim") = kBroken;
     std::memcpy(page, o.table.buckets.data(), sizeof o.table.buckets);
     o.table.head[0] = addr(page);
-    DWORD old = 0;
-    REQUIRE(VirtualProtect(page, 4096, PAGE_READONLY, &old));
+    REQUIRE(os::vm_protect(page, 4096, os::Prot::R));
     g.c.x[0] = addr(&o), g.c.x[1] = o.table.nodes[3].hash;
     CHECK_EQ(fault_of(g_by_object, &g.c), DWORD(EXCEPTION_ACCESS_VIOLATION));
     CHECK(g_kind != 1);                                                            // the read of the function, not the write of the guard
     CHECK_EQ(g.c.x[0], addr(&o));
     g.ask(o.table, "Rim");
     CHECK(call(g_lookup, &g.c) && g.returned() && !g.c.x[0]);
-    REQUIRE(VirtualProtect(page, 4096, PAGE_READWRITE, &old));                     // and once it can be written to, it is put back
+    REQUIRE(os::vm_protect(page, 4096, os::Prot::RW));                             // and once it can be written to, it is put back
     g.ask(o.table, "Rim");
     CHECK(call(g_lookup, &g.c) && g.returned());
     CHECK_EQ(g.c.x[0], addr(&o.table.nodes[3]));
-    VirtualFree(page, 0, MEM_RELEASE);
+    os::vm_release(page, 8192);
 }
 
 NXTEST(it_ends_after_so_many) {

@@ -78,8 +78,9 @@ void main() {
 #else
 void main() {
     vec3 n = v_normal;
+    real_surface = cross(dFdx(v_world), dFdy(v_world));   // before any branch: neighbouring pixels may take different ones
     if (dot(n, n) < 1e-12) {                    // the mesh has none: the triangle's own, on the side that is seen (own_surface turns it)
-        n = cross(dFdx(v_world), dFdy(v_world));
+        n = real_surface;
         if (gl_FrontFacing == (dot(n, v_world - frame.eye.xyz) > 0.0)) n = -n;
         if (dot(n, n) < 1e-30) n = vec3(0.0, 1.0, 0.0);
     }
@@ -93,7 +94,6 @@ void main() {
     thin_film(v_material, n, s);
     on_ground(v_material, v_world, v_uv2, s);
     MarkGradients gradients = mark_gradients(v_world);
-    real_surface = cross(dFdx(v_world), dFdy(v_world));
 #ifdef OWN_CUT_OUT
     // Only here: the textures' mip levels and the triangle's normal need the neighbours of a pixel, also those that go. The light needs none.
     if (v_material != kNoMaterial && (faded(v_material, v_world, v_dots, push.near_fade) || (s.alpha < 0.5 && materials[v_material].cut_out != 0u))) {

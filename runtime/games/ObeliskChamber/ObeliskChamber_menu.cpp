@@ -673,9 +673,30 @@ constexpr const char* kShadowVals[] = {"0", "1024", "1536", "2048", "3072", "409
 constexpr const char* kQualityNames[] = {"Console (handheld configs keep their cuts)", "Docked quality in every config",
                                          "Handheld quality in every config (lighter)"};
 constexpr const char* kQualityVals[] = {"console", "docked", "handheld"};
-constexpr const char* kUpscalerNames[] = {"TAAU (built in, temporal)", "DLSS (NVIDIA RTX, through Streamline)", "FSR 3 (AMD FidelityFX)",
+constexpr const char* kUpscalerNames[] = {"TAAU (built in, temporal)", "DLSS (NVIDIA RTX, through Streamline)",
+                                          NXRT_VENDOR_UPSCALERS ? "FSR 3 (AMD FidelityFX)" : "FSR 4 (AMD, fsr4-vk library; applies at the next start)",
                                           "XeSS (Intel, any GPU with DP4a)", "Bilinear (no anti-aliasing)", "Auto (DLSS, else XeSS, else FSR 3, else TAAU)"};
 constexpr const char* kUpscalerVals[] = {"taau", "dlss", "fsr3", "xess", "bilinear", "auto"};
+// The upscalers this build can run (kUpscalerVals order, same ini words): all of them when the vendor upscalers are built (NXRT_VENDOR_UPSCALERS),
+// else TAAU and Bilinear only. DLSS, FSR 3 and XeSS are not offered then, and neither is Auto, which only picks one of them. A vendor word
+// that is already in the ini shows as "Custom" and runs as TAAU (extras::upscaler_word_for_build).
+struct UpscalerList {
+    const char* names[6];
+    const char* vals[6];
+    int n = 0;
+};
+const UpscalerList& upscaler_list() {
+    static const UpscalerList list = [] {
+        UpscalerList l;
+        for (int i = 0; i < 6; ++i)
+            if (extras::vendor_upscalers_built() || i == 0 || i == 4 || (i == 2 && extras::ffx_upscaler_built())) {      // 0 taau, 2 fsr3 / FSR 4, 4 bilinear
+                l.names[l.n] = kUpscalerNames[i];
+                l.vals[l.n++] = kUpscalerVals[i];
+            }
+        return l;
+    }();
+    return list;
+}
 constexpr const char* kFgNames[] = {"Off", "DLSS Frame Generation (RTX 40 or newer)", "FSR 3 frame generation"};
 constexpr const char* kFgVals[] = {"0", "dlss", "fsr3"};
 constexpr const char* kHdrModeNames[] = {"Off", "Auto", "On", "Native"};
@@ -921,13 +942,17 @@ void upscaler_group(Menu& m, const render_status::Snapshot& s) {
     if (begin_rows("ups")) {
         const IniKey& up = *ini_key("dlss", "upscaler");
         ini_combo_row(m, up, "Upscaler",
-                      "TAAU is built in. DLSS needs an RTX GPU. DLSS, FSR 3 and XeSS need their DLLs. If an upscaler is unavailable, "
-                      "TAAU takes over. Restart to enable DLSS or XeSS if it was not ready at launch.",
-                      kUpscalerNames, kUpscalerVals, 6);
-        const std::string u = lower(ini_now(up));
+                      !extras::vendor_upscalers_built()
+                          ? "TAAU is built in. FSR 4 needs the fsr4-vk library (amd_fidelityfx_upscaler_vk.so in upscalers/fsr) and a restart. "
+                            "If it is unavailable, TAAU takes over. DLSS and XeSS are not in this build."
+                          : "TAAU is built in. DLSS needs an RTX GPU. DLSS, FSR 3 and XeSS need their DLLs. If an upscaler is unavailable, "
+                            "TAAU takes over. Restart to enable DLSS or XeSS if it was not ready at launch.",
+                      upscaler_list().names, upscaler_list().vals, upscaler_list().n);
+        std::string u = lower(ini_now(up));
+        if (!extras::vendor_upscalers_built() && (u == "fsr" || (extras::kFsr4Word && u == "fsr4"))) u = "fsr3";
         if (!ini_env(up) && !nxrt::nvn::backend_upscaler_ready(u.c_str()))
             ImGui::TextColored(kOrange, "%s", tr("This upscaler was not set up when the game started: TAAU runs until the next start."));
-        if (u == "dlss" || u == "auto") {
+        if (extras::vendor_upscalers_built() && (u == "dlss" || u == "auto")) {
             IniKey pk = *ini_key("dlss", "preset");
             pk.def = extras::dlss_preset_word(extras::dlss_preset());
             ini_combo_row(m, pk, "DLSS model",
@@ -956,7 +981,7 @@ void upscaler_group(Menu& m, const render_status::Snapshot& s) {
                           std::array<const char*, 4>{"off", "scene:2x1", "scene:1x2", "scene:2x2"}.data(), 4, "Custom rules (set in the ini)");
             if (!scene_setting_reason(sk.key) && !ini_env(sk)) nxrt::nvn::backend_set_shading_rate(lower(ini_now(sk)).c_str());
         }
-        if (u == "fsr3")
+        if (extras::ffx_upscaler_built() && u == "fsr3")
             ini_combo_row(m, *ini_key("dlss", "sharpness"), "FSR 3 sharpening", nullptr,
                           std::array<const char*, 5>{"Off", "0.25", "0.5", "0.75", "1 (sharpest)"}.data(),
                           std::array<const char*, 5>{"0", "0.25", "0.5", "0.75", "1"}.data(), 5);
@@ -966,7 +991,7 @@ void upscaler_group(Menu& m, const render_status::Snapshot& s) {
                           std::array<const char*, 5>{"6 (sharper in motion)", "8", "12 (default)", "16", "24 (smoother)"}.data(),
                           std::array<const char*, 5>{"6", "8", "12", "16", "24"}.data(), 5);
         const IniKey& fg = *ini_key("dlss", "frame_gen");
-        {
+        if (extras::vendor_upscalers_built()) {      // DLSS-G and FSR 3 frame generation exist only with the vendor upscalers
             row(m, "Frame generation", When::Restart,
                 "Adds one frame per rendered frame. Keep vsync and low latency off. DLSS-G needs RTX 40 or newer, Streamline "
                 "and hardware GPU scheduling. FSR 3 needs amd_fidelityfx_vk.dll v1.1.4.");
@@ -992,10 +1017,11 @@ void upscaler_group(Menu& m, const render_status::Snapshot& s) {
                         : extras::framegen_requested()  ? tr("asked for, not running (see the log)")
                                                         : tr("off"));
     // "found" only when every file the feature needs is there (the log names a missing one)
-    ImGui::TextDisabled(tr("Files found: DLSS %s, DLSS-G %s, FSR 3 upscaling %s, FSR 3 frame generation %s, XeSS %s."),
-                        extras::temporal_dlss_available() ? tr("yes") : tr("no"), extras::streamline_framegen_files() ? tr("yes") : tr("no"),
-                        extras::temporal_ffx_available() ? tr("yes") : tr("no"), extras::ffx_fg_files() ? tr("yes") : tr("no"),
-                        extras::temporal_xess_available() ? tr("yes") : tr("no"));
+    if (extras::vendor_upscalers_built())
+        ImGui::TextDisabled(tr("Files found: DLSS %s, DLSS-G %s, FSR 3 upscaling %s, FSR 3 frame generation %s, XeSS %s."),
+                            extras::temporal_dlss_available() ? tr("yes") : tr("no"), extras::streamline_framegen_files() ? tr("yes") : tr("no"),
+                            extras::temporal_ffx_available() ? tr("yes") : tr("no"), extras::ffx_fg_files() ? tr("yes") : tr("no"),
+                            extras::temporal_xess_available() ? tr("yes") : tr("no"));
     if (extras::framegen_requested() && (m.edit.display.vsync || m.edit.extras.latency.mode != extras::LatencyMode::Off))
         ImGui::TextColored(kOrange, "%s", tr("Frame generation works best with vsync and low latency off (Frame rate tab). With vsync on, the game "
                                              "renders at most half the display's refresh rate."));

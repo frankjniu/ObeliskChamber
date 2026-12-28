@@ -19,10 +19,12 @@ if(TARGET nxrt_gfx)
                 "${_oc}/ObeliskChamber_achieve.cpp")
     target_include_directories(nxrt_game_ObeliskChamber PUBLIC "${_rt}/src/gfx" "${_rt}/src/gfx/play")
     target_link_libraries(nxrt_game_ObeliskChamber PUBLIC nxrt_game_ObeliskChamber_core nxrt_gfx recomp_achievements)
-    if(NXRT_BUILD_TESTS AND WIN32)   # our own renderer on a snapshot of the game's memory; the guest's addresses must be free
+    if(NXRT_BUILD_TESTS)   # our own renderer on a snapshot of the game's memory; the guest's addresses must be free
         add_executable(own_offline "${_oc}/ObeliskChamber_own_offline.cpp")
         target_link_libraries(own_offline PRIVATE nxrt_game_ObeliskChamber)
-        target_link_options(own_offline PRIVATE /MAP /STACK:67108864 /HIGHENTROPYVA:NO /DEBUG)
+        if(WIN32)
+            target_link_options(own_offline PRIVATE /MAP /STACK:67108864 /HIGHENTROPYVA:NO /DEBUG)
+        endif()
     endif()
 endif()
 

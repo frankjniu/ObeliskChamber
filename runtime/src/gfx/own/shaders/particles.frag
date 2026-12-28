@@ -84,7 +84,7 @@ vec3 lamps_through(vec3 world, vec3 n, vec3 to_eye) {
     uint words = uint(lighting.sun_direction.w);
     if (words == 0u) return vec3(0.0);
     uvec2 tile = min(uvec2(ON_SCENE * vec2(32, 18)), uvec2(31, 17));
-    uint depth = uint(min(0.5 / gl_FragCoord.w, 31.0));
+    uint depth = uint(clamp(0.5 / gl_FragCoord.w, 0.0, 31.0));   // not below 0, as in lamp_tile
     vec3 sum = vec3(0.0);
     for (uint i = 0u; i < words; ++i) {
         uint bits = grid.mask[tile.x][i] & grid.mask[32u + tile.y][i] & grid.mask[50u + depth][i];

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Save slots (ObeliskChamber_saveslot.cpp): where a Save goes when the slot picked cannot take it. Small folders made here; no game files.
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <filesystem>
 #include <fstream>
@@ -8,6 +10,7 @@
 
 #include "ObeliskChamber_game.h"
 #include "test_framework.h"
+#include "test_platform.h"
 
 NXTEST_GROUP(fefw_saveslot)
 
@@ -19,7 +22,7 @@ namespace {
 struct TempDir {
     stdfs::path p;
     explicit TempDir(const char* tag) {
-        p = stdfs::temp_directory_path() / (std::string("nxrt_slot_") + tag + "_" + std::to_string(GetCurrentProcessId()));
+        p = stdfs::temp_directory_path() / (std::string("nxrt_slot_") + tag + "_" + std::to_string(nxtest::process_id()));
         std::error_code ec;
         stdfs::remove_all(p, ec);
         stdfs::create_directories(p, ec);
@@ -46,6 +49,8 @@ std::string read_file(const stdfs::path& f) {
 // The New Slot row is the lowest free folder. When the save cannot move there, that folder still looks free: the save goes to the next
 // free one, and the slot in use (which the player chose to keep) is not saved over (outside review, Dec 2026).
 NXTEST(save_to_new_slot_that_fails_goes_to_the_next_free_slot) {
+    NXTEST_WINDOWS_ONLY("an open file can be deleted on Linux");
+#ifdef _WIN32
     TempDir t("newslot");
     write_file(t.p / "000" / "Auto", "slot 000");
     stdfs::create_directories(t.p / "001");                    // free (no Auto), the New Slot row
@@ -59,6 +64,7 @@ NXTEST(save_to_new_slot_that_fails_goes_to_the_next_free_slot) {
     CHECK_EQ(landed, std::string("002"));
     CHECK_EQ(read_file(t.p / "002" / "Auto"), std::string("slot 000"));   // a copy of the save, which the game's write then updates
     CHECK(!stdfs::exists(t.p / "001" / "Auto"));
+#endif
 }
 
 // A slot picked that takes the save: the save goes there.

@@ -18,9 +18,11 @@
 // the others for 1 and a few for 4; the tool has one for all. In the game the player's setting can raise it.
 // The graphics side that makes Vulkan images of the game's textures only runs with the game, so the tool makes its own from the texture files
 // in the game's memory, with the runtime's decoder. The first run takes long; the decoded textures are kept in bc7_cache next to the picture.
+#ifdef _WIN32
 #include <Windows.h>
 #undef near
 #undef far
+#endif
 #include <volk.h>
 
 #include <algorithm>
@@ -54,6 +56,9 @@
 #include "nxrt/config.h"
 #include "nxrt/guest_snapshot.h"
 #include "nxrt/memory.h"
+#include "nxrt/os/proc.h"
+#include "nxrt/os/thread.h"
+#include "nxrt/os/vm.h"
 #include "nxrt/own_scene.h"
 #include "nxrt/render_status.h"
 #include "own/own_renderer.h"
@@ -465,8 +470,7 @@ void take_away(uint64_t at) {
     if (at < mem::kAliasBase) return;                        // a copy of ours, not the game's
     if (g_gone_at.load(std::memory_order_relaxed) < 0 || g_gone_at.fetch_sub(1, std::memory_order_relaxed)) return;
     void* page = reinterpret_cast<void*>(at & ~uint64_t{4095});
-    DWORD before;
-    if (VirtualProtect(page, 4096, PAGE_NOACCESS, &before)) g_gone = page;
+    if (os::vm_protect(page, 4096, os::Prot::None)) g_gone = page;
 }
 // The thread of [gfx] own_reading_thread does not read what covers hidden ground (own_read_frame).
 own::FrameScene without_cover(own::FrameScene s) {
@@ -545,9 +549,8 @@ uint32_t settings_differ(const own::Effects& a, const own::Effects& b, std::stri
     return n;
 }
 void give_back() {
-    DWORD before;
     g_gone_at = -1;
-    if (void* page = g_gone.exchange(nullptr)) VirtualProtect(page, 4096, PAGE_READONLY, &before);
+    if (void* page = g_gone.exchange(nullptr)) os::vm_protect(page, 4096, os::Prot::R);
 }
 
 // The game moves every fit as the camera turns. A frozen snapshot does
@@ -599,15 +602,15 @@ static void take_turns(own::SunLayout& sun, const own::SunLayout& before, int fr
     }
 }
 
-int main(int argc, char** argv) {
+static int run(int argc, char** argv) {
     if (argc != 3 && argc != 5 && argc != 7 && argc != 8) {
         std::fprintf(stderr, "own_offline <snapshot> <picture.png> [width height [render_width render_height [step]]]\n");
         return 2;
     }
     const uint32_t width = argc >= 5 ? std::atoi(argv[3]) : 1920, height = argc >= 5 ? std::atoi(argv[4]) : 1080;
-    if (!std::getenv("NXRT_GFX_OWN_RENDERER")) _putenv_s("NXRT_GFX_OWN_RENDERER", "1");
-    if (!std::getenv("NXRT_GFX_OWN_LOUD_GAPS")) _putenv_s("NXRT_GFX_OWN_LOUD_GAPS", "1");   // a texture that a shader reads without one being there is magenta
-    if (!std::getenv("NXRT_NVN_BC7_CACHE")) _putenv_s("NXRT_NVN_BC7_CACHE", (std::filesystem::absolute(argv[2]).parent_path() / "bc7_cache").string().c_str());
+    if (!std::getenv("NXRT_GFX_OWN_RENDERER")) os::setenv_utf8("NXRT_GFX_OWN_RENDERER", "1");
+    if (!std::getenv("NXRT_GFX_OWN_LOUD_GAPS")) os::setenv_utf8("NXRT_GFX_OWN_LOUD_GAPS", "1");   // a texture that a shader reads without one being there is magenta
+    if (!std::getenv("NXRT_NVN_BC7_CACHE")) os::setenv_utf8("NXRT_NVN_BC7_CACHE", (std::filesystem::absolute(argv[2]).parent_path() / "bc7_cache").string().c_str());
     nxrt_register_game_ObeliskChamber_core();                      // the console: how its textures are laid out
     own::configure();
     games::ObeliskChamber::detail_corners = config_get_bool("fefw", "ambient_occlusion", true);
@@ -1119,7 +1122,9 @@ int main(int argc, char** argv) {
             now.effects = std::move(effects);
         }
         gfx::FrameInfo fi;
-        if (!(ok = rend->begin_frame(&fi))) break;
+        // A frame is skipped when the one before takes longer than a second, which is common on a software driver: ask again, for two minutes.
+        for (int tries = 0; !(ok = rend->begin_frame(&fi)) && tries < 120; ++tries) {}
+        if (!ok) break;
         if (i + 1 == frames) rend->capture_next_frame(&px, &w, &h);
         t = std::chrono::steady_clock::now();
         const uint32_t q = 2 * static_cast<uint32_t>(i);
@@ -1280,4 +1285,19 @@ int main(int argc, char** argv) {
     std::printf("validation: %llu errors, %llu warnings%s%s\n", static_cast<unsigned long long>(v.errors), static_cast<unsigned long long>(v.warnings),
                 v.first_error.empty() ? "" : ": ", v.first_error.c_str());
     return ok && !v.errors ? 0 : 1;
+}
+
+// The readings need more stack than Linux gives a program's first thread.
+int main(int argc, char** argv) {
+#ifdef _WIN32
+    return run(argc, argv);
+#else
+    struct Call { int argc; char** argv; int result; } call{argc, argv, 1};
+    os::ThreadDesc desc;
+    desc.stack_size = 64u << 20;
+    os::Thread* const thread = os::thread_create(desc, [](void* p) { auto& c = *static_cast<Call*>(p); c.result = run(c.argc, c.argv); }, &call);
+    if (!thread) { std::fprintf(stderr, "no thread: error %lu\n", os::thread_create_error()); return 1; }
+    os::thread_join(thread);
+    return call.result;
+#endif
 }
