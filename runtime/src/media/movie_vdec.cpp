@@ -71,7 +71,7 @@
 #include "nxrt/services.h"
 
 #if NXRT_HAVE_DAV1D
-#include <dav1d/dav1d.h>
+#include "movie_av1.h"
 extern "C" void (*dav1d_nxrt_thread_hook)(int begin);   // third_party/dav1d/src/win32/thread.c
 #endif
 
@@ -482,23 +482,10 @@ void decode_packet(Decoder& d, Dav1dContext* av1, const Packet& k, std::vector<P
     }
     std::memcpy(b, k.data.data(), k.data.size());
     in.m.timestamp = k.time;
-    for (int guard = 0; in.sz && guard < 64; ++guard) {
-        const int r = dav1d_send_data(av1, &in);
-        if (r < 0 && r != DAV1D_ERR(EAGAIN)) {
-            if (!d.warned_error) NXLOG_E(kTag, "AV1 decode error %d (packet at %lld): its data is dropped", r, static_cast<long long>(k.time));
-            d.warned_error = true;
-            break;
-        }
-        Dav1dPicture p{};
-        const int pr = dav1d_get_picture(av1, &p);
-        if (pr == 0) {
-            accept_picture(d, p, out);
-        } else if (pr != DAV1D_ERR(EAGAIN)) {
-            if (!d.warned_error) NXLOG_E(kTag, "AV1 decode error %d (packet at %lld)", pr, static_cast<long long>(k.time));
-            d.warned_error = true;
-        } else if (r == DAV1D_ERR(EAGAIN)) {
-            break;   // neither send nor get made progress
-        }
+    const int r = send_av1_packet(av1, in, [&](Dav1dPicture& p) { accept_picture(d, p, out); });
+    if (r < 0 && !d.warned_error) {
+        NXLOG_E(kTag, "AV1 decode error %d (packet at %lld)%s", r, static_cast<long long>(k.time), in.sz ? ": its data is dropped" : "");
+        d.warned_error = true;
     }
     if (in.sz) dav1d_data_unref(&in);
 }
