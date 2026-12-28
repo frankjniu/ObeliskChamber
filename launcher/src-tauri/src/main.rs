@@ -711,25 +711,30 @@ fn rebuild_game_code(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result
     setup::forget_build(&paths(&cfg)?)
 }
 
+fn remember_pipeline(path: &Path, driver: Option<String>, log_seen: u64, read: impl Fn(&Path) -> Result<Config, String>) {
+    let mut c = read(path).unwrap_or_default();
+    let before = (c.pipelines_driver.clone(), c.pipelines_cold_log);
+    c.pipelines_cold_log = log_seen;
+    if let Some(d) = driver {
+        c.pipelines_driver = d;
+    }
+    if (c.pipelines_driver.clone(), c.pipelines_cold_log) != before {
+        if let Ok(text) = serde_json::to_string_pretty(&c) {
+            if read(path).is_err() {
+                return;
+            }
+            let _ = settings::write_atomic(path, &text);
+        }
+    }
+}
+
 /// Runs ObeliskChamber.exe --build-pipelines (pipelines.rs); a finished build remembers the drivers it ran with.
 fn start_pipeline_build(app: &AppHandle, p: &setup::Paths, cfg: &Config, driver: Option<String>, force: bool, play_after: Option<bool>) -> Result<(), String> {
     let app2 = app.clone();
     let log_seen = pipelines::log_stamp(&p.game_dir);
     let remember = Box::new(move |st: &pipelines::BuildStatus| {
-        let mut c = load_config(&app2);
-        let before = (c.pipelines_driver.clone(), c.pipelines_cold_log);
-        c.pipelines_cold_log = log_seen;
-        // a skipped build is resumed at the next Play (pipelines::reasons); one that ended (done, ready, or an error) is for these drivers
-        if let Some(d) = driver.filter(|_| st.state != "stopped") {
-            c.pipelines_driver = d;
-        }
-        if (c.pipelines_driver.clone(), c.pipelines_cold_log) != before {
-            if let (Ok(text), Ok(path)) = (serde_json::to_string_pretty(&c), config_path(&app2)) {
-                if read_config(&path).is_err() {
-                    return;   // it could not be read just now: c is the defaults, which must not replace it
-                }
-                let _ = settings::write_atomic(&path, &text);
-            }
+        if let Ok(path) = config_path(&app2) {
+            remember_pipeline(&path, driver.filter(|_| st.state != "stopped"), log_seen, read_config);
         }
     });
     pipelines::start(app, &p.exe(), &p.game_dir, &exe_dir(), &cfg.runner, force, play_after, remember)
@@ -1526,6 +1531,28 @@ mod tests {
     use super::page_url_ok;
 
     #[test]
+    fn a_transient_read_error_cannot_reset_settings_after_a_pipeline_build() {
+        use super::{read_config, remember_pipeline};
+        use std::fs;
+        let d = std::env::temp_dir().join(format!("oc-pipeline-config-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let path = d.join("launcher.json");
+        let original = r#"{"game_dir":"keep", "pipelines_driver":"old"}"#;
+        fs::write(&path, original).unwrap();
+        let first = std::cell::Cell::new(true);
+        remember_pipeline(&path, Some("new".into()), 42, |p| {
+            if first.replace(false) { Err("busy".into()) } else { read_config(p) }
+        });
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        remember_pipeline(&path, None, 42, read_config);
+        let saved = read_config(&path).unwrap();
+        assert_eq!(saved.game_dir, "keep");
+        assert_eq!(saved.pipelines_driver, "old");
+        assert_eq!(saved.pipelines_cold_log, 42);
+        let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
     fn a_broken_launcher_json_is_kept_before_defaults_stand_in() {
         use super::read_config;
         use std::fs;
@@ -1535,6 +1562,17 @@ mod tests {
         fs::write(&path, "{ \"game_dir\": ").unwrap();
         assert!(read_config(&path).is_ok());
         assert_eq!(fs::read_to_string(d.join("launcher.json.bad")).unwrap(), "{ \"game_dir\": ");
+        for i in 2..=9 {
+            let broken = format!("broken {i}");
+            fs::write(&path, &broken).unwrap();
+            assert!(read_config(&path).is_ok());
+            assert!(read_config(&path).is_ok());
+            assert_eq!(fs::read_to_string(d.join(format!("launcher.json.bad{i}"))).unwrap(), broken);
+        }
+        fs::write(&path, "tenth").unwrap();
+        assert!(read_config(&path).is_err());
+        assert_eq!(fs::read_to_string(d.join("launcher.json.bad")).unwrap(), "{ \"game_dir\": ");
+        assert_eq!(fs::read_to_string(d.join("launcher.json.bad9")).unwrap(), "broken 9");
         // there but unreadable (a folder in its place): an error, so nothing is written over it
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();

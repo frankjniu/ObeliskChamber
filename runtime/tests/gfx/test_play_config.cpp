@@ -890,6 +890,15 @@ NXTEST(bad_copy_does_not_replace_an_earlier_one) {
     CHECK_EQ(keep_bad_copy(path), path + ".bad");   // the same text again: no new copy
     write_file(dir / "settings.ini", "second");
     CHECK_EQ(keep_bad_copy(path), path + ".bad2");
+    for (int i = 3; i <= 9; ++i) {
+        write_file(dir / "settings.ini", std::to_string(i));
+        CHECK_EQ(keep_bad_copy(path), path + ".bad" + std::to_string(i));
+    }
+    write_file(dir / "settings.ini", "tenth");
+    CHECK(keep_bad_copy(path).empty());
+    CHECK_EQ(std::filesystem::file_size(path + ".bad9"), std::uintmax_t(1));
+    write_file(dir / "settings.ini", "9");
+    CHECK_EQ(keep_bad_copy(path), path + ".bad9");
     std::error_code ec;
     CHECK_EQ(std::filesystem::file_size(path + ".bad", ec), std::uintmax_t(5));
     std::filesystem::remove_all(dir, ec);
