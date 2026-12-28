@@ -318,6 +318,50 @@ NXTEST(the_thread_reads_by_default) {
     CHECK(own::reading_mode() == own::ReadingMode::Off);
 }
 
+// The game's draw step presents on its only way out. What is read must be over then, whether the runtime can present or not; without the setting nothing waits.
+NXTEST(a_present_that_shows_nothing) {
+    nvn::register_all_impls();
+    const nvn::abi::Caller<void(NVNqueue*, NVNwindow*, int)> present(nvn::proc_address("nvnQueuePresentTexture"));
+    for (const bool on : {true, false}) {
+        config_set("gfx", "own_renderer", "true");
+        config_set("gfx", "own_reading_thread", on ? "true" : "false");
+        own::configure();
+        CHECK(own::reading_mode() == (on ? own::ReadingMode::Thread : own::ReadingMode::Off));
+        for (const bool throws : {false, true}) {    // the present returns early in any case: it has no queue
+            Gate gate;
+            const auto r = own::start_reading([&](own::Reading&) {
+                own::publish(world(2));
+                gate.pass();
+                if (throws) throw std::bad_alloc();
+            });
+            gate.reached.wait(false);
+            present(nullptr, nullptr, 0);
+            CHECK_EQ(r->over.load(), on);
+            CHECK_EQ(gate.open.load(), on);  // off: nobody waited, and the reading is still held
+            gate.release();
+            own::finish_readings(false);
+            CHECK_EQ(r->scene.world != nullptr, !throws);
+            const auto next = own::start_reading([](own::Reading&) { own::publish(world(3)); });
+            own::finish_readings(false);
+            CHECK(next->scene.world != nullptr);
+        }
+    }
+    config_set("gfx", "own_reading_check", "true");
+    own::configure();
+    CHECK(own::reading_mode() == own::ReadingMode::Check);
+    config_set("gfx", "own_reading_thread", "true");
+    own::configure();
+    CHECK(own::reading_mode() == own::ReadingMode::Check);   // the test goes before the thread
+    config_set("gfx", "own_snapshot", "x");  // the game's thread reads, or the snapshot would be of another moment
+    own::configure();
+    CHECK(own::reading_mode() == own::ReadingMode::Off);
+    config_set("gfx", "own_snapshot", "");
+    config_set("gfx", "own_reading_check", "false");
+    config_set("gfx", "own_renderer", "false");
+    own::configure();
+    CHECK(own::reading_mode() == own::ReadingMode::Off);
+}
+
 // A scene that is read a second time to compare the two says nothing new of its view: else the picture after it would start anew once more.
 NXTEST(marks_of_a_second_reading) {
     constexpr uint64_t kView = 0x7001;

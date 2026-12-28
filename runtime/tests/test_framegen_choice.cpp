@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Whose depth and motion frame generation gets (src/gfx/extras/framegen_choice.h), frame by frame.
 #include "../src/gfx/extras/framegen_choice.h"
+#include "../src/gfx/nvn/nvn_memo_list.h"
 #include "../src/gfx/nvn/nvn_proven.h"
 
 #include "test_framework.h"
@@ -157,6 +158,29 @@ NXTEST(proven_completion) {
     q.failed(10);
     for (uint32_t i = 0; i < 20; ++i) CHECK(!image.present(true, 9 + i, q.done(10)));
     CHECK(image.present(true, 30, q.done(12)));
+}
+
+// Whose compute steps are skipped, and with which renderer.
+NXTEST(memo_list) {
+    using nxrt::nvn::be::MemoList;
+    const auto read = [](std::string_view v) { return MemoList::read(v, "13a045cc, 7419dc86"); };
+    for (const char* v : {"auto", "Auto", " auto ", "", "1", "on", "TRUE", "yes"}) {
+        const MemoList l = read(v);
+        CHECK(l.with_ours && l.ignored.empty());
+        CHECK_EQ(l.prefixes.size(), 2ull);
+        CHECK(l.holds("7419dc8600112233", true) && !l.holds("7419dc8600112233", false));   // not with the game's renderer
+        CHECK(!l.holds("1111111100112233", true));
+    }
+    for (const char* v : {"0", "off", "False", "no"}) {
+        const MemoList l = read(v);
+        CHECK(l.prefixes.empty() && l.ignored.empty());
+        CHECK(!l.holds("13a045cc00112233", true) && !l.holds("13a045cc00112233", false));
+    }
+    const MemoList l = read("7419DC86;abcdef12, 1 13a045cg");
+    CHECK(!l.with_ours);
+    CHECK_EQ(l.prefixes.size(), 2ull);
+    CHECK_EQ(l.ignored.size(), 2ull);                 // too short, and no such digit
+    CHECK(l.holds("7419dc8600112233", false) && l.holds("abcdef1200112233", true) && !l.holds("13a045cc00112233", true));
 }
 
 NXTEST(left_out) {

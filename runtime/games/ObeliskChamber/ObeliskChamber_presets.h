@@ -34,16 +34,47 @@
 #include <cstdlib>
 #include <string>
 
+#include "ObeliskChamber_build.h"
 #include "nxrt/config.h"
 #include "nxrt/platform.h"
+#include "nxrt/own_scene.h"
 
 namespace nxrt::games::ObeliskChamber {
 
-// Restore Defaults also saves what an environment variable hides until the next start.
+// Comparing pictures does not change the renderer or the settings it accepts.
+inline const char* scene_view_note() {
+    if (const char* problem = own::start_problem()) return problem;
+    return own::enabled() && !own::wanted() ? "The comparison view shows Game. Switch back to {renderer} to see glow changes." : nullptr;
+}
+
+inline const char* scene_setting_reason(std::string_view key) {
+    const char* problem = own::start_problem();
+    const bool native = own::enabled() && !problem;
+    if (!native && key == "own_glow_width")
+        return problem ? problem : "Game sets glow width in pixels. Choose {renderer} and restart to adjust it.";
+    if (native && key == "reflections" && (!g_build.own || !own_addresses().draws_water_reflections()))
+        return "{renderer} uses room reflections on this update. Nearby reflections need 1.2.0.";
+    if (native && key == "shading_rate") return "Scene shading rate only affects Game.";
+    return nullptr;
+}
+
+// Restore Defaults also prepares the renderer that will run after a restart.
 enum class OptionReset { SaveOnly, Apply };
 inline OptionReset option_reset(const char* section, const char* key) {
     if (std::string_view(config_source(section, key)) == "env") return OptionReset::SaveOnly;
-    return OptionReset::Apply;
+    return scene_setting_reason(key) ? OptionReset::SaveOnly : OptionReset::Apply;
+}
+
+inline void apply_glow() {
+    own::set_glow_as_drawn(own::configured_glow_as_drawn());
+}
+
+// A memory retry reuses the current glow width without reloading the ini. An override keeps the running value.
+template<class Write>
+inline bool save_option_default(const char* section, const char* key, const char* value, Write write) {
+    if (!write(section, key, value)) return false;
+    if (std::string_view(key) == "own_glow_width" && std::string_view(config_source(section, key)) != "env") apply_glow();
+    return true;
 }
 
 struct GraphicsPreset {
@@ -107,6 +138,7 @@ inline bool same_ratio(const std::string& a, const char* b) {
 
 // The preset ObeliskChamber.ini holds now, -1 for none (Custom).
 inline int graphics_preset_current() {
+    const bool skip_reflections = scene_setting_reason("reflections") != nullptr;
     const std::string ratio = config_get_str("fefw", "render_ratio", "0");
     const std::string shadow = config_get_str("fefw", "shadow_size", "0");
     const std::string quality = config_get_str("fefw", "quality", "console");
@@ -115,7 +147,7 @@ inline int graphics_preset_current() {
     for (int i = 0; i < kGraphicsPresetCount; ++i) {
         const GraphicsPreset& p = kGraphicsPresets[i];
         if (preset_detail::same_ratio(ratio, p.render_ratio) && preset_detail::same_number(shadow, p.shadow_size) &&
-            preset_detail::same_text(quality, p.quality) && preset_detail::same_text(refl, p.reflections) &&
+            preset_detail::same_text(quality, p.quality) && (skip_reflections || preset_detail::same_text(refl, p.reflections)) &&
             preset_detail::same_bool(ao, p.ambient_occlusion) && preset_detail::same_text(crowd, p.crowd_detail) &&
             preset_detail::same_text(scenery, p.scenery_detail))
             return i;

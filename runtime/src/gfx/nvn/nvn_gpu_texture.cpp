@@ -110,6 +110,7 @@ struct TexGpu {
     bool uploaded = false;                              // the image holds the storage's content (or the black fallback)
     bool gpu_written = false;                           // rendered by the GPU since the CPU last wrote the storage
     uint64_t write_gen = 0;                             // [nvn] compute_memo: bumped by every write except those of memoised dispatches
+    uint64_t landed = 0;                                // ... and those of tex_copy_buffer_regions, which are counted here: write_gen also says which upload is wanted
     bool presented = false;                             // also read by the renderer, outside the NVN submission timeline
     float scale = 1.0f;                                 // resolution scale: base is the NVN size times this ([gfx] render_scale, render targets only)
     bool scale_blocked = false;                         // was scaled, brought back to 1 (bound as a storage image, or paired with an unscaled target)
@@ -1288,7 +1289,8 @@ bool g_pending = false;                 // a present happened: dynres_host_frame
 bool g_fresh = false;                   // targets became scene targets at the last present
 std::vector<Ref<Texture>> g_before;     // targets first seen this frame before its evaluation, not classified yet
 uint32_t g_scene_n = 0, g_output_n = 0;
-std::atomic<bool> g_live{false};         // dynres_enable ran: the host path is live (read on the render thread and the main thread)
+std::atomic<bool> g_live{false};         // dynres_enable chose the host path (read on the render thread and the main thread)
+std::atomic<bool> g_next{false};         // ... later, instead of the game's rebuilds: dynres_tick goes over to it
 // [nvn] dynres_host (render thread)
 std::vector<Ref<Texture>> g_prep;       // scene targets still to look at for spare images
 size_t g_prep_i = 0;
@@ -2085,13 +2087,14 @@ float render_scale() { return render_scale_now(); }
 
 bool scale_in_use() { return dynhost::g_ever || render_scale_now() != 1.0f; }
 
+void scale_used() { dynhost::g_ever = true; }
+
 bool tex_dyn_scene(Texture* t) { return dynres_host_on() && t && t->gpu && !t->gpu->failed && t->gpu->dyn_class == 1; }
 
 bool dynres_host_on() {
     // from the first dynres_enable on (at start with [nvn] dynres, or when the game module turns it on from the menu after its render size
     // is cut): before that, players with dynamic resolution off run none of this
-    static const bool cfg = nxrt::config_get_bool("nvn", "dynres_host", true);
-    return cfg && dynhost::g_live.load(std::memory_order_relaxed);
+    return dynhost::g_live.load(std::memory_order_relaxed);
 }
 
 // [nvn] dynres_host: images for the neighbouring scales are made ahead, a few per present, and the image a step leaves is kept, so a
@@ -2311,17 +2314,23 @@ void dynres_host_prepare() {
     }
 }
 
-void dynres_enable(void (*apply)(float scale)) {
-    if (!apply || dynres::g_apply.exchange(apply)) return;
+static void dynres_host_start() {
     dynhost::g_live.store(true, std::memory_order_relaxed);
-    if (dynres_host_on()) {
-        gfx::tuning().dynres_host_scale.store(1.0f, std::memory_order_relaxed);   // the upscaler: host dynres at full size
-        gfx::tuning().dynres_host_one_mode.store(true, std::memory_order_relaxed);
+    gfx::tuning().dynres_host_scale.store(1.0f, std::memory_order_relaxed);   // the upscaler: host dynres at full size
+    gfx::tuning().dynres_host_one_mode.store(dynres::g_on.load(std::memory_order_relaxed), std::memory_order_relaxed);
+}
+void dynres_enable(void (*apply)(float scale), bool host) {
+    if (!apply) return;
+    if (dynres::g_apply.exchange(apply)) {
+        // It ran with the game's rebuilds for the Native renderer, which turned out not to start. The other direction does not happen in a session.
+        if (host && !dynres_host_on()) dynhost::g_next.store(true, std::memory_order_release);
+        return;
     }
+    if (host) dynres_host_start();
     NXLOG_I(kTag, "[dynres] on: target %.0f fps, lowest scale %.2f, least gain per step %.1f%%, steps of %.0f%%%s", dynres::target(),
             static_cast<double>(dynres::floor_scale()), dynres::min_gain(), static_cast<double>(dynres::kStep) * 100.0,
             dynres_host_on() ? "; the host scales the scene's targets with images for the neighbouring scales made ahead, DLSS keeps one mode"
-                             : "; [nvn] dynres_host off: the game rebuilds its targets at each step");
+                             : "; the game rebuilds its targets at each step (host scaling only works with the Game renderer)");
 }
 void dynres_on(bool on) {
     if (dynres::g_on.exchange(on) != on) NXLOG_I(kTag, "[dynres] %s (the menu)", on ? "on" : "off");
@@ -2332,11 +2341,32 @@ void dynres_set(double target_fps, double min_scale, double min_gain_pct) {
     if (min_scale > 0.0) dynres::g_min_x100.store(static_cast<int>(std::lround(min_scale * 100.0)));
     if (min_gain_pct >= 0.0) dynres::g_gain_x10.store(static_cast<int>(std::lround(min_gain_pct * 10.0)));
 }
+void dynres_reset_for_test() {
+    dynres::g_apply.store(nullptr);
+    dynres::g_on.store(true);
+    dynres::g_cur = 1.0f;
+    dynres::g_cur_x100.store(100);
+    dynres::g_ctl = dynres::Ctl();
+    dynhost::g_live.store(false);
+    dynhost::g_next.store(false);
+    gfx::tuning().dynres_host_scale.store(0.0f);
+    gfx::tuning().dynres_host_one_mode.store(false);
+}
 int dynres_scale_percent() { return dynres::active() ? dynres::g_cur_x100.load(std::memory_order_relaxed) : 0; }
 
 // Render thread, at the start of a submission (no pass open): counts presented frames into half-second windows for the controller.
 void dynres_tick(uint64_t presents) {
     resid_tick();      // the residency clock, once per submission
+    if (dynhost::g_next.load(std::memory_order_relaxed) && dynhost::g_next.exchange(false, std::memory_order_acquire)) {
+        if (dynres::g_cur != 1.0f) dynres::apply(1.0f);   // still the game's way: its targets get their size back
+        dynres::g_cur = 1.0f;
+        dynres::g_cur_x100.store(100, std::memory_order_relaxed);
+        dynres::g_ctl = dynres::Ctl();
+        dynres_host_start();
+        NXLOG_I(kTag, "[dynres] the host scales the scene's targets from now on, instead of rebuilds by the game");
+    }
+    // Also when the menu's switch and the line above came at the same time.
+    if (dynres_host_on()) gfx::tuning().dynres_host_one_mode.store(dynres::g_on.load(std::memory_order_relaxed), std::memory_order_relaxed);
     if (!dynres::active()) {
         // switched off in the menu: the configured render size comes back, and the controller starts afresh when it is switched on again
         if (auto fn = dynres::g_apply.load(std::memory_order_relaxed); fn && dynres::g_cur != 1.0f) {
@@ -3997,6 +4027,7 @@ bool tex_copy_buffer_regions(Texture* t, Frame& f, VkBuffer buf, const std::vect
             return false;
     }
     copy_regions_to_image(f, *g, buf, regions, false);
+    ++g->landed;
     return true;
 }
 
@@ -4078,6 +4109,7 @@ void tex_settle_layouts(bool dropped) noexcept {
             for (TexGpu* g : g_live_set)
                 if (g->layout_in == g_layouts_in) g->layout = g->layout_before;
         }
+        compute_memo_forget();                   // the dispatches in it never ran
         fill_again();
     }
     ++g_layouts_in;
@@ -4102,13 +4134,16 @@ void tex_sparse_before_copy(Texture* t, uint32_t layer, uint32_t level) {
 // [nvn] compute_memo (nvn_replay.cpp): every write to an image bumps its write generation, except the writes of the memoised dispatches
 // themselves (g_tex_write_quiet while one is recorded), so a memoised dispatch can tell that nothing else changed its inputs or outputs.
 bool g_tex_write_quiet = false;
+uint64_t g_memo_skipped = 0;
+uint64_t compute_memo_skipped() { return g_memo_skipped; }
+MemoCheck g_memo_check;
 void tex_note_write(Texture* t) {
     TexGpu* g = tex_or_null(t);
     if (g && !g_tex_write_quiet) ++g->write_gen;
 }
 uint64_t tex_write_gen(Texture* t) {
     const TexGpu* g = t ? t->gpu : nullptr;
-    return (g && !g->failed) ? g->write_gen : ~0ull;
+    return (g && !g->failed) ? g->write_gen + g->landed : ~0ull;   // both only grow
 }
 
 void tex_mark_gpu_written(Texture* t) {
@@ -4886,6 +4921,33 @@ int snapshot_record(Texture* t, Frame& fr) {
     g_snaps.push_back(std::move(s));
     g_gauge_texture_snapshots.add(1);
     return static_cast<int>(g_snaps.size()) - 1;
+}
+
+uint64_t tex_copy_out(Texture* t, uint32_t level, uint32_t layer, uint32_t layers, Frame& fr, gfx::Buffer* to) {
+    TexGpu* g = t ? t->gpu : nullptr;
+    VkImageAspectFlags aspect = 0;
+    const uint64_t bpp = g && !g->failed && g->layout != VK_IMAGE_LAYOUT_UNDEFINED && g->type != VK_IMAGE_TYPE_3D ? dump_bpp(g->format, &aspect) : 0;
+    if (!bpp) return 0;
+    const VkExtent3D e = level_extent(g->base, level);
+    const uint64_t size = bpp * e.width * e.height * layers;
+    if (device().create_buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, gfx::MemoryUse::Readback, to, "nvn memo check") != VK_SUCCESS) return 0;
+    const VkImageLayout prev = g->layout;
+    move_layout(fr, *g, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkBufferImageCopy r = {};
+    r.imageSubresource = {aspect, level, layer, layers};
+    r.imageExtent = {e.width, e.height, 1};
+    vkCmdCopyImageToBuffer(fr.cb, g->img.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to->buffer, 1, &r);
+    VkMemoryBarrier2 b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};   // the processor reads it once the submission is over
+    b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    b.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+    b.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    VkDependencyInfo di = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.memoryBarrierCount = 1;
+    di.pMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(fr.cb, &di);
+    move_layout(fr, *g, prev);
+    return size;
 }
 
 // A block-compressed image: every level and layer, copied as blocks (for comparing what the GPU holds with trace_dump_prepared's data).

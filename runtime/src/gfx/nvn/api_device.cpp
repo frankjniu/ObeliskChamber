@@ -36,6 +36,9 @@
 #include "nvn_impl.h"
 #include "nxrt/gauge.h"
 #include "nxrt/log.h"
+#include "nxrt/own_reading.h"
+#include "nxrt/own_scene.h"
+#include "nxrt/own_takeover.h"
 
 namespace nxrt::nvn {
 namespace {
@@ -298,6 +301,7 @@ bool nvn2_sync_scope() {
 
 // Shared by nvnWindowAcquireTexture and nvnQueueAcquireTexture (the queue variant passes no sync object).
 NVNwindowAcquireTextureResult acquire_texture(be::Window* w, NVNsync* sync, int* index) {
+    if (own::draw_step_logged()) own::draw_step(false);
     if (!w) return NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_NATIVE_ERROR;
     std::lock_guard<std::mutex> lk(w->lock);
     const int total = static_cast<int>(w->textures.size());
@@ -313,7 +317,16 @@ NVNwindowAcquireTextureResult acquire_texture(be::Window* w, NVNsync* sync, int*
     return NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS;
 }
 
+// The end of the game's draw step, which presents on its only way out. What reads the game's scene beside it must be over, whether there is a picture or not.
+struct DrawStepEnd {
+    ~DrawStepEnd() {
+        if (own::reading_mode() != own::ReadingMode::Off) own::finish_readings(true);
+        if (own::draw_step_logged()) own::draw_step(true);
+    }
+};
+
 void nvnQueuePresentTexture(NVNqueue* queue, NVNwindow* window, int index) {
+    const DrawStepEnd end;
     if (!be::host_of<be::Queue>(queue)) return;
     be::Window* w = be::host_of<be::Window>(window);
     if (!w) return;
@@ -323,6 +336,7 @@ void nvnQueuePresentTexture(NVNqueue* queue, NVNwindow* window, int index) {
     }
     if (index < 4) w->present_serial[index].store(be::gpu::last_serial());
     be::gpu::present(w, index);
+    if (own::enabled()) own::frame_asked();
 }
 
 NVNqueueAcquireTextureResult nvnQueueAcquireTexture(NVNqueue* queue, NVNwindow* window, int* index) {

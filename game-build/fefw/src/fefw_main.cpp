@@ -912,6 +912,14 @@ int fefw_run(int argc, char** argv) {
             main_nso.c_str(), romfs.c_str());
     NXLOG_I("boot", "main build ID: %s (%s)%s%s", main_bid.empty() ? "(cannot be read)" : main_bid.c_str(), mb ? mb->version : "not a supported update",
             g_lifted_build.empty() ? "" : "; the game code is built for ", g_lifted_build.empty() ? "" : g_lifted_build.c_str());
+    if (nxrt::config_get_bool("gfx", "own_renderer", false) || nxrt::config_get_bool("gfx", "own_step_log", false)) {
+        if (!nxrt::emitted_hooks_supplied())
+            NXLOG_I("boot", "No Native hook record in this build");
+        else if (const auto count = nxrt::emitted_hooks_count())
+            NXLOG_I("boot", "Native renderer hooks verified: %zu", count);
+        else
+            NXLOG_I("boot", "Native renderer hooks unavailable: %s", nxrt::emitted_hooks_reason().c_str());
+    }
     // a folder, or a .nup package served as the RomFS image; without either the game aborts in its first fs call (issue 142)
     if (!dir_exists(romfs) && !file_exists(romfs)) die_romfs(romfs);
     nxrt::services::start_romfs_prescan();   // [fs] prescan: the folder trees are read while the window and the Vulkan device are made

@@ -37,6 +37,8 @@ const game::Info& full_info();     // ObeliskChamber_game.cpp
 
 // ObeliskChamber_play.cpp
 void play_install(uint64_t base, play::GameHost* host, const play::Settings& s);
+void own_scene_install(uint64_t base);
+void own_scene_check();   // once the lifted functions have been registered
 void play_remove();
 // The game's clock against real time over the last few seconds (sampled once a second) and the frame-rate options read at start.
 struct ClockInfo {
@@ -114,6 +116,8 @@ private:
     std::atomic<int> enabled{-1};
 };
 void res_install(uint64_t base);
+void res_dynres_install();           // after the scene hooks have been accepted or refused
+void res_keep_depth_pass();          // the scene's early depth pass runs in every render config, also in the smaller ones that leave it out. After res_install, before the game asks for its scale
 // Both menus request changes. Only res_frame writes to the game.
 void res_live_apply(bool force);     // [fefw] render_ratio, shadow_size, quality were written; force: rebuild though the size is the same
 void res_frame();                    // main thread: pending dynamic steps and the second half of a forced rebuild
@@ -122,10 +126,13 @@ void play_set_rate(int fps);         // 30, 60, 120 or 240 (testing)
 void play_set_smooth(int mode);      // -1 auto, 0 off, 1 on
 // The render-target pool's allocator was given room past the pool ([fefw] rt_pool_overflow_mb): renders above half of a 2160p output fit.
 bool res_rt_pool_extended();
+bool res_host_scaling();
+void res_session_for_test(uint64_t base, bool depth_pass);   // the game's main is at base and nothing was changed in it yet. 0: there is none
+bool res_rebuild_steps();
 // Next start, including the pool limit and the host dynamic resolution cut. Zero output means the game picks a profile.
 struct RenderSize {
     int output_w = 0, output_h = 0, render_w = 0, render_h = 0;
-    bool capped = false;
+    bool capped = false, mismatch = false, host = false;
 };
 RenderSize res_preview(bool extended);
 // ObeliskChamber_crowd.cpp: [fefw] npc_distance scales the hub crowd's NPC model limit, display distance and draw budget (1 = the game's own:
