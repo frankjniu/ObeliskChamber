@@ -186,6 +186,7 @@ struct Rig {
 
 bool bring_up(Rig& r) {
     no_cache();
+    config_set("gfx", "texture_detail", "full");   // the tests read every level back: "auto" leaves the largest out on a card under 9 GiB
     DeviceDesc dd;
     dd.validation = 1;
     dd.headless = 1;
@@ -1198,6 +1199,200 @@ NXTEST(shutdown_detaches_live_textures_from_freed_images) {
         teardown(r);
     }
     be::texture_registry_remove(a.t.get());
+}
+
+// Textures over the same memory share one image. One that joins when the CPU wrote the memory since brings that in, whichever of them it was that
+// had been used before. One that joins an image that is current uploads nothing, though others may still have the mark of the write.
+NXTEST(a_texture_that_joins_an_image_sees_the_last_write) {
+    Rig r;
+    REQUIRE(bring_up(r));
+    {
+        const TextureBuilderInfo b = info(NVN_TEXTURE_TARGET_2D, 64, 64, 1, 1, NVN_FORMAT_RGBA8);
+        Tex a;
+        REQUIRE(make_tex(a, b));
+        std::vector<Tex> all(8);
+        for (Tex& x : all) {
+            REQUIRE(make_tex(x, b));
+            x.t->mem = a.mem.data();
+        }
+        const auto live = [](Tex& x) { be::texture_registry_add(x.t.get()); return x.t.get(); };
+        const auto gone = [](Tex& x) {                   // finalized
+            x.t->destroyed.store(true);
+            gpu::release_texture_gpu(x.t.get());
+            be::texture_registry_remove(x.t.get());
+        };
+        const auto write = [&](uint32_t seed) {
+            fill_random(a.lin, seed);
+            tile_into_storage(a);
+            be::textures_cpu_wrote(a.mem.data(), a.mem.size());
+        };
+        const auto uploads = [&](Texture* t) {           // of its next use, after which the image has what the CPU wrote last
+            uint64_t n0 = 0, n1 = 0;
+            gpu::run_on_render_thread([&] { n0 = gpu::tex_stats().uploads; });
+            gpu::run_frame_sync([&](Frame& f) { gpu::tex_ensure_current(t, f); });
+            gpu::run_on_render_thread([&] { n1 = gpu::tex_stats().uploads; });
+            std::vector<uint8_t> got;
+            CHECK(read_back(*r.dev, t, a.L, got));
+            CHECK(first_diff(got, a.lin) < 0);
+            return n1 - n0;
+        };
+        write(1);
+        CHECK_EQ(uploads(live(a)), 1ull);
+        CHECK_EQ(uploads(live(all[0])), 0ull);
+        CHECK(all[0].t->gpu == a.t->gpu);
+        write(2);
+        CHECK_EQ(uploads(live(all[1])), 1ull);           // the two before have not looked
+        CHECK(a.t->cpu_dirty.load() && all[0].t->cpu_dirty.load());
+        CHECK_EQ(uploads(live(all[2])), 0ull);
+        CHECK_EQ(uploads(live(all[3])), 0ull);
+        for (int i : {1, 2, 3}) gone(all[i]);            // those that had looked
+        CHECK_EQ(uploads(live(all[4])), 0ull);
+        write(4);                                        // and the next write is seen again
+        gone(all[4]);
+        Tex next[3];
+        for (Tex& x : next) {
+            REQUIRE(make_tex(x, b));
+            x.t->mem = a.mem.data();
+        }
+        CHECK_EQ(uploads(live(next[0])), 1ull);
+        gone(next[0]);
+        CHECK_EQ(uploads(live(next[1])), 0ull);
+        gone(all[0]);                                    // a is left, which has not looked, and next[1], which has
+        gone(next[1]);
+        CHECK_EQ(uploads(live(next[2])), 0ull);
+        gone(next[2]);
+        CHECK_EQ(uploads(a.t.get()), 1ull);
+        CHECK_EQ(uploads(live(all[6])), 0ull);
+        // Finalized ones that are still drawn borrow the image: the first brings the write in for the others.
+        write(3);
+        gone(all[5]);
+        gone(all[7]);
+        CHECK_EQ(uploads(all[5].t.get()), 1ull);
+        CHECK_EQ(uploads(all[7].t.get()), 0ull);
+        CHECK(all[5].t->gpu && all[5].t->gpu == a.t->gpu && all[7].t->gpu == a.t->gpu);
+        // What the card drew after the write is newer than the memory for one that joins as well.
+        gpu::run_on_render_thread([&] { gpu::tex_mark_gpu_written(a.t.get()); });
+        gone(all[6]);
+        Tex late;
+        REQUIRE(make_tex(late, b));
+        late.t->mem = a.mem.data();
+        CHECK_EQ(uploads(live(late)), 0ull);
+        gone(late);
+        gone(a);
+    }
+    teardown(r);
+}
+
+// A scaled target never takes anything from memory. After a CPU write there what was drawn into it stays, for a texture that joins it and for the one that
+// it was drawn through.
+NXTEST(a_scaled_target_keeps_what_was_drawn) {
+    Rig r;
+    REQUIRE(bring_up(r));
+    {
+        const TextureBuilderInfo b = info(NVN_TEXTURE_TARGET_2D, 64, 64, 1, 1, NVN_FORMAT_RGBA8);
+        Tex a, z;
+        REQUIRE(make_tex(a, b) && make_tex(z, b));
+        z.t->mem = a.mem.data();
+        Texture* t = a.t.get();
+        be::texture_registry_add(t);
+        gpu::run_frame_sync([&](Frame& f) {
+            CHECK(gpu::tex_gpu_scaled(t, 2.0f));
+            gpu::tex_transition(t, f, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            const VkClearColorValue white = {{1, 1, 1, 1}};
+            const VkImageSubresourceRange range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdClearColorImage(f.cb, gpu::tex_image(t), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &white, 1, &range);
+            gpu::tex_transition(t, f, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            gpu::tex_mark_gpu_written(t);
+        });
+        gpu::run_on_render_thread([&] { CHECK(gpu::tex_scale(t) == 2.0f); });
+        be::textures_cpu_wrote(a.mem.data(), a.mem.size());
+        CHECK(t->cpu_dirty.load());
+        be::texture_registry_add(z.t.get());
+        const std::vector<uint8_t> white(a.lin.size(), 255);
+        for (Texture* x : {z.t.get(), t}) {
+            gpu::run_frame_sync([&](Frame& f) { gpu::tex_ensure_current(x, f); });
+            CHECK(x->gpu == t->gpu && !x->cpu_dirty.load());
+            std::vector<uint8_t> got;
+            CHECK(read_back(*r.dev, x, x == t ? a.L : z.L, got));
+            CHECK(first_diff(got, white) < 0);
+        }
+        for (Texture* x : {z.t.get(), t}) be::texture_registry_remove(x);
+    }
+    teardown(r);
+}
+
+// A texture gets a mark when the real content for its quick stand-in is ready. That is not a write: one that joins the image then puts no stand-in of its
+// own into it. A write is still seen, also one while the stand-in was made. When the one that the stand-in is of goes, its real content goes with it, and
+// one that joined brings that in itself.
+NXTEST(a_texture_that_joins_a_stand_in_makes_none) {
+    struct Restore {
+        ~Restore() { config_set("gfx", "astc_gpu", "auto"); }
+    } restore;
+    config_set("gfx", "astc_gpu", "off");
+    Rig r;
+    REQUIRE(bring_up(r));
+    namespace tp = nxrt::nvn::be::texprep;
+    {
+        const TextureBuilderInfo b = info(NVN_TEXTURE_TARGET_2D, 512, 512, 1, 10, NVN_FORMAT_RGBA_ASTC_8x8);
+        Tex x, y, z, w;
+        REQUIRE(make_tex(x, b) && make_tex(y, b) && make_tex(z, b) && make_tex(w, b));
+        y.t->mem = z.t->mem = w.t->mem = x.mem.data();
+        Texture* t = x.t.get();
+        if (!r.dev->features().bc || r.dev->features().astc_ldr || !tp::wants_provisional(t)) {
+            nxtest::skip("needs BC, no native ASTC and background preparation");
+            teardown(r);
+            return;
+        }
+        const auto uploads = [&](Texture* of) {
+            uint64_t n0 = 0, n1 = 0;
+            gpu::run_on_render_thread([&] { n0 = gpu::tex_stats().uploads; });
+            gpu::run_frame_sync([&](Frame& f) { gpu::tex_ensure_current(of, f); });
+            gpu::run_on_render_thread([&] { n1 = gpu::tex_stats().uploads; });
+            return n1 - n0;
+        };
+        const auto wrote = [&] { be::textures_cpu_wrote(x.mem.data(), x.mem.size()); };
+        be::texture_registry_add(t);
+        CHECK_EQ(uploads(t), 1ull);
+        tp::wait_idle_for_test();
+        CHECK(tp::standin_on_screen(t) && t->cpu_dirty.load());
+        be::texture_registry_add(y.t.get());
+        CHECK_EQ(uploads(y.t.get()), 0ull);
+        CHECK(y.t->gpu == t->gpu && !tp::standin_on_screen(y.t.get()));
+        CHECK_EQ(uploads(t), 1ull);
+        CHECK(!tp::standin_on_screen(t));
+        const auto gone = [](Texture* of) {              // finalized
+            of->destroyed.store(true);
+            gpu::release_texture_gpu(of);
+            be::texture_registry_remove(of);
+            gpu::run_on_render_thread([of] { CHECK(!of->gpu); });
+        };
+        gone(y.t.get());
+        wrote();
+        CHECK_EQ(uploads(t), 1ull);
+        tp::wait_idle_for_test();
+        CHECK(tp::standin_on_screen(t));
+        const uint32_t read = t->prep_gen.load();
+        wrote();
+        CHECK(!tp::standin_on_screen(t));
+        tp::provisional_uploaded(t, read);               // of what was there before that write
+        CHECK(!tp::standin_on_screen(t));
+        be::texture_registry_add(z.t.get());
+        gpu::run_on_render_thread([&] { CHECK(gpu::tex_gpu(z.t.get())); });
+        CHECK(z.t->gpu == t->gpu && z.t->cpu_dirty.load());
+        CHECK_EQ(uploads(z.t.get()), 1ull);
+        tp::wait_idle_for_test();
+        CHECK(tp::standin_on_screen(z.t.get()));
+        be::texture_registry_add(w.t.get());
+        CHECK_EQ(uploads(w.t.get()), 0ull);
+        gone(z.t.get());
+        CHECK_EQ(uploads(w.t.get()), 1ull);
+        tp::wait_idle_for_test();
+        uploads(w.t.get());
+        CHECK(!w.t->cpu_dirty.load() && !tp::standin_on_screen(w.t.get()) && w.t->gpu == t->gpu);
+        gpu::finish();
+        for (Texture* o : {w.t.get(), t}) be::texture_registry_remove(o);
+    }
+    teardown(r);
 }
 
 // ---- background preparation (S21, src/gfx/nvn/nvn_texprep.cpp) -------------------------------------------------------------

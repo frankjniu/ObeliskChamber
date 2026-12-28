@@ -5,6 +5,7 @@
 //   * an RGBA8 image ([gfx] astc_quality = uncompressed): the decode alone, compared byte for byte (mip levels, odd sizes, two footprints)
 //   * a BC7 image: the blocks read back, decoded with the reference decoder and held to a PSNR bound; opaque 4x4 blocks stay opaque
 //   * a texture over the budget: queued, shown as the CPU stand-in, then transcoded in bands by astc_gpu_pump over the next presents
+//   * one of two textures over an image finalized before its turn: the other one brings the content in
 //   * [nvn] gpu_standin_rows: a queued texture's compact stand-in puts the same blocks in the image as the whole-level one
 //   * [gfx] astc_gpu_cache = on: the blocks reach the cache folder, and a second texture with the same storage is served from that entry
 //     with the same blocks
@@ -258,6 +259,7 @@ bool bring_up(Rig& r, bool cache, const char* budget_ms = "8", const char* slow 
     config_set("gfx", "astc_gpu_cache", cache ? "on" : "off");
     config_set("gfx", "astc_gpu_ms", budget_ms);
     config_set("nvn", "astc_gpu_slow", slow);
+    config_set("gfx", "texture_detail", "full");   // the tests read every level back: "auto" leaves the largest out on a card under 9 GiB
     DeviceDesc dd;
     dd.validation = 1;
     dd.headless = 1;
@@ -643,6 +645,68 @@ NXTEST(encoded_blocks_reach_the_cache) {
             std::printf("    256x256, 9 levels: %zu cache file, second texture %s\n", files, got_a == got_b ? "identical from the entry" : "DIFFERS");
         } else {
             CHECK(false);
+        }
+    }
+    teardown(r);
+}
+
+// A texture that is finalized before its turn takes its transcode with it. Another one over the same image, which has only the stand-in or a part of the
+// bands by then, brings the content in itself.
+NXTEST(queued_texture_finalized_before_its_turn) {
+    Rig r;
+    if (!bring_up(r, false, "0.5", "400")) {
+        CHECK(false);
+        return;
+    }
+    if (gpu_path(r)) {
+        const std::vector<uint8_t> blocks = valid_blocks(8, 8, false, 37, false);
+        const auto make = [&](Tex& x) {
+            std::vector<std::vector<uint8_t>> expect;
+            return make_tex(x, NVN_TEXTURE_TARGET_2D, 512, 512, 1, 10, NVN_FORMAT_RGBA_ASTC_8x8) && fill_and_decode(x, blocks, expect);
+        };
+        const auto present = [] {
+            gpu::counters().presents.fetch_add(1);
+            gpu::run_frame_sync([](Frame& f) { gpu::astc_gpu_pump(f); });
+        };
+        const auto use = [](Texture* t) {                // as a draw does
+            gpu::run_frame_sync([&](Frame& f) { gpu::tex_ensure_current(t, f); });
+        };
+        const auto all_bands = [&](Texture* t) {
+            for (int i = 0; i < 5000 && gpu::astc_gpu_work(); ++i) {
+                present();
+                use(t);
+            }
+            CHECK(!gpu::astc_gpu_work());
+        };
+        const auto gone = [](Texture* t) {
+            t->destroyed.store(true);
+            gpu::release_texture_gpu(t);
+            be::texture_registry_remove(t);
+        };
+        std::vector<std::vector<uint8_t>> want;
+        Tex alone;
+        REQUIRE(make(alone));
+        use(alone.t.get());
+        all_bands(alone.t.get());
+        CHECK(read_image(*r.dev, alone.t.get(), alone.L, true, want));
+        for (int bands : {0, 2}) {
+            std::vector<std::vector<uint8_t>> got;
+            Tex z, w;
+            REQUIRE(make(z) && make(w));
+            w.t->mem = z.mem.data();
+            be::texture_registry_add(z.t.get());
+            use(z.t.get());
+            for (int i = 0; i < bands; ++i) present();
+            CHECK(gpu::astc_gpu_work());
+            be::texture_registry_add(w.t.get());
+            use(w.t.get());
+            CHECK(w.t->gpu && w.t->gpu == z.t->gpu && !w.t->cpu_dirty.load());
+            gone(z.t.get());
+            all_bands(w.t.get());
+            CHECK(read_image(*r.dev, w.t.get(), w.L, true, got));
+            CHECK(got == want);
+            gone(w.t.get());
+            gpu::finish();
         }
     }
     teardown(r);

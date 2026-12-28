@@ -1744,6 +1744,7 @@ void async_land(Frame& f) {
             }
         } else {
             ++s.n_stale;
+            if (c.last) tex_transcode_given_up(t, c.image);   // else the rest of it is in the queue, or lands later
         }
         if (copied && c.last) {
             ++s.n_tex;
@@ -1896,6 +1897,7 @@ void astc_gpu_pump(Frame& f) {
         Texture* t = w.t.get();
         const bool live = !t->destroyed.load() && t->prep_gen.load(std::memory_order_acquire) == w.gen && w.image && tex_gpu_image_id(t) == w.image && tex_vk_format(t) == w.prep.format;
         if (!live) {                       // finalized, written again (the new content comes the usual way) or its image was made again
+            tex_transcode_given_up(t, w.image);
             drop_work(w);
             s.q.pop_front();
             ++s.n_stale;
