@@ -189,7 +189,7 @@ public:
         append(op, &payload, sizeof(P), blob, blob_size);
     }
     void emit_empty(Op op) { append(op, nullptr, 0, nullptr, 0); }
-    void hold(Obj* o) { if (o) { o->ref(); held.emplace_back(o); } }
+    void hold(Obj* o) { if (o) held.push_back(Ref<Obj>((o->ref(), o))); }   // the reference goes with it where there is no room for one more
     void reset() { bytes.clear(); held.clear(); fenced.clear(); record_count = draw_count = 0; handle = 0; }
 
 private:
@@ -278,6 +278,8 @@ inline bool is_overflow_addr(uint64_t a) { return a >= kOverflowAddrBase; }
 // the command buffer is finalized (nvn_cmd_handles.cpp).
 uint64_t handle_register(Ref<CmdList> list);
 Ref<CmdList> handle_lookup(uint64_t handle);
+
+inline constexpr int kMaxCallDepth = 8;
 void handle_release(uint64_t handle);            // the game finalized the handle (nvnDeviceFinalizeCommandHandle)
 void handle_release_unbacked(uint64_t handle);   // drops the handle only when its list has no region in the game's command memory
 void handles_release_pool(const MemoryPool* pool);

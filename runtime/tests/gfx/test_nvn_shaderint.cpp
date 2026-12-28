@@ -7,8 +7,11 @@
 //   graphics push constants reach bank 24 at the pushed offset, keep the other bytes and persist across command buffers;
 //   a compute shader with 28 push words finds its storage buffer after them and reads the pushed words and the work-group counts in c[0];
 //   a fragment shader samples the texture pool by handle through the 2D and the cube array, before and after an id is registered again,
-//   and gets the dummy for a texture finalized while still registered.
+//   and gets the dummy for a texture finalized while still registered;
+//   a render target the pool samples is moved to its sampled layout again when the commands that moved it were dropped.
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -18,6 +21,8 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "nvn_app.h"
@@ -722,6 +727,89 @@ NXTEST(pool_arrays_sample_by_handle) {
         write(176); sample(176);
         api.nvnTextureFinalize(watched->obj.get());
     }
+    CHECK_EQ(app.validation().errors, 0ull);
+}
+
+
+namespace {
+PFN_vkEndCommandBuffer g_whole_end;
+PFN_vkCmdCopyImageToBuffer g_whole_copy;
+std::atomic<VkCommandBuffer> g_whole_picture{VK_NULL_HANDLE};   // the commands that copy the picture out
+}  // namespace
+
+// A render target that dropped commands moved to its sampled layout is not in that layout. The pool had seen it ready in them and must look at it
+// again, or the next draw samples it as the attachment it still is.
+NXTEST(pool_arrays_move_a_target_again_after_a_dropped_submission) {
+    REQUIRE(cache_ready());
+    App app;
+    App::Opts o;
+    o.width = kW;
+    o.height = kH;
+    REQUIRE_WHY(app.init(o), app.error.c_str());
+    App::ShaderBlob vs = blob(vs_block(), "vertex"), fs = blob(pool_fs_block(), "fragment");
+    auto prog = app.make_program({&vs, &fs});
+    auto cube = make_cube(app);
+    auto rt = app.make_texture_2d(NVN_FORMAT_RGBA8, kW, kH, 0, 1, false);
+    auto target = app.make_texture_2d(NVN_FORMAT_RGBA8, kW, kH, 0, 1, false);
+    REQUIRE(prog && cube && rt && target);
+    auto& api = app.api;
+    fill(*cube, 32, 0, 0);
+    api.nvnTexturePoolRegisterTexture(app.tex_pool.get(), 12, cube->obj.get(), nullptr);
+    api.nvnTexturePoolRegisterTexture(app.tex_pool.get(), 9, target->obj.get(), nullptr);
+    Texture* t = host_of<Texture>(target->obj.get());
+    const int smp = app.make_nearest_sampler();
+    const App::Buf ub = app.make_buffer(256);
+    uint32_t* handles = reinterpret_cast<uint32_t*>(ub.ptr);
+    handles[0] = static_cast<uint32_t>(app.texture_handle(9, smp));
+    handles[1] = static_cast<uint32_t>(app.texture_handle(12, smp));
+    const App::Buf out = app.make_buffer(static_cast<size_t>(kW) * kH * 4);
+    const auto frame = [&] {                             // the target plus the cube's (32, 0, 0), drawn twice: the pool sees at the second draw what the first moved
+        return render(app, prog.get(), *rt, out, [&](NVNcommandBuffer* c) {
+            api.nvnCommandBufferSetTexturePool(c, app.tex_pool.get());
+            api.nvnCommandBufferSetSamplerPool(c, app.smp_pool.get());
+            api.nvnCommandBufferBindUniformBuffer(c, NVN_SHADER_STAGE_FRAGMENT, 0, ub.address, 256);
+            api.nvnCommandBufferDrawArrays(c, NVN_DRAW_PRIMITIVE_TRIANGLES, 0, 3);
+        });
+    };
+    const auto clear = [&](float g, float b) {
+        auto cb = app.make_cmdbuf();
+        REQUIRE(cb != nullptr);
+        NVNcommandBuffer* c = cb->obj.get();
+        NVNtexture* to = target->obj.get();
+        const float colour[4] = {0.0f, g, b, 1.0f};
+        api.nvnCommandBufferBeginRecording(c);
+        api.nvnCommandBufferSetRenderTargets(c, 1, &to, nullptr, nullptr, nullptr);
+        api.nvnCommandBufferSetScissor(c, 0, 0, kW, kH);
+        api.nvnCommandBufferClearColor(c, 0, colour, NVN_CLEAR_COLOR_MASK_RGBA);
+        app.end_and_submit(*cb);
+        app.finish();
+    };
+    clear(1, 0);
+    for (int i = 0; i < 500 && frame()[0] != 32; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));   // the first pipeline may still be made
+    CHECK(all_pixels(frame(), 32, 255, 0, -1, 1, "the target, green"));
+    const VkImageLayout sampled = gpu::tex_sampled_layout(t);
+    CHECK_EQ(static_cast<int>(gpu::tex_layout(t)), static_cast<int>(sampled));
+    clear(0, 1);
+    const VkImageLayout drawn = gpu::tex_layout(t);
+    CHECK(drawn != sampled);
+    g_whole_picture = VK_NULL_HANDLE;
+    g_whole_copy = std::exchange(vkCmdCopyImageToBuffer,
+                                 [](VkCommandBuffer cb, VkImage i, VkImageLayout l, VkBuffer b, uint32_t n, const VkBufferImageCopy* r) {
+                                     g_whole_picture = cb;
+                                     g_whole_copy(cb, i, l, b, n, r);
+                                 });
+    g_whole_end = std::exchange(vkEndCommandBuffer, [](VkCommandBuffer cb) -> VkResult {
+        const VkResult r = g_whole_end(cb);              // so that validation knows it as ended
+        VkCommandBuffer picture = cb;
+        return g_whole_picture.compare_exchange_strong(picture, VK_NULL_HANDLE) ? VK_ERROR_OUT_OF_HOST_MEMORY : r;   // once
+    });
+    frame();
+    vkEndCommandBuffer = g_whole_end;
+    vkCmdCopyImageToBuffer = g_whole_copy;
+    CHECK_EQ(static_cast<int>(gpu::tex_layout(t)), static_cast<int>(drawn));      // the move never happened
+    CHECK(all_pixels(frame(), 32, 0, 255, -1, 1, "the target, blue"));
+    CHECK_EQ(static_cast<int>(gpu::tex_layout(t)), static_cast<int>(sampled));    // and is made for the draw that samples it
+    app.finish();
     CHECK_EQ(app.validation().errors, 0ull);
 }
 

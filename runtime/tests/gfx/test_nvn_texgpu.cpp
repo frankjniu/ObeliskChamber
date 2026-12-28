@@ -18,6 +18,7 @@
 #include <mutex>
 #include <random>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -35,6 +36,8 @@
 #include "nxrt/gfx.h"
 #include "nxrt/gfx_tuning.h"
 #include "tegra_tiling.h"
+#include "texture_upload_readiness.h"
+#include <tuple>
 #include "test_framework.h"
 NXTEST_GROUP(gfx_nvn_texgpu)
 
@@ -459,6 +462,56 @@ NXTEST(color_target_transitions) {
         });
         CHECK_EQ(after_first, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         CHECK_EQ(after_back, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+    teardown(r);
+}
+
+// Barriers of a recording that is thrown away never happen: the layouts are the ones from before it, but not from before a part of it that
+// was already handed to the GPU. The validation of the next use would say so too.
+NXTEST(layouts_after_a_recording_that_threw) {
+    Rig r;
+    if (!bring_up(r)) {
+        CHECK(false);
+        return;
+    }
+    {
+        const auto kRead = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, kColor = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, kSource = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        Tex x, y;
+        CHECK(make_tex(x, info(NVN_TEXTURE_TARGET_2D, 64, 32, 1, 1, NVN_FORMAT_RGBA8, NVN_TEXTURE_FLAGS_DISPLAY)));
+        CHECK(make_tex(y, info(NVN_TEXTURE_TARGET_2D, 64, 32, 1, 1, NVN_FORMAT_RGBA8, NVN_TEXTURE_FLAGS_DISPLAY)));
+        fill_random(x.lin, 11);
+        tile_into_storage(x);
+        Texture *t = x.t.get(), *u = y.t.get();
+        gpu::run_frame_sync([&](Frame& f) {
+            gpu::tex_ensure_current(t, f);
+            gpu::tex_transition(t, f, kRead);
+        });
+        CHECK_EQ(gpu::tex_layout(t), kRead);
+        bool ran = false, split = false;
+        gpu::run_frame_sync([&](Frame& f) {
+            gpu::tex_transition(t, f, kColor);
+            gpu::tex_transition(t, f, kSource);
+            gpu::tex_transition(u, f, kColor);   // its image is made here
+            ran = gpu::tex_layout(t) == kSource && gpu::tex_layout(u) == kColor;
+            throw std::bad_alloc();
+        });
+        CHECK(ran);
+        CHECK_EQ(gpu::tex_layout(t), kRead);
+        CHECK_EQ(gpu::tex_layout(u), VK_IMAGE_LAYOUT_UNDEFINED);
+        std::vector<uint8_t> px;
+        CHECK(read_back(*r.dev, t, x.L, px) && px == x.lin);   // nothing of it was lost
+        gpu::run_frame_sync([&](Frame& f) {
+            gpu::tex_transition(t, f, kColor);
+            split = gpu::split_submission(f);
+            gpu::tex_transition(t, f, kSource);
+            throw std::bad_alloc();
+        });
+        CHECK(split);
+        CHECK_EQ(gpu::tex_layout(t), kColor);
+        gpu::run_frame_sync([&](Frame& f) { gpu::tex_transition(t, f, kSource); });
+        gpu::run_frame_sync([&](Frame&) { throw std::bad_alloc(); });   // one that does not touch it
+        CHECK_EQ(gpu::tex_layout(t), kSource);
+        CHECK(read_back(*r.dev, t, x.L, px) && px == x.lin);
     }
     teardown(r);
 }
@@ -1542,7 +1595,17 @@ NXTEST(compact_standin_upload_and_replacement) {
         CHECK_MSG(be::prepare_texture(*t, si, want_si), want_si.error);
         CHECK_MSG(be::prepare_texture(*t, be::TexCaps(), want_full), want_full.error);
         uint64_t up0 = 0, up1 = 0, up2 = 0;
-        gpu::run_on_render_thread([&] { up0 = gpu::tex_stats().uploads; });
+        gpu::UploadBudget budget{6, 24, 64, 256, 30, true, false, false};
+        gpu::run_on_render_thread([&] {
+            up0 = gpu::tex_stats().uploads;
+            CHECK(gpu::tex_gpu(t));
+            CHECK(budget.covers(t, true) && !budget.covers(t, false));
+            budget.firsts_n = 0;              // even one first asset starts a burst
+            budget.start(1, 0);
+            CHECK(budget.scene_upload(t) && budget.burst);
+            budget.burst = budget.bound_defer = true;
+            CHECK(budget.covers(t, false));
+        });
         gpu::run_frame_sync([&](Frame& f) { gpu::tex_ensure_current(t, f); });
         gpu::run_on_render_thread([&] { up1 = gpu::tex_stats().uploads; });
         CHECK_EQ(up1 - up0, 1ull);
@@ -1553,7 +1616,12 @@ NXTEST(compact_standin_upload_and_replacement) {
         CHECK_MSG(d0 < 0, (std::string(arr ? "array" : "2D") + ": the image differs from the whole stand-in at byte " + std::to_string(d0)).c_str());
         // asked again before the job is done (cpu_dirty without a write): the stand-in stays, or the job's result is already there
         t->cpu_dirty.store(true);
-        gpu::run_frame_sync([&](Frame& f) { gpu::tex_ensure_current(t, f); });
+        gpu::run_frame_sync([&](Frame& f) {
+            CHECK(budget.scene_upload(t) && budget.covers(t, false));
+            budget.swap_budget = false;
+            CHECK(!budget.scene_upload(t) && !budget.covers(t, false));
+            gpu::tex_ensure_current(t, f);
+        });
         gpu::run_on_render_thread([&] { up2 = gpu::tex_stats().uploads; });
         std::printf("    %s: second upload %s\n", arr ? "array" : "2D", up2 == up1 ? "kept the stand-in" : "took the job's result");
         tp::wait_idle_for_test();
@@ -1562,6 +1630,102 @@ NXTEST(compact_standin_upload_and_replacement) {
         CHECK_MSG(read_back_tight(*r.dev, t, want_full.level, x.L.layers, got), "final readback failed");
         const long d1 = first_diff(got, want_full.data);
         CHECK_MSG(d1 < 0, (std::string(arr ? "array" : "2D") + ": the image differs from the full transcode at byte " + std::to_string(d1)).c_str());
+    }
+    teardown(r);
+}
+
+// A quick stand-in whose submission is dropped is made again at the next use, not the full transcode, and it waits its turn like a first upload. After two
+// drops close together there is no longer time for a burst, for a while.
+NXTEST(a_dropped_stand_in_is_made_again) {
+    struct Restore {
+        ~Restore() { config_set("gfx", "astc_gpu", "auto"); }
+    } restore;
+    config_set("gfx", "astc_gpu", "off");
+    Rig r;
+    REQUIRE(bring_up(r));
+    namespace tp = nxrt::nvn::be::texprep;
+    Tex x;
+    CHECK(make_tex(x, info(NVN_TEXTURE_TARGET_2D, 512, 512, 1, 10, NVN_FORMAT_RGBA_ASTC_8x8)));
+    Texture* t = x.t.get();
+    if (!r.dev->features().bc || r.dev->features().astc_ldr || !tp::wants_provisional(t)) {
+        nxtest::skip("needs BC, no native ASTC and background preparation");
+        teardown(r);
+        return;
+    }
+    be::texture_registry_add(t);
+    auto& presents = gpu::counters().presents;
+    presents.fetch_add(1000);
+    for (int drop = 1; drop <= 2; ++drop) {
+        gpu::run_frame_sync([&](Frame& f) {
+            gpu::tex_ensure_current(t, f);
+            throw std::runtime_error("test");
+        });
+        gpu::run_on_render_thread([&] {
+            CHECK(gpu::tex_wants_refill(t) && !gpu::tex_has_content(t));
+            CHECK(tp::wants_provisional(t) && !tp::standin_on_screen(t));
+            CHECK(gpu::tex_first_upload_deferrable(t));
+            CHECK(gpu::tex_refill_slowly() == (drop == 2));
+            gpu::UploadBudget b{6, 24, 64, 0, 30, true, false, false};
+            b.start(1, 100, gpu::tex_refill_slowly());
+            CHECK(b.scene_upload(t));
+            CHECK(b.burst == (drop == 1) && b.cap == std::chrono::milliseconds(drop == 1 ? 24 : 6));
+        });
+        presents.fetch_add(1);
+    }
+    gpu::run_frame_sync([&](Frame& f) { gpu::tex_ensure_current(t, f); });
+    gpu::run_on_render_thread([&] { CHECK(gpu::tex_has_content(t) && !gpu::tex_wants_refill(t) && gpu::tex_refill_slowly()); });
+    presents.fetch_add(100);
+    gpu::run_on_render_thread([&] { CHECK(!gpu::tex_refill_slowly()); });
+    tp::wait_idle_for_test();
+    gpu::finish();
+    be::texture_registry_remove(t);
+    teardown(r);
+}
+
+NXTEST(distinct_first_uploads_can_extend_a_spent_budget) {
+    using namespace std::chrono_literals;
+    gpu::UploadBudget b{6, 24, 64, 256, 30, true, false, false};
+    Texture textures[257];
+    for (const auto& [unpaced, at, limit] : {std::tuple{true, 0, 64}, {false, 71, 64}, {false, 70, 256}, {false, 0, 256}}) {
+        b.start(100, 0);
+        CHECK_EQ(b.first_limit(unpaced, at), static_cast<size_t>(limit));
+        b.spent = b.cap;
+        for (int i = 0; i < limit; ++i) {
+            b.first(&textures[i], limit);
+            b.first(&textures[i], limit);
+        }
+        CHECK(!b.burst && b.cap == 6ms);
+        b.first(&textures[limit], limit);
+        CHECK(b.burst && b.cap == 24ms && b.spent == 6ms);
+    }
+    b.loadin_frames = 0;
+    CHECK_EQ(b.first_limit(true, 100), 256u);
+    b.own_waiting = 1;
+    b.start(101, 64);
+    CHECK(b.burst && b.firsts_frame.empty() && b.spent == 0ms);
+    b.start(102, 64);
+    CHECK(!b.burst);
+}
+
+NXTEST(only_first_uploads_and_replacements_can_wait) {
+    Rig r;
+    REQUIRE(bring_up(r));
+    {
+        Tex plain;
+        CHECK(make_tex(plain, info(NVN_TEXTURE_TARGET_2D, 16, 16, 1, 1, NVN_FORMAT_RGBA8)));
+        Texture* t = plain.t.get();
+        gpu::run_frame_sync([&](Frame& f) {
+            gpu::UploadBudget b{6, 24, 64, 256, 30, true, false, false};
+            CHECK(gpu::tex_gpu(t));
+            CHECK(!b.scene_upload(t));
+            b.burst_uncompressed = true;
+            CHECK(!b.scene_upload(t));
+            b.burst = true;
+            CHECK(b.scene_upload(t) && !b.covers(t, false));
+            gpu::tex_ensure_current(t, f);
+            t->cpu_dirty.store(true);
+            CHECK(!b.scene_upload(t));     // a rewrite, even in a burst
+        });
     }
     teardown(r);
 }

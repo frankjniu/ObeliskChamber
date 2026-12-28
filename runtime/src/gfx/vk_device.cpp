@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -1974,6 +1975,14 @@ VkResult Device::create_image_at(const ImageDesc& d, VmaAllocation at, VkImage* 
 
 // ---- buffers ----------------------------------------------------------------------------------------------------------
 VkResult Device::create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, MemoryUse use, Buffer* out, const char* name) {
+    return create_buffer_impl(size, usage, use, out, name, false);
+}
+
+VkResult Device::create_dedicated_upload(VkDeviceSize size, Buffer* out, const char* name) {
+    return create_buffer_impl(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, MemoryUse::Upload, out, name, true);
+}
+
+VkResult Device::create_buffer_impl(VkDeviceSize size, VkBufferUsageFlags usage, MemoryUse use, Buffer* out, const char* name, bool dedicated_upload) {
     VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size = size;
     bi.usage = usage;
@@ -1988,6 +1997,10 @@ VkResult Device::create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, Memo
     ai.usage = VMA_MEMORY_USAGE_AUTO;
     ai.priority = 1.0f;   // VK_EXT_memory_priority, a dedicated allocation: buffers are what draws read (pool copies among them), and small next to the images
     if (use == MemoryUse::Upload) ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    if (dedicated_upload) {
+        ai.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+        ai.requiredFlags |= VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    }
     if (use == MemoryUse::Staging) {   // system memory whatever the usage: a load holds gigabytes of these at once, and video memory is for what stays
         ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
         ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
@@ -2014,11 +2027,18 @@ VkResult Device::create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, Memo
         impl_->kind_pooled.fetch_add(1, std::memory_order_relaxed);
     }
     if (r != VK_SUCCESS) return r;
-    vk_gauge_buffers().add(1);
-    {
+    // An allocation is still private until it has a live registration.
+    try {
         std::lock_guard<std::mutex> lk(impl_->live_mu);
         impl_->live[b.allocation] = static_cast<uint8_t>(VideoAllocKind::Buffer);
+    } catch (const std::bad_alloc&) {
+        vmaDestroyBuffer(vma_, b.buffer, b.allocation);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    } catch (...) {
+        vmaDestroyBuffer(vma_, b.buffer, b.allocation);
+        throw;
     }
+    vk_gauge_buffers().add(1);
     {
         VkMemoryPropertyFlags mp = 0;
         vmaGetAllocationMemoryProperties(vma_, b.allocation, &mp);

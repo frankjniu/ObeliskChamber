@@ -43,6 +43,7 @@
 #include "nvn_format.h"
 #include "nvn_mask_clear.h"
 #include "nvn_gpu_internal.h"
+#include "texture_upload_readiness.h"
 #include "nvn_texprep.h"
 #include "nvn_verify_key.h"
 #include "nvn_tess_gen.h"
@@ -56,6 +57,7 @@
 #include "nvn_cmdq.h"
 #include "nvn_pipeline.h"
 #include "nvn_shaders.h"
+#include "nxrt/extras.h"
 
 namespace nxrt::nvn::be::gpu {
 namespace {
@@ -69,7 +71,7 @@ bool validation_fixes() {
 namespace {
 
 constexpr const char* kTag = "nvn.replay";
-constexpr int kMaxDepth = 8;
+constexpr int kMaxDepth = kMaxCallDepth;
 
 enum Stage { kVertex = 0, kFragment = 1, kGeometry = 2, kTessCtl = 3, kTessEval = 4, kCompute = 5 };
 
@@ -861,6 +863,13 @@ Target make_target(Texture* t, const TextureViewInfo& v, bool has_view) {
     return tg;
 }
 
+Target bound_target(uint32_t i) {
+    const bool depth = i == S.ncolor;
+    Texture* t = depth ? S.depth_tex.get() : S.color_tex[i].get();
+    return depth ? make_target(t, S.depth_view, S.depth_has_view)
+                 : make_target(t, S.color_view[i], S.color_has_view[i]);
+}
+
 bool targets_match() {
     if (P.ncolor != S.ncolor) return false;
     for (uint32_t i = 0; i < S.ncolor; ++i)
@@ -921,7 +930,8 @@ uint64_t g_split_t0 = 0;
 uint32_t g_split_draws = 0;
 uint64_t split_ticks() {
     static const uint64_t t = [] {
-        if (split_auto_on()) return uint64_t{0};      // "auto" is not a number: not read as one (the effective-config dump keeps "auto")
+        // 1 ms parts, as split_submit_ms = 1 (desktop 4K Dec 8: 1 and 2 ms both +7-9%, 1 ms a little ahead in the street)
+        if (split_auto_on()) return uint64_t{1000000};      // "auto" is not a number: not read as one (the effective-config dump keeps "auto")
         const double ms = nxrt::config_get_double("nvn", "split_submit_ms", 0.0);
         if (ms > 0) NXLOG_I(kTag, "split_submit_ms %.2f: long submissions go to the GPU in parts at pass boundaries", ms);
         return ms > 0 ? static_cast<uint64_t>(ms * 1e6) : 0;     // ns
@@ -933,19 +943,9 @@ void wm_close();      // below: open batched-update barriers ([nvn] batch_ubo_up
 uint64_t qpc_now() {     // ns, steady
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
-void maybe_split() {
-    const uint64_t ticks = split_ticks();
-    static const bool autom = split_auto_on();      // split_submit_ms = auto: 1 ms parts, only while recent frames waited on the GPU
-    static const uint32_t min_draws = static_cast<uint32_t>(std::max<int64_t>(0, nxrt::config_get_int("nvn", "split_min_draws", 16)));   // tests use 0
-    if ((!ticks && !autom) || P.open || g_split_draws < min_draws) return;
-    if (g_occ_active >= 0 || g_cw[0].active >= 0 || g_cw[1].active >= 0 || g_xfb_active || g_xfb_began) return;   // queries, stream-out: one buffer
-    const uint64_t now = qpc_now();
-    if (autom) {
-        constexpr uint64_t kMinPartNs = 1000000;    // as split_submit_ms = 1 (desktop 4K Dec 8: 1 and 2 ms both +7-9%, 1 ms a little ahead in the street)
-        if (now - g_split_t0 < kMinPartNs || !split_auto_now()) return;
-    } else if (now - g_split_t0 < ticks) {
-        return;
-    }
+// What was recorded so far goes to the GPU and F->cb is a fresh command buffer: everything is to be bound again. Outside a pass and a query. False:
+// nothing was done but for the labels and open barriers, which are closed.
+bool split_here() {
     const int labels = g_dbg_depth;
     for (int i = 0; i < labels; ++i) vkCmdEndDebugUtilsLabelEXT(F->cb);     // labels cannot outlive their command buffer (later pops close nothing)
     if (labels) g_dbg_depth = 0;
@@ -953,10 +953,7 @@ void maybe_split() {
     // different command buffer for "a full barrier lies between", which holds for a new submission but not for the second part of a split one.
     cs_close();
     wm_close();
-    if (!split_submission(*F)) {
-        if (autom) g_split_t0 = now;     // refused (a pool copy, a foreign buffer): auto asks again a part later, not at every boundary
-        return;
-    }
+    if (!split_submission(*F)) return false;
     // the new command buffer has no state: everything is bound again
     g_bound_pipeline = VK_NULL_HANDLE;
     g_dirty = kAllDirty;
@@ -964,8 +961,32 @@ void maybe_split() {
     g_restart_valid = false;
     g_vb_bound_in_cb = false;
     vrs_reset();
-    g_split_t0 = now;
+    g_split_t0 = qpc_now();
     g_split_draws = 0;
+    return true;
+}
+bool split_refused() {      // queries, stream-out: one buffer
+    return g_occ_active >= 0 || g_cw[0].active >= 0 || g_cw[1].active >= 0 || g_xfb_active || g_xfb_began;
+}
+void maybe_split() {
+    const uint64_t ticks = split_ticks();
+    static const bool autom = split_auto_on();      // split_submit_ms = auto: 1 ms parts, only while recent frames waited on the GPU
+    static const uint32_t min_draws = static_cast<uint32_t>(std::max<int64_t>(0, nxrt::config_get_int("nvn", "split_min_draws", 16)));   // tests use 0
+    if (!ticks || P.open || g_split_draws < min_draws) return;
+    if (split_refused()) return;
+    const uint64_t now = qpc_now();
+    if (now - g_split_t0 < ticks || (autom && !split_auto_now())) return;
+    // Counted from before the split. Refused (a pool copy, a foreign buffer): auto asks again a part later, not at every boundary.
+    if (split_here() || autom) g_split_t0 = now;
+}
+
+void out_texture_read(Texture* t);
+
+// A target whose content came from memory in commands that were dropped has it again before something is drawn over a part of it. No pass is open.
+void refill_target(Texture* t) {
+    if (!tex_wants_refill(t)) return;
+    out_texture_read(t);
+    tex_ensure_current(t, *F);
 }
 
 // Starts a pass on the current render targets if none is open for them. False when there is nothing to render to. `writes`: the program
@@ -1019,6 +1040,7 @@ bool ensure_pass(bool depth_ro = false, bool writes = false) {
         Texture* t = S.color_tex[i].get();
         P.color[i] = make_target(t, S.color_view[i], S.color_has_view[i]);
         if (!t || !tex_gpu(t)) continue;
+        refill_target(t);
         const bool fresh = tex_layout(t) == VK_IMAGE_LAYOUT_UNDEFINED;
         tex_transition(t, *F, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         tex_mark_gpu_written(t);
@@ -1545,7 +1567,8 @@ void compute_out_guard(uint64_t addr, uint64_t size, int why = kOutGpuReader);
 // [addr, +size) of game memory a texture upload reads: held compute results there go back first (compute_out_lazy; else all of them).
 void out_texture_read(Texture* t) {
     if (!out_lazy()) { flush_compute_out(kOutTexture); return; }
-    if (t && t->mem && t->cpu_dirty.load()) compute_out_guard(reinterpret_cast<uint64_t>(t->mem), t->storage_size ? t->storage_size : 4096, kOutTexture);
+    if (t && t->mem && (t->cpu_dirty.load() || tex_wants_refill(t)))
+        compute_out_guard(reinterpret_cast<uint64_t>(t->mem), t->storage_size ? t->storage_size : 4096, kOutTexture);
 }
 
 // A sampler3D reading a texture whose storage is 2D (a 2D texture the game left bound to the slot, or a 3D texture view of 2D storage): the
@@ -1646,8 +1669,72 @@ bool paced_play(uint64_t grace) {
     const uint64_t p = counters().presents.load(std::memory_order_relaxed);
     return !on_at || p < on_at || p - on_at >= grace;
 }
+
+// The load-in frame itself is the present at which pacing comes back on: note_frame_for_pacing() runs at that present, after this
+// frame's prepare_textures(), so frames while pacing is still off (a loading screen and its last frame) count as load-in too.
+size_t UploadBudget::first_limit() const {
+    return first_limit(loadin_frames > 0 && nxrt::frame_limiter_unpaced(), g_pacing_on_present.load(std::memory_order_relaxed));
+}
+
+// A stand-in can stay another frame even on a direct binding. Making a bound first upload wait can show a black
+// placeholder, so only do that when explicitly requested during a burst.
+bool UploadBudget::covers(Texture* t, bool pool) const {
+    return pool_ms > 0 && (((pool || ((burst || slowly) && bound_defer)) && tex_first_upload_deferrable(t)) ||
+                           (swap_budget && tex_standin_swap_pending(t)) ||
+                           (pool && (burst || slowly) && burst_uncompressed && tex_first_upload_uncompressed_deferrable(t)));
+}
+
+bool UploadBudget::scene_upload(Texture* t) {
+    if (pool_ms <= 0) return false;
+    if (!burst && tex_first_upload_deferrable(t)) {
+        first(t, first_limit());
+        return true;
+    }
+    return covers(t, true);
+}
 namespace {
 const bool g_pool_deferred_hitch = (nxrt::hitch_add_counter("pool_uploads_deferred", []() -> uint64_t { return g_pool_uploads_deferred.load(std::memory_order_relaxed); }), true);
+
+// Read once for both renderers. A scene can request the first texture of a frame before any translated draw.
+UploadBudget& upload_budget() {
+    // [nvn] pool_upload_ms (default 24; 0 = no limit): the first uploads of asset textures that a draw needs only because a texture pool holds
+    // them (not bound by the draw itself) take at most this much render-thread time per presented frame; the rest stay not ready (their pool
+    // elements are the dummy) and go in the next frames. A load-in registers thousands of textures and uploaded them all before its first
+    // draw: 4378 uploads, 3.8 GB, an 8 s frame at 4K (x2-explore). Bound textures, rewrites of uploaded textures, render targets and
+    // uncompressed data are never held back.
+    // [nvn] pool_upload_ms (default 6) is the budget while only a few textures wait, so the frame stays near its usual time; with a backlog of
+    // more than [nvn] pool_upload_backlog (64) held back in the previous frame (a load-in, a fast travel) it is [nvn] pool_upload_burst_ms
+    // (24): the area streams in within a second or so at a lower frame rate. A flat 24 ms made walking through a cold area show twice the
+    // frames over 20 ms (s1-stutter1, hub_cold).
+    static const int64_t pool_ms = config_get_int("nvn", "pool_upload_ms", 6);
+    static const int64_t burst_ms = config_get_int("nvn", "pool_upload_burst_ms", 24);
+    static const int64_t backlog_n = config_get_int("nvn", "pool_upload_backlog", 64);
+    // What the budget covers: the first uploads of pool-only asset textures (held for later frames, pool_hold), and the swaps of a stand-in
+    // on screen for its finished result ([nvn] pool_swap_budget, default on), bound or pool: the image already holds valid (approximate) data,
+    // so a swap can wait a frame anywhere; at a load-in a thousand results land within a second or two and their copies piled into one frame.
+    static const bool swap_budget = config_get_bool("nvn", "pool_swap_budget", true);
+    // [nvn] bound_upload_defer (default off since PR #105): while a backlog streams in (burst), first uploads of asset textures a draw binds itself wait too;
+    // the draw samples the dummy texture until theirs is in (descriptor resolution below). A load-in's first frame still made 583 uploads, most
+    // of them bound, in 582 ms (s2-default). Outside a burst bound textures always go at once.
+    // Off by default: the dummy is black, and models showed black for a split second after every load-in on the user's PC. With it off,
+    // that load-in frame took 436 ms instead of 193 + 283 ms over two frames, under the game's fade, and nothing showed black.
+    static const bool bound_defer = config_get_bool("nvn", "bound_upload_defer", false);
+    // more than pool_upload_burst_firsts first uploads needed by this frame's draws so far (the first frame after a loading screen, spread
+    // over many draws) start the burst at once; s3-default's load-in frame still made 576 uploads with a per-draw count
+    // [nvn] pool_upload_burst_firsts (default 256): the threshold of this count. 64 also fired while walking into a cold street (s4-default:
+    // a minute of 24 ms upload frames, 531 frames over 33 ms); a load-in needs several hundred at once.
+    static const int64_t firsts_n = config_get_int("nvn", "pool_upload_burst_firsts", 256);
+    // ... and in the first [nvn] pool_upload_loadin_frames (30) presents after a loading screen (pacing back on) pool_upload_backlog (64)
+    // is enough: the load-in frame starts the burst early (s5-default's, with 256, made 426 uploads in 361 ms; s4's, with 64, 173 in 295)
+    static const int64_t loadin_frames = config_get_int("nvn", "pool_upload_loadin_frames", 30);
+    // [nvn] burst_defer_uncompressed (default off): during a burst, pool-only first uploads of uncompressed textures (UI images, look-up
+    // tables: their pool element is the dummy meanwhile, which can show as a wrong colour for a few frames) wait as well
+    static const bool burst_uncompressed = config_get_bool("nvn", "burst_defer_uncompressed", false);
+    static UploadBudget b{pool_ms, burst_ms, backlog_n, firsts_n, loadin_frames, swap_budget, bound_defer, burst_uncompressed};
+    const uint64_t now = counters().presents.load(std::memory_order_relaxed);
+    if (b.present != now) b.start(now, pool_held_backlog(), tex_refill_slowly());
+    return b;
+}
 
 // Makes the textures a draw samples current (uploaded, in their sampled layout) and the storage images it binds writable (GENERAL).
 // Ends the pass when it has to touch images. The depth attachment itself is left to the pass.
@@ -1707,73 +1794,20 @@ void prepare_textures(const ProgLayout& pl) {
                                   return std::any_of(storage_bound.begin(), storage_bound.end(), [&](Texture* s) { return shares_image(t, s); });
                               }),
                need.end());
-    // [nvn] pool_upload_ms (default 24; 0 = no limit): the first uploads of asset textures that a draw needs only because a texture pool holds
-    // them (not bound by the draw itself) take at most this much render-thread time per presented frame; the rest stay not ready (their pool
-    // elements are the dummy) and go in the next frames. A load-in registers thousands of textures and uploaded them all before its first
-    // draw: 4378 uploads, 3.8 GB, an 8 s frame at 4K (x2-explore). Bound textures, rewrites of uploaded textures, render targets and
-    // uncompressed data are never held back.
-    // [nvn] pool_upload_ms (default 6) is the budget while only a few textures wait, so the frame stays near its usual time; with a backlog of
-    // more than [nvn] pool_upload_backlog (64) held back in the previous frame (a load-in, a fast travel) it is [nvn] pool_upload_burst_ms
-    // (24): the area streams in within a second or so at a lower frame rate. A flat 24 ms made walking through a cold area show twice the
-    // frames over 20 ms (s1-stutter1, hub_cold).
-    static const int64_t pool_ms = config_get_int("nvn", "pool_upload_ms", 6);
-    static const int64_t burst_ms = config_get_int("nvn", "pool_upload_burst_ms", 24);
-    static const int64_t backlog_n = config_get_int("nvn", "pool_upload_backlog", 64);
-    static uint64_t budget_present = ~0ull;
-    static std::chrono::steady_clock::duration spent{}, cap{};
-    static bool burst = false;
-    static std::unordered_set<Texture*> firsts_frame;   // distinct textures whose first upload the draws of this frame needed
-    const uint64_t now_p = counters().presents.load(std::memory_order_relaxed);
-    if (now_p != budget_present) {
-        budget_present = now_p;
-        spent = std::chrono::steady_clock::duration::zero();
-        firsts_frame.clear();
-        burst = static_cast<int64_t>(pool_held_backlog()) > backlog_n;
-        cap = std::chrono::milliseconds(std::max<int64_t>(0, burst ? std::max(pool_ms, burst_ms) : pool_ms));
-    }
-    // What the budget covers: the first uploads of pool-only asset textures (held for later frames, pool_hold), and the swaps of a stand-in
-    // on screen for its finished result ([nvn] pool_swap_budget, default on), bound or pool: the image already holds valid (approximate) data,
-    // so a swap can wait a frame anywhere; at a load-in a thousand results land within a second or two and their copies piled into one frame.
-    static const bool swap_budget = config_get_bool("nvn", "pool_swap_budget", true);
-    // [nvn] bound_upload_defer (default off since PR #105): while a backlog streams in (burst), first uploads of asset textures a draw binds itself wait too;
-    // the draw samples the dummy texture until theirs is in (descriptor resolution below). A load-in's first frame still made 583 uploads, most
-    // of them bound, in 582 ms (s2-default). Outside a burst bound textures always go at once.
-    // Off by default: the dummy is black, and models showed black for a split second after every load-in on the user's PC. With it off,
-    // that load-in frame took 436 ms instead of 193 + 283 ms over two frames, under the game's fade, and nothing showed black.
-    static const bool bound_defer = config_get_bool("nvn", "bound_upload_defer", false);
-    // more than pool_upload_burst_firsts first uploads needed by this frame's draws so far (the first frame after a loading screen, spread
-    // over many draws) start the burst at once; s3-default's load-in frame still made 576 uploads with a per-draw count
-    // [nvn] pool_upload_burst_firsts (default 256): the threshold of this count. 64 also fired while walking into a cold street (s4-default:
-    // a minute of 24 ms upload frames, 531 frames over 33 ms); a load-in needs several hundred at once.
-    static const int64_t firsts_n = config_get_int("nvn", "pool_upload_burst_firsts", 256);
-    // ... and in the first [nvn] pool_upload_loadin_frames (30) presents after a loading screen (pacing back on) pool_upload_backlog (64)
-    // is enough: the load-in frame starts the burst early (s5-default's, with 256, made 426 uploads in 361 ms; s4's, with 64, 173 in 295)
-    static const int64_t loadin_frames = config_get_int("nvn", "pool_upload_loadin_frames", 30);
-    const uint64_t on_at = g_pacing_on_present.load(std::memory_order_relaxed);
-    // The load-in frame itself is the present at which pacing comes back on: note_frame_for_pacing() runs at that present, after this
-    // frame's prepare_textures(), so frames while pacing is still off (a loading screen and its last frame) count as load-in too.
-    const bool loadin = (loadin_frames > 0 && nxrt::frame_limiter_unpaced()) ||
-                        (on_at && now_p >= on_at && now_p - on_at < static_cast<uint64_t>(std::max<int64_t>(0, loadin_frames)));
-    if (pool_ms > 0 && !burst) {
-        const size_t lim = static_cast<size_t>(std::max<int64_t>(0, loadin ? std::min(firsts_n, backlog_n) : firsts_n));
-        for (Texture* t : need)
-            if (tex_first_upload_deferrable(t)) {
-                firsts_frame.insert(t);
-                if (firsts_frame.size() > lim) break;
-            }
-        if (firsts_frame.size() > lim) {
-            burst = true;
-            cap = std::chrono::milliseconds(std::max(pool_ms, burst_ms));
+    // A burst can start in the middle of a frame, including the last unpaced frame of a loading screen.
+    // Count every distinct first asset before deciding which uploads can wait.
+    UploadBudget& budget = upload_budget();
+    auto& spent = budget.spent;
+    const auto& cap = budget.cap;
+    if (budget.pool_ms > 0 && !budget.burst) {
+        const size_t limit = budget.first_limit();
+        for (Texture* t : need) {
+            if (tex_first_upload_deferrable(t)) budget.first(t, limit);
+            if (budget.burst) break;
         }
     }
-    // [nvn] burst_defer_uncompressed (default off): during a burst, pool-only first uploads of uncompressed textures (UI images, look-up
-    // tables: their pool element is the dummy meanwhile, which can show as a wrong colour for a few frames) wait as well
-    static const bool burst_uncompressed = config_get_bool("nvn", "burst_defer_uncompressed", false);
-    auto budgeted = [&](Texture* t, size_t i) {
-        return pool_ms > 0 && (((i >= pool_from || (burst && bound_defer)) && tex_first_upload_deferrable(t)) || (swap_budget && tex_standin_swap_pending(t)) ||
-                               (burst && burst_uncompressed && i >= pool_from && tex_first_upload_uncompressed_deferrable(t)));
-    };
-    if (pool_ms > 0 && !need.empty()) {
+    auto budgeted = [&](Texture* t, size_t i) { return budget.covers(t, i >= pool_from); };
+    if (budget.pool_ms > 0 && !need.empty()) {
         if (spent >= cap) {
             // the frame's budget is spent: what it covers leaves the list before the pass is ended for it (each draw that indexes the pools
             // would otherwise break the render pass for uploads it then skips); pool-only first uploads are held until the frame ends
@@ -4037,7 +4071,7 @@ bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* top
             std::string tg;
             for (uint32_t i = 0; i < S.ncolor; ++i) {
                 char b[96];
-                const Target t = make_target(S.color_tex[i].get(), S.color_view[i], S.color_has_view[i]);
+                const Target t = bound_target(i);
                 tg += " rt" + std::to_string(i) + " " + tex_desc(t.tex, b, sizeof b) + " layer " + std::to_string(t.layer) + "+" + std::to_string(t.layers) +
                       (t.tex && !tex_gpu(t.tex) ? " (no GPU image)" : "");
             }
@@ -6246,6 +6280,7 @@ void do_downsample(const P_Downsample& p) {
     if (!s || !d || !tex_gpu(s) || !tex_gpu(d)) return;
     end_pass();
     if (tex_is_depth(s)) { note_unsupported("Downsample of a depth texture"); return; }
+    refill_target(d);
     tex_transition(s, *F, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     tex_transition(d, *F, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     tex_mark_gpu_written(d);

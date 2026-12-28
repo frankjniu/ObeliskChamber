@@ -12,6 +12,7 @@
 #include <unordered_set>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -125,6 +126,7 @@ void defer_destroy_vk(std::function<void()> fn);
 void reap_vk(std::function<void()> fn);
 uint64_t completed_serial();      // cached timeline value; call poll_completed() for a fresh read
 uint64_t poll_completed();
+uint64_t proven_completed();     // as poll_completed, but never a value that was signalled for a failed submission (nvn_proven.h). Render thread
 uint64_t current_serial();        // the serial of the submission being recorded (or the last one)
 
 // ---- GPU pass profiler ([prof] gpu_passes = true, needs the frame trace) --------------------------------------------------------------
@@ -258,6 +260,9 @@ enum OutWhy {
 uint64_t out_flush(VkCommandBuffer cb, uint64_t addr, uint64_t size, int why);
 // The end of a submission's recording (serial): each result written in it is held (guarded) or copied back.
 void out_end_submit(VkCommandBuffer cb, uint64_t serial);
+// The commands since the last call go to the GPU (a queue that refuses them later is not seen here), or were thrown away: then nothing counts as current in the copies that only they would have brought there, and
+// the results held before them are held again. Render thread, together with tex_settle_layouts.
+void pool_settle(bool dropped) noexcept;
 // Any thread: the CPU will read [addr, +size) (nvnMemoryPool/BufferInvalidateMappedRange; a guard fault calls it too): results held
 // there are copied back now (waiting for the GPU), and later results there go back at the end of their submission.
 void out_fetch(uint64_t addr, uint64_t size, bool by_fault);
@@ -326,6 +331,9 @@ void tex_transition(Texture* t, Frame& f, VkImageLayout layout);
 // nvn_pipeline.cpp: tex_transition moves t to `layout`. A texture leaving its sampled layout is looked at again by the next draw that
 // samples through a pool array (pool_textures_to_prepare).
 void pool_note_layout(Texture* t, VkImageLayout layout);
+// nvn_pipeline.cpp, render thread: a dropped submission took layouts back, also of textures the pools had seen ready in it and no longer
+// watch: every pool looks at all its textures at the next draw that samples through it.
+void pool_look_at_all() noexcept;
 // nvn_pipeline.cpp, any thread: the CPU wrote t (or its prepared content changed): the pools it is registered in look at it again at their
 // next draw, without a scan of every registered texture.
 void pool_note_cpu_write(Texture* t);
@@ -333,6 +341,8 @@ void pool_note_cpu_write(Texture* t);
 void pool_scan_counts(uint64_t* full_scans, uint64_t* looks);
 // nvn_pipeline.cpp: t's image and views were remade (tex_rescale) or released: the pool arrays write the ids it sits at again.
 void pool_texture_remade(Texture* t);
+// The same for every texture that `which` picks, in one pass over the pools.
+void pool_textures_remade(bool (*which)(const Texture*));
 // Every texture registered at some id of a texture pool the replay uses (render thread). The set holds plain pointers: a game thread re-registering a pool slot can drop the last
 // reference to one of them at any moment (#149: a use-after-free on the render thread at a loading screen). A caller that touches the
 // textures, not only compares pointers, passes keep, which takes a reference to each while the pool lock is held; keep it alive until
@@ -379,6 +389,12 @@ VkImageView tex_sampled_view(Texture* t, const ViewRequest& req);
 // never repeated; 0: no usable image): a kept view is still valid while it holds. And the residency marks tex_sampled_view leaves for a
 // use. Render thread.
 uint64_t tex_view_gen(Texture* t);
+// Its image has been given content, by an upload or by the GPU.
+bool tex_has_content(const Texture* t);
+// It had, but the commands that brought it in were dropped: the next tex_ensure_current brings it in again.
+bool tex_wants_refill(const Texture* t);
+// Two submissions were dropped close together: uploads that can wait get the short time a present has for them, in a burst too. Render thread.
+bool tex_refill_slowly();
 void tex_note_sampled(Texture* t);
 // A float-declared sampler over this texture (the view format `requested`, UNDEFINED: the image's own): 0 when a float view gives the
 // shader the texel bits (float formats; 32-bit integer ones through their float alias), else 2 / 3: signed / unsigned integers that only
@@ -437,6 +453,9 @@ int snapshot_record_raw(Texture* t, Frame& f);   // block-compressed level 0 as 
 void tex_release(Texture* t);
 void tex_destroy(TexGpu* g);      // render thread
 void tex_shutdown();              // frees samplers and dummy resources (device idle)
+// The commands since the last call run (handed to the GPU, or somebody else's) or were thrown away: then the images have the layouts back
+// that they had before them. Render thread.
+void tex_settle_layouts(bool dropped) noexcept;
 // Per-load census lines ([diag] load_census, render thread): live texture images by kind, the Vulkan side of the game pools.
 void log_texture_census(const char* why);
 void log_import_census(const char* why);
