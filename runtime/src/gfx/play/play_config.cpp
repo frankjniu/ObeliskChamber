@@ -730,6 +730,14 @@ void apply_default_additions(Settings* s, int file_rev, std::string* added) {
     }
 }
 
+// In a bindings section "[" can be the input before the last "=" instead of a header. See fefw-recomp #101 (metrist38).
+bool bracket_binding(const std::string& line, Sec sec) {
+    if (sec != Sec::Bindings) return false;
+    const size_t eq = line.rfind('=');
+    InputId probe;
+    return eq != kNpos && parse_input(trim(line.substr(0, eq)), &probe);
+}
+
 // The core reader. Applies `text` on top of `*s`. Only writes what it parsed into `*s`; the caller decides what to keep.
 // If the text has no [bindings.*] section and with_default_bindings is set, the factory bindings are loaded first.
 // A line that cannot be read is left out, the rest still applies, and it is listed in *skipped ("line 4: ..."); the caller decides
@@ -795,15 +803,7 @@ bool parse_onto(const std::string& text, Settings* s, std::string* err, std::vec
             line = strip_inline_comment(line);
         }
 
-        // In a bindings section the left-bracket key ("[") is a real binding, as ";" above: a line whose key before the last '=' parses
-        // as an input is not a section header (a header has no '='). Technique from fefw-recomp #101 (metrist38).
-        bool bracket_binding = false;
-        if (line[0] == '[' && sec == Sec::Bindings) {
-            const size_t eq = line.rfind('=');
-            InputId probe;
-            bracket_binding = eq != kNpos && parse_input(trim(line.substr(0, eq)), &probe);
-        }
-        if (line[0] == '[' && !bracket_binding) {
+        if (line[0] == '[' && !bracket_binding(line, sec)) {
             // The name ends at the first ']', as ini_merge reads it. A header without one still names its section when the name is one
             // we know, so the lines under it are not lost.
             const size_t close = line.find(']');
@@ -921,25 +921,45 @@ bool parse_onto(const std::string& text, Settings* s, std::string* err, std::vec
     return true;
 }
 
-// "[audio" -> "[audio]" for the sections parse_onto still reads, so the merge below puts their values where they are.
-std::string close_headers(const std::string& text) {
-    std::string out;
-    size_t start = 0;
+// Close a known header that parse_onto could still read. Comment out only skipped lines the merge would otherwise
+// keep reporting. A bad header must take its whole block with it so its keys cannot change the preceding section.
+std::string repair_settings_lines(const std::string& text, bool* changed) {
+    std::string out, before;
+    Sec sec = Sec::None;
+    bool bad_section = false, replacing = false;
+    size_t start = text.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0;
     while (start < text.size()) {
         const size_t nl = text.find('\n', start);
         const size_t end = nl == std::string::npos ? text.size() : nl + 1;
         std::string line = text.substr(start, end - start);
-        const std::string l = trim(strip_inline_comment(trim(line)));
-        if (l.size() > 1 && l[0] == '[' && l.back() != ']' && l.find('=') == std::string::npos) {
-            const std::string name = lower(trim(l.substr(1)));
-            Ctx c;
-            const bool bindings = name.compare(0, 9, "bindings.") == 0 && parse_ctx(name.substr(9), &c);
-            if (bindings || fixed_sec(name) != Sec::Unknown) line.insert(line.find(l) + l.size(), "]");
+        const std::string l = strip_inline_comment(trim(line));
+        if (!l.empty() && l[0] != '#' && l[0] != ';') {
+            bool stray = false;
+            if (l[0] == '[' && !bracket_binding(l, sec)) {
+                const size_t close = l.find(']');
+                const std::string name = lower(trim(l.substr(1, close == kNpos ? kNpos : close - 1)));
+                const bool bindings = name.compare(0, 9, "bindings.") == 0;
+                sec = bindings && parse_ctx(name.substr(9), nullptr) ? Sec::Bindings : fixed_sec(name);
+                bad_section = sec == Sec::Unknown && (bindings || close == kNpos);
+                if (!bad_section) replacing = sec == Sec::Bindings;
+                if (!bad_section && close == kNpos) {
+                    line.insert(line.find(l) + l.size(), "]");
+                    *changed = true;
+                }
+            } else {
+                stray = sec != Sec::Bindings && sec != Sec::Unknown && l.find('=') == kNpos;
+            }
+            if (bad_section || stray) {
+                line.insert(0, "; ");
+                *changed = true;
+            }
         }
-        out += line;
+        // The merge replaces bindings wholesale. Move rejected sections that would be lost there to the top as comments.
+        (bad_section && replacing ? before : out) += line;
         start = end;
     }
-    return out;
+    if (!before.empty() && before.back() != '\n') before += '\n';
+    return before + out;
 }
 
 }  // namespace
@@ -997,10 +1017,8 @@ bool parse_settings(const std::string& text, Settings* out, std::string* err, st
     return true;
 }
 
-std::string keep_bad_copy(const std::string& path) {
+static std::string keep_bad_copy(const std::string& path, const std::string& now) {
     namespace fs = std::filesystem;
-    std::string now;
-    if (!read_ini_for_update(path, &now, nullptr)) return std::string();
     // .bad, then .bad2 ... .bad9: an earlier copy may be the only one that still has the player's lines, so it is not replaced
     for (int n = 1; n <= 9; ++n) {
         const std::string bad = path + ".bad" + (n == 1 ? std::string() : std::to_string(n));
@@ -1014,6 +1032,12 @@ std::string keep_bad_copy(const std::string& path) {
         return write_file_flushed(bad, now, true) ? bad : std::string();
     }
     return {};   // no free recovery slot, so the caller leaves the original file alone
+}
+
+std::string keep_bad_copy(const std::string& path) {
+    std::string now;
+    if (!read_ini_for_update(path, &now, nullptr)) return {};
+    return keep_bad_copy(path, now);
 }
 
 std::string format_settings(const Settings& s) {
@@ -1234,12 +1258,17 @@ bool save_settings(const std::string& path, const Settings& s, std::string* err)
         std::string old;
         if (!read_ini_for_update(path, &old, err)) return false;
         if (!old.empty()) {
-            if (old.compare(0, 3, "\xEF\xBB\xBF") == 0) old.erase(0, 3);
+            bool changed = false;
+            const std::string base = repair_settings_lines(old, &changed);
+            if (changed && keep_bad_copy(path, old).empty()) {
+                if (err) *err = "cannot keep a recovery copy of " + path + " (left as it is)";
+                return false;
+            }
             std::vector<std::string> whole;
             for (int c = 0; c < kCtxCount; ++c) whole.push_back(std::string("bindings.") + ctx_name(static_cast<Ctx>(c)));
             for (std::string& w : whole)
                 for (char& ch : w) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-            text = ini_merge(close_headers(old), text, whole);
+            text = ini_merge(base, text, whole);
         }
     }
     // Write the whole file to a temp name first, then rename it over the target, so a crash never leaves half a file.

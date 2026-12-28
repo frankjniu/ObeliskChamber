@@ -6,6 +6,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <set>
 #include <string>
 #include <system_error>
@@ -857,6 +858,43 @@ NXTEST(header_without_a_bracket_keeps_its_lines_and_is_closed_on_save) {
     std::filesystem::remove_all(dir, ec);
 }
 
+NXTEST(skipped_lines_are_comments_after_one_recovery) {
+    nxtest_play::SampleGame game;
+    const auto dir = fresh_test_dir("once");
+    const std::string path = (dir / "controls.ini").string();
+    const std::string text =
+        "[mouse]\ninvert_y = 1\nstray ; a = b\n; note\n[bindings.al]\nH = confirm\n"
+        "[future\ninvert_y = 0\n[extension]\ncustom = keep\nword\n[bindings.all]\nG = confirm\n[bindings.bad]\nQ = back\n[meta]\ndefaults_rev = 999\n";
+    write_file(dir / "controls.ini", text);
+    Settings s;
+    std::string err;
+    std::vector<std::string> skipped;
+    REQUIRE_MSG(load_settings(path, &s, &err, &skipped), err);
+    CHECK_EQ(skipped.size(), size_t(4));
+    REQUIRE(keep_bad_copy(path) == path + ".bad");
+    REQUIRE_MSG(save_settings(path, s, &err), err);
+    auto read = [](const std::string& name) {
+        std::ifstream f(name, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(f), {});
+    };
+    CHECK_EQ(read(path + ".bad"), text);
+    const std::string saved = read(path);
+    CHECK(saved.find("; stray ; a = b\n; note\n; [bindings.al]\n; H = confirm\n; [future\n; invert_y = 0\n") != std::string::npos);
+    CHECK(saved.find("; [bindings.bad]\n; Q = back\n") != std::string::npos);
+    CHECK(saved.find("[extension]\ncustom = keep\nword\n") != std::string::npos);
+    Settings r;
+    skipped.clear();
+    REQUIRE_MSG(load_settings(path, &r, &err, &skipped), err);
+    CHECK(skipped.empty());
+    CHECK_EQ(format_settings(r), format_settings(s));
+    r.mouse.invert_y = false;
+    REQUIRE_MSG(save_settings(path, r, &err), err);
+    CHECK(!std::filesystem::exists(path + ".bad2"));
+    CHECK(read(path).find("; ; stray") == std::string::npos);
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
 NXTEST(a_misspelled_bindings_header_alone_leaves_the_factory_keys) {
     nxtest_play::SampleGame game;
     Settings s;
@@ -896,6 +934,9 @@ NXTEST(bad_copy_does_not_replace_an_earlier_one) {
     }
     write_file(dir / "settings.ini", "tenth");
     CHECK(keep_bad_copy(path).empty());
+    std::string err;
+    CHECK(!save_settings(path, default_settings(), &err));
+    CHECK_EQ(std::filesystem::file_size(path), std::uintmax_t(5));
     CHECK_EQ(std::filesystem::file_size(path + ".bad9"), std::uintmax_t(1));
     write_file(dir / "settings.ini", "9");
     CHECK_EQ(keep_bad_copy(path), path + ".bad9");
@@ -913,7 +954,9 @@ NXTEST(an_unreadable_file_is_not_saved_over) {
     std::vector<std::string> skipped;
     CHECK(!load_settings(path, &s, &err, &skipped));
     CHECK(!err.empty());
+    err.clear();
     CHECK(!save_settings(path, default_settings(), &err));
+    CHECK(err.find("left as it is") != std::string::npos);
     CHECK(std::filesystem::is_directory(path));
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);

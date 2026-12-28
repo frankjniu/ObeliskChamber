@@ -285,7 +285,9 @@ bool write_file_flushed(const std::string& path, const std::string& text, bool e
 #else
     ok = ok && fsync(fileno(f)) == 0;
 #endif
-    return std::fclose(f) == 0 && ok;
+    ok = std::fclose(f) == 0 && ok;
+    if (!ok && exclusive) std::remove(path.c_str());
+    return ok;
 }
 
 }  // namespace nxrt

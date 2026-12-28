@@ -90,6 +90,16 @@ fn load_config(app: &AppHandle) -> Config {
     config_path(app).ok().and_then(|p| read_config(&p).ok()).unwrap_or_default()
 }
 
+fn create_recovery(path: &Path, write: impl FnOnce(&mut fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut file = fs::File::create_new(path)?;
+    let result = write(&mut file);
+    if result.is_err() {
+        drop(file);
+        let _ = fs::remove_file(path);
+    }
+    result
+}
+
 /// launcher.json, or the defaults when there is none. A file that does not parse is kept as launcher.json.bad before the defaults stand
 /// in for it, since the next save writes over it. An error (the file cannot be read, or not be kept) means: do not write it now.
 fn read_config(path: &Path) -> Result<Config, String> {
@@ -104,11 +114,8 @@ fn read_config(path: &Path) -> Result<Config, String> {
             use std::io::Write;
             for n in 1..=9 {
                 let bad = path.with_extension(if n == 1 { "json.bad".to_string() } else { format!("json.bad{n}") });
-                match fs::File::create_new(&bad) {
-                    Ok(mut file) => {
-                        file.write_all(&bytes).and_then(|_| file.sync_all()).map_err(|e| format!("cannot keep {}: {e}", bad.display()))?;
-                        return Ok(Config::default());
-                    }
+                match create_recovery(&bad, |file| file.write_all(&bytes).and_then(|_| file.sync_all())) {
+                    Ok(()) => return Ok(Config::default()),
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                         if fs::read(&bad).is_ok_and(|old| old == bytes) {
                             return Ok(Config::default());
@@ -117,7 +124,7 @@ fn read_config(path: &Path) -> Result<Config, String> {
                     Err(e) => return Err(format!("cannot keep {}: {e}", bad.display())),
                 }
             }
-            Err(format!("Cannot keep another recovery copy of {}. Move one of the .bad files and try again.", path.display()))
+            Err(format!("Cannot keep another recovery copy of {}. If .bad through .bad9 are full, move one aside and try again.", path.display()))
         }
     }
 }
@@ -1572,6 +1579,21 @@ mod tests {
         assert_eq!(saved.game_dir, "keep");
         assert_eq!(saved.pipelines_driver, "new");
         let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn failed_recovery_write_releases_only_its_own_slot() {
+        use std::io::Write;
+        let bad = std::env::temp_dir().join(format!("launcher-{}.json.bad", std::process::id()));
+        assert!(super::create_recovery(&bad, |file| {
+            file.write_all(b"partial")?;
+            Err(std::io::Error::other("write failed"))
+        }).is_err());
+        assert!(!bad.exists());
+        std::fs::write(&bad, b"original").unwrap();
+        assert!(super::create_recovery(&bad, |_| panic!("must not overwrite")).is_err());
+        assert_eq!(std::fs::read(&bad).unwrap(), b"original");
+        std::fs::remove_file(bad).unwrap();
     }
 
     #[test]

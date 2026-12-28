@@ -1497,10 +1497,10 @@ bool load() {
             NXLOG_W(kTag, "%s: %s (skipped)", st.path.c_str(), s.c_str());
             lines += (lines.empty() ? "" : "; ") + s;
         }
-        // the next save writes the file without what was skipped, so it is copied first
+        // Keep the original before the next save repairs the skipped lines.
         const std::string bad = keep_bad_copy(st.path);
         st.no_save = bad.empty();
-        const std::string kept = bad.empty() ? "No copy could be made, so nothing will be saved."
+        const std::string kept = bad.empty() ? "No copy could be made, so nothing will be saved. If .bad through .bad9 are full, move one aside and restart."
                                              : "Your file is kept as " + std::filesystem::path(bad).filename().string() + ".";
         notify_settings(settings_file_name() + ": skipped what could not be read. " + kept + "\n" + lines);
     } else {
