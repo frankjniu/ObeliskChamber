@@ -19,6 +19,7 @@
 #include <volk.h>
 
 #include "nxrt/gfx.h"
+#include "nxrt/own_scene.h"
 #include "nvn_present_pass.h"
 
 namespace nxrt::extras { class OutputPass; }
@@ -232,6 +233,13 @@ bool out_add(uint64_t addr, VkDeviceSize size, VkBuffer mbuf, VkDeviceSize moff,
 bool out_exact(uint64_t addr, VkDeviceSize size, VkBuffer* buf, VkDeviceSize* off);
 // Some page of [addr, +size) holds a result that is newer in the copy than in the pool.
 bool out_overlaps(uint64_t addr, uint64_t size);
+// A run of pages free of results for a series of reads on the render thread with an unchanged out_gen().
+struct OutGap {
+    uint64_t lo = 0, hi = 0;
+    bool overlaps(uint64_t addr, uint64_t bytes);
+};
+// A byte of [addr, +size) is itself such a result (out_overlaps goes by pages).
+bool out_holds(uint64_t addr, uint64_t size);
 // Moves whenever the held results change: out_overlaps' answer for a range is the same while it stays (rt agent, notes/rt.md).
 uint64_t out_gen();
 // No result held now in [addr, +size) was added since out_gen() was `gen`, given none was there then (false when the log of additions does
@@ -299,6 +307,7 @@ bool tex_rescale(Texture* t, Frame& f, float to, const char* why, bool for_good 
 // Some texture may have a resolution scale other than 1 ([gfx] render_scale, or [nvn] dynres_host once it scaled): draws fill the
 // support buffer's scales (support_for_draw).
 bool scale_in_use();
+void scale_used();   // the game draws into something of another size than its own target (own_renderer's scene): the scan is on from here
 // [nvn] dynres_host (nvn_gpu_texture.cpp): dynamic resolution on the host's images instead of the game's rebuild. The scene's render
 // targets (bound in a frame before its upscaler evaluation, never after it) take the controller's scale; all of them are remade at one
 // frame start. dynres_host_targets: the render targets of a pass about to open (no pass open), before attach_targets scales them;
@@ -313,12 +322,13 @@ void dynres_host_present();
 void dynres_host_frame(Frame& f);
 bool tex_dyn_scene(Texture* t);   // a [nvn] dynres_host scene target: brought to 1 by a pass, it is not blocked for good
 // [nvn] dynres (nvn_gpu_texture.cpp): a frame-rate controller for a render scale the game module applies.
-void dynres_enable(void (*apply)(float scale));                           // turns it on; apply runs on the render thread
+void dynres_enable(void (*apply)(float scale), bool host);                           // turns it on; apply runs on the render thread
 void dynres_on(bool on);                                                 // from a menu, after dynres_enable: off puts the scale back to 1
 void dynres_set(double target_fps, double min_scale, double min_gain_pct);   // from a menu; a negative (or zero scale) value keeps the ini's
 int dynres_scale_percent();                                               // the scale in force (0: dynamic resolution is off)
 void untile_scratch_tick(uint64_t presents);                              // render thread, start of a submission: idle untile scratch released
 void dynres_tick(uint64_t presents);                                      // render thread, start of a submission
+void dynres_reset_for_test();                                            // as before dynres_enable
 // Records an upload when the texture's memory was not yet uploaded or the CPU wrote it since (and the GPU did not render it).
 // Must be called with no render pass open on `f.cb`. Leaves the image in SHADER_READ_ONLY_OPTIMAL after an upload.
 void tex_ensure_current(Texture* t, Frame& f);
@@ -354,6 +364,17 @@ void tex_mark_gpu_written(Texture* t);
 void tex_note_write(Texture* t);                  // [nvn] compute_memo: the image may have changed (storage image bound)
 uint64_t tex_write_gen(Texture* t);               // its write generation (~0: no image)
 extern bool g_tex_write_quiet;                    // set while a memoised dispatch is recorded
+extern uint64_t g_memo_skipped;                   // render thread: dispatches that compute_memo skipped since the start
+uint64_t compute_memo_skipped();
+// [nvn] compute_memo_check, render thread: each so-manieth dispatch that would be skipped runs, and what it makes is compared with what was there. 0: none.
+struct MemoCheck {
+    uint32_t every = 0;
+    uint64_t looked = 0, differed = 0, bytes = 0, not_zero = 0;
+    bool spoil = false;                          // tests: what was there counts as changed, to see that a difference is found
+};
+extern MemoCheck g_memo_check;
+void compute_memo_forget() noexcept;              // render thread: what listed dispatches wrote counts as not known
+void compute_memo_lost() noexcept;                // any thread: the same, before the render thread uses it again
 void tex_sparse_before_copy(Texture* t, uint32_t layer, uint32_t level);   // a sparse texture: bind the mapped tiles a copy writes
 VkImage tex_image(Texture* t);
 VkFormat tex_vk_format(Texture* t);
@@ -444,6 +465,8 @@ bool dump_texture(Texture* t, const std::string& png_path, std::string* stats);
 // Debug: records, into the frame being replayed, a copy of level 0 / layer 0 of the texture (no pass may be open) and keeps it until
 // snapshot_write(): returns an index (-1: not copyable). snapshot_write writes it as dump_texture does and frees the buffer.
 int snapshot_record(Texture* t, Frame& f);
+// Records a copy of layers of one level into a new readback buffer, no pass may be open. 0: not copyable, else its bytes.
+uint64_t tex_copy_out(Texture* t, uint32_t level, uint32_t layer, uint32_t layers, Frame& f, gfx::Buffer* to);
 bool snapshot_write(int index, const std::string& png_path, std::string* stats);
 // [nvn] trace_dump_tex = <dir>: writes the data prepare_texture builds for t (raw blocks of every level and layer) as t<id>.bin with a t<id>.txt describing it, once per texture.
 void trace_dump_prepared(Texture* t, const std::string& dir);
@@ -475,7 +498,7 @@ void replay_abort_submit();     // after a recording threw (its command buffer i
 void replay_request_trace();      // trace the next whole presented frame (any thread)
 // Render thread, at each present before the output pass: ends the frame's [hdr] ui_nits bookkeeping (extras::hdr_set_ui_white_frame) and
 // reads the settings for the next frame. again: the last frame shown once more (nothing changes).
-void replay_frame_presented(bool again);
+void replay_frame_presented(bool again, uint32_t frame);
 void replay_set_shading_rate(const char* spec);   // [nvn] shading_rate rules from a menu (any thread); "off" or empty: none
 void replay_shutdown();           // destroys pipelines and layouts (render thread, device idle)
 
@@ -498,7 +521,29 @@ void pool_copy_begin();
 void pool_copy_end();
 
 // ---- present -----------------------------------------------------------------------------------------------------------
-void present_on_render_thread(Window* w, int index, bool again = false);   // again: present_again (not counted as a game present)
+// The 2D colour image and the sampler behind an NVN texture handle with its texture's tag (own_materials.h), through the pools the latest
+// commands set. view null: there is none, or it has no content yet, is another texture by now or is in use as something else. Nothing is
+// uploaded or moved for this, but with [gfx] own_renderer_only it is brought up to date first (outside a render pass). stamp is new whenever
+// the image's views were remade, so it tells two views with the same Vulkan handle apart.
+// Render thread.
+struct HandleImage {
+    VkImageView view = VK_NULL_HANDLE;
+    VkSampler sampler = VK_NULL_HANDLE;
+    uint64_t stamp = 0;
+    uint64_t content = 0;
+    bool volume = false;
+    VkImageView layers = VK_NULL_HANDLE;   // all of them, of a texture with layers
+    const char* missing = nullptr;         // without a view: why. A fixed text
+    int width = 0, height = 0;             // of what is there instead, when `missing` is set
+};
+// A cube must already be populated. For both Cube and Flat the caller supplies its own sampler.
+enum class HandleUse { Sampled, Cube, Flat };
+HandleImage replay_handle_image(uint64_t handle, HandleUse use = HandleUse::Sampled);
+void replay_handle_images_begin();          // before a stretch of questions in which the game records nothing: what it changed since the last one is asked for anew
+// Outside a render pass, from within a pass of ours: what was recorded so far goes to the GPU while the rest is recorded. Returns the command buffer
+// to go on with, with nothing bound; the same one when that was not possible.
+VkCommandBuffer replay_hand_over();
+void present_on_render_thread(Window* w, int index, bool again = false, uint32_t frame = 0);   // again: present_again (not counted as a game present). frame: own::frame_number() as it was made
 void present_again();
 
 }  // namespace nxrt::nvn::be::gpu

@@ -51,6 +51,7 @@
 #include "nvn_pipeline.h"
 #include "nvn_shaders.h"
 #include "nvn_texup.h"
+#include "nvn_own.h"
 #include "nvn_present_pass.h"
 #include "nvn_proven.h"
 #include "extras/framegen.h"
@@ -480,6 +481,8 @@ VkDescriptorPool new_dpool() {
 
 // The queue refused these submissions, or parts of them: whoever counts on what they would have done is told. Any thread that submits.
 static void never_ran(uint64_t first, uint64_t last) {
+    own_discard(first, last);
+    compute_memo_lost();
     astc_gpu_lost();
 }
 
@@ -1513,6 +1516,7 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
         });
     }
     if (aborted || end_failed) {
+        own_discard(serial, serial);
         astc_gpu_lost();
         if (extras::framegen_requested()) extras::framegen_leave_out();   // depth and motion of it are not of the picture that is shown
     }
@@ -1852,6 +1856,7 @@ void present(Window* window, int index) {
     if (!g || !window) return;
     NXFT("present.call");
     nxrt::hitch_note_game_present();
+    const uint32_t frame = own::frame_number();
     {
         std::lock_guard<std::mutex> lk(g->pmu);
         g->last_window = Ref<Window>::share(window);
@@ -1866,7 +1871,7 @@ void present(Window* window, int index) {
     static const int ahead = static_cast<int>(std::clamp<int64_t>(nxrt::config_get_int("nvn", "present_ahead", 1), 0, 3));
     if (ahead == 0 || on_render_thread()) {
         Ref<Window> keep = Ref<Window>::share(window);
-        run_on_render_thread([&] { present_on_render_thread(window, index); });
+        run_on_render_thread([&] { present_on_render_thread(window, index, false, frame); });
         return;
     }
     {
@@ -1879,14 +1884,14 @@ void present(Window* window, int index) {
     Ref<Window> keep = Ref<Window>::share(window);
     {
         std::lock_guard<std::mutex> lk(g->qmu);
-        g->queue.push_back([keep, index] {
+        g->queue.push_back([keep, index, frame] {
             auto release = on_exit([] {
                 std::lock_guard<std::mutex> l2(g->pmu);
                 --g->presents_pending;
                 g->pcv.notify_all();
             });
             test_throw(g_test_presents);
-            present_on_render_thread(keep.get(), index);
+            present_on_render_thread(keep.get(), index, false, frame);
         });
         g_gauge_render_queue.add(1);
     }
@@ -2072,6 +2077,7 @@ bool bring_up(gfx::Device& dev, gfx::Renderer* rend, FrameLimiter* limiter, bool
     // pinned. Under Wine pools are imported at their own address, so a page the game protects counts.
     if (nxrt::host_is_wine() && dev.properties().vendorID != 0x10de) nxrt::mem::set_restrict_hook(&pool_prepare_host_restrict);
     astc_gpu_start();   // [gfx] astc_gpu: its pipelines and self-test start now, on a thread of their own, so the first texture does not wait for them
+    own_begin();        // [gfx] own_renderer: the same
     return true;
 }
 
@@ -2107,6 +2113,7 @@ void register_counter_gauges() {
 void tear_down() {
     std::lock_guard<std::mutex> lk(g_install_mu);
     if (!g) return;
+    own_stop();   // before anything that its start may use goes away
     nxrt::mem::set_restrict_hook(nullptr);
     for (const char* n : kCounterGauges) nxrt::gauge_unregister(n);
     Gpu* gp = g;
@@ -2146,6 +2153,7 @@ void tear_down() {
     diag_set_submit_state(nullptr);   // gpu_report reads g, which goes away below
     gfx::Device& d = *gp->dev;
     vkDeviceWaitIdle(d.device());
+    own_shutdown();
     if (gp->ring.buf.buffer) d.destroy_buffer(gp->ring.buf);
     for (Slot& s : gp->slots) {
         for (auto& b : s.extra) d.destroy_buffer(b);
@@ -2216,7 +2224,7 @@ void backend_set_shading_rate(const char* spec) {
     if (be::gpu::active()) be::gpu::replay_set_shading_rate(spec);
 }
 
-void backend_dynres_enable(void (*apply)(float scale)) { be::gpu::dynres_enable(apply); }
+void backend_dynres_enable(void (*apply)(float scale), bool host) { be::gpu::dynres_enable(apply, host); }
 void backend_dynres_set(double target_fps, double min_scale, double min_gain_pct) { be::gpu::dynres_set(target_fps, min_scale, min_gain_pct); }
 void backend_dynres_on(bool on) { be::gpu::dynres_on(on); }
 int backend_dynres_scale_percent() { return be::gpu::dynres_scale_percent(); }

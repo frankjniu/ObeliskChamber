@@ -29,7 +29,9 @@ namespace nxrt::nvn::be {
 
 // ---- reference counted host objects -----------------------------------------------------------------------------------
 enum class Kind : uint32_t {
-    None = 0, Device, Queue, CommandBuffer, MemoryPool, Texture, Program, Sync, Event, Window, TexturePool, SamplerPool, CmdList
+    None = 0, Device, Queue, CommandBuffer, MemoryPool, Texture, Program, Sync, Event, Window, TexturePool, SamplerPool, CmdList,
+    DlssEvaluation, // host-only command payload, never installed in a guest header
+    OwnMark         // the same
 };
 
 struct Obj {

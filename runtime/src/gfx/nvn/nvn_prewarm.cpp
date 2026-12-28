@@ -57,6 +57,7 @@
 #include "nxrt/memory.h"
 #include "nvn_gpu_internal.h"
 #include "nvn_pipeline.h"
+#include "../own/own_pipelines.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -639,6 +640,11 @@ void saver_main() {
             next_summary += std::chrono::seconds(30);
             log_summary_locked();
             if (g_seen_dirty) save_seen_locked();
+        }
+        if (own::pipelines_fresh()) {
+            lk.unlock();
+            own::save_pipelines();
+            lk.lock();
         }
         if (pipeline_cache_dirty()) {
             std::vector<uint64_t> taken;                 // only what was pending before the write is surely in the file
@@ -1242,7 +1248,10 @@ void prewarm_program_shaders(const ShaderInfo* const stages[6]) {
     gpl_program(stages, prewarm_program(stages) != 0);
 }
 
-void flush_caches() { pipeline_cache_flush(); }
+void flush_caches() {
+    pipeline_cache_flush();
+    own::save_pipelines(true);
+}
 
 // Gauges (nxrt/gauge.h). The callbacks take g_mu; they are removed before the containers they read are destroyed.
 namespace {

@@ -44,6 +44,7 @@ enum class Op : uint16_t {
     PushDebugGroup, PopDebugGroup,                    // debug labels, recorded only when the back end has VK_EXT_debug_utils: P_DebugGroup (+ blob: the name, NUL ended)
     EvaluateDlss,                                     // nvnCommandBufferEvaluateDlss: P_EvaluateDlss (api_dlss.h; replayed by api_dlss_replay.cpp)
     PushConstants,                                    // NVN2 nvnCommandBufferPush{Graphics,Compute}Constants[Deferred]: P_PushConstants (+ blob: the data)
+    OwnMark,                                          // [gfx] own_renderer: P_OwnMark (nvn_own.h). Not a command of the game's
     Count
 };
 const char* op_name(Op op);
@@ -222,6 +223,10 @@ public:
     template <class P>
     const uint8_t* blob() const { return cur_ + sizeof(RecHeader) + ((sizeof(P) + 7u) & ~7u); }
     uint32_t size() const { return hdr().size; }
+    // The scene reader keeps record positions and can return to the start of a pass.
+    const uint8_t* at() const { return cur_; }
+    const uint8_t* after() const { return cur_ + hdr().size < end_ ? cur_ + hdr().size : nullptr; }
+    void rewind_to(const uint8_t* p) { data_ = p; cur_ = nullptr; }
 private:
     RecHeader hdr() const { RecHeader h; std::memcpy(&h, cur_, sizeof h); return h; }
     const uint8_t* data_;

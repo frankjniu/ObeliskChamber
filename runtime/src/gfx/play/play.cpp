@@ -40,6 +40,7 @@
 #include "nxrt/audio_sink.h"
 #include "nxrt/ftrace.h"
 #include "nxrt/game.h"
+#include "own/own_mark.h"
 #include "play_display.h"
 #include "nxrt/kernel.h"
 #include "nxrt/svc.h"
@@ -609,6 +610,7 @@ std::filesystem::path screenshots_dir() {
 }
 
 void shot_done(bool ok, const std::string& path) {   // the renderer's completion hook: every capture path comes here, ours are kept
+    if (own::mark_written(ok, path)) return;
     {
         ShotState& st = shots();
         std::lock_guard<std::mutex> lk(st.mu);

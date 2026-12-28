@@ -2233,6 +2233,35 @@ bool out_exact(uint64_t addr, VkDeviceSize size, VkBuffer* buf, VkDeviceSize* of
     return false;
 }
 
+// Scene inputs cluster in the gaps between the pages of held results. Keep a sorted union of the pages
+// so a lookup can rule out the entire gap for the following meshes, including gaps between distant results.
+bool OutGap::overlaps(uint64_t addr, uint64_t bytes) {
+    if (!bytes) return false;
+    static uint64_t generation = ~0ull;
+    static std::vector<std::pair<uint64_t, uint64_t>> pages;
+    if (generation != out_gen()) {
+        {
+            std::lock_guard<std::mutex> lk(g_out_mu);
+            pages.clear();
+            for (const OutEntry& e : g_out)
+                if (!e.flushed || e.pending) pages.emplace_back(e.addr & ~(kPageBytes - 1), (e.addr + e.size + kPageBytes - 1) & ~(kPageBytes - 1));
+            generation = out_gen();
+        }
+        std::sort(pages.begin(), pages.end());
+        size_t n = 0;
+        for (const auto& p : pages) {
+            if (n && p.first <= pages[n - 1].second) pages[n - 1].second = std::max(pages[n - 1].second, p.second);
+            else pages[n++] = p;
+        }
+        pages.resize(n);
+    }
+    const auto next = std::upper_bound(pages.begin(), pages.end(), addr, [](uint64_t a, const auto& p) { return a < p.second; });
+    if (next != pages.end() && addr + bytes > next->first) return true;
+    lo = next == pages.begin() ? 0 : (next - 1)->second;
+    hi = next == pages.end() ? UINT64_MAX : next->first;
+    return false;
+}
+
 bool out_overlaps(uint64_t addr, uint64_t size) {
     if (!out_any() || !size) return false;
     const uint64_t lo = addr & ~(kPageBytes - 1), hi = size >= UINT64_MAX - addr ? UINT64_MAX : (addr + size + kPageBytes - 1) & ~(kPageBytes - 1);
@@ -2287,6 +2316,12 @@ bool out_overlaps(uint64_t addr, uint64_t size) {
     }
     const size_t k = static_cast<size_t>(std::lower_bound(a0.begin(), a0.end(), hi) - a0.begin());   // the entries that start below hi
     return k > 0 && a1max[k - 1] > lo;
+}
+
+bool out_holds(uint64_t addr, uint64_t size) {
+    if (!out_any() || !size) return false;
+    std::lock_guard<std::mutex> lk(g_out_mu);
+    return std::any_of(g_out.begin(), g_out.end(), [&](const OutEntry& e) { return (!e.flushed || e.pending) && e.addr < addr + size && addr < e.addr + e.size; });
 }
 
 uint64_t out_gen() { return g_out_gen.load(std::memory_order_acquire); }
