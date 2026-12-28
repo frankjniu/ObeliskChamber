@@ -610,8 +610,9 @@ void main() {
     bool outline = is_line();
     bool fabric = is_plain() || kind_of() == kCloth;
     vec3 n = v_normal;
+    real_surface = cross(dFdx(v_world), dFdy(v_world));   // before any branch: neighbouring pixels may take different ones
     if (dot(n, n) < 1e-12) {
-        n = cross(dFdx(v_world), dFdy(v_world));
+        n = real_surface;
         // The surface helper handles back faces for fabric. The other kinds
         // need a visible-side normal directly.
         if ((!fabric || gl_FrontFacing) == (dot(n, v_world - frame.eye.xyz) > 0.0)) n = -n;
@@ -634,7 +635,6 @@ void main() {
     }
     bool blend = (v_surface.w & 2u) != 0u;
     MarkGradients gradients = mark_gradients(v_world);
-    real_surface = cross(dFdx(v_world), dFdy(v_world));
     if ((v_surface.w & 1u) != 0u && kind_of() != kBrow && s.alpha < 0.5) discard;   // of brows only the shadow has holes
     bool denser = false;
 #ifdef OWN_CLOTH

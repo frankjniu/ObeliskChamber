@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // [gfx] own_step_log (ObeliskChamber_own_steps.h): what is read of a made-up plan, and which lines come when plans change.
-#include <Windows.h>
 
 #include <algorithm>
 #include <cstring>
@@ -10,6 +9,7 @@
 #include <vector>
 
 #include "ObeliskChamber_own_steps.h"
+#include "own_test_memory.h"
 #include "test_framework.h"
 NXTEST_GROUP(gfx_own_steps)
 
@@ -28,8 +28,8 @@ uint64_t g_cut = 0;                          // an address that cannot be read
 
 // Where the game's code and the kind of view would be.
 bool main_there() {
-    static const bool ok = VirtualAlloc(reinterpret_cast<void*>(kMain + 0xb00000), 0xf0000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) &&
-                           VirtualAlloc(reinterpret_cast<void*>(kMain + 0x2210000), 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    static const bool ok = nxtest::guest_pages(kMain + 0xb00000, 0xf0000) &&
+                           nxtest::guest_pages(kMain + 0x2210000);
     return ok;
 }
 

@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What the reading thread gets of the game's stack, and a read there of memory that is gone.
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -20,6 +16,7 @@
 #include "nxrt/config.h"
 #include "nxrt/log.h"
 #include "gfx/out_of_memory.h"
+#include "own_test_memory.h"
 #include "test_framework.h"
 NXTEST_GROUP(gfx_own_ticket)
 
@@ -182,19 +179,9 @@ NXTEST(links_to_the_callers_stack) {
     CHECK(!std::make_unique<Ticket>()->fill(s->c));
 }
 
-namespace {
-// An address where the game's memory could be, and is not: a read of it is cut short.
-Addr nothing_there() {
-    MEMORY_BASIC_INFORMATION info = {};
-    Addr at = mem::kAliasBase;
-    while (VirtualQuery(reinterpret_cast<const void*>(at), &info, sizeof info) && info.State != MEM_FREE) at = address(info.BaseAddress) + info.RegionSize;
-    return info.State == MEM_FREE && at < mem::kKernelBase ? at : 0;
-}
-}  // namespace
-
 // The marks of the view cannot be read: there is no scene without them, and since nobody knows whether the camera was cut, the next picture starts anew.
 NXTEST(a_read_that_is_cut_short_loses_the_scene) {
-    const Addr gone = nothing_there();
+    const Addr gone = nxtest::unmapped_guest_address();
     REQUIRE(gone);
     const auto usual = std::exchange(snapshot_span, [](Addr, uint64_t) { return true; });
     auto s = std::make_unique<Stack>();
@@ -314,7 +301,7 @@ NXTEST(a_cut_that_nobody_could_read) {
 
 // With the effects part left out nobody looks for its settings, so what is wrong there loses no scene. What else is read at the graph's start still counts.
 NXTEST(no_settings_without_their_part) {
-    const Addr gone = nothing_there();
+    const Addr gone = nxtest::unmapped_guest_address();
     REQUIRE(gone);
     const auto usual = std::exchange(snapshot_span, [](Addr, uint64_t) { return true; });
     config_set("gfx", "own_renderer", "true");
@@ -360,7 +347,7 @@ struct Place {
     // light: where the block with the sun begins.
     explicit Place(Addr light) {
         constexpr Addr kModes = mem::kMainBase + 0x1b6c59c, kPage = kModes & ~Addr{65535};
-        table = static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(kPage), 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        table = nxtest::guest_pages(kPage);
         if (!table) return;
         put(kModes, 0, uint32_t{NVN_DRAW_PRIMITIVE_TRIANGLES});
         const Addr points = room(36), indices = room(64), numbers = room(256);
@@ -427,13 +414,13 @@ struct Place {
         }
     }
     Addr alone = 0, alone_rows = 0;
-    ~Place() { if (table) VirtualFree(table, 0, MEM_RELEASE); }
+    ~Place() { if (table) os::vm_release(table, 65536); }
 };
 Addr g_away = 0;                             // 64 KB that are gone although the check says that they are there
 bool there(Addr at, uint64_t bytes) {
     for (Addr a : {at, at + bytes - 1}) {
-        MEMORY_BASIC_INFORMATION info = {};
-        if (a - g_away >= 65536 && !(VirtualQuery(reinterpret_cast<const void*>(a), &info, sizeof info) && info.State == MEM_COMMIT && info.Protect != PAGE_NOACCESS)) return false;
+        os::VmInfo info = {};
+        if (a - g_away >= 65536 && !(os::vm_query(reinterpret_cast<const void*>(a), &info) && info.committed)) return false;
     }
     return true;
 }
@@ -443,8 +430,8 @@ bool there(Addr at, uint64_t bytes) {
 NXTEST(a_later_reader_that_is_cut_short_loses_the_scene_too) {
     uint8_t* pages = nullptr;
     for (Addr at = mem::kAliasBase; !pages && at < mem::kAliasBase + 0x10000000; at += 65536)
-        pages = static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(at), 131072, MEM_RESERVE, PAGE_READWRITE));
-    REQUIRE(pages && VirtualAlloc(pages + 65536, 65536, MEM_COMMIT, PAGE_READWRITE));
+        pages = static_cast<uint8_t*>(os::vm_reserve(at, 131072));
+    REQUIRE(pages && os::vm_commit(pages + 65536, 65536, os::Prot::RW));
     g_away = address(pages);
     const auto usual = std::exchange(snapshot_span, there);
     config_set("gfx", "own_renderer", "true");
@@ -518,7 +505,7 @@ NXTEST(a_later_reader_that_is_cut_short_loses_the_scene_too) {
     config_set("gfx", "own_renderer", "false");
     own::configure();
     snapshot_span = usual;
-    VirtualFree(pages, 0, MEM_RELEASE);
+    os::vm_release(pages, 131072);
 }
 
 // A view with a sky and not one solid thing, read by the game's thread and by ours, up to the graph that shows it.
@@ -716,7 +703,7 @@ NXTEST(the_log_tells_of_the_mark_for_the_eye) {
 NXTEST(memory_that_goes_while_the_thread_reads) {
     uint8_t* page = nullptr;                 // where the game's memory lies: a fault anywhere else is a mistake of ours, and not caught
     for (Addr at = mem::kAliasBase; !page && at < mem::kAliasBase + 0x10000000; at += 65536)
-        page = static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(at), 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        page = nxtest::guest_pages(at);
     REQUIRE(page);
     const auto scene = [] {
         auto s = std::make_shared<own::Scene>();
@@ -727,7 +714,7 @@ NXTEST(memory_that_goes_while_the_thread_reads) {
     const auto lost = own::start_reading([&](own::Reading&) {
         auto s = scene();
         whole = guarded([&] {
-            VirtualFree(page, 65536, MEM_DECOMMIT);
+            os::vm_decommit(page, 65536);
             s->width = *const_cast<volatile uint32_t*>(reinterpret_cast<uint32_t*>(page));
         });
         if (whole) own::publish(s);
@@ -737,5 +724,5 @@ NXTEST(memory_that_goes_while_the_thread_reads) {
     CHECK_EQ(whole, 0);
     CHECK(!lost->scene.world);
     CHECK(next->scene.world != nullptr);
-    VirtualFree(page, 0, MEM_RELEASE);
+    os::vm_release(page, 65536);
 }

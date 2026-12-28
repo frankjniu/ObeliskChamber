@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What a reading of the game's memory remembers about it (own_read::Asked): which blocks may be read, and when it has to forget that.
-#include <windows.h>
 
 #include <memory>
 #include <vector>

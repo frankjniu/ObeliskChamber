@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Settings shared by the F1 overlay and Recomp Options, with temporary files and no window.
-#include <windows.h>
 
 #include <cstdlib>
 #include <cstring>
@@ -21,7 +20,7 @@
 #include "nxrt/play.h"
 #include "play/play_game.h"
 #include "play/play_ui.h"
-#include "test_framework.h"
+#include "test_platform.h"
 
 NXTEST_GROUP(fefw_settings)
 
@@ -38,7 +37,7 @@ using namespace nxrt::games::ObeliskChamber;
 namespace stdfs = std::filesystem;
 
 struct Files {
-    stdfs::path dir = stdfs::temp_directory_path() / ("nxrt_settings_" + std::to_string(GetCurrentProcessId()));
+    stdfs::path dir = stdfs::temp_directory_path() / ("nxrt_settings_" + std::to_string(nxtest::process_id()));
     stdfs::path ini = dir / "game.ini";
     Files(const char* text) {
         stdfs::create_directories(dir);
@@ -56,9 +55,9 @@ struct Override {
     const char* key;
     std::string previous;
     Override(const char* name, const char* value) : key(name), previous(std::getenv(name) ? std::getenv(name) : "") {
-        _putenv_s(key, value);
+        nxtest::set_env(key, value);
     }
-    ~Override() { _putenv_s(key, previous.c_str()); }
+    ~Override() { nxtest::set_env(key, previous.c_str()); }
 };
 
 NXTEST(drawing_the_dlss_row_keeps_the_inherited_model) {
@@ -84,7 +83,7 @@ NXTEST(drawing_the_dlss_row_keeps_the_inherited_model) {
         const std::string log = GImGui->LogBuffer.c_str();
         CHECK((log.find(var) != std::string::npos) == locked);
         CHECK_EQ(log.find(var), log.rfind(var));
-        CHECK(log.find("controls.ini") != std::string::npos);
+        CHECK((log.find("controls.ini") != std::string::npos) == extras::vendor_upscalers_built());   // without DLSS there is no such row
         ImGui::LogFinish();
         ImGui::End();
         ImGui::Render();
@@ -225,7 +224,7 @@ NXTEST(environment_blocks_edits_but_reset_saves_defaults_for_next_start) {
     REQUIRE(config_load_file(files.ini.string().c_str()));
     CHECK_EQ(config_get_str("gfx", "own_renderer"), "0");
     CHECK_EQ(config_get_str("gfx", "own_glow_width"), "console");
-    CHECK_EQ(config_get_str("dlss", "preset"), "default");
+    CHECK_EQ(config_get_str("dlss", "preset"), extras::vendor_upscalers_built() ? "default" : "j");   // a menu without DLSS leaves its model alone
     CHECK_EQ(config_get_str("dlss", "frame_gen"), "0");
     CHECK_EQ(config_get_str("fefw", "output"), "screen");
     CHECK_EQ(config_get_str("fefw", "camera_speed_mouse"), "1");

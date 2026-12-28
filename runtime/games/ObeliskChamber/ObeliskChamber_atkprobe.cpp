@@ -13,16 +13,20 @@
 // The sites are not in main.sites (an entry hook there costs every player: the function and its callers lose register locals, and Set up
 // lifts again): a test build adds `entryhook 0x71002a8b00` and `entryhook 0x71002a76b0` to its main.sites or to a mod's exefs .sites.
 // Each hook logs its first call, so a build without the sites shows no "first call" line.
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 #include "nxrt/abi.h"
 #include "nxrt/config.h"
 #include "nxrt/hooks.h"
 #include "nxrt/log.h"
+#include "nxrt/os/fault.h"
 
 #include "ObeliskChamber_build.h"
 
@@ -41,8 +45,14 @@ std::atomic<bool> g_seen_set{false}, g_seen_start{false};
 
 // n bytes of guest memory; never faults (the hooks run on game threads during loads, when pages come and go).
 bool peek(uint64_t addr, void* out, size_t n) {
+#ifdef _WIN32
     SIZE_T got = 0;
     return addr && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(addr)), out, n, &got) && got == n;
+#else
+    // POSIX: a guarded copy (os::fault_guarded returns false when the read faulted and nothing repaired it).
+    struct A { const void* src; void* dst; size_t n; } a{reinterpret_cast<const void*>(static_cast<uintptr_t>(addr)), out, n};
+    return addr && nxrt::os::fault_guarded([](void* p) { auto* x = static_cast<A*>(p); std::memcpy(x->dst, x->src, x->n); }, &a);
+#endif
 }
 
 bool take_line() {

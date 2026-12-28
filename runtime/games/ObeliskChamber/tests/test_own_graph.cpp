@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Which render graphs may have our picture, and which can do without the game's scene (ObeliskChamber_own_graph.h): made-up graphs, as other places of
 // the game may have them.
-#include <Windows.h>
 
 #include <algorithm>
 #include <bit>
@@ -26,7 +25,8 @@
 #include "nxrt/own_reading.h"
 #include "nxrt/own_takeover.h"
 #include "gfx/out_of_memory.h"
-#include "test_framework.h"
+#include "own_test_memory.h"
+#include "test_platform.h"
 NXTEST_GROUP(gfx_own_graph)
 
 using namespace nxrt;
@@ -101,18 +101,18 @@ NXTEST(restore_defaults_saves_inactive_rows_without_applying_them) {
     CHECK(option_reset("nvn", "shading_rate") == OptionReset::SaveOnly);
     const char* key = "NXRT_FEFW_REFLECTIONS";
     const std::string previous = std::getenv(key) ? std::getenv(key) : "";
-    _putenv_s(key, "off");
+    nxtest::set_env(key, "off");
     CHECK(option_reset("fefw", "reflections") == OptionReset::SaveOnly);
     config_set("gfx", "own_renderer", "off");
     own::configure();
     CHECK(option_reset("fefw", "reflections") == OptionReset::SaveOnly);
-    _putenv_s(key, previous.c_str());
+    nxtest::set_env(key, previous.c_str());
     for (const char* name : {"own_renderer", "own_glow_width"}) {
         const auto env = config_env_name("gfx", name);
         const std::string old = std::getenv(env.c_str()) ? std::getenv(env.c_str()) : "";
-        _putenv_s(env.c_str(), "1");
+        nxtest::set_env(env.c_str(), "1");
         CHECK(option_reset("gfx", name) == OptionReset::SaveOnly);
-        _putenv_s(env.c_str(), old.c_str());
+        nxtest::set_env(env.c_str(), old.c_str());
     }
     config_clear();
     own::configure();
@@ -181,7 +181,7 @@ uint64_t g_cut = 0;                          // an address that cannot be read
 
 // Where the code of the passes would be. Only the two instructions that say where things lie in the node are looked at.
 bool code_there() {
-    static const bool ok = VirtualAlloc(reinterpret_cast<void*>(kMain + 0xb00000), 0xf0000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) != nullptr;
+    static const bool ok = nxtest::guest_pages(kMain + 0xb00000, 0xf0000) != nullptr;
     return ok;
 }
 

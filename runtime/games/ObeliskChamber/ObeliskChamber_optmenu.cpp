@@ -359,8 +359,18 @@ constexpr const char* kShadowNames[] = {"Game default", "1024", "1536", "2048", 
 constexpr const char* kShadowVals[] = {"0", "1024", "1536", "2048", "3072", "4096", "6144", "8192"};
 constexpr const char* kQualityNames[] = {"Console", "Docked", "Handheld"};
 constexpr const char* kQualityVals[] = {"console", "docked", "handheld"};
+// What this build can run. Without the vendor upscalers (Linux) DLSS and XeSS cannot, and Auto would only pick one of them; FSR is then FSR 4
+// through the fsr4-vk library. Another word that is in the ini already shows as it is and runs as TAAU (extras::upscaler_word_for_build).
+#if NXRT_VENDOR_UPSCALERS
 constexpr const char* kUpscalerNames[] = {"TAAU", "DLSS", "FSR 3", "XeSS", "Bilinear", "Auto"};
 constexpr const char* kUpscalerVals[] = {"taau", "dlss", "fsr3", "xess", "bilinear", "auto"};
+#elif NXRT_FFX_UPSCALER
+constexpr const char* kUpscalerNames[] = {"TAAU", "FSR 4", "Bilinear"};
+constexpr const char* kUpscalerVals[] = {"taau", "fsr3", "bilinear"};
+#else
+constexpr const char* kUpscalerNames[] = {"TAAU", "Bilinear"};
+constexpr const char* kUpscalerVals[] = {"taau", "bilinear"};
+#endif
 constexpr const char* kPresetNames[] = {"Default", "K", "J", "L", "M", "E", "F"};
 constexpr const char* kPresetVals[] = {"default", "k", "j", "l", "m", "e", "f"};
 constexpr const char* kRateNames[] = {"Off", "2x1", "1x2", "2x2"};
@@ -464,8 +474,9 @@ int fg_get() {
     return -1;
 }
 int three() { return 3; }
+int fg_count() { return nxrt::extras::vendor_upscalers_built() ? 3 : 1; }       // without the vendor upscalers only "Off": no DLSS-G, no FSR 3 frame generation
 void fg_name(int i, char* out, size_t n) {
-    if (i >= 0 && i < 3) std::snprintf(out, n, "%s", kFgNames[i]);
+    if (i >= 0 && i < fg_count()) std::snprintf(out, n, "%s", kFgNames[i]);
     else std::snprintf(out, n, "%.24s", ini("dlss", "frame_gen", "0").c_str());
 }
 
@@ -681,7 +692,7 @@ const Row kRows[] = {
     INI_ROW(kPageGraphics, "FSR 3 Sharpening", "Used with the FSR 3 upscaler. Applies at once.", "dlss", "sharpness", "0", kSharpNames, kSharpVals, tuning_after),
     INI_ROW(kPageGraphics, "TAAU History", "Used with TAAU. Higher is smoother and slower to follow change. Applies at once.", "dlss", "history_weight", "12",
             kHistoryNames, kHistoryVals, tuning_after),
-    FN_ROW(kPageGraphics, "Frame Generation", "One generated frame per rendered frame. Keep vsync and low latency off. Applies on restart.", three, fg_get,
+    FN_ROW(kPageGraphics, "Frame Generation", "One generated frame per rendered frame. Keep vsync and low latency off. Applies on restart.", fg_count, fg_get,
            [](int i) { ini_write("dlss", "frame_gen", kFgVals[i]); }, fg_name),
     // Frame rate
     FN_ROW(kPageFrameRate, "Gameplay Frame Rate", "30 is the game's own. 120 needs a frame limit of 120 or more. Applies at once.", three, rate_get, rate_set,
@@ -765,7 +776,8 @@ int row_count(const Row& r) { return r.sec ? r.n : r.count(); }
 int row_get(const Row& r) {
     if (!r.sec) return r.get();
     if (r.vals == kRendererVals) return config_get_bool(r.sec, r.key, false) ? 1 : 0;
-    const std::string now = r.after == preset_after ? extras::dlss_preset_word(extras::dlss_preset()) : norm(ini(r.sec, r.key, r.def));
+    std::string now = r.after == preset_after ? extras::dlss_preset_word(extras::dlss_preset()) : norm(ini(r.sec, r.key, r.def));
+    if (extras::kFsr4Word && r.after == upscaler_after && (now == "fsr" || now == "fsr4")) now = "fsr3";   // the same upscaler under its other words
     for (int i = 0; i < r.n; ++i)
         if (norm(r.vals[i]) == now) return i;
     return -1;
@@ -1539,8 +1551,10 @@ bool row_shown(const Row& r) {
     const bool fsr_ver = r.sec && !std::strcmp(r.sec, "upscale") && !std::strcmp(r.key, "fsr_version");
     if (!fsr_ver && (!r.sec || std::strcmp(r.sec, "dlss") != 0)) return true;
     std::string u = lower(ini("dlss", "upscaler", "taau"));
-    if (u == "fsr") u = "fsr3";
+    if (u == "fsr" || (extras::kFsr4Word && u == "fsr4")) u = "fsr3";
     if (fsr_ver) return (u == "fsr3" || u == "auto") && nxrt::extras::temporal_ffx_fsr4_gpu();
+    if (!nxrt::extras::vendor_upscalers_built() && (!std::strcmp(r.key, "preset") || (!std::strcmp(r.key, "sharpness") && !nxrt::extras::ffx_upscaler_built())))
+        return false;   // DLSS / FSR 3 only
     if (u == "auto") return true;
     if (!std::strcmp(r.key, "preset")) return u == "dlss";
     if (!std::strcmp(r.key, "sharpness")) return u == "fsr3";

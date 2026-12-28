@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The sizes reported by the graphics menu and the dynamic resolution method used for Native.
-#include <Windows.h>
 
 #include "ObeliskChamber_build.h"
 #include "ObeliskChamber_game.h"
@@ -19,7 +18,7 @@
 #include "nxrt/gfx_tuning.h"
 #include "nxrt/mod_notice.h"
 #include "nxrt/nvn_backend.h"
-#include "test_framework.h"
+#include "test_platform.h"
 
 NXTEST_GROUP(gfx_resolution)
 using namespace nxrt;
@@ -137,7 +136,7 @@ NXTEST(a_late_refusal_leaves_nothing_of_ours) {
     REQUIRE(build_select(mem::kMainBase));
     const auto& at = g_build.res;
     REQUIRE(at.kConfigs + 96 < kMainBytes && at.kSettingsChanged < kMainBytes && at.kGraphicsGot + 8 < kMainBytes);
-    auto* const main = static_cast<uint8_t*>(VirtualAlloc(nullptr, kMainBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    auto* const main = static_cast<uint8_t*>(nxtest::host_alloc(kMainBytes));
     REQUIRE(main);
     alignas(8) static uint8_t configs[6][0x80] = {}, graphics[0x4000] = {};
     const auto put = [](void* to, const auto& v) { std::memcpy(to, &v, sizeof v); };
@@ -195,7 +194,7 @@ NXTEST(a_late_refusal_leaves_nothing_of_ours) {
     modnotice::reset_for_tests();
     game::set_main_build_id(id);
     g_build = table;
-    VirtualFree(main, 0, MEM_RELEASE);
+    nxtest::host_free(main, kMainBytes);
 }
 
 NXTEST(menu_edits_apply_together_on_the_next_frame) {

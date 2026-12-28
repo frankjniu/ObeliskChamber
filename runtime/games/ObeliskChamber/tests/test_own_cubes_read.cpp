@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The reader of what our own light cubes are made from ([gfx] own_light_cubes, ObeliskChamber_own_cubes.cpp) on made-up objects: the light of the hour, the
 // rooms and their pictures, that the pictures are copied once, and that what is half there or nonsense gives none.
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
 
 #include <algorithm>
 #include <array>
@@ -15,6 +11,7 @@
 #include <vector>
 
 #include "ObeliskChamber_own_reader.h"
+#include "own_test_memory.h"
 #include "test_framework.h"
 NXTEST_GROUP(gfx_own_cubes_read)
 
@@ -66,7 +63,7 @@ struct Game {
     static uint64_t host(uint32_t room, uint32_t which) { return 0x10000 * (room + 1) + 0x1000 * which; }
     static uint64_t handle(uint32_t room, uint32_t which) { return uint64_t{own::texture_tag(host(room, which))} << 32 | (0x100 * (room + 1) + 0x20 * which); }
     Game() {
-        static const bool mapped = VirtualAlloc(reinterpret_cast<void*>((kMain + 0x2206978) & ~Addr{0xffff}), 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) != nullptr;
+        static const bool mapped = nxtest::guest_pages((kMain + 0x2206978) & ~Addr{0xffff}) != nullptr;
         CHECK(mapped);
         for (uint32_t i = 0; i < 3; ++i) {
             Room& r = rooms[i];

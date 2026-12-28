@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The reader of the game's materials ([gfx] own_renderer, ObeliskChamber_own_materials.cpp) on a made-up material object: what it reads, and that
 // a material it has read before never shows an old value, whichever part of it changes.
-#include <windows.h>
 
 #include <algorithm>
 #include <array>
@@ -15,7 +14,8 @@
 
 #include "ObeliskChamber_own_reader.h"
 #include "gfx/out_of_memory.h"
-#include "test_framework.h"
+#include "own_test_memory.h"
+#include "test_platform.h"
 NXTEST_GROUP(gfx_own_materials_read)
 
 using namespace nxrt;
@@ -1009,16 +1009,16 @@ NXTEST(passes_that_move) {
     CHECK(scar());
 
     // The memory of the pass goes away and comes back, then that of the list.
-    auto* const page = static_cast<uint8_t*>(VirtualAlloc(nullptr, 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    auto* const page = static_cast<uint8_t*>(nxtest::host_alloc(65536));
     REQUIRE(page);
     const auto back = [&](const void* what, size_t bytes) {
-        REQUIRE(VirtualAlloc(page, 65536, MEM_COMMIT, PAGE_READWRITE) == page);
+        REQUIRE(os::vm_commit(page, 65536, os::Prot::RW));
         std::memcpy(page, what, bytes);
     };
     back(on->bytes, sizeof on->bytes);
     moved[1].pass = addr(page);
     CHECK(scar());
-    VirtualFree(page, 65536, MEM_DECOMMIT);
+    os::vm_decommit(page, 65536);
     CHECK(!scar());
     CHECK(!scar());
     back(on->bytes, sizeof on->bytes);
@@ -1028,11 +1028,11 @@ NXTEST(passes_that_move) {
     put(g->material, 264, addr(page));
     put(g->material, 272, addr(page) + sizeof moved);
     CHECK(scar());
-    VirtualFree(page, 65536, MEM_DECOMMIT);
+    os::vm_decommit(page, 65536);
     CHECK(!scar());
     back(moved.data(), sizeof moved);
     CHECK(scar());
-    VirtualFree(page, 0, MEM_RELEASE);
+    os::vm_release(page, 65536);
 }
 
 NXTEST(mirrors_and_rooms) {
@@ -1217,10 +1217,8 @@ NXTEST(cut_short) {
     g->textures[1].id = 300;
     static int calls;
     static uint64_t gone;                                 // an address of the game's with nothing there
-    MEMORY_BASIC_INFORMATION info = {};
-    for (gone = mem::kAliasBase; VirtualQuery(reinterpret_cast<const void*>(gone), &info, sizeof info) && info.State != MEM_FREE;)
-        gone = addr(info.BaseAddress) + info.RegionSize;
-    REQUIRE(info.State == MEM_FREE && gone < mem::kKernelBase);
+    gone = nxtest::unmapped_guest_address();
+    REQUIRE(gone);
     for (const int at : {1, 2}) {                         // the first and the second texture
         calls = at;
         own_read::own_texture_seen = [](uint64_t, uint64_t) {
@@ -1244,7 +1242,7 @@ NXTEST(cut_short) {
 NXTEST(given_back) {
     uint8_t* page = nullptr;                 // where the game's memory lies
     for (uint64_t at = mem::kAliasBase; !page && at < mem::kAliasBase + 0x10000000; at += 65536)
-        page = static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(at), 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        page = nxtest::guest_pages(at);
     REQUIRE(page);
     const auto usual = std::exchange(own_read::snapshot_span, [](uint64_t at, uint64_t) { return at >= 0x10000; });
     const auto stays = std::make_unique<Game>(), goes = std::make_unique<Game>();
@@ -1263,12 +1261,12 @@ NXTEST(given_back) {
     };
     CHECK(read(*stays));
     CHECK(read(*goes));
-    VirtualFree(page, 65536, MEM_DECOMMIT);
+    os::vm_decommit(page, 65536);
     CHECK(read(*stays));                     // the last frame had the other one
     CHECK(!read(*goes));
     CHECK(read(*stays));
     own_read::snapshot_span = usual;
-    VirtualFree(page, 0, MEM_RELEASE);
+    os::vm_release(page, 65536);
 }
 
 // There is no memory at one place or another while new materials are met: what is kept then is right, and the next frame has all of them.
@@ -1328,7 +1326,7 @@ NXTEST(material_of_a_place) {
 struct OneMesh {
     static constexpr uint64_t kModes = own_read::kMain + 0x1b6c59c;   // the game's primitives
     struct Part { uint64_t ranges, reserved, index, unused; uint32_t offset, primitive, shift, more; int32_t base; uint16_t count, pad; };
-    void* const page = VirtualAlloc(reinterpret_cast<void*>(kModes & ~uint64_t{0xffff}), 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    void* const page = nxtest::guest_pages(kModes & ~uint64_t{0xffff});
     alignas(16) std::array<uint8_t, 256> bytes = {};
     nvn::be::BufferData buffer = {at(bytes), sizeof bytes, 0, nvn::be::BufferData::kMagic};
     std::array<uint32_t, 2> range = {0, 3}, state = {12, 0};
@@ -1358,7 +1356,7 @@ struct OneMesh {
         put(model, 576, at(renderers));
     }
     OneMesh(const OneMesh&) = delete;
-    ~OneMesh() { if (page) VirtualFree(page, 0, MEM_RELEASE); }
+    ~OneMesh() { if (page) os::vm_release(page, 65536); }
     template <class T> static uint64_t at(const T& v) { return reinterpret_cast<uint64_t>(&v); }
 };
 
@@ -1530,7 +1528,7 @@ NXTEST(uneven_thing_by_the_games_mark) { uneven_by_the_games_mark(false); }
 // Each goes by its own material, whichever comes first, and among see-through things each material has its look.
 NXTEST(places_side_by_side) {
     constexpr uint64_t kModes = own_read::kMain + 0x1b6c59c, kProps = own_read::kMain + 0x215b4e8;   // the game's primitives, the type of such a thing
-    void* const page = VirtualAlloc(reinterpret_cast<void*>(kModes & ~uint64_t{0xffff}), 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    void* const page = nxtest::guest_pages(kModes & ~uint64_t{0xffff});
     REQUIRE(page);
     *reinterpret_cast<uint32_t*>(kModes) = NVN_DRAW_PRIMITIVE_TRIANGLES;
     const auto at = [](const auto& v) { return reinterpret_cast<uint64_t>(&v); };
@@ -1646,7 +1644,7 @@ NXTEST(places_side_by_side) {
     own_read::own_thing(addr(callback), true, s);
     CHECK(s.clear_draws.empty() && s.instances.empty() && s.clear_looks.empty());
     CHECK_EQ(s.clear_unsupported, 1u);
-    VirtualFree(page, 0, MEM_RELEASE);
+    os::vm_release(page, 65536);
 }
 
 // Ground cover: many pieces of one mesh. The mesh stands in its model with a matrix of its own, which counts before the piece's. One common tuft of the

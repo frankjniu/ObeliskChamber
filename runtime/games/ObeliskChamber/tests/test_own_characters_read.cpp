@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Which see-through parts of people the draw lists put into the depth first, from lists made up here. No graphics device is needed.
-#include <windows.h>
 
 #include <memory>
 
 #include "ObeliskChamber_own_streams.h"
+#include "own_test_memory.h"
 #include "test_framework.h"
 
 NXTEST_GROUP(gfx_own_characters_read)
@@ -27,8 +27,8 @@ struct Row {
 // A page of the program that the reader looks into, for as long as a test runs.
 struct Page {
     uint8_t* at;
-    explicit Page(Addr where) : at(static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(where & ~Addr{65535}), 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))) {}
-    ~Page() { if (at) VirtualFree(at, 0, MEM_RELEASE); }
+    explicit Page(Addr where) : at(nxtest::guest_pages(where & ~Addr{65535})) {}
+    ~Page() { if (at) os::vm_release(at, 65536); }
 };
 
 struct Lists {
