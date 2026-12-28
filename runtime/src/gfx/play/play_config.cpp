@@ -1303,7 +1303,6 @@ bool save_settings(const std::string& path, const Settings& s, std::string* err)
     const std::string tmp = path + ".tmp";
     if (!write_file_flushed(tmp, text)) {
         if (err) *err = "cannot write " + tmp;
-        fs::remove(tmp, ec);
         return false;
     }
     fs::rename(tmp, target, ec);   // replaces an existing file on Windows

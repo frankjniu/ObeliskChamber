@@ -309,8 +309,6 @@ bool config_write(const char* section, const char* key, const std::string& value
     const std::string tmp = path + ".tmp";
     if (!write_file_flushed(tmp, text)) {
         if (err) *err = "cannot write " + tmp;
-        std::error_code ec;
-        fs::remove(tmp, ec);
         return false;
     }
     std::error_code ec;
@@ -340,8 +338,6 @@ bool config_remove(const char* section, const char* key, std::string* err) {
         const std::string tmp = path + ".tmp";
         if (!write_file_flushed(tmp, text)) {
             if (err) *err = "cannot write " + tmp;
-            std::error_code ec;
-            fs::remove(tmp, ec);
             return false;
         }
         std::error_code ec;

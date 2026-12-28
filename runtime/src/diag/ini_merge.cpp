@@ -286,7 +286,7 @@ bool write_file_flushed(const std::string& path, const std::string& text, bool e
     ok = ok && fsync(fileno(f)) == 0;
 #endif
     ok = std::fclose(f) == 0 && ok;
-    if (!ok && exclusive) std::remove(path.c_str());
+    if (!ok) std::remove(path.c_str());   // only after this call opened the file, never on a failed open
     return ok;
 }
 
