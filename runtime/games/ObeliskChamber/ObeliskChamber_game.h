@@ -73,6 +73,7 @@ const char* frame_group_name(int g);
 // ObeliskChamber_detail.cpp: [fefw] reflections / ambient_occlusion / crowd_detail / scenery_detail, edits of the game's graphics settings
 // files as the RomFS is set up (play mode install, before the game starts; applies at the next start)
 void detail_install();
+inline bool detail_corners = true;    // fixed at startup, also for the offline scene reader
 std::string detail_summary();      // "" when nothing is changed
 void shake_install(uint64_t base);  // [fefw] camera_shake (ObeliskChamber_shake.cpp): the camera shake hooks
 void shake_live();                  // re-read [fefw] camera_shake (Recomp Options)

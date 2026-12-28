@@ -596,6 +596,34 @@ fn exefs_ok(p: &Paths) -> bool {
 }
 
 fn libs_ok(p: &Paths) -> bool {
+    let Some((id, _, _)) = main_header(p) else { return false };
+    let libs = p.libs();
+    let ready = libs.join("main.hooks.ready");
+    let own = own_sites_file(p);
+    let list = libs.join("main.sites");
+    // The lift copies main.sites and selects the build at configure time. Neither means
+    // the archive was replaced. Only the last step of building main writes this marker.
+    if !libs.join("main.hooks.cpp").is_file() {
+        return false;
+    }
+    for path in [libs.join("main.build"), ready.clone(), libs.join("modules.ready")] {
+        if fs::read_to_string(path).ok().as_deref().map(str::trim) != Some(&id[..40]) {
+            return false;
+        }
+    }
+    let Some((_, required)) = read_site_list(&own) else { return false };
+    let Some((_, lifted)) = read_site_list(&list) else { return false };
+    let have: std::collections::HashSet<_> = lifted.into_iter().collect();
+    if !required.iter().all(|site| have.contains(site)) {
+        return false;
+    }
+    let stamp = mtime(&ready);
+    for input in [list, libs.join("main.hooks.cpp"), libs.join("fefw_main.lib"), own.with_file_name("hot.txt"),
+                  own.with_file_name("inline.txt"), own, p.repo.join("game-build/scripts/check_renderer_hooks.py")] {
+        if mtime(&input) > stamp {
+            return false;
+        }
+    }
     let main = mtime(&p.plain_exefs().join("main"));
     MODULES.iter().all(|m| {
         let lib = p.libs().join(format!("fefw_{m}.lib"));
@@ -1707,6 +1735,23 @@ mod tests {
         fs::create_dir_all(p.libs()).unwrap();
         fs::write(p.libs().join("main.sites"), &text).unwrap();
         assert!(mods_missing_lift_sites(&p).is_empty());
+        for m in MODULES {
+            fs::write(p.libs().join(format!("fefw_{m}.lib")), []).unwrap();
+        }
+        fs::write(p.libs().join("main.build"), FIRST_BUILD).unwrap();
+        fs::write(p.libs().join("main.hooks.cpp"), []).unwrap();
+        assert!(!libs_ok(&p)); // interrupted between generating the list and finishing the library
+        let ready = p.libs().join("main.hooks.ready");
+        fs::write(&ready, FIRST_BUILD).unwrap();
+        assert!(!libs_ok(&p)); // main is ready but another library may still be compiling
+        fs::write(p.libs().join("modules.ready"), FIRST_BUILD).unwrap();
+        assert!(libs_ok(&p));
+        fs::write(&own, "midhook 0x71007bf1c0\n").unwrap(); // same address, different kind
+        fs::write(&ready, FIRST_BUILD).unwrap();
+        assert!(!libs_ok(&p));
+        fs::write(&own, "inline 0x71007bf1c0\n").unwrap();
+        fs::write(&ready, "wrong build").unwrap();
+        assert!(!libs_ok(&p));
         // the exe built from that list: nothing missing any more
         fs::write(&list, &text).unwrap();
         assert!(mods_missing_sites(&p).is_empty());

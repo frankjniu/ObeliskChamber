@@ -30,6 +30,7 @@ export function stepDetail(x) {
 /* Why ObeliskChamber.exe has to be built again: the reasons game-build/release/fefw_build.py check() gives. Others as they are. */
 const BUILD_REASONS = {
   'ObeliskChamber.exe is not built yet': 'setup.reason.notBuilt',
+  'ObeliskChamber.exe does not match the last completed build': 'setup.reason.changedExe',
   'ObeliskChamber.exe has no finished build record': 'setup.reason.noRecord',
   'ObeliskChamber.exe was built by an older release': 'setup.reason.olderRelease',
   'the exefs patches in mods changed (Set up applies them)': 'setup.reason.patches',

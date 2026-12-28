@@ -21,6 +21,10 @@ jobs:
         run: python3 tools/ci/check_exports.py --clang clang++
       - name: test runner self-tests (A/B statistics, route and reference screenshot checks; no game needed)
         run: python3 -I tools/test/test_testlib.py
+      - name: renderer hooks in lifted functions and mod continuations
+        run: python3 -I recomp/tests/renderer_hooks_test.py
+      - name: release renderer record and mod swaps
+        run: python3 -I game-build/release/tests/mod_swap_test.py clang++
       # Claude Code sessions start from docs/CODEMAP.md instead of searching the tree, so a stale map sends them to the wrong files.
       - name: docs/CODEMAP.md is current (else run python tools/dev/codemap.py and commit it)
         run: python3 -I tools/dev/codemap.py --check

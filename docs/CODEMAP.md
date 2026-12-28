@@ -11,19 +11,20 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `fefw_fma.c` (247) fma and fmaf for the compatible build of fefw.exe (processors without FMA3: tools/build/fefw_build.py, variant "compat").
 - `fefw_hle.cpp` (2035) Native routines that the lifted game code calls in place of a lifted guest function (GameConfig.inline_replace bodies;
 - `fefw_hle_build.h` (58) The addresses of main that fefw_hle.cpp uses, and the build ID itself (fefw_stub.cpp), for each supported build of main (recomp/games/fefw/config.py BUILDS).
-- `fefw_main.cpp` (1047) ObeliskChamber.exe: Fire Emblem: Fortune's Weave (Switch 2, 04007EF01F8AE000, update 131072 or 1.2.0) as a native Windows process.
-- `fefw_rt_api.h` (38) The one call between fefw.exe (linked on the player's PC: the lifted game libraries + fefw_stub.cpp) and fefw_rt.dll (the runtime, shipped prebuilt with no game code).
-- `fefw_stub.cpp` (44) fefw.exe of the release package: built on the player's PC (tools/build/fefw_build.py, bundled Zig) from this file and the six libraries lifted out of their own dump.
+- `fefw_main.cpp` (1075) ObeliskChamber.exe: Fire Emblem: Fortune's Weave (Switch 2, 04007EF01F8AE000, update 131072 or 1.2.0) as a native Windows process.
+- `fefw_rt_api.h` (75) The one call between fefw.exe (linked on the player's PC: the lifted game libraries + fefw_stub.cpp) and fefw_rt.dll (the runtime, shipped prebuilt with no game code).
+- `fefw_stub.cpp` (56) fefw.exe of the release package: built on the player's PC (tools/build/fefw_build.py, bundled Zig) from this file and the six libraries lifted out of their own dump.
 
 ## game-build/release
 
-- `fefw_build.py` (3380) First-run game build of the release package: turns the player's own dump into ObeliskChamber.exe on their PC.
-- `object_cache_test.py` (195) Ported from fefw-recomp #208 (metrist38).
+- `fefw_build.py` (3447) First-run game build of the release package: turns the player's own dump into ObeliskChamber.exe on their PC.
+- `object_cache_test.py` (200) Ported from fefw-recomp #208 (metrist38).
 
 ## game-build/release/tests
 
 - `lift_stall_test.py` (60) Runner.run(idle=...): a silent process and what it started are killed and reported STALLED;
-- `mod_swap_test.py` (383) Mod swap (build_options.json "mod_swap"): what Set up builds when mods come, change and go.
+- `mod_swap_test.py` (598) Mod swap (build_options.json "mod_swap"): what Set up builds when mods come, change and go.
+- `renderer_stub_test.cpp` (50) Link the real release stub to a stand-in for the runtime, without any game files.
 - `test_dump_versions.py` (311) Tests of Set up's handling of more than one supported version (fefw_build.py): the dump check of a complete dump and of a patch dump (the update's main and main.npdm, the other ...
 - `test_exefs_patches.py` (1324) Tests of Set up's exefs patch handling (fefw_build.py) on a synthetic NSO: patches inside a segment, code caves in the padding after text, mods left out instead of failing Set u...
 - `zig_cache_test.py` (123) Zig's kept libraries (build/zig-cache): when a build may use an earlier build's, and the link's second try when one of them is damaged.
@@ -31,8 +32,9 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## game-build/scripts
 
 - `build_fefw.ps1` (42) Configure + build ObeliskChamber.exe into game-build\fefw\build\<config> (runtime sources are compiled in;
-- `make-release-linux.sh` (158)
-- `make-release.ps1` (271) Packs the player zip: no game code or data in it.
+- `check_renderer_hooks.py` (216) Verify the source build's renderer callouts in the final lifted functions and write their linked inventory.
+- `make-release-linux.sh` (166)
+- `make-release.ps1` (274) Packs the player zip: no game code or data in it.
 
 ## launcher
 
@@ -50,7 +52,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `i18n.js` (98)
 - `main.js` (170)
 - `menu.js` (388) Game-menu behaviour for the launcher: a cursor that follows the focus, the arrow keys and a controller to move it, confirm and back, tabs on Q / E (L / R on a pad), the help box...
-- `rusttext.js` (169)
+- `rusttext.js` (170)
 - `update.js` (29)
 - `util.js` (44)
 
@@ -78,15 +80,15 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `prepare.rs` (366) `ObeliskChamber-launcher.exe --prepare --game <dump folder or .nup>`: Set up without a window, for RecompLauncher (recomplauncher.json at the top of the release;
 - `saves.rs` (996) Save backups: copies of the game's save folder in `save-backups/` of the run folder, made by the launcher before Play when something changed (the first Play, a new launcher vers...
 - `settings.rs` (493) Reads and edits the runtime's ini files in the run folder: ObeliskChamber.ini (every key: runtime/docs/CONFIG.md) and controls.ini (the play-mode file the game writes on its fir...
-- `setup.rs` (1734) First-run setup from a source checkout. The repository ships no game code: every step runs one of the repository's own scripts on the player's PC, against the player's own dump,...
+- `setup.rs` (1779) First-run setup from a source checkout. The repository ships no game code: every step runs one of the repository's own scripts on the player's PC, against the player's own dump,...
 - `steam.rs` (534) Linux: adds ObeliskChamber.exe to Steam as a non-Steam game (userdata/<account>/config/shortcuts.vdf), so it can be started from Steam and from the Steam Deck's Game Mode.
 - `trinity.rs` (707) Trinity Core (XiØN's shared plugin layer, github.com/XiONDiGiTaL/Trinity) as a bundled code mod with updates.
 - `update.rs` (772) Updates of the release package from inside the launcher: asks GitHub for the latest release, downloads its package for this platform (the -win64.zip, or the -linux-x64.tar.gz) w...
 
 ## launcher/src/locales
 
-- `en.js` (758) English: the source text. Every key here is the fallback for the other packs.
-- `zh.js` (756) 简体中文。键与 en.js 一一对应；缺的键回退英文，不会显示原始 key。
+- `en.js` (759) English: the source text. Every key here is the fallback for the other packs.
+- `zh.js` (757) 简体中文。键与 en.js 一一对应；缺的键回退英文，不会显示原始 key。
 
 ## launcher/src/pages
 
@@ -176,9 +178,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `gfx.h` (478) Vulkan 1.3 device layer of the graphics shell (S4b).
 - `gfx_tuning.h` (26) Display tuning that the NVN back end reads on the render thread (S10): texture filtering overrides.
 - `gpu_capture.h` (35) [gfx] renderdoc: one-frame GPU captures through RenderDoc's in-application API (src/gfx/gpu_capture.cpp).
+- `guest_snapshot.h` (22) A copy of the guest's memory in a file, for work on code that reads the game's structures: a tool maps it at the same addresses and runs that code without the game.
 - `haptic.h` (105) Haptic feedback for the play-mode gamepads (S-haptic).
 - `hipc.h` (64) HIPC message encoding/decoding (the wire format of the Horizon IPC command buffer, thread-local region +0).
-- `hooks.h` (53) Site hooks: the runtime half of the lifter's site lists (recomp nxrecomp/program.py load_sites).
+- `hooks.h` (70) Site hooks: the runtime half of the lifter's site lists (recomp nxrecomp/program.py load_sites).
 - `host_device.h` (21) The machine the runtime runs on, where it changes a default (src/host_device.cpp).
 - `input.h` (85) Input event queue of the platform layer (S4b).
 - `input_source.h` (144) Where the hid service gets its controller state from (S3c).
@@ -204,6 +207,24 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_backend.h` (136) The NVN-on-Vulkan back end (S4d). install_backend() replaces the logging stubs of the NVN shell (nvn.h) with real implementations and starts the render thread that replays the g...
 - `nxmodule.h` (82) Registry of the lifter's module descriptors (NxModule, recomp/include/nxrecomp/ctx.h, ABI version 3).
 - `overlay.h` (119) Dear ImGui overlay on the Vulkan path (S4b): the settings / developer menu of the PC port.
+- `own_capsules.h` (30) Rounded occluders of one view, copied before the game updates the pose.
+- `own_characters.h` (198) Our own renderer's characters and other meshes that bend with their bones, as plain data (own_scene.h).
+- `own_color.h` (29) [gfx] own_renderer: the primaries our picture's light is reckoned in.
+- `own_crowd.h` (35) Our own renderer's crowds: thousands of people in the stands of an arena, each a flat picture that faces the camera.
+- `own_effects.h` (366) Our own renderer's sky, fog and the final picture's settings, as plain data (own_scene.h).
+- `own_geometry.h` (36) Vertex and index ranges shared by the world and character parts of our own renderer.
+- `own_light.h` (90) Our own renderer's light: direct and hemispherical irradiance before exposure, in linear RGB.
+- `own_light_cubes.h` (48) What our own renderer makes the light cubes of a place's rooms from ([gfx] own_light_cubes, gfx/own/own_light_cubes.h).
+- `own_materials.h` (181) Our own renderer's materials, as plain data (own_scene.h).
+- `own_particles.h` (371) Our own renderer's particles (fire, smoke, water, magic, weather, stars) as plain data (own_effects.h).
+- `own_projection.h` (26) Both a placed spot and a mark from an effect project a texture in a box.
+- `own_reading.h` (87) [gfx] own_reading_thread: a scene of the game is read by a thread of ours while the game goes on.
+- `own_scene.h` (277) Our own renderer's scene: what the game wants drawn, as plain data.
+- `own_sight.h` (74) Ground hidden from the player in a scouting battle.
+- `own_surfaces.h` (55) Light lost in corners and short shadows from the depth of this view.
+- `own_surroundings.h` (33) Our own renderer's surroundings: the light that comes from all around a place, as two cubes, one for what is rough and one for what mirrors.
+- `own_takeover.h` (127) [gfx] own_renderer: marks in the game's command stream, so that our picture takes the place of the game's scene picture where the menus start to be drawn on it.
+- `own_trace.h` (21) [gfx] own_effects_trace: writes what moves the effects, picture by picture, next to the log.
 - `pgo.h` (14) Profile-guided builds (docs/PGO.md): writes the LLVM profile counters before the process ends.
 - `platform.h` (92) Platform layer (S4b): SDL3 window, fullscreen, relative (raw) mouse, gamepad hot-plug, Vulkan surface creation.
 - `play.h` (73) Play mode (S8): the PC front end of the recompiled game.
@@ -246,7 +267,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `build_info.cpp` (16)
 - `dispatch.cpp` (455) Function table + HLE thunks. Pattern from smo-recomp runtime/core/hostrt.c (open-addressing hash, hostfn thunks) and SuperMarioWonderRecomp runtime/src/loader.cpp (thunks, loggi...
 - `entry_patch.cpp` (96) Jumps from lifted functions to their replacements (include/nxrt/entry_patch.h): each function's first 5 bytes become `jmp rel32` to a 14-byte `jmp [rip+0];
-- `hooks.cpp` (251) Site hooks (hooks.h): nx_site_inline / nx_site_midhook / nx_hook_entry, the runtime half of the lifter's site lists.
+- `hooks.cpp` (293) Site hooks (hooks.h): nx_site_inline / nx_site_midhook / nx_hook_entry, the runtime half of the lifter's site lists.
 - `interp_glue.cpp` (100) [mods] interp_fallback: guest code with no lifted function runs in the guest interpreter (core/interp/interp.h) instead of stopping the game.
 - `mod_swap.cpp` (162) Mod swap (include/nxrt/mod_swap.h): loads the DLL with the functions the installed mods change and puts them in place of the exe's.
 - `nxmodule.cpp` (299) Registry of lifted modules (nxmodule.h) and import resolution for host_import(c, import_id).
@@ -277,6 +298,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `ftrace.cpp` (300) Frame trace recorder (include/nxrt/ftrace.h).
 - `gauge.cpp` (1106) Gauges and the soak sampler (declared in nxrt/gauge.h).
 - `gpu_diag.cpp` (271) GPU failure diagnostics (declared in nxrt/diag.h), from metrist38's fefw-recomp #100: - the first unexpected Vulkan result, and apart from it the first VK_ERROR_DEVICE_LOST, so ...
+- `guest_snapshot.cpp` (158) A copy of the guest's memory in a file (nxrt/guest_snapshot.h).
 - `ini_merge.cpp` (245) Writing a player's ini back without losing what they wrote (nxrt/config.h ini_merge;
 - `log.cpp` (471)
 - `memguard.cpp` (289)
@@ -462,6 +484,12 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_texup.h` (46) Background upgrade of the ASTC -> BC7 disk cache ([gfx] astc_quality = high;
 - `nvn_verify_key.h` (35) What a shader binding is, independent of the translator's numbering: the key the shader verifier (runtime/apps/shader_verify.cpp) matches two translations' bindings by, and the ...
 - `texture_upload_readiness.h` (56)
+
+## runtime/src/gfx/own
+
+- `own_reading.cpp` (425) The thread that reads the game's scene for our own renderer (nxrt/own_reading.h), and the comparison of two readings.
+- `own_scene.cpp` (390) Our own renderer's switch, its view and the hand-over of scenes from the game's threads to the renderer (nxrt/own_scene.h).
+- `own_trace.cpp` (65) The rows of [gfx] own_effects_trace (nxrt/own_trace.h).
 
 ## runtime/src/gfx/play
 
