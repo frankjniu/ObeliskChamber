@@ -500,7 +500,8 @@ exception that permits linking them into any program.
 The Linux movie player (`src/media/movie_ffmpeg*.cpp`; Windows uses Media Foundation) uses FFmpeg's libavformat, libavcodec, libavutil,
 libswresample and libswscale (https://ffmpeg.org). The build reads only the system's FFmpeg headers (`cmake/media_deps.cmake`); nothing from
 FFmpeg is linked or shipped. At run time `src/media/ffmpeg_dl.cpp` loads the player's installed libraries with `dlopen` by soname; without
-them movies are skipped with a log line. Which licence those libraries are under (LGPL, or GPL for builds configured with GPL parts) and
+them those movies are skipped with a log line. Only the movie library of Switch 1 games uses this player: movies of Switch 2 games decode with
+the built-in dav1d and libvpx. Which licence those libraries are under (LGPL, or GPL for builds configured with GPL parts) and
 which decoders they contain (for example H.264 from a distribution's full libavcodec, or Cisco's libopenh264, BSD-2-Clause) is the player's
 distribution's choice.
 

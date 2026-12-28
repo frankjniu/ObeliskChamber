@@ -49,7 +49,7 @@ jobs:
             ninja-build nasm pkg-config \
             ffmpeg libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libswscale-dev \
             libvulkan-dev libvulkan1 mesa-vulkan-drivers vulkan-tools \
-            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev \
             libxcb1-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev \
             libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev libusb-1.0-0-dev \
             libdrm-dev libegl1-mesa-dev libgl1-mesa-dev

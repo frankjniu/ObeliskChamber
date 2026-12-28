@@ -35,5 +35,6 @@ the older update. Import replaces the destination after making a safety copy.
 Check that progress loads before removing anything. To return, open the old
 launcher and repeat the import in reverse if you need the newer progress.
 Saves do not sync automatically. Do not point both packages at one live save.
-A native game locks its save base while running. Older Proton builds cannot
-see this lock. If the log warns it could not lock the folder, run only one copy.
+A native game locks its save base while running. The Windows game under Proton
+cannot see this lock, whatever its version. If the log warns it could not lock
+the folder, run only one copy.

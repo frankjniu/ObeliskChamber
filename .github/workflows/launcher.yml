@@ -60,3 +60,11 @@ jobs:
       - name: Unit tests (cargo test)
         working-directory: launcher/src-tauri
         run: cargo test --locked
+
+      # The native Linux launcher is the same source with a feature on. Its start, Set up and refusals run with stand-ins, without game files.
+      - name: Unit tests and start checks of the native Linux launcher
+        if: runner.os == 'Linux'
+        run: |
+          VITE_NATIVE_LINUX=1 npm run build
+          (cd src-tauri && cargo test --locked --features native-linux && cargo build --locked --features native-linux)
+          python3 tests/native-linux.py src-tauri/target/debug/fefw-launcher

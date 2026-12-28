@@ -138,8 +138,11 @@ filesystem (`~/fefw-recomp`), not `/mnt/c/...`: it is much faster.
 
 ### Player package (beta)
 
-Use the Ubuntu 22.04 environment above, Rust 1.89 or newer, the native runtime dependencies and Zig
-0.17.0. Ubuntu 22.04's `glslang-tools` provides only `glslangValidator`. Build the lighting tools with
+Use the Ubuntu 22.04 environment above, Rust 1.89 or newer, Zig 0.17.0 and the packages the runtime
+needs: Clang, NASM, Ninja, pkg-config, make and the development headers of FFmpeg, X11 (with Xext, Xrandr,
+Xcursor, Xi, Xfixes, Xss and Xtst), XCB, xkbcommon, Wayland, PipeWire, PulseAudio, ALSA, D-Bus and udev.
+The two fetch scripts below bring the libvpx and texture sources. Without libvpx the runtime still builds, but
+without VP8 and VP9 decoders, and says so only in a note. Ubuntu 22.04's `glslang-tools` provides only `glslangValidator`. Build the lighting tools with
 the helper below. It verifies the source archives for glslang 15.1.0 and SPIRV-Cross 1.3.239, then
 installs both programs and their licence notices under the chosen prefix. It needs Ninja and CMake
 3.27 or newer. The native packager checks the entire package and the extracted AppImage for glibc
@@ -151,12 +154,14 @@ python3 -m venv work/cmake-env
 work/cmake-env/bin/pip install cmake==3.28.4
 PATH="$PWD/work/cmake-env/bin:$PATH" game-build/scripts/build_shader_tools_linux.sh work/shader-tools
 export PATH="$PWD/work/shader-tools/bin:$PATH"
+runtime/scripts/fetch_libvpx.sh
+tools/textures/scripts/fetch_third_party.sh
 game-build/scripts/build_fefw_rt.sh --build-dir work/rt --sdk work/sdk
-game-build/scripts/make-release-linux.sh --native work/sdk --version 0.6.0
+game-build/scripts/make-release-linux.sh --native work/sdk --version <version>
 ```
 
 The last command builds the native launcher and translator. It bundles them with the static SDK,
-Python, Zig and the lifter in `work/release/ObeliskChamber-0.6.0-linux-native-x64.tar.gz`.
+Python, Zig and the lifter in `work/release/ObeliskChamber-<version>-linux-native-x64.tar.gz`.
 Unpack into a fresh folder. The AppImage uses the same Set up flow from its window and from
 `--prepare --game "/path/to/dump"`. Play, `--play` and the Steam shortcut run the generated Linux
 executable. Managed launches use `RECOMPLAUNCHER_DATA` for writable files. Standalone beta updates
@@ -181,6 +186,8 @@ export FEFW_ZIG=/absolute/path/to/zig FEFW_TARGET=linux
 dump=/absolute/path/to/dump
 game="$PWD/work/game"
 tools="$PWD/work/stage/tools"
+runtime/scripts/fetch_libvpx.sh
+tools/textures/scripts/fetch_third_party.sh
 game-build/scripts/build_fefw_rt.sh --build-dir work/rt --sdk work/sdk
 game-build/scripts/build_harness_linux.sh work/harness-linux
 game-build/scripts/stage_release_linux.sh work/sdk work/stage work/harness-linux
