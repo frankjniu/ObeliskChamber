@@ -134,6 +134,9 @@ const void* tex_gpu_identity(Texture* t);
 // nvn_gpu_texture.cpp: a value new to every image t gets, also when it is remade in place with another shape or format (rescale, demotion,
 // BC5 remake); 0: none. A queued transcode that finds another value drops its regions (fefw-recomp #250, metrist38).
 uint64_t tex_gpu_image_id(Texture* t);
+// t's transcode into that image is given up. If that is because t was finalized, the others over the image (all that is in it is a stand-in, or a part of
+// the bands) bring the content in themselves. Render thread.
+void tex_transcode_given_up(Texture* t, uint64_t image);
 
 }  // namespace gpu
 }  // namespace nxrt::nvn::be

@@ -270,6 +270,7 @@ void texture_virtual_tile_ptrs(const Texture& t, std::vector<const uint8_t*>& ou
 // renders, and the one the materials sample), and on the console they are the same bytes. Null when there is none. For a host-backed
 // texture: one at the same pool and offset.
 Ref<Texture> texture_registry_find_alias(const Texture* t);
+std::vector<Ref<Texture>> texture_registry_image_users(const void* storage, const TexGpu* image);  // render thread
 size_t texture_registry_overflow_size();   // host-backed textures registered
 // [nvn] trace_tex_events = 1: logs the life of block-compressed 128x128 cube textures (init, writes by the CPU, copies, uploads) as nvn.tev lines.
 void tev(const Texture* t, const char* what, uint64_t a = 0, uint64_t b = 0);

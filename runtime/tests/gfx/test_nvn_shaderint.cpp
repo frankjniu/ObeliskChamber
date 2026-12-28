@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -26,6 +27,8 @@
 #include "nvn_shaders.h"
 #include "nxrt/config.h"
 #include "nxrt/gauge.h"
+#include "nxrt/memory.h"
+#include "nxrt/write_watch.h"
 #include "shaderint_spirv.inc"
 NXTEST_GROUP(gfx_nvn_shaderint)
 
@@ -539,11 +542,29 @@ NXTEST(compute_reads_its_image_through_the_image_slot) {
 
 NXTEST(pool_arrays_sample_by_handle) {
     REQUIRE(cache_ready());
+    // For the watched texture below. It has a fixed address: before the device, whose driver could put something there.
+    constexpr size_t bytes = 1 << 20;
+    struct Heap {
+        bool ok = nxrt::mem::init() && nxrt::mem::heap_create(64ull << 20) && nxrt::mem::heap_commit(0, bytes);
+        ~Heap() { nxrt::mem::shutdown(); }
+    } heap;
+    REQUIRE(heap.ok);
     App app;
     App::Opts o;
     o.width = kW;
     o.height = kH;
     REQUIRE_WHY(app.init(o), app.error.c_str());
+    // From the start, as the first texture that is streamed starts it otherwise, and it must end before the memory does.
+    struct Watch {
+        App& app;
+        bool on = nxrt::config_get_bool("nvn", "tex_write_watch", true);
+        ~Watch() {
+            if (!on) return;
+            app.finish();
+            gpu::run_on_render_thread([] { gpu::tex_watch_heap_for_test(false); });
+        }
+    } watch{app};
+    if (watch.on) gpu::run_on_render_thread([] { CHECK(gpu::tex_watch_heap_for_test(true)); });
     App::ShaderBlob vs = blob(vs_block(), "vertex"), fs = blob(pool_fs_block(), "fragment");
     auto prog = app.make_program({&vs, &fs});
     REQUIRE(prog != nullptr);
@@ -612,6 +633,95 @@ NXTEST(pool_arrays_sample_by_handle) {
     const auto s1 = nxrt::nvn::backend_stats();
     CHECK_EQ(s1.draws - s0.draws, 8ull);
     CHECK_EQ(s1.draws_skipped - s0.draws_skipped, 0ull);
+    // The pool watch list must revisit a streamed image even after it reached the sampled layout and stopped reporting writes.
+    auto moving = app.make_texture_2d(NVN_FORMAT_RGBA8, 256, 256, 0, 1, false);
+    REQUIRE(moving);
+    api.nvnTexturePoolRegisterTexture(app.tex_pool.get(), 9, moving->obj.get(), nullptr);
+    api.nvnTexturePoolRegisterTexture(app.tex_pool.get(), 12, cube->obj.get(), nullptr);
+    const bool stream = nxrt::config_get_bool("nvn", "tex_stream", true) && nxrt::config_get_bool("nvn", "gpu_untile", true);
+    for (int i = 0; i < 14; ++i) {
+        gpu::counters().presents.fetch_add(1);
+        const uint8_t value = static_cast<uint8_t>(i * 16);
+        fill(*moving, 0, value, 0);
+        if (i < 10 || !stream) api.nvnMemoryPoolFlushMappedRange(moving->pool->obj.get(), static_cast<ptrdiff_t>(moving->offset), moving->size);
+        CHECK(all_pixels(frame(h9, h12), 32, value, 0, 255, 1, "streamed pool image"));
+    }
+    if (stream) {
+        auto* t = host_of<Texture>(moving->obj.get());
+        REQUIRE(t);
+        gpu::counters().presents.fetch_add(300);
+        fill(*moving, 0, 72, 0);
+        CHECK(all_pixels(frame(h9, h12), 32, 72, 0, 255, 1, "last streamed write"));
+        // This pool is outside the watchable heap. Even if the pixels stand still for an interval, keep reading.
+        gpu::counters().presents.fetch_add(300);
+        CHECK(all_pixels(frame(h9, h12), 32, 72, 0, 255, 1, "unchanged pool image"));
+        gpu::counters().presents.fetch_add(1);
+        fill(*moving, 0, 88, 0);
+        CHECK(all_pixels(frame(h9, h12), 32, 88, 0, 255, 1, "unwatchable pool image"));
+    }
+    if (stream && watch.on) {
+        nvnapp::Pool pool;
+        pool.obj = std::make_unique<NVNmemoryPool>();
+        pool.mem.view = reinterpret_cast<uint8_t*>(nxrt::mem::kHeapBase);
+        pool.mem.size = bytes;
+        NVNmemoryPoolBuilder builder;
+        api.nvnMemoryPoolBuilderSetDevice(&builder, app.device.get());
+        api.nvnMemoryPoolBuilderSetDefaults(&builder);
+        api.nvnMemoryPoolBuilderSetStorage(&builder, pool.base(), bytes);
+        api.nvnMemoryPoolBuilderSetFlags(&builder, NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED);
+        REQUIRE(api.nvnMemoryPoolInitialize(pool.obj.get(), &builder));
+        struct Finish {
+            App& app;
+            nvnapp::Pool& pool;
+            ~Finish() {
+                app.finish();
+                app.api.nvnMemoryPoolFinalize(pool.obj.get());
+            }
+        } finish{app, pool};
+        const uint64_t address = api.nvnMemoryPoolGetBufferAddress(pool.obj.get());
+        gpu::run_on_render_thread([&] { CHECK(gpu::resolve_buffer(address, bytes).ok); });
+        auto watched = app.make_texture_2d(NVN_FORMAT_RGBA8, 256, 256, 0, 1, false, &pool);
+        REQUIRE(watched);
+        auto* image = host_of<Texture>(watched->obj.get());
+        REQUIRE(image);
+        api.nvnTexturePoolRegisterTexture(app.tex_pool.get(), 9, watched->obj.get(), nullptr);
+        const auto sample = [&](int value, uint32_t presents = 1) {
+            gpu::counters().presents.fetch_add(presents);
+            CHECK(all_pixels(frame(h9, h12), 32, value, 0, 255, 1, "watched texture"));
+        };
+        const auto write = [&](int value) { fill(*watched, 0, static_cast<uint8_t>(value), 0); };
+        for (int i = 1; i <= 12; ++i) { write(i); sample(i); }
+        gpu::run_frame_sync([&](gpu::Frame& f) {
+            gpu::tex_poll_cpu_writes();
+            gpu::tex_transition(image, f, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            const VkClearColorValue green = {{0, 1, 0, 1}};
+            const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdClearColorImage(f.cb, gpu::tex_image(image), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &green, 1, &range);
+            gpu::tex_mark_gpu_written(image);
+            gpu::tex_transition(image, f, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        });
+        sample(255);
+        write(112); sample(112);
+        write(128); sample(128);
+        for (int i = 1; i <= 12; ++i) { write(i); sample(i); }
+        // Changing storage stays in streaming, even though arming the watch would work.
+        write(144); sample(144, 300);
+        const auto active = gpu::tex_write_gen(image);
+        sample(144);
+        CHECK_EQ(gpu::tex_write_gen(image), active + 1);
+        {
+            nxrt::mem::ww::OsWriteScope busy(watched->memory(), watched->size);
+            sample(144, 300);
+        }
+        write(160); sample(160);     // the refused arm cannot leave this write unseen
+        sample(160, 300);
+        sample(160, 300);             // stable and watchable again
+        const auto stopped = gpu::tex_write_gen(image);
+        sample(160);
+        CHECK_EQ(gpu::tex_write_gen(image), stopped);
+        write(176); sample(176);
+        api.nvnTextureFinalize(watched->obj.get());
+    }
     CHECK_EQ(app.validation().errors, 0ull);
 }
 
