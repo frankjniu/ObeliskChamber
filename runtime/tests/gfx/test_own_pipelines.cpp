@@ -2,7 +2,6 @@
 // The pipelines of our own renderer (src/gfx/own/own_pipelines.h), headless: what is kept in the file is used by the next start, a file that is not ours
 // is refused and written anew, a salt leaves it alone, nobody else can spoil it while it is written, and a failure for lack of memory is not for good.
 // Validation must report nothing.
-#include <process.h>
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -38,8 +37,9 @@
 #include "own/own_pipelines.h"
 #include "own/own_renderer.h"
 #include "sdr_output.h"
-#include "test_framework.h"
+#include "test_platform.h"
 #include "vk_gauges.h"
+#include "vulkan_driver.h"
 NXTEST_GROUP(gfx_own_pipelines)
 
 using namespace nxrt;
@@ -186,7 +186,7 @@ struct Rig {
     }
 };
 
-std::filesystem::path place() { return std::filesystem::temp_directory_path() / ("nxrt_own_pipelines_test_" + std::to_string(_getpid()) + ".bin"); }   // others may run it too
+std::filesystem::path place() { return std::filesystem::temp_directory_path() / ("nxrt_own_pipelines_test_" + std::to_string(nxtest::process_id()) + ".bin"); }   // others may run it too
 std::vector<char> bytes(const std::filesystem::path& p) {
     std::ifstream f(p, std::ios::binary);
     return {std::istreambuf_iterator<char>(f), {}};
@@ -195,9 +195,11 @@ void write(const std::filesystem::path& p, const std::vector<char>& b) { std::of
 
 struct Run {
     bool ok = false;
+    bool initial_data = false, lavapipe = false, keeps_nothing = false;
     uint32_t made = 0, kept = 0;              // kept: or the driver does not say
     Pixels px;
 };
+const char* const kKeepsNothing = "this version of lavapipe gives no pipelines back to keep";
 // A whole start with the file, one picture, and the end.
 Run run() {
     Run out;
@@ -205,6 +207,9 @@ Run run() {
     if (!r.device()) return out;
     const own::PipelineCounts before = own::pipeline_counts();
     own::open_pipelines(*r.dev, place().string());
+    out.initial_data = g_asked.count("the kept pipelines") != 0;   // passed nonempty initial data to vkCreatePipelineCache
+    out.lavapipe = gfxtest::is_lavapipe(*r.dev);
+    out.keeps_nothing = gfxtest::cache_keeps_nothing(*r.dev);
     if (!r.own.init(*r.dev)) return out;
     out.ok = r.frame(wall()) && r.frame(wall(), &out.px) && r.frame(wall());
     const own::PipelineCounts now = own::pipeline_counts();
@@ -219,13 +224,21 @@ NXTEST(the_next_start_has_them) {
     std::filesystem::remove(place(), ec);
     const Run first = run();
     REQUIRE(first.ok && first.made > 20);
+    CHECK(!first.initial_data);
+    if (first.keeps_nothing) {
+        std::filesystem::remove(place(), ec);
+        nxtest::skip(kKeepsNothing);
+        return;
+    }
     const bool says = first.kept < first.made;   // a driver may stay silent: then only the file and the picture tell
     const std::vector<char> file = bytes(place());
     REQUIRE(file.size() > 4096);
     const Run second = run();
     REQUIRE(second.ok);
     CHECK_EQ(second.made, first.made);
-    CHECK_EQ(second.kept, second.made);
+    CHECK(second.initial_data);
+    // Lavapipe returns valid creation feedback without reporting application cache hits.
+    if (!second.lavapipe) CHECK_EQ(second.kept, second.made);
     CHECK(second.px == first.px);
     CHECK(bytes(place()) == file);            // nothing new, so it was not written again
 
@@ -238,7 +251,9 @@ NXTEST(the_next_start_has_them) {
         std::printf("    %s: %u of %u kept\n", what, r.kept, r.made);
         CHECK(r.ok && (r.kept < r.made || !says) && r.px == first.px);
         const Run after = run();
-        CHECK_EQ(after.kept, after.made);
+        CHECK(!r.initial_data);
+        CHECK(after.ok && after.initial_data && after.px == first.px);
+        if (!after.lavapipe) CHECK_EQ(after.kept, after.made);
     };
     for (const Bad& b : bad) {
         std::vector<char> other = file;
@@ -263,6 +278,7 @@ NXTEST(the_next_start_has_them) {
     set_app_build("another");
     const Run newer = run();
     set_app_build(build.c_str());
+    CHECK(!newer.initial_data);
     CHECK(newer.ok && (newer.kept < newer.made || !says));
 
     // With a salt the shaders are others and draw the same, and the file stays as it is.
@@ -270,6 +286,7 @@ NXTEST(the_next_start_has_them) {
     config_set("gfx", "own_spirv_salt", "test");
     const Run salted = run();
     config_set("gfx", "own_spirv_salt", "");
+    CHECK(!salted.initial_data);
     CHECK(salted.ok && salted.px == first.px);
     CHECK(salted.kept < salted.made || !says);
     CHECK(bytes(place()) == file);
@@ -295,7 +312,7 @@ NXTEST(a_save_without_memory) {
     g_denied.clear();
     CHECK(own::save_pipelines());
     CHECK(!own::pipelines_fresh());
-    CHECK(bytes(place()).size() > 4096);
+    CHECK(bytes(place()).size() > (gfxtest::cache_keeps_nothing(*r.dev) ? 32u : 4096u));   // more than our own header
     std::filesystem::remove(place(), ec);
 }
 
@@ -303,7 +320,13 @@ NXTEST(a_save_without_memory) {
 NXTEST(the_driver_refuses_the_file) {
     std::error_code ec;
     std::filesystem::remove(place(), ec);
-    REQUIRE(run().ok);
+    const Run first = run();
+    REQUIRE(first.ok);
+    if (first.keeps_nothing) {
+        std::filesystem::remove(place(), ec);
+        nxtest::skip(kKeepsNothing);
+        return;
+    }
     const std::vector<char> file = bytes(place());
     {
         Rig r;
@@ -338,7 +361,7 @@ NXTEST(a_file_that_cannot_be_written) {
         CHECK(!own::save_pipelines() && own::pipelines_fresh());   // too soon
         CHECK(!std::filesystem::exists(file));
         CHECK(own::save_pipelines(true));
-        CHECK(!own::pipelines_fresh() && bytes(file).size() > 4096);
+        CHECK(!own::pipelines_fresh() && bytes(file).size() > (gfxtest::cache_keeps_nothing(*r.dev) ? 32u : 4096u));
         CHECK(!own::save_pipelines(true));                           // nothing new
     }
     std::filesystem::remove(file, ec);
@@ -428,8 +451,8 @@ NXTEST(others_write_it_too) {
     const auto beside = [&] {
         size_t n = 0;
         for (const auto& e : std::filesystem::directory_iterator(place().parent_path())) {
-            const std::wstring name = e.path().filename().wstring();
-            n += name.starts_with(place().filename().wstring()) && name.ends_with(L".tmp");
+            const auto name = e.path().filename().native();
+            n += name.starts_with(place().filename().native()) && name.ends_with(std::filesystem::path(".tmp").native());
         }
         return n;
     };
@@ -442,8 +465,18 @@ NXTEST(others_write_it_too) {
     }
     std::filesystem::remove(theirs);
     {
+#ifdef _WIN32
         const std::ifstream reads(place(), std::ios::binary);         // Windows refuses to put another in its place
         CHECK(!be::pipeline_file_write(file, one));
+#else
+        std::ifstream reads(place(), std::ios::binary);               // an open descriptor keeps the old file after rename
+        REQUIRE(reads);
+        CHECK(be::pipeline_file_write(file, one));
+        CHECK(bytes(place()) == one);
+        const std::vector<char> original(std::istreambuf_iterator<char>(reads), {});
+        CHECK(original == two);
+        CHECK(be::pipeline_file_write(file, two));
+#endif
     }
     CHECK(bytes(place()) == two);
     CHECK_EQ(beside(), size_t{0});
@@ -465,6 +498,11 @@ NXTEST(cache_cleanup_only_removes_old_temporary_files_of_this_cache) {
     const auto old = fs::file_time_type::clock::now() - std::chrono::hours(1);
     REQUIRE(fs::create_directory(folder));
     fs::last_write_time(folder, old);
+#ifndef _WIN32
+    const fs::path raw = file + ".\xff.tmp";
+    write(raw, {'x'});
+    fs::last_write_time(raw, old);
+#endif
     for (const auto& path : {legacy, numbered, other, mixed, empty}) {
         write(path, {'x'});
         fs::last_write_time(path, old);
@@ -473,6 +511,10 @@ NXTEST(cache_cleanup_only_removes_old_temporary_files_of_this_cache) {
     CHECK(!fs::exists(legacy));
     CHECK(!fs::exists(numbered));
     CHECK(fs::is_directory(folder));
+#ifndef _WIN32
+    CHECK(bytes(raw) == std::vector<char>{'x'});
+    fs::remove(raw);
+#endif
     for (const auto& path : {other, mixed, empty}) CHECK(bytes(path) == std::vector<char>{'x'});
     for (const auto& path : {legacy, numbered, other, mixed, empty, folder}) fs::remove(path);
 }
@@ -986,7 +1028,7 @@ NXTEST(nobody_needs_common_people) {
 NXTEST(a_crash_names_the_pipeline) {
     static std::atomic<int> right, wrong;
     right = wrong = 0;
-    own::locked_cache_for_test = [](const char* name) { ++(diag_at_text(GetCurrentThreadId()).find(std::string("] ") + name + " (this thread)\n") != std::string::npos ? right : wrong); };
+    own::locked_cache_for_test = [](const char* name) { ++(diag_at_text(static_cast<uint32_t>(nxtest::thread_id())).find(std::string("] ") + name + " (this thread)\n") != std::string::npos ? right : wrong); };
     {
         Rig r;
         REQUIRE(r.device());

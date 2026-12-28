@@ -2,12 +2,14 @@
 // Tests of the texture pixel edit hook (nxrt/tex_edit.h, src/gfx/nvn/nvn_tex_edit.cpp) through prepare_texture: the host sees the decoded levels,
 // its edit reaches the output (RGBA8 compared texel by texel, BC7 by size and difference), the edited data is kept and reused per generation,
 // it never reaches the BC7 disk cache, and textures the host does not match come out as before.
+#include "nxrt/os/os.h"
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <vector>
+#include <new>
 
 #include <nxrt/config.h>
 #include <nxrt/tex_edit.h>
@@ -15,6 +17,7 @@
 #include "nvn_core.h"
 #include "nvn_format.h"
 #include "nvn_texdata.h"
+#include "nvn_tex_guard.h"
 #include "nvn_texture_layout.h"
 #include "tegra_tiling.h"
 #include "test_framework.h"
@@ -25,9 +28,18 @@ using namespace nxrt::nvn;
 using namespace nxrt::nvn::be;
 namespace fs = std::filesystem;
 
+#ifndef _WIN32
+NXTEST(failed_allocation_only_fails_one_texture_job) {
+    CHECK(!texture_guarded([](void*) { throw std::bad_alloc(); }, nullptr));
+    bool ran = false;
+    CHECK(texture_guarded([](void* p) { *static_cast<bool*>(p) = true; }, &ran));
+    CHECK(ran);
+}
+#endif
+
 namespace {
 
-void set_env(const char* name, const char* value) { _putenv_s(name, value); }
+void set_env(const char* name, const char* value) { nxrt::os::setenv_utf8(name, value); }
 
 struct Built {
     Ref<Texture> tex;

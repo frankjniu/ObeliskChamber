@@ -7,7 +7,14 @@
 // after the other. What a frame took over cannot be lost: the reader gives a birth again until it is here.
 #include "own_particle_motion.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <exception>
+#include <new>
+#include <type_traits>
+#include "nxrt/os/thread.h"
+#endif
 
 #include <emmintrin.h>
 
@@ -27,7 +34,76 @@ constexpr int kMostMissed = 64;           // steps done for what was missed, of 
 constexpr size_t kShare = 2048;           // particles that are worth another thread's while
 constexpr uint32_t kMostThreads = 8;
 
-// Calls work(0) to work(count - 1), each once and in any order, on this thread and up to `helpers` of Windows' pool.
+#ifndef _WIN32
+// A job for several emitters may itself share out one emitter's particles.
+// Only borrow idle helpers, never wait for one that might be waiting for us.
+class Helper {
+    std::atomic_flag taken_;
+    std::atomic<bool> ready_{false};
+    os::Thread* thread_ = nullptr;
+    os::ThreadFn run_ = nullptr;
+    void* job_ = nullptr;
+    std::exception_ptr* failure_ = nullptr;
+
+    void wake() {
+        ready_.store(true, std::memory_order_release);
+        ready_.notify_one();
+    }
+    void loop() {
+        for (;;) {
+            ready_.wait(false, std::memory_order_acquire);
+            if (!run_) return;
+            try {
+                run_(job_);
+            } catch (...) {
+                *failure_ = std::current_exception();   // e.g. making room for new particles
+            }
+            ready_.store(false, std::memory_order_release);
+            ready_.notify_one();
+        }
+    }
+
+public:
+    bool start(os::ThreadFn run, void* job, std::exception_ptr& failure) {
+        if (taken_.test_and_set(std::memory_order_acquire)) return false;
+        if (!thread_) {
+            try {
+                thread_ = os::thread_create({}, [](void* p) { static_cast<Helper*>(p)->loop(); }, this);
+            } catch (const std::bad_alloc&) {
+                // No memory even for the handle. Leave this share to the caller.
+            }
+            if (!thread_) {
+                taken_.clear(std::memory_order_release);
+                return false;
+            }
+        }
+        run_ = run;
+        job_ = job;
+        failure_ = &failure;
+        wake();
+        return true;
+    }
+    void finish() {
+        ready_.wait(true, std::memory_order_acquire);
+        taken_.clear(std::memory_order_release);
+    }
+    void stop_if_idle() {
+        if (taken_.test_and_set(std::memory_order_acquire) || !thread_) return;
+        run_ = nullptr;
+        wake();
+        os::thread_join(thread_);
+    }
+};
+// exit() can run in the middle of a job. Leave busy helpers alone and their storage
+// intact. Claim the idle ones for good so no later call can start them again.
+static_assert(std::is_trivially_destructible_v<Helper>);
+constinit Helper g_helpers[kMostThreads - 1];
+struct Shutdown {
+    ~Shutdown() { for (auto& helper : g_helpers) helper.stop_if_idle(); }
+} g_shutdown;
+#endif
+
+// Calls work(0) to work(count - 1), each once and in any order, on this thread and up to `helpers` others.
 template<class F> void shared_out(size_t count, uint32_t helpers, const F& work) {
     struct Job {
         const F& work;
@@ -37,12 +113,29 @@ template<class F> void shared_out(size_t count, uint32_t helpers, const F& work)
             for (size_t i; (i = next.fetch_add(1, std::memory_order_relaxed)) < count;) work(i);
         }
     } job{work, count};
+#ifdef _WIN32
     TP_WORK* const others = helpers && count > 1 ? CreateThreadpoolWork([](PTP_CALLBACK_INSTANCE, void* j, PTP_WORK) { static_cast<Job*>(j)->run(); }, &job, nullptr) : nullptr;
     for (uint32_t i = 0; others && i < helpers; ++i) SubmitThreadpoolWork(others);
     job.run();
     if (!others) return;
     WaitForThreadpoolWorkCallbacks(others, TRUE);   // those that have not begun never do
     CloseThreadpoolWork(others);
+#else
+    if (!helpers || count < 2) return job.run();
+    struct Borrowed {
+        Helper* list[kMostThreads - 1];
+        std::exception_ptr failures[kMostThreads - 1];
+        uint32_t used = 0;
+        ~Borrowed() { while (used) list[--used]->finish(); }
+    } others;
+    for (uint32_t i = 0; i < helpers && others.used + 1 < count && job.next.load(std::memory_order_relaxed) < count; ++i)
+        if (g_helpers[i].start([](void* j) { static_cast<Job*>(j)->run(); }, &job, others.failures[others.used])) others.list[others.used++] = &g_helpers[i];
+    job.run();
+    while (others.used) {
+        others.list[--others.used]->finish();
+        if (auto& failure = others.failures[others.used]) std::rethrow_exception(failure);
+    }
+#endif
 }
 uint32_t helpers_for(size_t particles) {
     static const uint32_t most = std::clamp(host_threads() / 2, 1u, kMostThreads) - 1;

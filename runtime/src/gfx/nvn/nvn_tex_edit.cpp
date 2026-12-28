@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Texture pixel edit hook (nxrt/tex_edit.h): storage of the hooks, the edited data kept in memory, the background rebuild after a change.
 // prepare_texture (nvn_texdata.cpp) does the decode, the host edit and the encode; this file decides when.
-#include <windows.h>
-
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -16,11 +14,13 @@
 
 #include <nxrt/config.h>
 #include <nxrt/log.h>
+#include <nxrt/os/os.h>
 #include <nxrt/tex_edit.h>
 
 #include "nvn_gpu.h"
 #include "nvn_gpu_internal.h"
 #include "nvn_texdata.h"
+#include "nvn_tex_guard.h"
 
 namespace nxrt::nvn::be {
 namespace {
@@ -72,19 +72,13 @@ bool hooks_copy(gfx::TexEditHooks& h) {
 
 // The host's match on the game's storage, under SEH (a page the game unmapped must not take the process down).
 uint64_t match_guarded(const gfx::TexEditHooks& h, const gfx::TexEditReq& r) {
-    __try {
-        return h.match(r, h.user);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return 0;
-    }
+    struct A { const gfx::TexEditHooks& h; const gfx::TexEditReq& r; uint64_t out; } a{h, r, 0};
+    return texture_guarded([](void* p) { auto* x = static_cast<A*>(p); x->out = x->h.match(x->r, x->h.user); }, &a) ? a.out : 0;
 }
 
 bool prepare_guarded(const Texture& t, const TexCaps& caps, PreparedTexture& out) {
-    __try {
-        return prepare_texture(t, caps, out);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    struct A { const Texture& t; const TexCaps& caps; PreparedTexture& out; bool ok; } a{t, caps, out, false};
+    return texture_guarded([](void* p) { auto* x = static_cast<A*>(p); x->ok = prepare_texture(x->t, x->caps, x->out); }, &a) && a.ok;
 }
 
 bool candidate(const Texture& t, void*) {
@@ -163,7 +157,7 @@ void worker_main() {
         s.cv_work.wait(lk, [&] { return s.want_rebuild; });
         s.want_rebuild = false;
         lk.unlock();
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        os::thread_set_priority(os::Priority::BelowNormal);
         rebuild_once();
         lk.lock();
     }

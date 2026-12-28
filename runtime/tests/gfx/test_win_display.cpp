@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Windows display HDR query (win_display.h) on this machine: the call does not crash and reports something, the numbers are in range
+// Display HDR query (win_display.h; DXGI on Windows, the SDL3 display on Linux) on this machine: the call does not crash and reports something, the numbers are in range
 // when it is valid, and repeated calls leak no handles. Does not assert hdr_enabled either way, since the monitor's setting decides it.
 // The full result is printed so the run output shows what the query found.
-#include <windows.h>
-
 #include <cstdio>
 
+#include "process_handles.h"
 #include "test_framework.h"
 
 #include "extras/win_display.h"
@@ -24,6 +23,22 @@ void print_info(const extras::DisplayHdrInfo& i) {
 }
 
 }  // namespace
+
+#ifndef _WIN32
+NXTEST(wayland_hdr_headroom_is_relative_to_reference_white) {
+    extras::DisplayHdrInfo d;
+    extras::sdl_hdr_levels(d, true, true, 1.0f, 1000.0f / 203.0f);
+    CHECK_EQ(d.sdr_white_nits, 203.0f);
+    CHECK(d.max_nits > 999.9f && d.max_nits < 1000.1f);
+    extras::sdl_hdr_levels(d, true, true, 2.0f, 5.0f);
+    CHECK_EQ(d.max_nits, 800.0f);
+    extras::sdl_hdr_levels(d, true, false, 1.0f, 5.0f);
+    CHECK_EQ(d.max_nits, 400.0f);
+    extras::sdl_hdr_levels(d, false, true, 1.0f, 1.0f);
+    CHECK_EQ(d.sdr_white_nits, 80.0f);
+    CHECK_EQ(d.max_nits, 0.0f);
+}
+#endif
 
 NXTEST(query_primary_does_not_crash_and_reports_text) {
     extras::DisplayHdrInfo i;
@@ -47,10 +62,9 @@ NXTEST(valid_result_has_sane_numbers) {
 
 NXTEST(repeated_queries_leak_no_handles) {
     extras::DisplayHdrInfo i;
-    DWORD before = 0, after = 0;
-    CHECK(GetProcessHandleCount(GetCurrentProcess(), &before));
+    const uint32_t before = gfxtest::handle_count();
     for (int n = 0; n < 50; ++n) extras::query_display_hdr(nullptr, &i);
-    CHECK(GetProcessHandleCount(GetCurrentProcess(), &after));
+    const uint32_t after = gfxtest::handle_count();
     const long long grown = static_cast<long long>(after) - static_cast<long long>(before);
     std::printf("win_display: handles before=%lu after=%lu (50 queries) grown=%lld\n", static_cast<unsigned long>(before),
                 static_cast<unsigned long>(after), grown);

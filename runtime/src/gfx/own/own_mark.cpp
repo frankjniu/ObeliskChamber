@@ -2,7 +2,12 @@
 // [gfx] own_mark_key (own_mark.h): the steps of one mark, each at a present, and the text that goes with its pictures.
 #include "own_mark.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <ctime>
+#include "nxrt/os/proc.h"
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -66,9 +71,14 @@ std::filesystem::path marks_folder() {
         const std::lock_guard<std::mutex> lk(g_mutex);
         if (!g_into.empty()) return g_into;
     }
+#ifdef _WIN32
     wchar_t exe[MAX_PATH];
     const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
     return (n == 0 || n >= MAX_PATH ? std::filesystem::current_path() : std::filesystem::path(exe).parent_path()) / "marks";
+#else
+    const std::filesystem::path exe = os::exe_path();
+    return (exe.empty() ? std::filesystem::current_path() : exe.parent_path()) / "marks";
+#endif
 }
 
 bool make_folder(Moment& m) {
@@ -78,9 +88,16 @@ bool make_folder(Moment& m) {
     if (ec) return false;
     m.number = 1;
     for (std::filesystem::directory_iterator i(all, ec), end; !ec && i != end; i.increment(ec)) m.number += i->is_directory(ec);
+#ifdef _WIN32
     SYSTEMTIME t;
     GetLocalTime(&t);
     m.when = text("%04u-%02u-%02u_%02u-%02u-%02u", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+#else
+    const std::time_t now = std::time(nullptr);
+    std::tm t;
+    if (!localtime_r(&now, &t)) return false;
+    m.when = text("%04d-%02d-%02d_%02d-%02d-%02d", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec);
+#endif
     for (int i = 1; i < 100; ++i) {      // two in one second
         m.folder = all / (i == 1 ? m.when : m.when + "_" + std::to_string(i));
         if (std::filesystem::create_directory(m.folder, ec)) return true;
@@ -153,7 +170,11 @@ void finish(const std::string& why, bool good = true) {
     if (!why.empty()) m.pictures += why + "\n";
     if (!m.folder.empty()) {
         const std::string s = facts();
+#ifdef _WIN32
         FILE* f = _wfopen((m.folder / "mark.txt").c_str(), L"wb");
+#else
+        FILE* f = std::fopen((m.folder / "mark.txt").c_str(), "wb");
+#endif
         const bool written = f && std::fwrite(s.data(), 1, s.size(), f) == s.size();
         if (f) good &= std::fclose(f) == 0;
         good &= written;

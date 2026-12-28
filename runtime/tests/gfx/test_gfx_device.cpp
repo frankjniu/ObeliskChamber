@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Vulkan device layer: GPU choice (default discrete, override honoured), image-format checks before creation, validation as an
 // oracle (it really reports), buffers and one-shot submits, leak-free create/destroy.
+#include "nxrt/os/os.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -10,11 +11,31 @@
 #include <vector>
 
 #include "nxrt/gfx.h"
+#include "extras/temporal.h"
 #include "nxrt/log.h"
 #include "test_framework.h"
 NXTEST_GROUP(gfx_device)
 
 using namespace nxrt::gfx;
+
+#ifndef _WIN32
+NXTEST(fsr_reuses_features_already_requested_by_the_device) {
+    VkPhysicalDeviceCooperativeMatrixFeaturesKHR cm{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
+    VkPhysicalDeviceShaderFloat8FeaturesEXT f8{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT};
+    VkPhysicalDeviceDescriptorBufferFeaturesEXT db{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_FEATURES_EXT};
+    auto other_cm = cm;
+    auto other_f8 = f8;
+    void* head = &f8;
+    f8.pNext = &cm;
+    std::vector<const char*> names{VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, VK_EXT_SHADER_FLOAT8_EXTENSION_NAME};
+    using nxrt::extras::add_ffx_feature;
+    add_ffx_feature(names, &head, VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME, db);
+    add_ffx_feature(names, &head, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, other_cm);
+    add_ffx_feature(names, &head, VK_EXT_SHADER_FLOAT8_EXTENSION_NAME, other_f8);
+    CHECK_EQ(names.size(), size_t{3});
+    CHECK(head == &db && db.pNext == &f8 && f8.pNext == &cm && !cm.pNext);
+}
+#endif
 
 namespace {
 
@@ -37,8 +58,8 @@ bool has_type(const Device& d, int type) {
 
 struct EnvOverride {
     std::string name;
-    EnvOverride(const char* n, const char* v) : name(n) { _putenv_s(n, v); }
-    ~EnvOverride() { _putenv_s(name.c_str(), ""); }
+    EnvOverride(const char* n, const char* v) : name(n) { nxrt::os::setenv_utf8(n, v); }
+    ~EnvOverride() { nxrt::os::unsetenv_utf8(name.c_str()); }
 };
 
 }  // namespace
@@ -226,7 +247,11 @@ NXTEST(validation_layer_really_reports_errors) {
     auto dev = make_device();
     REQUIRE(dev != nullptr);
     if (!dev->validation_enabled()) {
+#ifdef _WIN32
         CHECK_MSG(false, "the Khronos validation layer is not installed: the validation oracle cannot run (install the Vulkan SDK)");
+#else
+        nxtest::skip("the Khronos validation layer is not installed (Vulkan SDK / vulkan-validation-layers): the validation oracle cannot run");
+#endif
         return;
     }
     dev->validation_reset();

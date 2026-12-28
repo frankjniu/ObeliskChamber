@@ -130,7 +130,11 @@ bool make_rig(Rig& r) {
         std::printf("    device: %s\n", err.c_str());
         return false;
     }
+#ifdef _WIN32
     CHECK(r.dev->validation_enabled());   // the zero counts below mean something only with the layer on
+#else
+    if (!r.dev->validation_enabled()) std::printf("    (no Khronos validation layer on this machine: the zero validation counts below prove nothing about Vulkan usage)\n");
+#endif
     return r.mc.init(*r.dev);
 }
 

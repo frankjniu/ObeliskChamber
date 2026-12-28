@@ -38,9 +38,18 @@ public:
     void record(VkCommandBuffer cb, VkImageView dst_view, VkExtent2D dst_extent, VkImageView src_view, VkExtent2D src_extent,
                 const int32_t src_crop[4], bool keep_aspect);
 
+#ifndef _WIN32
+    // Upscaler output: draw RGB from a GENERAL image into just this region. Each evaluation gets a frame-owned set.
+    VkDescriptorSetLayout set_layout() const { return set_layout_; }
+    void record_region(VkCommandBuffer cb, VkImageView dst_view, VkRect2D area, VkImageView src_view, VkExtent2D src_extent, VkDescriptorSet set);
+#endif
+
     static constexpr uint32_t kSetRing = 16;
 
 private:
+    struct PushConstants;
+    void draw(VkCommandBuffer cb, VkImageView dst_view, VkRect2D area, VkDescriptorSet set, const VkDescriptorImageInfo& src,
+              const PushConstants& pc, bool clear);
     gfx::Device* dev_ = nullptr;
     VkFormat format_ = VK_FORMAT_UNDEFINED;
     VkSampler linear_ = VK_NULL_HANDLE, nearest_ = VK_NULL_HANDLE;

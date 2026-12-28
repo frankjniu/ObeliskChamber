@@ -172,7 +172,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `eh.h` (160) C++ exception support for lifted code: the unwinder (the runtime IS _Unwind_RaiseException / _Unwind_Resume), Itanium-ABI typeinfo matching (__do_catch semantics) and the catch ...
 - `entry_patch.h` (23) Jumps from lifted functions to their replacements (mod_swap.h): the first 5 bytes of each function are overwritten with a jump, once, before any guest thread runs, so no call pa...
 - `experimental.h` (54) Experimental features: off-by-default switches offered to players in the launcher's Settings > Experimental tab and the F1 menu's Experimental tab.
-- `extras.h` (251) Display extras (S14): HDR output, upscaling, frame generation and low-latency modes.
+- `extras.h` (278) Display extras (S14): HDR output, upscaling, frame generation and low-latency modes.
 - `frame_limiter.h` (117) Frame limiter for the low-latency design: begin_frame() waits for the frame's scheduled start BEFORE the caller samples input, so input is read as late as possible and the displ...
 - `ftrace.h` (47) Frame trace: a tiny zone recorder for frame-time work.
 - `game.h` (103) The game boundary (docs/GAME_BOUNDARY.md): everything one title supplies to the game-independent base.
@@ -309,7 +309,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `gauge.cpp` (1181) Gauges and the soak sampler (declared in nxrt/gauge.h).
 - `gpu_diag.cpp` (277) GPU failure diagnostics (declared in nxrt/diag.h), from metrist38's fefw-recomp #100: - the first unexpected Vulkan result, and apart from it the first VK_ERROR_DEVICE_LOST, so ...
 - `guest_snapshot.cpp` (261) A copy of the guest's memory in a file (nxrt/guest_snapshot.h).
-- `ini_merge.cpp` (293) Writing a player's ini back without losing what they wrote (nxrt/config.h ini_merge;
+- `ini_merge.cpp` (295) Writing a player's ini back without losing what they wrote (nxrt/config.h ini_merge;
 - `log.cpp` (467)
 - `memguard.cpp` (282) Linux: the footprint is the process's resident anonymous + shared memory (os::private_bytes), the limit report and the system line read /proc through the os layer;
 - `minidump.cpp` (167) [diag] minidump (declared in nxrt/diag.h): a Windows minidump of a crash (crash.cpp) or a freeze (watchdog.cpp) beside its text report.
@@ -334,41 +334,41 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `fps_stats.cpp` (69)
 - `fps_stats.h` (37) Frame-time statistics for the corner frame-rate counter (overlay.cpp).
-- `frame_limiter.cpp` (307) FrameLimiter: schedule on QueryPerformanceCounter;
+- `frame_limiter.cpp` (323) FrameLimiter: schedule on the monotonic clock of nxrt::os (QueryPerformanceCounter on Windows, CLOCK_MONOTONIC on Linux);
 - `gfx_tuning.cpp` (11)
 - `gpu_capture.cpp` (171) [gfx] renderdoc: one-frame GPU captures through RenderDoc's in-application API (declarations in include/nxrt/gpu_capture.h).
-- `haptic.cpp` (831) Haptic feedback (declarations in include/nxrt/haptic.h).
+- `haptic.cpp` (889) Haptic feedback (declarations in include/nxrt/haptic.h).
 - `input.cpp` (157) Input event queue, raw mouse accumulator and gamepad info table (declarations in include/nxrt/input.h).
-- `menu_i18n.cpp` (202) The F1 menu's translation table (declarations in include/nxrt/menu_i18n.h).
+- `menu_i18n.cpp` (200) The F1 menu's translation table (declarations in include/nxrt/menu_i18n.h).
 - `nxp_capture_sink.cpp` (85) Binds nxp.capture (nxrt/mod_nxp.h) to the renderer's presented-frame PNG path.
 - `nxp_render_sink.cpp` (30) Binds the renderer to nxp.graphics (nxrt/mod_nxp.h): the output size and kind a plugin reads.
-- `overlay.cpp` (1683) Dear ImGui overlay (declarations in include/nxrt/overlay.h).
-- `pad_diag.cpp` (139) Controller diagnostics for the log (declarations in pad_diag.h).
+- `overlay.cpp` (1703) Dear ImGui overlay (declarations in include/nxrt/overlay.h).
+- `pad_diag.cpp` (149) Controller diagnostics for the log (declarations in pad_diag.h).
 - `pad_diag.h` (17) What the log says about controllers beyond the pads that were opened, for "no controller connected" reports.
 - `platform.cpp` (765) SDL3 platform layer (declarations in include/nxrt/platform.h): window, fullscreen, raw relative mouse, gamepad hot-plug, Vulkan surface, and the translation of SDL events into n...
 - `present_log.cpp` (203) [gfx] present_log (D1): see present_log.h.
 - `present_log.h` (39)
-- `render_status.cpp` (154) The live render state (render_status.h). One mutex around the struct, because there is more than one writer: the DLSS evaluation and the picture at present come from the render ...
+- `render_status.cpp` (164) The live render state (render_status.h). One mutex around the struct, because there is more than one writer: the DLSS evaluation and the picture at present come from the render ...
 - `scene.cpp` (354) The test scene (declarations in include/nxrt/scene.h): a clear colour and two textured quads, the texture going through the block-linear tiling library of tools/tiling (tegra_ti...
-- `scene_runner.cpp` (177) The frame loop of the graphics shell (scene.h: run_scene).
+- `scene_runner.cpp` (192) The frame loop of the graphics shell (scene.h: run_scene).
 - `submit_again.h` (44) A submission that the queue refuses for want of memory is handed over a second time, once, after earlier work has finished and given memory back.
-- `submit_timeline.cpp` (227) [prof] submit_timeline: see submit_timeline.h.
-- `submit_timeline.h` (61) [prof] submit_timeline (measurement only, off by default): a per-submission timeline of a window of presents, written to a CSV file, to find where the GPU is idle at 4K (between...
+- `submit_timeline.cpp` (223) [prof] submit_timeline: see submit_timeline.h.
+- `submit_timeline.h` (67) [prof] submit_timeline (measurement only, off by default): a per-submission timeline of a window of presents, written to a CSV file, to find where the GPU is idle at 4K (between...
 - `video_alloc_stats.h` (157) What the video memory allocator (VMA) holds against what it has handed out.
-- `vk_device.cpp` (2308) Vulkan device layer (declarations in include/nxrt/gfx.h): instance + validation, GPU choice, logical device, VMA, image-format checks, buffers, one-shot submits.
+- `vk_device.cpp` (2307) Vulkan device layer (declarations in include/nxrt/gfx.h): instance + validation, GPU choice, logical device, VMA, image-format checks, buffers, one-shot submits.
 - `vk_gauges.h` (47) Live-object gauges of the Vulkan layer (leak monitor, see nxrt/gauge.h).
-- `vk_layer_filter.cpp` (275) Overwolf installs Vulkan layers (VK_LAYER_OW_*, ow-graphics-vulkan.dll, ow-graphics-hook64.dll) in the registry.
+- `vk_layer_filter.cpp` (281) Overwolf installs Vulkan layers (VK_LAYER_OW_*, ow-graphics-vulkan.dll, ow-graphics-hook64.dll) in the registry.
 - `vk_layer_filter.h` (24) Process-local exclusion of Overwolf's Vulkan layers (see vk_layer_filter.cpp).
-- `vk_renderer.cpp` (1424) Renderer (declarations in include/nxrt/gfx.h): swapchain or offscreen image ring, present modes, frames in flight, GPU timestamps, resize and minimise handling, screenshots, ove...
+- `vk_renderer.cpp` (1428) Renderer (declarations in include/nxrt/gfx.h): swapchain or offscreen image ring, present modes, frames in flight, GPU timestamps, resize and minimise handling, screenshots, ove...
 - `vma_impl.cpp` (9) The one translation unit that holds the VulkanMemoryAllocator implementation (MIT, pinned in cmake/gfx_deps.cmake).
 
 ## runtime/src/gfx/extras
 
 - `dlss_instances.h` (51) Gives DLSS's memory back after a change of its mode, size or model while FSR 3 makes the frames in between (temporal_dlss.cpp).
-- `extras_state.cpp` (396) Settings and runtime state of the display extras (include/nxrt/extras.h).
-- `ffx_files.cpp` (172) The FidelityFX DLL search (ffx_files.h).
-- `ffx_files.h` (28) Where the AMD FidelityFX DLLs are (FSR 3 upscaling and FSR 3 frame generation), and which one is missing when they are not.
-- `framegen.cpp` (809) Frame generation (framegen.h, notes/framegen.md): DLSS-G through Streamline, or FSR 3 (framegen_ffx.cpp).
+- `extras_state.cpp` (424) Settings and runtime state of the display extras (include/nxrt/extras.h).
+- `ffx_files.cpp` (272) The FidelityFX DLL search (ffx_files.h). Windows: the DLLs of AMD's SDK;
+- `ffx_files.h` (39) Where the AMD FidelityFX DLLs are (FSR 3 upscaling and FSR 3 frame generation), and which one is missing when they are not.
+- `framegen.cpp` (815) Frame generation (framegen.h, notes/framegen.md): DLSS-G through Streamline, or FSR 3 (framegen_ffx.cpp).
 - `framegen.h` (101) DLSS Frame Generation through Streamline ([dlss] frame_gen = 1, notes/framegen.md): the game renders and paces as before;
 - `framegen_choice.h` (81) Whose depth and motion frame generation gets for a frame.
 - `framegen_ffx.cpp` (620) FSR 3 frame generation through the FidelityFX API 1.1.4 (framegen_ffx.h).
@@ -397,12 +397,14 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `taau.cpp` (313) The built-in temporal upscaler of the NVN2 DLSS API (taau.h).
 - `taau.h` (102) The built-in temporal upscaler behind the NVN2 DLSS API (src/gfx/nvn/api_dlss_replay.cpp): one compute pass per frame, no SDK and no DLL.
 - `temporal.cpp` (540) Temporal upscaling: the camera from the G-buffer uniform block, the input pass (motion vectors, depth and colour copies) and the backend call (temporal.h).
-- `temporal.h` (124) Temporal upscaling / anti-aliasing on the HDR scene before the game's tone map: AMD FSR 3.1 (FidelityFX API, temporal_ffx.cpp), NVIDIA DLSS / DLAA (Streamline, temporal_dlss.cpp...
+- `temporal.h` (142) Temporal upscaling / anti-aliasing on the HDR scene before the game's tone map: AMD FSR 3.1 (FidelityFX API, temporal_ffx.cpp), NVIDIA DLSS / DLAA (Streamline, temporal_dlss.cpp...
 - `temporal_dlss.cpp` (649) NVIDIA DLSS Super Resolution / DLAA through Streamline (temporal.h).
-- `temporal_ffx.cpp` (281) AMD FSR 3.1 through the FidelityFX API (temporal.h).
+- `temporal_ffx.cpp` (428) AMD FSR 3.1 through the FidelityFX API (temporal.h).
 - `temporal_xess.cpp` (595) Intel XeSS Super Resolution (temporal.h).
+- `vendor_stubs.cpp` (70) The vendor upscalers and frame generation, compiled out (cmake option NXRT_VENDOR_UPSCALERS=OFF, the Linux default): AMD FSR 3 / FSR 4 (temporal_ffx.cpp, framegen_ffx.cpp, ffx_f...
 - `win_display.cpp` (204) Windows display HDR query (win_display.cpp), see win_display.h.
-- `win_display.h` (24) Windows display HDR query (win_display.h): whether the monitor under a window has Windows HDR (advanced colour) on, and its luminance numbers.
+- `win_display.h` (29) Display HDR query (win_display.h): whether the monitor under a window has HDR (Windows advanced colour) on, and its luminance numbers.
+- `win_display_sdl.cpp` (57) Display HDR query on Linux (win_display.h), the SDL3 twin of win_display.cpp (DXGI + CCD, Windows only).
 
 ## runtime/src/gfx/native
 
@@ -420,7 +422,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `api_device.cpp` (697) NVNdevice, NVNqueue, NVNsync, NVNevent and NVNwindow (S4d).
 - `api_dlss.cpp` (359) NVN2 DLSS entry points (api_dlss.h): the network builder, the network, the evaluation parameters and nvnCommandBufferEvaluateDlss.
 - `api_dlss.h` (121) NVN2 DLSS on the host (api_dlss.cpp: the entry points;
-- `api_dlss_replay.cpp` (1010) The render-thread half of NVN2 DLSS (api_dlss.h): an EvaluateDlss command upscales the input colour region into the output region with the host upscaler of [dlss] upscaler, then...
+- `api_dlss_replay.cpp` (1020) The render-thread half of NVN2 DLSS (api_dlss.h): an EvaluateDlss command upscales the input colour region into the output region with the host upscaler of [dlss] upscaler, then...
 - `api_memory.cpp` (570) NVNmemoryPool, NVNbuffer, NVNtexturePool and NVNsamplerPool (family memory).
 - `api_program.cpp` (271) NVNprogram: the host Program object (nvn_core.h) behind the 0xC0-byte guest object, and the entry points that set its stages.
 - `api_sampler.cpp` (322) NVNsamplerBuilder and NVNsampler through the typed thunks: plain data in the guest objects, no host resource.
@@ -438,7 +440,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_checkpoints.h` (20)
 - `nvn_cmd.h` (294) Recorded commands (S4d). A command buffer appends records to a CmdList;
 - `nvn_cmd_handles.cpp` (226) NVNcommandHandle table and the command-memory lifetime rule.
-- `nvn_cmdq.cpp` (787) Deferred Vulkan command recording on a worker thread: [nvn] replay_threads (nvn_cmdq.h).
+- `nvn_cmdq.cpp` (793) Deferred Vulkan command recording on a worker thread: [nvn] replay_threads (nvn_cmdq.h).
 - `nvn_cmdq.h` (47)
 - `nvn_core.h` (373) Host objects of the NVN back end (S4d). Design (see docs/S4d.md): * The game allocates every NVN object.
 - `nvn_decoded.h` (208) The "plain data" NVN objects: builders, state objects, samplers and texture views.
@@ -449,13 +451,13 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_framegen.cpp` (294) HUD-less colour for frame generation (nvn_framegen.h).
 - `nvn_framegen.h` (39) The HUD-less colour of frame generation (FSR 3 and DLSS-G;
 - `nvn_framegen_select.h` (123) The rule that picks the HUD-less capture target of frame generation (nvn_framegen.cpp): what makes a colour target a candidate, and which of the frame's candidates the capture k...
-- `nvn_gpl.cpp` (1415) Pipelines linked from separately compiled parts (S24, VK_EXT_graphics_pipeline_library).
-- `nvn_gpu.cpp` (2253) The Vulkan side of the NVN back end: the render thread, submission slots (command buffer, descriptor pools, upload memory), the timeline semaphore, deferred destruction, barrier...
+- `nvn_gpl.cpp` (1418) Pipelines linked from separately compiled parts (S24, VK_EXT_graphics_pipeline_library).
+- `nvn_gpu.cpp` (2270) The Vulkan side of the NVN back end: the render thread, submission slots (command buffer, descriptor pools, upload memory), the timeline semaphore, deferred destruction, barrier...
 - `nvn_gpu.h` (74) The boundary between the NVN entry points (host side, api_*.cpp) and the GPU back end (render thread, nvn_gpu*.cpp, nvn_replay.cpp).
-- `nvn_gpu_internal.h` (549) Internal interfaces of the Vulkan side of the NVN back end (render thread only).
-- `nvn_gpu_pool.cpp` (2696) Memory pools as Vulkan memory. A pool's storage is the game's own memory (a view of the runtime's pagefile-backed heap);
+- `nvn_gpu_internal.h` (553) Internal interfaces of the Vulkan side of the NVN back end (render thread only).
+- `nvn_gpu_pool.cpp` (2700) Memory pools as Vulkan memory. A pool's storage is the game's own memory (a view of the runtime's pagefile-backed heap);
 - `nvn_gpu_stub.cpp` (51) GPU boundary without a GPU: for unit tests of the api files (scripts\nvn_unit.ps1 links this file instead of the real back end).
-- `nvn_gpu_texture.cpp` (5461) Texture images of the NVN back end (render thread only).
+- `nvn_gpu_texture.cpp` (5483) Texture images of the NVN back end (render thread only).
 - `nvn_graph_recording.h` (15)
 - `nvn_impl.h` (34) Registration of the NVN implementations (S4d).
 - `nvn_last_settings.h` (92) What stays of a recorded pass whose draws are left out: every record that is no setting, and of several settings of the same thing the last one, in the order they were recorded.
@@ -467,31 +469,33 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_objects.cpp` (183) Guest/host object binding and the memory pool registry (GPU address -> pool).
 - `nvn_own.cpp` (1297) [gfx] own_renderer: our picture of the scene goes into the image that holds the game's finished 3D picture, right before the game draws its menus on that image (nxrt/own_takeove...
 - `nvn_own.h` (159) [gfx] own_renderer in the NVN back end: the marks of nxrt/own_takeover.h as a command list holds them, and our picture in the game's.
-- `nvn_pipeline.cpp` (2429) Pipeline layouts, shader modules and pipelines (see nvn_pipeline.h).
+- `nvn_paths.h` (18) File names of the NVN back end. Paths from the ini, the shader cache and the texture folders are UTF-8 std::strings;
+- `nvn_pipeline.cpp` (2437) Pipeline layouts, shader modules and pipelines (see nvn_pipeline.h).
 - `nvn_pipeline.h` (333) Pipeline layouts and pipelines of the NVN back end (render thread only).
 - `nvn_pipeline_stats.cpp` (154) [nvn] pipeline_stats: the driver's statistics of chosen pipelines next to the console's register counts (nvn_pipeline_stats.h).
 - `nvn_pipeline_stats.h` (34) [nvn] pipeline_stats (measurement, default empty): what the driver's compiler made of chosen shaders.
 - `nvn_present.cpp` (285) nvnQueuePresentTexture: the window texture is drawn into the Renderer's frame (swapchain or headless image) and presented.
-- `nvn_present_pass.cpp` (251) Present pass (declarations in nvn_present_pass.h): one graphics pipeline with dynamic rendering, a linear and a nearest sampler, and a ring of descriptor sets.
-- `nvn_present_pass.h` (56) Present pass of the NVN-on-Vulkan back end: draws a game's window texture (a VkImageView in SHADER_READ_ONLY_OPTIMAL) onto a destination image (the swapchain image or the headle...
+- `nvn_present_pass.cpp` (263) Present pass (declarations in nvn_present_pass.h): one graphics pipeline with dynamic rendering, a linear and a nearest sampler, and a ring of descriptor sets.
+- `nvn_present_pass.h` (65) Present pass of the NVN-on-Vulkan back end: draws a game's window texture (a VkImageView in SHADER_READ_ONLY_OPTIMAL) onto a destination image (the swapchain image or the headle...
 - `nvn_prewarm.cpp` (1300) Pipeline prewarm (S10). A graphics pipeline is created the first time a draw needs its combination of shaders and baked state, and on the real GPU that costs from a few to a few...
 - `nvn_proven.h` (23) How far the graphics card really is. After a failed submission the render thread signals the timeline itself, so that nobody waits for ever: the value then says nothing about ea...
 - `nvn_register.cpp` (32)
-- `nvn_replay.cpp` (8485) The command list interpreter of the NVN back end (render thread).
-- `nvn_residency.cpp` (301) Texture residency: the pool feedback marks (nvn_residency.h).
+- `nvn_replay.cpp` (8517) The command list interpreter of the NVN back end (render thread).
+- `nvn_residency.cpp` (302) Texture residency: the pool feedback marks (nvn_residency.h).
 - `nvn_residency.h` (79) Texture residency ([gfx] residency, #133, #116, #123, #137): which textures the shaders still sample, and the video memory of the ones they stopped sampling given back while thi...
-- `nvn_shaders.cpp` (1977) Also: the reflection of Wonder's runtime/src/nvn/nvn_spirv_reflect.cpp is in this file too (one source file builds it).
+- `nvn_shaders.cpp` (1976) Also: the reflection of Wonder's runtime/src/nvn/nvn_spirv_reflect.cpp is in this file too (one source file builds it).
 - `nvn_shaders.h` (430) NVN shader stages -> the SPIR-V translated offline (SuperMarioWonderRecomp docs/nvn/TRANSLATOR.md, "Runtime side").
 - `nvn_spirv_patch.cpp` (1737) SPIR-V rewrites (declarations in nvn_spirv_patch.h).
 - `nvn_spirv_patch.h` (145) SPIR-V rewrites the back end applies to the translated shaders when it builds a pipeline (render thread).
 - `nvn_subgroup.h` (55)
 - `nvn_tess_gen.h` (320) Pass-through tessellation control shader for NVN programs that have an evaluation shader only.
-- `nvn_tex_edit.cpp` (288) Texture pixel edit hook (nxrt/tex_edit.h): storage of the hooks, the edited data kept in memory, the background rebuild after a change.
+- `nvn_tex_edit.cpp` (282) Texture pixel edit hook (nxrt/tex_edit.h): storage of the hooks, the edited data kept in memory, the background rebuild after a change.
+- `nvn_tex_guard.h` (21)
 - `nvn_tex_override.cpp` (87) Texture content override hook (nxrt/tex_override.h): storage of the hook, the call from the upload path, the re-upload request.
 - `nvn_tex_patch.cpp` (261) Texture rectangle patch (nxrt/tex_patch.h): each level the rectangle covers is untiled, the rectangle's blocks are replaced, the level is tiled back into the game's storage and ...
 - `nvn_texdata.cpp` (1232) CPU-side texture data preparation (S4d). See nvn_texdata.h for what comes out.
 - `nvn_texdata.h` (183) CPU-side texture data preparation (S4d). No Vulkan calls: the output is plain bytes plus the VkFormat that the GPU layer copies them into.
-- `nvn_texprep.cpp` (863) Background preparation of texture upload data.
+- `nvn_texprep.cpp` (873) Background preparation of texture upload data.
 - `nvn_texprep.h` (97) Background preparation of texture upload data (S21).
 - `nvn_texture_layout.cpp` (258) Texture storage layout (family texture). Rules, from the builder: * dimensions per target: 1D has height 1;
 - `nvn_texture_layout.h` (37) Storage layout of an NVN texture, computed from its builder (family texture, S4d).
@@ -532,7 +536,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_lighting.h` (124) Set 2 of our own renderer: the scene's light and cached sun shadow maps (shaders/lighting.glsl).
 - `own_lines.cpp` (155) Our own renderer's lines inside clothes: shaders/lines.frag finds them in the two pictures of the solid scene (own_surfaces.h), into which the people's shader has written what i...
 - `own_lookups.h` (75) Where the shapes of a picture lie, asked for once.
-- `own_mark.cpp` (263) [gfx] own_mark_key (own_mark.h): the steps of one mark, each at a present, and the text that goes with its pictures.
+- `own_mark.cpp` (284) [gfx] own_mark_key (own_mark.h): the steps of one mark, each at a present, and the text that goes with its pictures.
 - `own_mark.h` (34) [gfx] own_mark_key: one press while our picture is shown keeps the moment for somebody who compares the two looks.
 - `own_mark_bins.h` (84) Lists of projected particle marks in drawing order.
 - `own_mark_buffer.h` (141)
@@ -546,7 +550,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_overlay.cpp` (201) The picture of the effects that come after the focus blur (own_overlay.h).
 - `own_overlay.h` (41) Our own renderer's picture for the few effects that come after the focus blur and the upscaler: marks over people's heads, sparks and smoke of close shots.
 - `own_part.h` (430) What our own renderer (own_renderer.h) and its parts share.
-- `own_particle_motion.cpp` (297) Moves particles step by step (own_particle_motion.h).
+- `own_particle_motion.cpp` (390) Moves particles step by step (own_particle_motion.h).
 - `own_particle_motion.h` (11) Our own renderer: moves the particles whose way no formula gives (nxrt/own_particles.h, ParticleMove).
 - `own_particle_way.h` (99) Our own renderer: where a particle is by the formula of its emitter, and how far its shape can reach (nxrt/own_particles.h).
 - `own_particles.cpp` (1238) Our own renderer's particles part (nxrt/own_particles.h): fire, smoke, splashes, magic, weather.
@@ -564,7 +568,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_scene.cpp` (390) Our own renderer's switch, its view and the hand-over of scenes from the game's threads to the renderer (nxrt/own_scene.h).
 - `own_seen_copy.cpp` (169)
 - `own_seen_copy.h` (73) The copy of the scene's colour for water that shows it bent (Context::behind_color), made only around where that water is seen.
-- `own_shown.cpp` (156) [gfx] own_renderer: whose picture of the 3D scene each frame shows, and why it is not ours (Shown in nxrt/own_takeover.h).
+- `own_shown.cpp` (157) [gfx] own_renderer: whose picture of the 3D scene each frame shows, and why it is not ours (Shown in nxrt/own_takeover.h).
 - `own_sight_history.h` (47) The game's two histories of the visible area and its enlargement before projection.
 - `own_sky.h` (65) What the sky (own_effects.cpp) and the fog in the last step (own_final.cpp) share: the picture's rays and the scene's unit of light.
 - `own_sky_rim.cpp` (378) Light of the sky over the edges of far things (own_sky_rim.h).
@@ -602,7 +606,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `pad_map.h` (45) Play mode: from a gamepad as SDL reports it to the Switch pad the game expects.
 - `pad_orient.cpp` (101) Play mode pad orientation, see pad_orient.h.
 - `pad_orient.h` (20) Play mode: the pad's orientation from its gyro and accelerometer.
-- `play.cpp` (1771) Play mode: the glue. See include/nxrt/play.h for the start-up order and docs/S8.md for the design.
+- `play.cpp` (1799) Play mode: the glue. See include/nxrt/play.h for the start-up order and docs/S8.md for the design.
 - `play_camlook.cpp` (73) Play mode camera look maths, see play_camlook.h.
 - `play_camlook.h` (39) Play mode: mouse look that moves a camera and not the player's body.
 - `play_config.cpp` (1318) Play mode: factory settings and the settings file (reader and writer).
@@ -614,20 +618,20 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `play_fastboot.h` (36) Start-up and menu tweaks (S46, docs/S46.md): the `[tweaks]` keys of controls.ini that skip the opening cutscene, skip the title's intro movie and speed up the front end.
 - `play_game.cpp` (11) Play mode's half of the game boundary: see play_game.h.
 - `play_game.h` (111) Play mode's half of the game boundary (docs/GAME_BOUNDARY.md, nxrt/game.h Info::play).
-- `play_selftest.cpp` (208) Play mode self-test driver, see play_selftest.h.
+- `play_selftest.cpp` (210) Play mode self-test driver, see play_selftest.h.
 - `play_selftest.h` (67) Play mode self-test: a tiny scripted driver for the window, used by the oracles (tools/test/suites/play.toml).
 - `play_tweaks.h` (200) [tweaks] in controls.ini: optional looks the player can change, all off by default (the game's own look).
 - `play_types.cpp` (401) Play mode: names and parsers for contexts, triggers, actions, Switch outputs and inputs.
 - `play_types.h` (398) Play mode (S8): the data model shared by the settings file, the binding engine and the settings page.
-- `play_ui.cpp` (1550) Play mode settings page: the "Controls" window of the F1 overlay.
+- `play_ui.cpp` (1554) Play mode settings page: the "Controls" window of the F1 overlay.
 - `play_ui.h` (63) Play mode: the settings page (the "Controls" window of the F1 overlay).
-- `play_ui_about.cpp` (112) The About page of the F1 settings menu (play_ui.h draw_about_page): which build this is and where the files in use are.
+- `play_ui_about.cpp` (111) The About page of the F1 settings menu (play_ui.h draw_about_page): which build this is and where the files in use are.
 - `play_ui_fastboot.cpp` (31) The F1 page's start-up and menu tweaks (S46, play_fastboot.h): a group at the end of the Extras tab.
 - `play_vpad.cpp` (295) Play mode, TEST ONLY: the virtual SDL gamepad behind "vpad ..." test steps (see play_vpad.h for the command list).
 - `play_vpad.h` (24) Play mode, TEST ONLY: an in-process SDL virtual gamepad that the test scripts drive with text commands ("vpad attach ps5", "vpad button south 1", "vpad axis lx -0.5", ...).
 - `prompt_resolve.cpp` (195)
 - `prompt_resolve.h` (89) Button prompts (S17): which icon of the prompt pack stands in for each of the game's own button icons.
-- `prompts.cpp` (274) Button prompts (S17): see prompts.h. Pack file layout (scripts/build_prompt_pack.py), little endian: 24-byte header (magic "MPIP", version 1, count, width, height, reserved), `c...
+- `prompts.cpp` (277) Button prompts (S17): see prompts.h. Pack file layout (scripts/build_prompt_pack.py), little endian: 24-byte header (magic "MPIP", version 1, count, width, height, reserved), `c...
 - `prompts.h` (60) Button prompts (S17): replaces the pixels of the game's button icon textures with Xbox, PlayStation or keyboard and mouse icons.
 
 ## runtime/src/ipc
@@ -1296,16 +1300,18 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## tools/textures/scripts
 
 - `build.ps1` (15) Configure + build astc2bc7 (library and CLI) with CMake + Ninja + clang-cl, in the environment of runtime\scripts\env.cmd.
+- `build.sh` (30)
 - `fetch_third_party.ps1` (20) Fetch the pinned third-party sources into tools\textures\third_party (git-ignored).
+- `fetch_third_party.sh` (45)
 - `make_astc_corpus.py` (285)
 - `port_bc7e.py` (190)
 
 ## tools/textures/src
 
-- `a2b.cpp` (438) astc2bc7 library core. GPL-3.0-or-later. Uses: ARM astcenc 5.7.0 (Apache-2.0) through per-ISA DLLs, bc7e.ispc from bc7enc_rdo (Apache-2.0, Binomial LLC).
+- `a2b.cpp` (507) astc2bc7 library core. GPL-3.0-or-later. Uses: ARM astcenc 5.7.0 (Apache-2.0) through per-ISA DLLs, bc7e.ispc from bc7enc_rdo (Apache-2.0, Binomial LLC).
 - `bc7e_cpp.cpp` (4813) (tools/textures/licenses/LICENSE.bc7enc_rdo), translated to scalar C++ by tools/textures/scripts/port_bc7e.py.
 - `bc7e_cpp.h` (78) (tools/textures/licenses/LICENSE.bc7enc_rdo), translated to scalar C++ by tools/textures/scripts/port_bc7e.py.
-- `bc7e_cpp_dispatch.cpp` (67) The bc7e_cpp API (bc7e_cpp.h) over the two builds of bc7e_cpp.cpp: AVX2 + FMA when the CPU and the OS have it, else baseline x86-64.
+- `bc7e_cpp_dispatch.cpp` (88) The bc7e_cpp API (bc7e_cpp.h) over the two builds of bc7e_cpp.cpp: AVX2 + FMA when the CPU and the OS have it, else baseline x86-64.
 
 ## tools/tiling/cli
 

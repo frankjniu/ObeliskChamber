@@ -210,10 +210,20 @@ struct Pass {
         app.end_and_submit(*cb);
         app.finish();
     }
-    int bpp() const { return out->format == NVN_FORMAT_RGBA8 ? 4 : 8; }
+    int bpp() const { return out->format == NVN_FORMAT_RGBA16F ? 8 : 4; }
     // texel (x, y) of the output texture, RGBA
     void at(int x, int y, float px[4]) const {
         const uint8_t* p = readback.ptr + (static_cast<size_t>(y) * out->width + x) * bpp();
+        if (out->format == NVN_FORMAT_R11G11B10F) {
+            // The same five exponent bits as a positive half, with fewer mantissa bits.
+            uint32_t v;
+            std::memcpy(&v, p, sizeof v);
+            px[0] = from_half((v & 2047) << 4);
+            px[1] = from_half(((v >> 11) & 2047) << 4);
+            px[2] = from_half((v >> 22) << 5);
+            px[3] = 1;
+            return;
+        }
         for (int i = 0; i < 4; ++i) {
             if (bpp() == 4) px[i] = p[i] / 255.0f;
             else {
@@ -532,6 +542,55 @@ NXTEST(constant_picture_fills_the_output) {
         }
         ps.d.n_finalize(ps.net());
     }
+    const auto v = app.validation();
+    std::printf("    validation: %llu errors %s\n", static_cast<unsigned long long>(v.errors), v.first_error.c_str());
+    CHECK_EQ(v.errors, 0ull);
+}
+
+NXTEST(packed_hdr_output_preserves_the_border) {
+    App app;
+    App::Opts o;
+    o.width = o.height = 64;
+    REQUIRE(app.init(o));
+#ifdef _WIN32
+    // Only the Linux build draws the result where the driver cannot blit to this format. The driver of a real card can (seen on NVIDIA); lavapipe cannot.
+    VkFormatProperties fp = {};
+    vkGetPhysicalDeviceFormatProperties(app.dev->physical(), VK_FORMAT_B10G11R11_UFLOAT_PACK32, &fp);
+    if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT)) {
+        nxtest::skip("this driver cannot blit to R11G11B10F");
+        return;
+    }
+#endif
+    Pass ps(app, 32, 18, 64, 36, NVN_FORMAT_R11G11B10F, 80, 48);
+    REQUIRE(ps.ok());
+    REQUIRE(ps.init(0));
+    std::vector<float> c(32 * 18 * 4, 1.0f);
+    for (int i = 0; i < 32 * 18; ++i) {
+        c[4 * i] = i % 32 < 16 ? 2.0f : 0.5f;
+        c[4 * i + 1] = i / 32 < 9 ? 0.25f : 4.0f;
+        c[4 * i + 2] = 0.125f;
+    }
+    ps.set_color(c);
+    for (const char* mode : {"taau", "bilinear"}) {
+        nxrt::nvn::backend_set_upscaler(mode);
+        ps.evaluate(0, 0, true, 0, 0, 8, 6, [&](NVNcommandBuffer* cmd) { ps.clear(cmd, *ps.out, 1, 1, 1, 1); });
+        int wrong = 0;
+        for (int y = 0; y < 48; ++y)
+            for (int x = 0; x < 80; ++x) {
+                float px[4];
+                ps.at(x, y, px);
+                if (x < 8 || x >= 72 || y < 6 || y >= 42) {
+                    wrong += px[0] != 1 || px[1] != 1 || px[2] != 1;
+                } else if (std::abs(x - 40) > 4 && std::abs(y - 24) > 4) {   // away from the filtered edges
+                    wrong += !(std::fabs(px[0] - (x < 40 ? 2.0f : 0.5f)) < 0.04f &&
+                               std::fabs(px[1] - (y < 24 ? 0.25f : 4.0f)) < 0.08f && std::fabs(px[2] - 0.125f) < 0.005f);
+                }
+            }
+        std::printf("    R11G11B10F %s: %d wrong texels\n", mode, wrong);
+        CHECK_EQ(wrong, 0);
+    }
+    nxrt::nvn::backend_set_upscaler(nullptr);
+    ps.d.n_finalize(ps.net());
     const auto v = app.validation();
     std::printf("    validation: %llu errors %s\n", static_cast<unsigned long long>(v.errors), v.first_error.c_str());
     CHECK_EQ(v.errors, 0ull);

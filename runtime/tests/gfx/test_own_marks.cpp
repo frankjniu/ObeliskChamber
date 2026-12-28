@@ -2,7 +2,6 @@
 // [gfx] own_renderer: what the game draws into its 3D scene for the player to read the board (cells, cursors, health bars) goes into our scene. Made-up
 // frames through the NVN entry points and the replay: a scene of the game's with a depth, plain coloured draws between the marks, the finished picture.
 // Two shaders are the ones of test_nvn_shaderint.cpp, and one is below, served from a shader cache of this file's own. Validation must report nothing.
-#include <process.h>
 
 #include <algorithm>
 #include <cmath>
@@ -18,6 +17,7 @@
 #include <vector>
 
 #include "nvn_app.h"
+#include "test_platform.h"
 #include "nvn_impl.h"
 #include "nvn_last_settings.h"
 #include "nvn_own.h"
@@ -156,7 +156,7 @@ const uint32_t kSpvMovingFs[] = {
 bool shaders_there() {
     static const bool ok = [] {
         static const struct Folder {      // others may run these tests at the same time
-            fs::path path = fs::temp_directory_path() / ("nxrt_test_own_marks_" + std::to_string(_getpid()));
+            fs::path path = fs::temp_directory_path() / ("nxrt_test_own_marks_" + std::to_string(nxtest::process_id()));
             ~Folder() {
                 std::error_code gone;
                 fs::remove_all(path, gone);
@@ -177,7 +177,7 @@ bool shaders_there() {
         add(moving(), kSpvMovingFs, sizeof kSpvMovingFs, "cb24=s0b111");
         std::ofstream(dir / "results.tsv", std::ios::binary) << list;
         const std::string d = dir.generic_string();
-        _putenv_s("NXRT_NVN_SHADER_CACHE", d.c_str());
+        nxtest::set_env("NXRT_NVN_SHADER_CACHE", d.c_str());
         config_set("nvn", "shader_cache", d.c_str());
         config_set("nvn", "shader_order", "");
         config_set("nvn", "shader_pack", "false");
@@ -725,7 +725,7 @@ NXTEST(markers_are_not_exposed) {
 NXTEST(markers_laid_on_with_more_than_all) {
     const Box ground = {24, 10, 24, 28, {0.6f, 0.6f, 0.6f, 1}, 0.4f};
     const auto over = [](float r, float g, float b, float strength) { return Box{32, 18, 8, 12, {r, g, b, strength}, 0.4f, NVN_DEPTH_FUNC_GEQUAL, false, false, false, {}, false, true}; };
-    int last = 0;                        // Intel's cards round the same colour now up and now down
+    int last = 0;                        // Intel's cards and Mesa's software driver round the same colour now up and now down
     const auto picture = [&](const std::vector<Box>& boxes) {
         Rig r;
         r.effects = std::make_shared<own::Effects>();
@@ -733,7 +733,7 @@ NXTEST(markers_laid_on_with_more_than_all) {
         r.effects->exposure.fixed = 1.3f;
         r.effects->bloom.strength = 0;
         if (!r.make() || !r.frame(boxes)) r.px.clear();
-        if (r.app.dev && r.app.dev->properties().vendorID == 0x8086) last = 1;
+        if (r.app.dev && (r.app.dev->properties().vendorID == 0x8086 || r.app.dev->properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)) last = 1;
         return r.px;
     };
     const auto plain = picture({}), whole = picture({ground, over(0.05f * 1.6f, 0.2f * 1.6f, 0.1f * 1.6f, 1)}),
@@ -780,6 +780,7 @@ NXTEST(markers_too_bright_for_the_scene) {
 
 // What is in the air is over the cells and the cursors, and under what comes after it.
 NXTEST(markers_and_what_is_in_the_air) {
+    const nvnapp::EachOnItsOwn each_on_its_own;
     auto air = std::make_shared<own::Particles>();
     own::ParticleEmitter& of = air->emitters.emplace_back();
     air->kinds.push_back(std::make_shared<own::ParticleKind>());   // of.kind is 0

@@ -3,7 +3,6 @@
 // VkPipelineCache persists between runs ([nvn] pipeline_cache, default "pipeline_cache.bin").
 #include "nvn_pipeline.h"
 #include "../native/pipeline_lifecycle.h"
-#include <process.h>
 
 #include <algorithm>
 #include <atomic>
@@ -27,7 +26,10 @@
 #include "nxrt/ftrace.h"
 #include "nxrt/gauge.h"
 #include "nxrt/log.h"
+#include "nxrt/os/file.h"
+#include "nxrt/os/proc.h"
 #include "nvn_enums.h"
+#include "nvn_paths.h"
 #include "nvn_format.h"
 #include "nvn_gpu_internal.h"
 #include "nvn_spirv_patch.h"
@@ -217,17 +219,23 @@ bool save_cache() {
 void drop_leftovers(const std::string& path) {
     namespace fs = std::filesystem;
     std::error_code ec;
-    const fs::path file(path), folder = file.has_parent_path() ? file.parent_path() : fs::path(".");
-    const std::wstring name = file.filename().wstring() + L".";
-    const std::wstring legacy = name + L"tmp";
+    const fs::path file = fs_path(path), folder = file.has_parent_path() ? file.parent_path() : fs::path(".");
+    // Compare native names. A neighbouring file on Linux need not even have a UTF-8 name.
+#ifdef _WIN32
+    constexpr auto suffix = L".tmp", digits = L"0123456789";
+#else
+    constexpr auto suffix = ".tmp", digits = "0123456789";
+#endif
+    const fs::path::string_type name = file.filename().native() + fs::path::value_type('.');
+    const auto legacy = file.filename().native() + suffix;
     const auto old = fs::file_time_type::clock::now() - std::chrono::minutes(10);
     for (fs::directory_iterator i(folder, ec), end; !ec && i != end; i.increment(ec)) {
         std::error_code e;
-        const std::wstring n = i->path().filename().wstring();
+        const auto n = i->path().filename().native();
         if (n != legacy) {
-            if (!n.starts_with(name) || !n.ends_with(L".tmp")) continue;
+            if (!n.starts_with(name) || !n.ends_with(suffix)) continue;
             const size_t dot = n.size() - 4;
-            if (dot <= name.size() || n.find_first_not_of(L"0123456789", name.size()) != dot) continue;
+            if (dot <= name.size() || n.find_first_not_of(digits, name.size()) != dot) continue;
         }
         if (!fs::is_regular_file(i->symlink_status(e)) || e) continue;
         if (i->last_write_time(e) < old && !e) fs::remove(i->path(), e);
@@ -239,29 +247,29 @@ void drop_leftovers(const std::string& path) {
 std::vector<char> pipeline_file_read(const std::string& path, size_t most) {
     std::vector<char> data;
     drop_leftovers(path);
-    if (FILE* f = std::fopen(path.c_str(), "rb")) {                  // one read: the file can be hundreds of MB after a shader preparation
-        _fseeki64(f, 0, SEEK_END);                                   // 64-bit: std::ftell is a long, 32 bits on Windows
-        const int64_t len = _ftelli64(f);
-        _fseeki64(f, 0, SEEK_SET);
-        if (len > 0 && static_cast<uint64_t>(len) <= most) {
+    // One read straight into the buffer (ReadFile / pread): the file can be hundreds of MB after a shader preparation. Not a
+    // std::ifstream: on Windows it took several times as long as one plain read for a cache of that size.
+    if (os::File* f = os::file_open_read(path)) {
+        uint64_t len = 0;
+        if (os::file_size(f, &len) && len > 0 && len <= most) {
             data.resize(static_cast<size_t>(len));
-            if (std::fread(data.data(), 1, data.size(), f) != data.size()) data.clear();
+            if (os::file_read_at(f, 0, data.data(), data.size()) != data.size()) data.clear();
         }
-        std::fclose(f);
+        os::file_close(f);
     }
     return data;
 }
 
 bool pipeline_file_write(const std::string& path, const std::vector<char>& data) {
-    const std::string tmp = path + "." + std::to_string(_getpid()) + ".tmp";   // another program may write the same file now
-    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+    const std::string tmp = path + "." + std::to_string(os::process_id()) + ".tmp";   // another program may write the same file now
+    std::ofstream f(fs_path(tmp), std::ios::binary | std::ios::trunc);
     if (!f) return false;
     f.write(data.data(), static_cast<std::streamsize>(data.size()));
     f.close();                                                       // the last bytes go out here, and can fail too
     std::error_code ec, ignored;
-    if (f) std::filesystem::rename(tmp, path, ec);                   // over the old one, which stays when this fails
+    if (f) std::filesystem::rename(fs_path(tmp), fs_path(path), ec);                   // over the old one, which stays when this fails
     if (f && !ec) return true;
-    std::filesystem::remove(tmp, ignored);
+    std::filesystem::remove(fs_path(tmp), ignored);
     return false;
 }
 
@@ -364,7 +372,7 @@ static VkShaderModule create_module(const std::vector<uint32_t>& words_in, const
     static const std::string replace_dir = config_get_str("nvn", "shader_replace_dir", "");
     std::vector<uint32_t> replaced;
     if (!replace_dir.empty() && what) {
-        const std::filesystem::path f = std::filesystem::path(replace_dir) / (std::string(what) + "_" + std::to_string(words_in.size()) + ".spv");
+        const std::filesystem::path f = fs_path(replace_dir) / (std::string(what) + "_" + std::to_string(words_in.size()) + ".spv");
         std::error_code ec;
         const uintmax_t bytes = std::filesystem::file_size(f, ec);
         if (!ec && bytes >= 20 && bytes % 4 == 0) {
@@ -382,7 +390,7 @@ static VkShaderModule create_module(const std::vector<uint32_t>& words_in, const
             static const std::unordered_set<std::string> hashes = [] {
                 std::unordered_set<std::string> v;
                 std::error_code e;
-                for (const auto& d : std::filesystem::directory_iterator(replace_dir, e)) {
+                for (const auto& d : std::filesystem::directory_iterator(fs_path(replace_dir), e)) {
                     const std::string n = d.path().filename().string();
                     const size_t u = n.find('_');
                     if (u != std::string::npos) v.insert(n.substr(0, u));

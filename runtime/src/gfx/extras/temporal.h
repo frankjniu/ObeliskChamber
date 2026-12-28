@@ -15,6 +15,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace nxrt::extras {
@@ -94,6 +95,7 @@ TemporalBackend* temporal_dlss(void* gfx_device, bool dlaa, int user = 0);
 TemporalBackend* temporal_xess(void* gfx_device, int user = 0);   // Intel XeSS (temporal_xess.cpp); null unless the device was made for it at start
 // True when the backend's DLLs can be found (for the F1 page; does not load anything).
 bool temporal_ffx_available();
+bool temporal_ffx_ready();   // available and, on Linux, the Vulkan device was made with what the fsr4-vk library needs (ffx_device_setup)
 // [upscale] fsr_version changed while running (Recomp Options): the FSR context is made again before its next frame. Any thread.
 void temporal_ffx_version_changed();
 // The FSR DLL was loaded (the FSR upscaler ran) on an RDNA 4 GPU, the only one auto gives FSR 4: the FSR Version row is shown only then.
@@ -110,6 +112,22 @@ bool temporal_xess_ready();       // libxess.dll is loaded and the Vulkan instan
 void xess_instance_setup(const std::vector<VkExtensionProperties>& have, std::vector<const char*>& exts);
 void xess_device_setup(VkInstance instance, VkPhysicalDevice physical, const std::vector<VkExtensionProperties>& have, std::vector<const char*>& exts,
                        void** chain);
+#ifndef _WIN32
+// vk_device already links the AMD features it enables. Keep its structs and their later feature masks.
+template<class T>
+void add_ffx_feature(std::vector<const char*>& exts, void** chain, const char* name, T& feature) {
+    for (const char* e : exts)
+        if (!std::strcmp(e, name)) return;
+    exts.push_back(name);
+    feature.pNext = *chain;
+    *chain = &feature;
+}
+#endif
+// The FidelityFX upscaler on Linux (the fsr4-vk library) needs VK_EXT_descriptor_buffer (and, for its FP8 model on RDNA 4, cooperative matrices and
+// float8) enabled when the device is made. Does nothing unless [dlss] upscaler is fsr3 / fsr / fsr4 or [upscale] mode = fsr3 and the library is found
+// (temporal_ffx_available), and leaves the lists as they were when the GPU lacks the extension (the upscaler then says so and TAAU runs). Nothing on
+// Windows. `have`: what the GPU offers; `chain`: the extension feature chain, as for xess_device_setup. Not in a build without NXRT_FFX_UPSCALER.
+void ffx_device_setup(const std::vector<VkExtensionProperties>& have, std::vector<const char*>& exts, void** chain);
 void xess_shutdown();   // the device idle, before it is destroyed: the context goes first
 bool streamline_framegen_files();   // the DLSS files and the five DLSS Frame Generation adds are all in the Streamline folder
 bool temporal_dlss_started();   // Streamline was initialised before the Vulkan instance (needed for DLSS; set by streamline_preinit)

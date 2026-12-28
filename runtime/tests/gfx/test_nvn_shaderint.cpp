@@ -11,6 +11,7 @@
 //   a fragment shader samples the texture pool by handle through the 2D and the cube array, before and after an id is registered again,
 //   and gets the dummy for a texture finalized while still registered;
 //   a render target the pool samples is moved to its sampled layout again when the commands that moved it were dropped.
+#include "nxrt/os/os.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -206,14 +207,14 @@ bool cache_ready() {
     std::ofstream(dir / "results.tsv", std::ios::binary) << tsv;
     if (!fs::exists(dir / "results.tsv")) return false;
     const std::string d = dir.generic_string();
-    _putenv_s("NXRT_NVN_SHADER_CACHE", d.c_str());       // over test_main's work-folder default (the environment wins over the config)
+    nxrt::os::setenv_utf8("NXRT_NVN_SHADER_CACHE", d.c_str());       // over test_main's work-folder default (the environment wins over the config)
     nxrt::config_set("nvn", "shader_cache", d.c_str());
     nxrt::config_set("nvn", "shader_order", "");      // no boot preload order file in the test's folder
     nxrt::config_set("nvn", "shader_pack", "false");
     const auto name = [](const Block& b) { return shader_hash(b.code.data(), static_cast<uint32_t>(b.code.size())).substr(0, 8); };
-    _putenv_s("NXRT_NVN_COMPUTE_MEMO", (name(add_cs_block()) + "," + name(add_read_cs_block()) + "," + name(add_sometimes_cs_block())).c_str());
-    _putenv_s("NXRT_NVN_COMPUTE_ALTERNATE", name(add_sometimes_cs_block()).c_str());
-    _putenv_s("NXRT_NVN_COMPUTE_ALTERNATE_EVERY", "3");
+    nxrt::os::setenv_utf8("NXRT_NVN_COMPUTE_MEMO", (name(add_cs_block()) + "," + name(add_read_cs_block()) + "," + name(add_sometimes_cs_block())).c_str());
+    nxrt::os::setenv_utf8("NXRT_NVN_COMPUTE_ALTERNATE", name(add_sometimes_cs_block()).c_str());
+    nxrt::os::setenv_utf8("NXRT_NVN_COMPUTE_ALTERNATE_EVERY", "3");
     state = 1;
     return true;
 }
@@ -1593,8 +1594,12 @@ NXTEST(our_picture_leaves_compute_results_where_they_are) {
         const Seen seen = picture(within, true);
         REQUIRE(seen.ok);
         if (i < 4) continue;                     // our pipelines and the copy of the pool come first
-        CHECK(seen.holds && !seen.bytes);
+        CHECK(seen.holds == nxrt::mem::heap_has_section() && !seen.bytes);
         CHECK(seen.ours && seen.square);
+    }
+    if (!nxrt::mem::heap_has_section()) {
+        nxtest::skip("the pictures are right; without a heap section (Linux) pools have no copies that could hold a result");
+        return;
     }
     // All these inputs are between two held results. Two more marks for the very same scene need no more walks.
     auto street = std::make_shared<own::Scene>();

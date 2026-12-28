@@ -15,14 +15,14 @@ constexpr const char* kTag = "present";
 
 #include "present_shaders.inc"
 
+}  // namespace
+
 // Push constants read by the fragment shader: three vec4 (48 bytes).
-struct PushConstants {
+struct PresentPass::PushConstants {
     float pic[4];    // picture rectangle in destination UV: x, y, w, h (0, 0, 1, 1 when the picture fills the target)
     float crop[4];   // source crop in texels: x, y, w, h
     float src[4];    // whole source size in texels in x, y
 };
-
-}  // namespace
 
 bool PresentPass::init(gfx::Device& dev, VkFormat color_format) {
     if (dev_) return true;
@@ -217,7 +217,19 @@ void PresentPass::record(VkCommandBuffer cb, VkImageView dst_view, VkExtent2D ds
     // descriptor: the next set of the ring, written with this view and sampler
     VkDescriptorSet set = sets_[next_set_];
     next_set_ = (next_set_ + 1) % kSetRing;
-    VkDescriptorImageInfo dii = {nearest ? nearest_ : linear_, src_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    draw(cb, dst_view, {{0, 0}, dst_extent}, set, {nearest ? nearest_ : linear_, src_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, pc, keep_aspect);
+}
+
+#ifndef _WIN32
+void PresentPass::record_region(VkCommandBuffer cb, VkImageView dst_view, VkRect2D area, VkImageView src_view, VkExtent2D src_extent, VkDescriptorSet set) {
+    const float w = static_cast<float>(src_extent.width), h = static_cast<float>(src_extent.height);
+    const PushConstants pc = {{0, 0, 1, 1}, {0, 0, w, h}, {w, h, 0, 0}};
+    draw(cb, dst_view, area, set, {nearest_, src_view, VK_IMAGE_LAYOUT_GENERAL}, pc, false);
+}
+#endif
+
+void PresentPass::draw(VkCommandBuffer cb, VkImageView dst_view, VkRect2D area, VkDescriptorSet set, const VkDescriptorImageInfo& dii,
+                       const PushConstants& pc, bool clear) {
     VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     w.dstSet = set;
     w.descriptorCount = 1;
@@ -228,21 +240,21 @@ void PresentPass::record(VkCommandBuffer cb, VkImageView dst_view, VkExtent2D ds
     VkRenderingAttachmentInfo att = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     att.imageView = dst_view;
     att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    att.loadOp = keep_aspect ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    att.loadOp = clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     att.clearValue.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
-    ri.renderArea = {{0, 0}, dst_extent};
+    ri.renderArea = area;
     ri.layerCount = 1;
     ri.colorAttachmentCount = 1;
     ri.pColorAttachments = &att;
     vkCmdBeginRendering(cb, &ri);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0, nullptr);
-    const VkViewport vpt = {0, 0, static_cast<float>(dw), static_cast<float>(dh), 0, 1};
-    const VkRect2D scissor = {{0, 0}, dst_extent};
+    const VkViewport vpt = {static_cast<float>(area.offset.x), static_cast<float>(area.offset.y),
+                            static_cast<float>(area.extent.width), static_cast<float>(area.extent.height), 0, 1};
     vkCmdSetViewport(cb, 0, 1, &vpt);
-    vkCmdSetScissor(cb, 0, 1, &scissor);
+    vkCmdSetScissor(cb, 0, 1, &area);
     vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
     vkCmdDraw(cb, 3, 1, 0, 0);
     vkCmdEndRendering(cb);

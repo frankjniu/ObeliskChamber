@@ -124,7 +124,11 @@ bool make_rig(Rig& r, uint32_t w, uint32_t h) {
         std::printf("    device: %s\n", err.c_str());
         return false;
     }
+#ifdef _WIN32
     CHECK(r.dev->validation_enabled());   // the zero counts below mean something only with the layer on
+#else
+    if (!r.dev->validation_enabled()) std::printf("    (no Khronos validation layer on this machine: the zero validation counts below prove nothing about Vulkan usage)\n");
+#endif
     RendererDesc rd;
     rd.headless_width = w;
     rd.headless_height = h;

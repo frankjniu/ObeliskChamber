@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The render-thread half of NVN2 DLSS (api_dlss.h): an EvaluateDlss command upscales the input colour region into the output region with the
-// host upscaler of [dlss] upscaler, then copies the result into the output texture (a blit: any colour format, any resolution scale).
+// host upscaler of [dlss] upscaler, then copies the result into the output texture (a blit, or a draw for R11G11B10F on lavapipe).
 //   taau      the built-in temporal upscaler (extras/taau.h), default: jitter, motion vectors, depth, the bias mask and the reset are used
 //   bilinear  the input at its unjittered position, no history (a reference, and what Eden showed before its tensor fix)
 //   fsr3      AMD FSR 3.1 through the FidelityFX DLLs (extras/temporal_ffx.cpp), else taau
@@ -32,6 +32,7 @@
 #include "nvn_format.h"
 #include "nvn_gpu_internal.h"
 #include "nxrt/config.h"
+#include "nxrt/extras.h"
 #include "nxrt/log.h"
 #include "nxrt/nvn_backend.h"
 #include "nxrt/own_scene.h"
@@ -62,15 +63,16 @@ std::atomic<int> g_upscaler_live{-1};   // an Upscaler
 // An [dlss] upscaler word; false (and Taau) for an unknown one.
 bool parse_upscaler(std::string u, Upscaler* out) {
     for (char& c : u) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    *out = u == "bilinear" || u == "spatial" ? Upscaler::Bilinear : u == "fsr3" || u == "fsr" ? Upscaler::Fsr3 : u == "dlss" ? Upscaler::Dlss
+    *out = u == "bilinear" || u == "spatial" ? Upscaler::Bilinear : u == "fsr3" || u == "fsr" || (extras::kFsr4Word && u == "fsr4") ? Upscaler::Fsr3 : u == "dlss" ? Upscaler::Dlss
          : u == "xess" ? Upscaler::Xess : u == "auto" ? Upscaler::Auto : Upscaler::Taau;
-    return u == "taau" || u == "bilinear" || u == "spatial" || u == "fsr3" || u == "fsr" || u == "dlss" || u == "xess" || u == "auto";
+    return u == "taau" || u == "bilinear" || u == "spatial" || u == "fsr3" || u == "fsr" || (extras::kFsr4Word && u == "fsr4") || u == "dlss" || u == "xess" || u == "auto";
 }
 
 const Settings& settings() {
     static const Settings s = [] {
         Settings r;
-        const std::string u = config_get_str("dlss", "upscaler", "taau");
+        // a build without the vendor upscalers (Linux) runs the built-in TAAU for a vendor word (one log line from upscaler_word_for_build)
+        const std::string u = extras::upscaler_word_for_build(config_get_str("dlss", "upscaler", "taau"));
         if (!parse_upscaler(u, &r.upscaler)) NXLOG_W(kTag, "[dlss] upscaler = %s is not known: taau", u.c_str());
         r.jitter_sign = static_cast<int>(config_get_int("dlss", "jitter_sign", 0));
         r.mv_sign = static_cast<int>(config_get_int("dlss", "mv_sign", 0));
@@ -94,7 +96,7 @@ const char* upscaler_name(Upscaler u) {
     switch (u) {
         case Upscaler::Taau: return "taau (built-in temporal)";
         case Upscaler::Bilinear: return "bilinear";
-        case Upscaler::Fsr3: return "FSR 3";
+        case Upscaler::Fsr3: return extras::vendor_upscalers_built() ? "FSR 3" : "FSR 4 (fsr4-vk)";
         case Upscaler::Dlss: return "DLSS (Streamline)";
         case Upscaler::Xess: return "XeSS";
         default: return "auto";
@@ -232,8 +234,9 @@ void to_general(Frame& f, Img& i) {
     i.init = true;
 }
 
+std::map<VkFormat, bool> g_blit_dst;
 bool blit_dst_ok(VkFormat fmt) {
-    static std::map<VkFormat, bool> cache;
+    auto& cache = g_blit_dst;
     auto it = cache.find(fmt);
     if (it != cache.end()) return it->second;
     VkFormatProperties fp = {};
@@ -309,7 +312,14 @@ void log_first(const DlssEval& e, const Region& c, const Region& o, Upscaler u) 
 // The result (GENERAL layout) into the output texture's region.
 void blit_out(Frame& f, const gfx::Image& src, Texture* out, const Region& o) {
     const VkFormat fmt = gpu::tex_vk_format(out);
+    const int32_t x0 = std::min(static_cast<int32_t>(std::lround(o.x * o.sc)), o.img_w - 1), y0 = std::min(static_cast<int32_t>(std::lround(o.y * o.sc)), o.img_h - 1);
+    const int32_t x1 = std::min(x0 + static_cast<int32_t>(src.extent.width), o.img_w), y1 = std::min(y0 + static_cast<int32_t>(src.extent.height), o.img_h);
     if (!blit_dst_ok(fmt)) {
+#ifndef _WIN32
+        // The present shader copies RGB and forces alpha to one. Use it only for this three-channel format.
+        const VkRect2D area = {{x0, y0}, {static_cast<uint32_t>(x1 - x0), static_cast<uint32_t>(y1 - y0)}};
+        if (fmt == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && gpu::draw_upscaled(f, src, out, o.level, o.layer, area)) return;
+#endif
         static bool told = false;
         if (!told) {
             told = true;
@@ -324,9 +334,8 @@ void blit_out(Frame& f, const gfx::Image& src, Texture* out, const Region& o) {
     b.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     b.srcOffsets[1] = {static_cast<int32_t>(src.extent.width), static_cast<int32_t>(src.extent.height), 1};
     b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, o.level, o.layer, 1};
-    const int32_t x0 = std::min(static_cast<int32_t>(std::lround(o.x * o.sc)), o.img_w - 1), y0 = std::min(static_cast<int32_t>(std::lround(o.y * o.sc)), o.img_h - 1);
     b.dstOffsets[0] = {x0, y0, 0};
-    b.dstOffsets[1] = {std::min(x0 + static_cast<int32_t>(src.extent.width), o.img_w), std::min(y0 + static_cast<int32_t>(src.extent.height), o.img_h), 1};
+    b.dstOffsets[1] = {x1, y1, 1};
     vkCmdBlitImage(f.cb, src.image, VK_IMAGE_LAYOUT_GENERAL, gpu::tex_image(out), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
     gpu::memory_barrier(f.cb);
 }
@@ -966,6 +975,7 @@ DlssChoice dlss_choice() {
 }
 
 void dlss_replay_shutdown() {
+    g_blit_dst.clear();   // format support belongs to the device
     {
         std::lock_guard<std::mutex> lk(g_mu);
         for (NetGpu* n : g_nets) {
@@ -1003,7 +1013,7 @@ bool backend_upscaler_ready(const char* word) {
     switch (u) {
         case be::Upscaler::Dlss: return extras::temporal_dlss_started();
         case be::Upscaler::Xess: return extras::temporal_xess_ready();
-        case be::Upscaler::Fsr3: return extras::temporal_ffx_available();
+        case be::Upscaler::Fsr3: return extras::temporal_ffx_ready();
         default: return true;   // TAAU, bilinear; Auto picks among what is ready
     }
 }

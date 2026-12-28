@@ -45,6 +45,7 @@
 #include "one_pipeline_store.h"
 #include "sdr_output.h"
 #include "test_framework.h"
+#include "vulkan_driver.h"
 NXTEST_GROUP(gfx_own_materials)
 
 using namespace nxrt;
@@ -3251,10 +3252,18 @@ NXTEST(fog_in_a_mesh_before_water) {
     }
 }
 
+// Lavapipe 25.2.8 loses push constants when a pipeline does not use them in a stage. 26.2.4 is the first version tested that passes.
+static bool skip_fade(const Device& dev) {
+    if (!gfxtest::is_lavapipe(dev) || dev.properties().driverVersion >= VK_MAKE_API_VERSION(0, 26, 2, 4)) return false;
+    nxtest::skip("older lavapipe loses push constants on pipeline changes, tested with Mesa 26.2.4");
+    return true;
+}
+
 // What bends is drawn by the characters' part. It melts into the ground and gives way to the camera as a stiff thing does, to the pixel.
 NXTEST(bending_things_fade_too) {
     Rig r;
     REQUIRE(r.make());
+    if (skip_fade(*r.dev)) return;
     r.put(1, {kGreen});
     r.put(2, {kRed});
     r.put(3, {{0, 0, 255, 255}});
@@ -6239,13 +6248,15 @@ Case among_others(const char* name, own::Scene s) {
     return {name, std::move(s)};
 }
 
-// Draws all of them both ways: every pixel is the same, and the first thing is there. moves: in the wind, so steps of two moments do not fit together.
-void both_ways(const std::vector<Case>& cases, const std::function<void(Rig&)>& pictures, bool moves = false) {
+// Draws all of them both ways: every pixel is the same, and the first thing is there. In the wind, steps of two moments do not fit together.
+enum class DepthCheck { Still, Wind, Fade };
+void both_ways(const std::vector<Case>& cases, const std::function<void(Rig&)>& pictures, DepthCheck check = DepthCheck::Still) {
     std::vector<std::vector<uint8_t>> once;
     for (const bool twice : {false, true}) {
         const DepthFirst way(twice);
         Rig r;
         REQUIRE(r.make());
+        if (check == DepthCheck::Fade && skip_fade(*r.dev)) return;
         r.light = std::make_shared<own::Light>();
         std::copy_n(std::array<float, 3>{0.3f, 0.4f, 0.866f}.begin(), 3, r.light->sun_direction);
         r.put(90, {kBlue});
@@ -6278,7 +6289,7 @@ void both_ways(const std::vector<Case>& cases, const std::function<void(Rig&)>& 
             const size_t n = differ(once[i], px);
             if (n) std::printf("      %s: %zu pixels are not the same\n", cases[i].name.c_str(), n);
             CHECK_EQ(n, size_t{0});
-            if (!moves) continue;
+            if (check != DepthCheck::Wind) continue;
             own::world_steps_differ_for_test = true;
             const bool drawn = r.draw(cases[i].scene, &other);
             own::world_steps_differ_for_test = false;
@@ -6310,7 +6321,7 @@ NXTEST(depth_first_in_the_wind) {
     add("leaves", own::Sway::Leaf, {{3, 10}, {7, 1}});
     add("grass", own::Sway::Grass, {{0, 1}, {1, 1}, {2, 1}, {3, 5}, {4, 10}, {5, 1}, {12, 1}});
     add("grass with holes", own::Sway::Grass, {{0, 1}, {1, 1}, {2, 1}, {3, 5}, {4, 10}, {5, 1}, {12, 1}}, true);
-    both_ways(cases, [](Rig& r) { r.put(1, {{255, 255, 255, 255}}); }, true);
+    both_ways(cases, [](Rig& r) { r.put(1, {{255, 255, 255, 255}}); }, DepthCheck::Wind);
 }
 
 NXTEST(depth_first_moved_by_pictures) {
@@ -6442,7 +6453,7 @@ NXTEST(depth_first_dots) {
     s.near_fade[0] = 200;
     s.near_fade[1] = 100;
     cases.push_back(among_others("near the camera", s));
-    both_ways(cases, [](Rig& r) { r.put(1, {{255, 255, 255, 255}}); r.put(2, {kGreen}); });
+    both_ways(cases, [](Rig& r) { r.put(1, {{255, 255, 255, 255}}); r.put(2, {kGreen}); }, DepthCheck::Fade);
 }
 
 // Of two things in the same place the last one is seen, with holes or without, in one step and in two. One whose holes show a solid one hides none of it.

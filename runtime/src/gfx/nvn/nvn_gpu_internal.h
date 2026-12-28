@@ -501,6 +501,10 @@ void replay_request_trace();      // trace the next whole presented frame (any t
 void replay_frame_presented(bool again, uint32_t frame);
 void replay_set_shading_rate(const char* spec);   // [nvn] shading_rate rules from a menu (any thread); "off" or empty: none
 void replay_shutdown();           // destroys pipelines and layouts (render thread, device idle)
+#ifndef _WIN32
+// For an R11G11B10F output that can be drawn to but cannot be a blit destination.
+bool draw_upscaled(Frame& f, const gfx::Image& src, Texture* out, uint32_t level, uint32_t layer, VkRect2D area);
+#endif
 
 // ---- shared facts (nvn_gpu.cpp) ----------------------------------------------------------------------------------------
 int window_origin_mode();

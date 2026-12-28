@@ -28,6 +28,7 @@
 #include "nxrt/mod_notice.h"
 #include "nxrt/own_reading.h"
 #include "nxrt/own_scene.h"
+#include "nxrt/os/proc.h"
 #include "nxrt/own_takeover.h"
 #include "nxrt/render_status.h"
 #include "nxrt/nvn_backend.h"
@@ -319,6 +320,7 @@ NXTEST(under_the_menus) {
 
 // The card gets the first parts of our picture while the rest is still being recorded: more submissions, the same picture.
 NXTEST(our_picture_goes_in_parts) {
+    const nvnapp::EachOnItsOwn each_on_its_own;
     std::vector<uint8_t> whole;
     for (const uint32_t early : {0u, 7u, 3u, 0u}) {   // and back: it is read again when our renderer starts again
         config_set("gfx", "own_early_parts", std::to_string(early).c_str());
@@ -345,6 +347,7 @@ NXTEST(our_picture_goes_in_parts) {
 
 // The same with light in the air, the sheet behind a weapon: it is drawn after the solid things, so parts end before it and after it.
 NXTEST(parts_and_a_sheet_of_light) {
+    const nvnapp::EachOnItsOwn each_on_its_own;
     config_set("gfx", "own_renderer_parts", "world,effects,particles,surfaces,capsules");   // without the smoothing, which is a little different in every frame
     std::vector<uint8_t> whole;
     for (const uint32_t early : {0u, 7u, 3u, 0u}) {
@@ -408,6 +411,7 @@ static VkResult VKAPI_CALL submit_and_fail(VkQueue queue, uint32_t count, const 
     return g_real_submit(queue, count, submits, fence);
 }
 NXTEST(a_part_that_is_refused) {
+    const nvnapp::EachOnItsOwn each_on_its_own;
     using own::Shown;
     config_set("gfx", "own_early_parts", "7");
     Rig r;
@@ -523,6 +527,7 @@ private:
     PFN_vkCmdBeginRendering draw;
 };
 NXTEST(a_buffer_that_is_refused) {
+    const nvnapp::EachOnItsOwn each_on_its_own;
     using own::Shown;
     using What = RefusingDriver::What;
     for (const char* parts : {"7", "0"}) {
@@ -1085,7 +1090,7 @@ NXTEST(a_mark_keeps_both_pictures) {
     Rig r;
     REQUIRE(r.make(NVN_FORMAT_RGBA8_SRGB));
     std::error_code ec;
-    const fs::path all = fs::temp_directory_path(ec) / ("own_marks_" + std::to_string(GetCurrentProcessId()));
+    const fs::path all = fs::temp_directory_path(ec) / ("own_marks_" + std::to_string(nxrt::os::process_id()));
     fs::remove_all(all, ec);
     struct Into {
         fs::path all;

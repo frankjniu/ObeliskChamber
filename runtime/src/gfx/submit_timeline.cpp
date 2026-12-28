@@ -2,9 +2,6 @@
 // [prof] submit_timeline: see submit_timeline.h.
 #include "submit_timeline.h"
 
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-
 #include <algorithm>
 #include <atomic>
 #include <initializer_list>
@@ -16,6 +13,8 @@
 #include "nxrt/config.h"
 #include "nxrt/gfx.h"
 #include "nxrt/log.h"
+#include "nxrt/os/thread.h"
+#include "nxrt/os/time.h"
 
 namespace nxrt::gfx::timeline {
 namespace {
@@ -70,7 +69,7 @@ void calibrate() {
     if (!s.qpc_domain || !s.dev || !vkGetCalibratedTimestampsEXT) return;
     VkCalibratedTimestampInfoEXT ci[2] = {{VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_EXT}, {VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_EXT}};
     ci[0].timeDomain = VK_TIME_DOMAIN_DEVICE_EXT;
-    ci[1].timeDomain = VK_TIME_DOMAIN_QUERY_PERFORMANCE_COUNTER_EXT;
+    ci[1].timeDomain = static_cast<VkTimeDomainEXT>(kHostTimeDomain);
     uint64_t ts[2] = {}, dev_ns = 0;
     if (vkGetCalibratedTimestampsEXT(s.dev->device(), 2, ci, ts, &dev_ns) == VK_SUCCESS) push('k', {ts[0], ts[1], dev_ns});
 }
@@ -88,13 +87,12 @@ void write_file(bool last) {
         NXLOG_E(kTag, "submit timeline: cannot write %s", s.path.c_str());
         return;
     }
-    LARGE_INTEGER qpf;
-    QueryPerformanceFrequency(&qpf);
+    const uint64_t qpf = os::time_frequency();
     const double period = s.dev ? static_cast<double>(s.dev->timestamp_period_ns()) : 0.0;
     if (!s.header) {
         s.header = true;
         std::fprintf(f, "# submit timeline: CPU = QPC ticks, GPU = GPU ticks; columns by kind in runtime/docs/CONFIG_DEV.md ([prof] submit_timeline)\n");
-        std::fprintf(f, "meta,qpf,%lld,gpu_period_ns,%.6f,calibrated,%d,first_present,%llu\n", static_cast<long long>(qpf.QuadPart), period,
+        std::fprintf(f, "meta,qpf,%lld,gpu_period_ns,%.6f,calibrated,%d,first_present,%llu\n", static_cast<long long>(qpf), period,
                      s.qpc_domain ? 1 : 0, static_cast<unsigned long long>(s.first));
     }
     for (const Row& r : rows) {
@@ -149,7 +147,7 @@ void serial_wait(uint64_t serial, unsigned age, uint64_t recorded, uint64_t flus
     if (!recording()) return;
     const auto* site = SyncSite::current;
     if (site && site->serial != serial) site = nullptr;
-    push('w', {serial, age, recorded, flushed, start, driver_return, end, GetCurrentThreadId(), render_thread,
+    push('w', {serial, age, recorded, flushed, start, driver_return, end, os::thread_current_id(), render_thread,
                success, site ? site->lr : 0, site ? site->timeout : 0});
 }
 void queue_idle(uint64_t start, uint64_t end, uint64_t reserved, bool job) {
@@ -157,9 +155,7 @@ void queue_idle(uint64_t start, uint64_t end, uint64_t reserved, bool job) {
 }
 
 uint64_t cpu_now() {
-    LARGE_INTEGER c;
-    QueryPerformanceCounter(&c);
-    return static_cast<uint64_t>(c.QuadPart);
+    return os::time_ticks();
 }
 
 void set_qpc_domain(bool ok) { st().qpc_domain = ok; }
