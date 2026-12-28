@@ -363,6 +363,7 @@ export const zh = {
     'setup.rebuildHint': "用你的转储重新构建 ObeliskChamber.exe，适用于游戏文件似乎已损坏或想要全新构建的情况。未改变的部分会被复用，所以比第一次安装快。如果中途停止，原有的游戏仍可游玩。",
     'setup.rebuildAsk': "现在重新构建 ObeliskChamber.exe 吗？未改变的部分会被复用，所以比第一次安装快。如果暂停或失败，原有的游戏仍可游玩。",
     'setup.reason.notBuilt': "原因：游戏尚未构建。",
+    'setup.reason.changedExe': "ObeliskChamber.exe 与上次构建完成的程序不符。",
     'setup.reason.noRecord': "原因：上次构建没有完成，或已被重置。",
     'setup.reason.olderRelease': "原因：游戏是由旧版本构建的。",
     'setup.reason.patches': "原因：模组中的 exefs 补丁已更改，安装会应用它们。",

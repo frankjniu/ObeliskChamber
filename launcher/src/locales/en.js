@@ -365,6 +365,7 @@ export const en = {
     'setup.rebuildHint': "Builds ObeliskChamber.exe again from your dump, for a game file that seems damaged or when you want a fresh build. Unchanged parts are reused, so it is quicker than the first Set up. If it stops part way, the game you had stays playable.",
     'setup.rebuildAsk': "Build ObeliskChamber.exe again now? Unchanged parts are reused, so it is quicker than the first Set up. If you pause it or it fails, the game you had stays playable.",
     'setup.reason.notBuilt': "Why: the game is not built yet.",
+    'setup.reason.changedExe': "ObeliskChamber.exe does not match the last completed build.",
     'setup.reason.noRecord': "Why: the last build did not finish, or it was reset.",
     'setup.reason.olderRelease': "Why: the game was built by an older release.",
     'setup.reason.patches': "Why: the exefs patches in your mods changed, and Set up applies them.",

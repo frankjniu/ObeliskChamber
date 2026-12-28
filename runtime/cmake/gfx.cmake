@@ -132,6 +132,9 @@ if(NXRT_BUILD_TESTS)
     foreach(g ${NXRT_GFX_GROUPS})
         add_test(NAME ${g} COMMAND nxrt_gfx_tests ${g} WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
         set_tests_properties(${g} PROPERTIES TIMEOUT 300 ENVIRONMENT "NXRT_GFX_HIDDEN=1")
+        if(g MATCHES "^gfx_own_")
+            set_tests_properties(${g} PROPERTIES TIMEOUT 900)   # the first run with new shaders: the driver compiles all of them
+        endif()
     endforeach()
     # Timing oracles must not share the machine with another test of this suite.
     foreach(g gfx_limiter gfx_pacing)

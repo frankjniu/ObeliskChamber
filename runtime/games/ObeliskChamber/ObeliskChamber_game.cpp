@@ -98,7 +98,7 @@ constexpr uint64_t kPresentWrapper = 0x5d170;
 // On a build of main without a table (ObeliskChamber_build.h) only the button glyphs are installed: every other part needs the game's addresses.
 bool g_build_known = false;
 void install_all(uint64_t base, play::GameHost* host, const play::Settings& s) {
-    g_build_known = build_select();
+    g_build_known = build_select(base);
     if (g_build_known) {
         NXLOG_I("fefw", "main is update %s (build %.8s...): its addresses are used", g_build.version, g_build.build_id);
         play_install(base, host, s);

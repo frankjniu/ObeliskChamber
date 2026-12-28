@@ -246,6 +246,7 @@
     "setup.rebuildHint": "",
     "setup.rebuildAsk": "",
     "setup.reason.notBuilt": "",
+    "setup.reason.changedExe": "",
     "setup.reason.noRecord": "",
     "setup.reason.olderRelease": "",
     "setup.reason.patches": "",
