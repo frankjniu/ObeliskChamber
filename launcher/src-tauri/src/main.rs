@@ -14,6 +14,7 @@ mod locale;
 mod mod_browse;
 mod mod_install;
 mod mods;
+mod native;
 mod nup;
 mod pipelines;
 mod play;
@@ -35,6 +36,9 @@ use tauri::Emitter;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
+// Selected by the package build. Missing files must never switch a player to another target.
+const NATIVE: bool = cfg!(all(target_os = "linux", feature = "native-linux"));
+const GAME: &str = if NATIVE { "ObeliskChamber" } else { "ObeliskChamber.exe" };
 const EXE_GONE: &str = "ObeliskChamber.exe was built but is no longer there. An antivirus may have removed it (it is built on this PC, so it is not signed): restore it from the antivirus's quarantine and allow the game's folder, or open Setup and press Set up to build it again.";
 
 /// The launcher's own options, in the user's app config folder.
@@ -52,7 +56,7 @@ struct Config {
     game_build: String,
     /// Where ObeliskChamber.ini, controls.ini, the log and the saves live. Empty: <repo>/work/play.
     game_dir: String,
-    /// Build processes. 0: one fewer than the CPU threads.
+    /// Build processes. 0: automatic, with a memory limit on native Linux.
     jobs: u32,
     minimize_on_play: bool,
     /// do not ask GitHub for a newer release when the launcher starts
@@ -84,6 +88,9 @@ struct Config {
 }
 
 fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
+    if NATIVE {
+        return Ok(native::data_dir().join(native::CONFIG));
+    }
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
     Ok(dir.join("launcher.json"))
@@ -173,6 +180,9 @@ fn is_repo(dir: &Path) -> bool {
 
 /// The checkout the launcher runs in: the configured one, else the first parent of the launcher's exe that is one.
 fn repo_of(cfg: &Config) -> Option<PathBuf> {
+    if NATIVE {
+        return package_tools().map(|_| native::data_dir());
+    }
     if package_tools().is_some() {
         // the release package: the install folder plays the checkout's part
         return Some(if cfg.game_dir.trim().is_empty() { exe_dir() } else { PathBuf::from(cfg.game_dir.trim()) });
@@ -186,6 +196,9 @@ fn repo_of(cfg: &Config) -> Option<PathBuf> {
 }
 
 fn game_dir_of(cfg: &Config, repo: &Path) -> PathBuf {
+    if NATIVE {
+        return repo.to_path_buf();
+    }
     if cfg.game_dir.trim().is_empty() {
         if package_tools().is_some() {
             return exe_dir();
@@ -199,7 +212,12 @@ fn game_dir_of(cfg: &Config, repo: &Path) -> PathBuf {
 /// Where a .nup is unpacked: `nup_dump` in the install folder of the release package, `<repo>/game/nup_dump` in a checkout.
 fn nup_dir(cfg: &Config) -> Result<PathBuf, String> {
     let repo = need_repo(cfg)?;
-    Ok(if package_tools().is_some() { game_dir_of(cfg, &repo).join("nup_dump") } else { repo.join("game").join("nup_dump") })
+    let package = package_tools();
+    // Both import_nup and --prepare can replace a previous unpack before Setup's preflight.
+    if NATIVE {
+        native::check_install(&repo, package.as_deref())?;
+    }
+    Ok(if package.is_some() { game_dir_of(cfg, &repo).join("nup_dump") } else { repo.join("game").join("nup_dump") })
 }
 
 fn need_repo(cfg: &Config) -> Result<PathBuf, String> {
@@ -259,7 +277,12 @@ fn jobs_of(cfg: &Config) -> usize {
     if cfg.jobs > 0 {
         return cfg.jobs as usize;
     }
-    std::thread::available_parallelism().map(|n| n.get().saturating_sub(1)).unwrap_or(2).max(1)
+    let jobs = std::thread::available_parallelism().map(|n| n.get().saturating_sub(1)).unwrap_or(2).max(1);
+    if NATIVE {
+        native::auto_jobs(jobs, &fs::read_to_string("/proc/meminfo").unwrap_or_default())
+    } else {
+        jobs
+    }
 }
 
 #[derive(Serialize)]
@@ -365,7 +388,7 @@ fn overview(app: &AppHandle) -> Overview {
     let cfg = load_config(app);
     match repo_of(&cfg) {
         Some(repo) => {
-            let exe = if package_tools().is_some() { game_dir_of(&cfg, &repo).join("ObeliskChamber.exe") } else { setup::exe_path(&repo) };
+            let exe = if package_tools().is_some() { game_dir_of(&cfg, &repo).join(GAME) } else { setup::exe_path(&repo) };
             let game_dir = game_dir_of(&cfg, &repo);
             Overview {
                 repo_dir: dump::fwd(&repo),
@@ -471,7 +494,7 @@ fn read_settings(app: AppHandle) -> Result<settings::SettingsDump, String> {
     let repo = need_repo(&cfg)?;
     let version = scan_dump(&cfg, &cfg.dump_dir, &repo).scene_version();
     let dir = game_dir_of(&cfg, &repo);
-    let exe = if package_tools().is_some() { dir.join("ObeliskChamber.exe") } else { setup::exe_path(&repo) };
+    let exe = if package_tools().is_some() { dir.join(GAME) } else { setup::exe_path(&repo) };
     let mut data = settings::read(&dir, version);
     data.native_hooks = settings::native_hooks(&dir, &exe, data.game_version.as_deref());
     Ok(data)
@@ -483,7 +506,7 @@ fn gpu_status(app: AppHandle) -> Result<Option<settings::GpuStatus>, String> {
     let cfg = load_config(&app);
     let repo = need_repo(&cfg)?;
     let game = game_dir_of(&cfg, &repo);
-    let exe = if package_tools().is_some() { game.join("ObeliskChamber.exe") } else { setup::exe_path(&repo) };   // as get_overview
+    let exe = if package_tools().is_some() { game.join(GAME) } else { setup::exe_path(&repo) };   // as get_overview
     let exe_dir = exe.parent().map(Path::to_path_buf).unwrap_or_else(|| game.clone());
     Ok(settings::gpu_status(&[&game, &exe_dir]))
 }
@@ -556,7 +579,7 @@ fn upscaler_files(app: AppHandle, fsr_dir: String, dlss_dir: String, xess_dir: O
     let cfg = load_config(&app);
     let repo = need_repo(&cfg)?;
     let game = game_dir_of(&cfg, &repo);
-    let exe = if package_tools().is_some() { game.join("ObeliskChamber.exe") } else { setup::exe_path(&repo) };
+    let exe = if package_tools().is_some() { game.join(GAME) } else { setup::exe_path(&repo) };
     let fsr = upscaler_dirs(&fsr_dir, "fsr", &game, &exe);
     // Streamline: the game takes the setting's folder, else the first default folder holding sl.interposer.dll, and needs every file there
     let sl = upscaler_dirs(&dlss_dir, "streamline", &game, &exe);
@@ -653,6 +676,7 @@ fn start_setup(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), S
     let cfg = load_config(&app);
     let p = paths(&cfg)?;
     // each update's own saves and mods (layout.rs): the folders of the layout before change once, before Set up reads the mods
+    native::preflight(&p)?;
     let moved = saves::flip_folders_or_stop(&p.game_dir)?;
     {
         let mut pr = state.progress.lock().unwrap();
@@ -705,6 +729,7 @@ fn play(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), String> 
     unfinished_update(&app)?;
     let cfg = load_config(&app);
     let p = paths(&cfg)?;
+    native::preflight(&p)?;
     if !setup::complete(&p) {
         // a finished build whose exe is gone: most often an antivirus quarantined it (it is built on this PC and not signed)
         if p.package.is_some() && p.in_game(&["build", "done.json"]).is_file() && !p.exe().is_file() {
@@ -717,8 +742,10 @@ fn play(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), String> 
     }
     settings::ensure_play_paths(&p.game_dir, &p)?;
     // the bundled Trinity Core (trinity.rs): installed or brought up to the bundled version before the game reads its mods
-    if let Err(e) = trinity::ensure_installed(&exe_dir(), &p.mods()) {
-        eprintln!("[trinity] {e}");
+    if !NATIVE {
+        if let Err(e) = trinity::ensure_installed(&exe_dir(), &p.mods()) {
+            eprintln!("[trinity] {e}");
+        }
     }
     play::set_auto_backup(!cfg.no_save_backups);
     if cfg.build_pipelines {
@@ -744,7 +771,9 @@ fn rebuild_game_code(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result
         return Err("An update is being installed: wait for it first.".into());
     }
     let cfg = load_config(&app);
-    setup::forget_build(&paths(&cfg)?)
+    let p = paths(&cfg)?;
+    native::check_install(&p.game_dir, p.package.as_deref())?;
+    setup::forget_build(&p)
 }
 
 fn remember_pipeline(path: &Path, driver: Option<String>, log_seen: u64, read: impl FnOnce(&Path) -> Result<Config, String>) {
@@ -787,6 +816,7 @@ fn build_pipelines(app: AppHandle, state: State<Arc<setup::Shared>>, force: Opti
     unfinished_update(&app)?;
     let cfg = load_config(&app);
     let p = paths(&cfg)?;
+    native::preflight(&p)?;
     if !setup::complete(&p) {
         return Err("Setup is not finished: open Setup and press Set up.".into());
     }
@@ -809,7 +839,7 @@ async fn steam_status(app: AppHandle) -> steam::State {
         return none;
     }
     tauri::async_runtime::spawn_blocking(move || match paths(&load_config(&app)) {
-        Ok(p) => steam::state(&p.exe()),
+        Ok(p) => steam::state(&native::steam_target(&p)),
         Err(_) => steam::State { available: false, running: false, added: false },
     })
     .await
@@ -822,7 +852,13 @@ async fn add_to_steam(app: AppHandle) -> Result<String, String> {
     use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
     let cfg = load_config(&app);
     let p = paths(&cfg)?;
-    let exe = p.exe();
+    let exe = native::steam_target(&p);
+    if NATIVE {
+        native::preflight(&p)?;
+        if !setup::complete(&p) || !exe.is_file() {
+            return Err("Run Set up from the Linux AppImage before adding the game to Steam.".into());
+        }
+    }
     if !exe.is_file() {
         return Err("ObeliskChamber.exe is not built yet. Run Set up first.".into());
     }
@@ -1067,7 +1103,7 @@ async fn trinity_status(app: AppHandle, state: State<'_, Arc<setup::Shared>>) ->
     let mods = p.mods();
     let mods_dir = mods.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "mods".into());
     // mods/ is the newest update's folder only once the layout before has been changed (flipped): until then nothing is installed
-    let may = mods_may_change(&app, &state).is_ok() && flipped(p.game_dir.clone()).is_ok();
+    let may = !NATIVE && mods_may_change(&app, &state).is_ok() && flipped(p.game_dir.clone()).is_ok();
     tauri::async_runtime::spawn_blocking(move || {
         let message = if may { trinity::ensure_installed(&exe_dir(), &mods)? } else { None };
         let all = trinity::find_all(&mods);
@@ -1081,12 +1117,14 @@ async fn trinity_status(app: AppHandle, state: State<'_, Arc<setup::Shared>>) ->
 /// The latest Trinity release on GitHub.
 #[tauri::command]
 async fn trinity_check() -> Result<trinity::Release, String> {
+    if NATIVE { return Err(native::TRINITY.into()); }
     tauri::async_runtime::spawn_blocking(trinity::latest).await.map_err(|e| e.to_string())?
 }
 
 /// Downloads, checks and installs the latest Trinity release into mods/ (the game must not be running).
 #[tauri::command]
 async fn trinity_update(app: AppHandle, state: State<'_, Arc<setup::Shared>>) -> Result<String, String> {
+    if NATIVE { return Err(native::TRINITY.into()); }
     mods_may_change(&app, &state)?;
     let p = paths(&load_config(&app))?;
     if !setup::complete(&p) {
@@ -1114,6 +1152,9 @@ fn mods_game_dir(app: &AppHandle) -> Result<PathBuf, String> {
 /// `game_dir` after the folders of the layout before changed (saves::flip_folders_or_stop; not while the game runs: it has them
 /// open). Err while they have not: the Saves and Mods pages would otherwise show and change the other update's folder.
 fn flipped(game_dir: PathBuf) -> Result<PathBuf, String> {
+    if NATIVE {
+        native::check_install(&game_dir, package_tools().as_deref())?;
+    }
     for line in saves::flip_folders_or_stop(&game_dir)? {
         eprintln!("{line}");
     }
@@ -1318,6 +1359,7 @@ const RECOMPLAUNCHER_UPDATES: &str = "RecompLauncher keeps ObeliskChamber up to 
 
 #[tauri::command]
 async fn check_update(app: AppHandle) -> Result<update::Check, String> {
+    if NATIVE { return Err(native::UPDATES.into()); }
     if under_recomplauncher() {
         return Err(RECOMPLAUNCHER_UPDATES.into());
     }
@@ -1344,6 +1386,7 @@ fn start_update(
     play_state: State<play::PlayState>,
     release: update::Release,
 ) -> Result<(), String> {
+    if NATIVE { return Err(native::UPDATES.into()); }
     if under_recomplauncher() {
         return Err(RECOMPLAUNCHER_UPDATES.into());
     }
@@ -1488,6 +1531,7 @@ fn main() {
                 if let Ok(p) = paths(&load_config(app.handle())) {
                     setup::settle_rebuild(&p);
                 }
+                if NATIVE { return Ok(()); }
                 if let Err(e) = update::cleanup(&exe_dir()) {
                     let st = app.state::<Arc<update::Shared>>();
                     *st.status.lock().unwrap() = update::Status { state: "error".into(), message: e.clone(), ..Default::default() };

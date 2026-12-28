@@ -22,7 +22,37 @@ const hooks = registerHooks({
   },
 });
 const { render } = await import('../src/pages/settings.js');
+// The query bypasses the settings page's rusttext stub, keeping the key-returning i18n stub.
+const { buildReason } = await import('../src/rusttext.js?reasons');
 hooks.deregister();
+
+test('Set up translates the builder reasons with both executable names', () => {
+  const reasons = {
+    notBuilt: 'is not built yet',
+    changedExe: 'does not match the last completed build',
+    noRecord: 'has no finished build record',
+    olderRelease: 'was built by an older release',
+    needCompat: 'was built for processors with FMA3; this one needs the compatible build',
+    canFma: 'is the compatible build; this processor runs the faster FMA3 build',
+  };
+  for (const game of ['ObeliskChamber', 'ObeliskChamber.exe']) {
+    for (const [reason, suffix] of Object.entries(reasons)) {
+      const key = 'setup.reason.' + reason;
+      assert.equal(buildReason(game + ' ' + suffix), key);
+      assert.ok(zh.strings[key]);
+    }
+    const unknown = game + ' has a new message';
+    assert.equal(buildReason(unknown), unknown);
+  }
+  for (const [reason, text] of Object.entries({
+    patches: 'the exefs patches in mods changed (Set up applies them)',
+    sites: 'the hook sites of mods changed (Set up lifts the game with them)',
+    modSwap: 'the code of the installed mods is missing or damaged (mod_swap)',
+    options: 'build_options.json changed (Set up builds with it)',
+    translator: 'this release changes the shader translator (shaders are translated again)',
+    release: 'this release changes lifter, sdk',
+  })) assert.equal(buildReason(text), 'setup.reason.' + reason);
+});
 
 async function picture(game = {}, game_version = '131072', scene_env = {}, native_hooks = null) {
   globalThis.window = {};

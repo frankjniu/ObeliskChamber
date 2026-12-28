@@ -272,6 +272,12 @@ export const zh = {
     'common.todo': '待完成：{list}',
 
     // ----- 游玩 -----
+    'linux.settings.jobs.hint': "设为 0 时，每 2 GiB 可用内存使用一个构建进程，最多为 CPU 线程数减一，至少使用一个进程。",
+    'linux.mods': "Linux 测试版支持文件模组。含 Windows DLL 的模组请完整保留在 Proton 版本中。",
+    'linux.updates': "将每个 Linux 测试版解压到新文件夹。测试后再导入相同游戏版本的存档。请保留原文件夹以便回退。",
+    'linux.play.addToSteamHint': "将 Linux 启动器添加到 Steam，直接开始游戏。请勿启用兼容性工具。",
+    'linux.play.exeGone': "未找到 Linux 游戏。请重新运行安装来构建游戏。",
+    'linux.settings.upscaler.hint': "选择内置时域平滑或双线性缩放。",
     'play.exeGone': "ObeliskChamber.exe 已构建但现在不见了。可能被杀毒软件删除了（它是在本机构建的，没有签名）：请从杀毒软件的隔离区恢复它并允许游戏文件夹，或打开安装页面并按“安装”重新构建。",
     'play.dllMissing': "ObeliskChamber.exe 无法启动：缺少它需要的文件（同目录下的 fefw_rt.dll）。可能被杀毒软件删除了：请从杀毒软件的隔离区恢复它并允许游戏文件夹，或重新解压发布包。",
     'play.dllMismatch': "ObeliskChamber.exe 无法启动：它与 fefw_rt.dll 来自不同版本。请打开安装页面：如果要求构建，请按“安装”；否则请重新解压发布包。",

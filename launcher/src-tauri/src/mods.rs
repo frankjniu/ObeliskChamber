@@ -187,7 +187,7 @@ pub fn last_run(game_dir: &Path) -> Option<LastRun> {
                 Some(md) => md.modified().map_or(true, |m| m > written),
             };
     }
-    run.rebuilt = crate::setup::built_at(game_dir, &game_dir.join("ObeliskChamber.exe")).is_some_and(|m| m > written);
+    run.rebuilt = crate::setup::built_at(game_dir, &game_dir.join(crate::GAME)).is_some_and(|m| m > written);
     Some(run)
 }
 
@@ -418,6 +418,7 @@ fn exefs_counts(dir: &Path) -> (u32, u32, u32) {
             match lower_ext(&p).as_str() {
                 "ips" | "ips32" | "pchtxt" => patches += 1,
                 "dll" => dlls += 1,
+                "so" if crate::NATIVE => dlls += 1,
                 "sites" => sites += 1,
                 _ => {}
             }
@@ -1086,7 +1087,7 @@ mod tests {
         // Set up built the game again after that run
         fs::write(g.join(STATUS_FILE), status(1)).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(1100));
-        fs::write(g.join("ObeliskChamber.exe"), b"MZ").unwrap();
+        fs::write(g.join(crate::GAME), b"MZ").unwrap();
         assert!(last_run(&g).unwrap().rebuilt);
         // and once more without a new exe (a mod swap)
         std::thread::sleep(std::time::Duration::from_millis(20));

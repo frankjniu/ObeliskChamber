@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub const APP_NAME: &str = "Fire Emblem: Fortune's Weave (recomp)";
+pub const APP_NAME: &str = if crate::NATIVE { "Fire Emblem: Fortune's Weave (Linux)" } else { "Fire Emblem: Fortune's Weave (recomp)" };
 
 // ----- binary KeyValues (shortcuts.vdf) -----
 
@@ -176,11 +176,18 @@ pub fn upsert(top: &mut Vec<(Vec<u8>, Node)>, exe: &Path, start_dir: &Path, laun
         return Err("shortcuts.vdf has no shortcuts list".into());
     };
     let exe_q = quoted(exe);
+    let options = |existing: &str| {
+        if crate::NATIVE && exe.extension().is_some_and(|e| e == "AppImage") {
+            native_options(existing)
+        } else {
+            launch_options(existing, launcher_dir)
+        }
+    };
     if let Some((_, Node::Map(e))) = list.iter_mut().find(|(_, v)| matches!(v, Node::Map(e) if is_ours(e, exe))) {
         // keep the player's name, artwork id and options; only make sure it still starts in the run folder
         set(e, "Exe", Node::Str(exe_q.into_bytes()));
         set(e, "StartDir", Node::Str(quoted(start_dir).into_bytes()));
-        let opts = launch_options(&str_of(e, "LaunchOptions"), launcher_dir);
+        let opts = options(&str_of(e, "LaunchOptions"));
         set(e, "LaunchOptions", Node::Str(opts.into_bytes()));
         return Ok(true);
     }
@@ -193,7 +200,7 @@ pub fn upsert(top: &mut Vec<(Vec<u8>, Node)>, exe: &Path, start_dir: &Path, laun
         (b"StartDir".to_vec(), s(&quoted(start_dir))),
         (b"icon".to_vec(), s("")),
         (b"ShortcutPath".to_vec(), s("")),
-        (b"LaunchOptions".to_vec(), s(&launch_options("", launcher_dir))),
+        (b"LaunchOptions".to_vec(), s(&options(""))),
         (b"IsHidden".to_vec(), Node::Int(0)),
         (b"AllowDesktopConfig".to_vec(), Node::Int(1)),
         (b"AllowOverlay".to_vec(), Node::Int(1)),
@@ -402,7 +409,9 @@ pub fn add(exe: &Path, start_dir: &Path, launcher_dir: Option<&str>, reads: &[Pa
         let head = if done == 0 { "Not added to Steam".to_string() } else { format!("Added for {done} of {} Steam accounts", accts.len()) };
         return Err(format!("{head}: {}", failed.join(" ")));
     }
-    let mut msg = if added == 0 {
+    let mut msg = if crate::NATIVE {
+        format!("The Linux shortcut for \"{APP_NAME}\" is ready. Leave Steam compatibility tools off.")
+    } else if added == 0 {
         "ObeliskChamber.exe was already in Steam; its shortcut now starts in the run folder.".to_string()
     } else {
         format!("Added to Steam as \"{APP_NAME}\". Steam runs it with Proton.")
@@ -419,6 +428,7 @@ pub fn add(exe: &Path, start_dir: &Path, launcher_dir: Option<&str>, reads: &[Pa
         let args: Vec<String> = dirs.iter().map(|d| format!("--filesystem=\"{}\"", d.display())).collect();
         msg += &format!(" Flatpak Steam cannot open these folders by itself: run flatpak override --user {} com.valvesoftware.Steam", args.join(" "));
     }
+    if crate::NATIVE { return Ok(msg); }
     // Proton runs in the Steam Linux Runtime's container, which sees only the home folder, /mnt, /media and /run/media (#142)
     let all: Vec<PathBuf> = reads.iter().cloned().chain([start_dir.to_path_buf()]).collect();
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -426,6 +436,20 @@ pub fn add(exe: &Path, start_dir: &Path, launcher_dir: Option<&str>, reads: &[Pa
         msg += &format!(" Steam's Proton cannot see {m} by itself: in the game's Properties in Steam, put STEAM_COMPAT_MOUNTS={m} in front of %command% in the launch options, or move those folders into your home folder and run Set up again.");
     }
     Ok(msg)
+}
+
+// Steam treats the words before %command% as a wrapper, not game arguments.
+fn native_options(existing: &str) -> String {
+    let has_play = |args: &str| args.split_whitespace().any(|s| s == "--play");
+    if let Some((wrapper, args)) = existing.split_once("%command%") {
+        let wrapper = wrapper.strip_prefix("--play ").unwrap_or(wrapper);
+        let play = if has_play(args) { "" } else { " --play" };
+        format!("{wrapper}%command%{play}{args}")
+    } else if has_play(existing) {
+        existing.to_owned()
+    } else {
+        format!("--play {existing}").trim_end().to_owned()
+    }
 }
 
 #[cfg(test)]
@@ -487,6 +511,19 @@ mod tests {
     }
 
     #[test]
+    fn native_play_is_an_argument_to_the_wrapped_command() {
+        for (original, expected) in [
+            ("mangohud %command%", "mangohud %command% --play"),
+            ("ENV=1 gamemoderun %command% --window", "ENV=1 gamemoderun %command% --play --window"),
+            ("--play mangohud %command%", "mangohud %command% --play"),
+            ("--window", "--play --window"),
+        ] {
+            assert_eq!(native_options(original), expected);
+            assert_eq!(native_options(expected), expected);
+        }
+    }
+
+    #[test]
     fn launch_options_keep_the_players_own() {
         assert_eq!(launch_options("", None), "");
         assert_eq!(launch_options("", Some("Z:/a")), "NXRT_LAUNCHER_DIR=\"Z:/a\" %command%");
@@ -518,6 +555,22 @@ mod tests {
         assert_eq!(str_of(e, "StartDir"), "\"/elsewhere\"");
         assert_eq!(str_of(e, "LaunchOptions"), "NXRT_LAUNCHER_DIR=\"Z:/l\" %command%");
         assert!(matches!(get(e, "appid"), Some(Node::Int(id)) if id & 0x8000_0000 != 0));
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", feature = "native-linux"))]
+    fn native_entry_keeps_the_proton_shortcut() {
+        let mut top = vec![];
+        let dir = Path::new("/home/deck/Native Game");
+        let launcher = dir.join("ObeliskChamber-launcher.AppImage");
+        upsert(&mut top, &dir.join("ObeliskChamber.exe"), dir, None).unwrap();
+        assert!(!upsert(&mut top, &launcher, dir, None).unwrap());
+        assert!(upsert(&mut top, &launcher, dir, None).unwrap());
+        let Some(Node::Map(l)) = get(&top, "shortcuts") else { panic!() };
+        assert_eq!(l.len(), 2);
+        let Node::Map(e) = &l[1].1 else { panic!() };
+        assert_eq!(str_of(e, "LaunchOptions"), "--play");
+        assert!(str_of(e, "AppName").contains("Linux"));
     }
 
     #[test]

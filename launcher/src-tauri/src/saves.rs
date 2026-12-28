@@ -86,9 +86,13 @@ impl Drop for Replacing {
     }
 }
 
-/// Whether any ObeliskChamber.exe runs on this PC (started by another launcher window, Steam or by hand: this launcher's own status
-/// does not see those). When it cannot be told, false.
+/// This install's native ELF, or a Windows game started outside the launcher.
+/// Keep checking for Proton too, since imports can read older Windows saves.
 pub fn game_running_anywhere() -> bool {
+    #[cfg(target_os = "linux")]
+    if crate::NATIVE && crate::native::running_in(&crate::native::data_dir()) {
+        return true;
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -141,6 +145,13 @@ pub fn save_root(game_dir: &Path) -> Option<PathBuf> {
 /// [fs] save_dir itself: the newest update's save folder.
 fn save_base(game_dir: &Path) -> Option<PathBuf> {
     let v = crate::mods::game_setting(game_dir, "fs", "save_dir").unwrap_or_default();
+    if crate::NATIVE {
+        if let Some(path) = std::env::var_os("NXRT_FS_SAVE_DIR").filter(|s| !s.is_empty()) {
+            return Some(game_dir.join(path));
+        }
+        let path = Path::new(if v.trim().is_empty() { "save" } else { v.trim() });
+        return Some(game_dir.join(path));
+    }
     if v.trim().is_empty() {
         if cfg!(windows) {
             let appdata = std::env::var_os("APPDATA")?;
@@ -398,8 +409,81 @@ fn layout_bases(game_dir: &Path) -> Vec<PathBuf> {
     bases
 }
 
+// Same file as fefw_save_lock.h, beside the unsuffixed base so a restore
+// cannot move it. File::try_lock uses flock on Linux. Drop before spawning.
+#[cfg(all(target_os = "linux", feature = "native-linux"))]
+struct SaveLock(fs::File);
+
+#[cfg(all(target_os = "linux", feature = "native-linux"))]
+impl Drop for SaveLock {
+    fn drop(&mut self) {
+        // A concurrent spawn can inherit the descriptor until exec. Release
+        // the lock now, even if another process still has a copy of the fd.
+        let _ = self.0.unlock();
+    }
+}
+
+#[cfg(not(all(target_os = "linux", feature = "native-linux")))]
+type SaveLock = ();
+
+fn lock_saves(game_dir: &Path) -> Result<Option<SaveLock>, String> {
+    if !crate::NATIVE {
+        return Ok(None);
+    }
+    lock_base(&save_base(game_dir).ok_or("Missing save folder")?, false)
+}
+
+// The import source may be a read-only copy or a legacy installation.
+// Observe an existing game lock without creating files in that folder.
+fn lock_base(base: &Path, source: bool) -> Result<Option<SaveLock>, String> {
+    #[cfg(all(target_os = "linux", feature = "native-linux"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        if !source {
+            let parent = base.parent().ok_or("Choose a save folder below the filesystem root.")?;
+            fs::create_dir_all(parent).map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
+        }
+        let base = if base.try_exists().map_err(|e| e.to_string())? {
+            base.canonicalize().map_err(|e| e.to_string())?
+        } else { base.to_owned() };
+        let path = crate::layout::with_suffix(&base, ".lock");
+        let file = match fs::OpenOptions::new().read(true).write(!source).create(!source).truncate(false)
+            .mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&path)
+        {
+            Ok(file) => file,
+            Err(e) if source && e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("Cannot open {}: {e}", path.display())),
+        };
+        let result = if source { file.try_lock_shared() } else { file.try_lock() };
+        match result {
+            Ok(()) => Ok(Some(SaveLock(file))),
+            Err(fs::TryLockError::WouldBlock) => Err(crate::native::SAVE_BUSY.into()),
+            Err(fs::TryLockError::Error(e)) => Err(format!("Cannot lock {}: {e}", path.display())),
+        }
+    }
+    #[cfg(not(all(target_os = "linux", feature = "native-linux")))]
+    {
+        let _ = (base, source);
+        Ok(None)
+    }
+}
+
 /// flip_folders for Set up and Play, which wait until every folder has changed: Err (what failed and what to do) while one has not.
 pub fn flip_folders_or_stop(game_dir: &Path) -> Result<Vec<String>, String> {
+    if crate::NATIVE {
+        // No native releases used the legacy layout. In particular, a managed
+        // restore may contain saves without the marker. Never relabel those.
+        let bases = layout_bases(game_dir);
+        if !bases.iter().all(|b| crate::layout::is_flipped(b)) {
+            let _lock = lock_saves(game_dir)?;
+            for marker in bases.iter().filter_map(|b| crate::layout::marker(b)) {
+                if !marker.exists() {
+                    fs::write(&marker, "1.2.0, -131072\n").map_err(|e| format!("Cannot write {}: {e}", marker.display()))?;
+                }
+            }
+        }
+        return Ok(Vec::new());
+    }
     let lines = flip_folders(game_dir);
     if layout_bases(game_dir).iter().all(|b| crate::layout::is_flipped(b)) {
         return Ok(lines);
@@ -500,6 +584,11 @@ pub fn info(game_dir: &Path) -> Info {
 
 /// Copies the save folder into a new backup. Err when there is nothing to back up or it cannot be copied.
 pub fn backup(game_dir: &Path, reason: &str, version: &str) -> Result<Backup, String> {
+    let _lock = lock_saves(game_dir)?;
+    backup_locked(game_dir, reason, version)
+}
+
+fn backup_locked(game_dir: &Path, reason: &str, version: &str) -> Result<Backup, String> {
     let root = save_root(game_dir).ok_or("The save folder is not known: set Save folder in Settings.")?;
     if !root.is_dir() {
         return Err(format!("There are no saves yet ({} does not exist).", root.display()));
@@ -579,7 +668,8 @@ pub fn auto_backup(game_dir: &Path, exe: &Path, version: &str) -> Result<Option<
     if !root.as_ref().is_some_and(|r| r.is_dir() && fs::read_dir(r).map(|mut d| d.next().is_some()).unwrap_or(false)) {
         return Ok(None); // no saves yet
     }
-    let b = backup(game_dir, reason, version).inspect_err(|e| *AUTO_ERROR.lock().unwrap() = Some(e.clone()))?;
+    let _lock = lock_saves(game_dir)?;
+    let b = backup_locked(game_dir, reason, version).inspect_err(|e| *AUTO_ERROR.lock().unwrap() = Some(e.clone()))?;
     prune(game_dir);
     Ok(Some(b))
 }
@@ -630,14 +720,14 @@ fn safety(game_dir: &Path, reason: &str, version: &str) -> Result<Option<Backup>
     if !root.is_dir() || measure(&root).0 == 0 {
         return Ok(None);
     }
-    backup(game_dir, reason, version).map(Some)
+    backup_locked(game_dir, reason, version).map(Some)
 }
 
 /// Puts the backup `name` back as the save folder, after a safety copy of the current saves. Returns that copy.
 fn may_replace() -> Result<Replacing, String> {
     let g = Replacing::take()?;
     if game_running_anywhere() {
-        return Err("ObeliskChamber.exe is running: close the game first, then change the saves.".into());
+        return Err(format!("{} is running: close the game first, then change the saves.", crate::GAME));
     }
     Ok(g)
 }
@@ -647,6 +737,7 @@ pub fn restore(game_dir: &Path, name: &str, version: &str) -> Result<Option<Back
         return Err("No such backup.".into());
     }
     let _g = may_replace()?;
+    let _lock = lock_saves(game_dir)?;
     let src = backups_dir(game_dir).join(name).join("save");
     // account saves are files below account/ (an empty account/ would replace the saves with nothing)
     if measure(&src.join("account")).0 == 0 {
@@ -692,12 +783,16 @@ fn users(root: &Path) -> Vec<String> {
 /// save must be the game's own user (DEFAULT_USER, or the one this save folder already has): saves of another user id would not be
 /// found by the game, so they are refused with the reason rather than copied in.
 pub fn import(game_dir: &Path, picked: &Path, version: &str) -> Result<Option<Backup>, String> {
+    let suffix = if crate::NATIVE { version_suffix(game_dir) } else { "" };
+    let older = picked.join("save-131072");
+    let picked = if !suffix.is_empty() && older.join("account").is_dir() { older.as_path() } else { picked };
     let src = find_import_root(picked).ok_or(
         "No saves found there. Pick the save folder of the other install (the folder that holds account), or that install's folder if its saves are in save inside it.",
     )?;
     let root = save_root(game_dir).ok_or("The save folder is not known: set Save folder in Settings.")?;
     apart(&root, game_dir)?;
     let _g = may_replace()?;
+    let _lock = lock_saves(game_dir)?;
     let same = |a: &Path, b: &Path| match (fs::canonicalize(a), fs::canonicalize(b)) {
         (Ok(x), Ok(y)) => x == y,
         _ => false,
@@ -705,6 +800,16 @@ pub fn import(game_dir: &Path, picked: &Path, version: &str) -> Result<Option<Ba
     if same(&src, &root) || src.starts_with(&root) || same(&src, &backups_dir(game_dir)) {
         return Err("That is this install's own save folder.".into());
     }
+    let _source_lock = if crate::NATIVE {
+        let name = src.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let base = name.strip_suffix("-131072").map(|s| src.with_file_name(s)).unwrap_or_else(|| src.clone());
+        if (name == "save-131072" && suffix.is_empty())
+            || (name == "save" && !suffix.is_empty() && crate::layout::is_flipped(&base))
+        {
+            return Err("Those saves are for another game update. Set up the same update before importing.".into());
+        }
+        lock_base(&base, true)?
+    } else { None };
     let theirs = users(&src);
     if theirs.is_empty() {
         return Err("No account saves found in that folder (account has no user folder).".into());
@@ -757,6 +862,29 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(target_os = "linux", feature = "native-linux"))]
+    fn native_save_lock_covers_both_updates_and_releases_after_use() {
+        let _serial = one_replace_at_a_time();
+        let g = tmp("native-lock");
+        put(&g.join("ObeliskChamber.ini"), "[fs]\nsave_dir = profile/save/\n");
+        put(&g.join("profile/save/account/file"), "new");
+        let lock = lock_saves(&g).unwrap();
+        assert!(g.join("profile/save.lock").is_file());
+        assert_eq!(flip_folders_or_stop(&g).unwrap_err(), crate::native::SAVE_BUSY);
+        assert_eq!(backup(&g, "manual", "v").unwrap_err(), crate::native::SAVE_BUSY);
+        assert_eq!(restore(&g, "previous", "v").unwrap_err(), crate::native::SAVE_BUSY);
+        // Model a concurrent child that has forked and not called exec yet.
+        let inherited = lock.as_ref().unwrap().0.try_clone().unwrap();
+        drop(lock);
+        flip_folders_or_stop(&g).unwrap();
+        drop(inherited);
+        assert!(g.join("profile/save/account/file").is_file());
+        backup(&g, "manual", "v").unwrap();
+        lock_saves(&g).unwrap();
+        fs::remove_dir_all(g).unwrap();
+    }
+
+    #[test]
     fn stamps_are_utc_dates() {
         assert_eq!(stamp(0), "1970-01-01_00-00-00");
         assert_eq!(stamp(1_796_582_420), "2026-12-06_18-40-20");
@@ -771,7 +899,10 @@ mod tests {
         let abs = g.join("elsewhere");
         put(&g.join("ObeliskChamber.ini"), &format!("[fs]\nsave_dir = {}\n", abs.display()));
         assert_eq!(save_root(&g), Some(abs));
-        if !cfg!(windows) {
+        if crate::NATIVE {
+            put(&g.join("ObeliskChamber.ini"), "[fs]\nsave_dir =\n");
+            assert_eq!(save_root(&g), Some(g.join("save")));
+        } else if !cfg!(windows) {
             put(&g.join("ObeliskChamber.ini"), "[fs]\nsave_dir = Z:/home/me/s\n");
             assert_eq!(save_root(&g), Some(PathBuf::from("/home/me/s")));
             put(&g.join("ObeliskChamber.ini"), "[fs]\nsave_dir =\n");
@@ -965,6 +1096,26 @@ mod tests {
         assert!(restore(&g, "empty", "v").is_err());
         assert_eq!(fs::read_to_string(user.join("000/Auto")).unwrap(), "old");
         let _ = fs::remove_dir_all(&g);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", feature = "native-linux"))]
+    fn native_import_uses_the_matching_update_and_checks_the_source_lock() {
+        let _one = one_replace_at_a_time();
+        let g = linux_131072_folder("import-old");
+        let other = tmp("import-active");
+        let file = Path::new("account").join(DEFAULT_USER).join("000/Auto");
+        put(&other.join("save-131072").join(&file), "older");
+        put(&other.join("save").join(&file), "newer");
+        flip_folders_or_stop(&other).unwrap();
+        let game = lock_saves(&other).unwrap();
+        assert_eq!(import(&g, &other, "v").unwrap_err(), crate::native::SAVE_BUSY);
+        drop(game);
+        assert!(import(&g, &other.join("save"), "v").unwrap_err().contains("another game update"));
+        import(&g, &other, "v").unwrap();
+        assert_eq!(fs::read(g.join("save-131072").join(file)).unwrap(), b"older");
+        fs::remove_dir_all(g).unwrap();
+        fs::remove_dir_all(other).unwrap();
     }
 
     #[test]

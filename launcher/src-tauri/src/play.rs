@@ -2,6 +2,7 @@
 //! Starts ObeliskChamber.exe in the run folder, watches it, and reports how it ended. On Linux ObeliskChamber.exe (a Windows program) runs through a
 //! runner: the launcher's `runner` setting, else Steam's own Proton, else umu-run, else wine.
 
+use crate::GAME;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -70,7 +71,7 @@ fn report_files(dir: &Path, started: SystemTime) -> Vec<ReportFile> {
 /// `custom` (the runner setting, split into words like a shell does, so `"/path/Proton - Experimental/proton" run` works), else
 /// Steam's Proton (in the Steam Linux Runtime, as Steam starts a game), else umu-run, else wine.
 pub fn runner(custom: &str) -> Result<Vec<String>, String> {
-    if cfg!(windows) {
+    if cfg!(windows) || crate::NATIVE {
         return Ok(vec![]);
     }
     let words = words(custom);
@@ -251,7 +252,7 @@ pub fn game_command(exe: &Path, dir: &Path, launcher_dir: &Path, runner: &[Strin
     crate::setup::host_env(&mut cmd);
     cmd.envs(assign.iter().filter_map(|w| w.split_once('=')));
     // Steam's Proton (and umu-run) run in a container that does not see a dump outside the home folder, /mnt and /media (#142)
-    if !cfg!(windows) && std::env::var_os("STEAM_COMPAT_MOUNTS").is_none() && !assign.iter().any(|w| w.starts_with("STEAM_COMPAT_MOUNTS=")) {
+    if !crate::NATIVE && !cfg!(windows) && std::env::var_os("STEAM_COMPAT_MOUNTS").is_none() && !assign.iter().any(|w| w.starts_with("STEAM_COMPAT_MOUNTS=")) {
         let home = std::env::var_os("HOME").map(PathBuf::from);
         if let Some(m) = container_mounts(&ini_dirs(dir), home.as_deref()) {
             cmd.env("STEAM_COMPAT_MOUNTS", m);
@@ -263,6 +264,9 @@ pub fn game_command(exe: &Path, dir: &Path, launcher_dir: &Path, runner: &[Strin
     }
     // ObeliskChamber.exe reads ObeliskChamber.ini from its working directory: every path comes from there
     cmd.current_dir(dir);
+    if crate::NATIVE {
+        cmd.env("NXRT_INI", dir.join("ObeliskChamber.ini"));
+    }
     // the upscaler DLLs ship next to the launcher (upscalers/fsr, upscalers/streamline), which need not be the run folder
     // (on Linux as ObeliskChamber.exe sees it under Wine: Z:/...)
     if cfg!(windows) {
@@ -291,14 +295,14 @@ pub fn start(app: &AppHandle, exe: &Path, game_dir: &Path, launcher_dir: &Path, 
         return Err("The game is already running.".into());
     }
     if !exe.is_file() {
-        return Err(format!("ObeliskChamber.exe was not found at {}. Run Set up first.", crate::dump::fwd(exe)));
+        return Err(format!("{GAME} was not found at {}. Run Set up first.", crate::dump::fwd(exe)));
     }
     let runner = runner(runner_setting)?;
     let app2 = app.clone();
     let dir = game_dir.to_path_buf();
     let exe = exe.to_path_buf();
     let launcher_dir = launcher_dir.to_path_buf();
-    set_status(app, Status { state: "running".into(), message: "Starting ObeliskChamber.exe...".into(), ..Default::default() });
+    set_status(app, Status { state: "running".into(), message: format!("Starting {GAME}..."), ..Default::default() });
     std::thread::spawn(move || {
         // a copy of the saves first, when one is due (the first Play, a new launcher, Set up built the game again, a day passed): it
         // never stops the game from starting
@@ -315,11 +319,11 @@ pub fn start(app: &AppHandle, exe: &Path, game_dir: &Path, launcher_dir: &Path, 
             Ok(c) => c,
             Err(e) => {
                 let what = if runner.is_empty() { String::new() } else { format!(" ({})", runner.join(" ")) };
-                set_status(&app2, Status { state: "exited".into(), crashed: true, message: format!("Could not start ObeliskChamber.exe: {e}{what}"), ..Default::default() });
+                set_status(&app2, Status { state: "exited".into(), crashed: true, message: format!("Could not start {GAME}: {e}{what}"), ..Default::default() });
                 return;
             }
         };
-        set_status(&app2, Status { state: "running".into(), message: format!("ObeliskChamber.exe started (process {})", child.id()), ..Default::default() });
+        set_status(&app2, Status { state: "running".into(), message: format!("{GAME} started (process {})", child.id()), ..Default::default() });
         if minimize {
             if let Some(w) = app2.get_webview_window("main") {
                 let _ = w.minimize();
@@ -371,21 +375,22 @@ pub(crate) fn how_it_ended(dir: &Path, started: SystemTime, code: Option<i32>, w
         }
     }
     let message = match (wait_err, code) {
-        (Some(e), _) => format!("Lost track of ObeliskChamber.exe: {e}"),
-        (None, Some(0)) => "ObeliskChamber.exe exited normally.".to_string(),
+        (None, Some(73)) if crate::NATIVE => crate::native::SAVE_BUSY.into(),
+        (Some(e), _) => format!("Lost track of {GAME}: {e}"),
+        (None, Some(0)) => format!("{GAME} exited normally."),
         (None, Some(_)) if other_fatal.is_some() => other_fatal.unwrap_or_default(),
         (None, Some(4)) if cpu_fatal => match crate::cpu::build_variant() {
             // ObeliskChamber.exe was built for another processor (the folder moved, the processor changed): Set up builds the one for this
-            Some(_) => "ObeliskChamber.exe stopped before the game started: it was built for a processor with features this one lacks (ObeliskChamber_fatal.txt says which). Run Set up again: it builds the version of the game for this processor.".to_string(),
-            None => "ObeliskChamber.exe stopped before the game started: this processor lacks CMPXCHG16B, SSE4.2 or POPCNT, which the game needs (an Intel Core i3 / i5 / i7 of 2008 or an AMD FX of 2011, or newer). ObeliskChamber_fatal.txt says which.".to_string(),
+            Some(_) => format!("{GAME} stopped before the game started: it was built for a processor with features this one lacks (ObeliskChamber_fatal.txt says which). Run Set up again: it builds the version of the game for this processor."),
+            None => format!("{GAME} stopped before the game started: this processor lacks CMPXCHG16B, SSE4.2 or POPCNT, which the game needs (an Intel Core i3 / i5 / i7 of 2008 or an AMD FX of 2011, or newer). ObeliskChamber_fatal.txt says which."),
         },
         // Windows could not load a DLL the game needs (STATUS_DLL_NOT_FOUND), or one is from another version
         // (STATUS_ENTRYPOINT_NOT_FOUND / STATUS_ORDINAL_NOT_FOUND): most often an antivirus took fefw_rt.dll away, or an update
         // replaced it while ObeliskChamber.exe stayed the older build
         (None, Some(c)) if c as u32 == 0xC000_0135 => DLL_MISSING.to_string(),
         (None, Some(c)) if matches!(c as u32, 0xC000_0139 | 0xC000_0138) => DLL_MISMATCH.to_string(),
-        (None, Some(c)) => format!("ObeliskChamber.exe exited with code {} (0x{:08X}).", c, c as u32),
-        (None, None) => "ObeliskChamber.exe was ended by the system.".to_string(),
+        (None, Some(c)) => format!("{GAME} exited with code {} (0x{:08X}).", c, c as u32),
+        (None, None) => format!("{GAME} was ended by the system."),
     };
     (files, crashed, message)
 }
@@ -448,6 +453,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exit_report_names_the_packaged_game() {
+        let dir = std::env::temp_dir().join(format!("oc_exit_{}", std::process::id()));
+        let (_, _, message) = how_it_ended(&dir, SystemTime::now(), Some(124), None);
+        assert_eq!(message, format!("{GAME} exited with code 124 (0x0000007C)."));
+    }
+
+    #[test]
     fn a_fatal_file_gives_its_explanation() {
         let t = "fefw cannot find the game's files.\n\nThe game's files cannot be read:\n  /x/romfs\n\nRun Set up again.\n";
         assert_eq!(fatal_message(t), "The game's files cannot be read: /x/romfs Run Set up again.");
@@ -468,7 +480,7 @@ mod tests {
 
     #[test]
     fn a_runner_setting_is_split_into_words() {
-        if cfg!(windows) {
+        if cfg!(windows) || crate::NATIVE {
             assert!(runner("wine").unwrap().is_empty());
         } else {
             assert_eq!(runner("  env WINEPREFIX=/p  wine ").unwrap(), ["env", "WINEPREFIX=/p", "wine"]);

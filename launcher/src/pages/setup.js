@@ -1,3 +1,4 @@
+import { nativeLinux } from '../target.js';
 import { listen } from '@tauri-apps/api/event';
 import { api, esc, icon, refreshIcons, toast, errText } from '../util.js';
 import { t } from '../i18n.js';
@@ -163,6 +164,7 @@ export async function render(el, ctx) {
         <div class="hero">
           <h1>${esc(ctx.firstRun ? t('setup.titleFirstRun') : t('setup.title'))}</h1>
           <p class="dim">${esc(t('setup.intro'))}</p>
+          ${nativeLinux ? `<div class="banner info">${icon('info')}<div>${esc(t('linux.mods'))}</div></div>` : ''}
         </div>
         ${ov.exe_gone && status && !status.complete ? `<div class="banner warn">${icon('triangle-alert')}<div>${esc(t('play.exeGone'))}</div></div>` : ''}
         ${ov.not_writable ? `<div class="banner danger">${icon('circle-x')}<div>${esc(t('common.notWritable', { path: ov.game_dir }))}</div></div>` : ''}

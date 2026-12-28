@@ -1,0 +1,13 @@
+Tools bundled for the native Linux build. None of them contains game code or data.
+- nxrecomp lifter (tools/build/recomp): GPL-3.0-or-later (tools/build/recomp/LICENSE).
+- The runtime (tools/build/sdk/libfefw_rt.a): GPL-3.0-or-later (LICENSE.txt), with the third-party code compiled into it listed in
+  THIRD_PARTY_NOTICES.md; the licence texts are the LICENSE.*.txt and PATENTS.*.txt files in this folder (SDL3, volk,
+  VulkanMemoryAllocator, Dear ImGui, Vulkan-Headers, Zstandard, libvpx, dav1d, FidelityFX FSR 1, NVIDIA Image Scaling, astc-encoder,
+  bc7enc_rdo). tools/build/sdk/zstd is Zstandard's source (BSD-3-Clause, its LICENSE file).
+- spirv_harness (tools/spirv_harness): built on Ryujinx's shader translator (MIT, LICENSE.Ryujinx.MIT.txt) and the .NET runtime (MIT).
+- DejaVu Sans (fonts/): Bitstream Vera / DejaVu licence (LICENSE.DejaVu.txt).
+- Zig (tools/build/zig): MIT (LICENSE.zig.MIT.txt). Its LLVM tools, libc++, libc++abi and libunwind use Apache-2.0 WITH LLVM-exception.
+- Python (tools/python): Python Software Foundation License (LICENSE.Python.PSF.txt), from python-build-standalone.
+- Python packages: capstone, lz4 and zstandard (BSD-3-Clause), zbic (GPLv2). See their *.dist-info directories under tools/python/lib/python3.13/site-packages.
+- SPIRV-Cross and glslang (tools/shaders/bin): see LICENSE.spirv-cross.txt and LICENSE.glslang.txt.
+No NVIDIA or AMD binaries are included.
