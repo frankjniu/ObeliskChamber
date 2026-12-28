@@ -314,7 +314,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `config.cpp` (552)
 - `cpu_info.cpp` (541) The host processor: what it is and how busy the game keeps it (nxrt/cpu_info.h).
 - `crash.cpp` (713) Crash handler (declared in nxrt/diag.h): an unhandled-exception filter that writes the "HOST EXCEPTION" report, plus a vectored handler that catches stack overflow on a fresh he...
-- `crash_posix.cpp` (697) Crash handler on Linux (declared in nxrt/diag.h;
+- `crash_posix.cpp` (707) Crash handler on Linux (declared in nxrt/diag.h;
 - `experimental.cpp` (179) Experimental features (nxrt/experimental.h): the table from docs/experimental.json, what is on now, the start-up log line, the freeze dump and crash report lines, and <exe>_gpu....
 - `fault_watch.cpp` (238) [diag] fault_watch: where the process' page faults land and which code takes them (declared in nxrt/gauge.h).
 - `fn_record.cpp` (329) Call recorder for the lifter's whole-function tests (recomp/oracle/fncheck, [diag] fn_record;
@@ -1053,7 +1053,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `frag_to_compute.py` (277)
 - `inspect_subgroups.py` (64) Count subgroup-dependent modules in a translated shader cache.
 - `instruction_forms.py` (139)
-- `lighting_edit.py` (811)
+- `lighting_edit.py` (812)
 - `pipeline_stats_report.py` (185)
 - `redux_or_edit.py` (167)
 - `remat_edit.py` (376)
