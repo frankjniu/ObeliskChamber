@@ -228,5 +228,8 @@ jobs:
           rem pipe). Empty: none.
           rem gfx_pacing, gfx_limiter: they time frames against the wall clock, and a shared 4-vCPU runner pauses for a few ms now and
           rem then (one late frame failed each on PR 410's runs, which pass on the PCs). They run on the desktop and laptop, not here.
-          set "EXCLUDE=^(gfx_pacing|gfx_limiter)$"
+          rem gfx_own_ effects, lighting, marks, materials, pipelines, renderer, smooth, stages, takeover: they draw whole pictures of the
+          rem port's own renderer. On the software driver one picture takes over a second (the runtime skips the next one then) and its large
+          rem shaders run out of memory, so they time out after 15 minutes each. They run on the PCs; the other gfx_own_ groups run here.
+          set "EXCLUDE=^(gfx_pacing|gfx_limiter|gfx_own_(effects|lighting|marks|materials|pipelines|renderer|smooth|stages|takeover))$"
           if defined EXCLUDE (ctest --test-dir runtime\build\release --output-on-failure -E "%EXCLUDE%") else (ctest --test-dir runtime\build\release --output-on-failure)
