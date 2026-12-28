@@ -1045,7 +1045,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `frag_to_compute.py` (277)
 - `inspect_subgroups.py` (64) Count subgroup-dependent modules in a translated shader cache.
 - `instruction_forms.py` (139)
-- `lighting_edit.py` (811)
+- `lighting_edit.py` (812)
 - `pipeline_stats_report.py` (185)
 - `redux_or_edit.py` (167)
 - `remat_edit.py` (376)
