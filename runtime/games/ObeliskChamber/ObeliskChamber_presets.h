@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Fire Emblem: Fortune's Weave: the graphics presets (Low, Handheld, Medium, High, Ultra) and the output sizes the menus offer.
 //
-// A preset is not a key of its own: picking one writes seven ObeliskChamber.ini keys, and the preset shown is the one whose seven values
-// the file holds now ("Custom" when none matches). So a file edited by hand, the launcher, the F1 menu and Recomp Options always agree.
+// A preset writes all seven keys so it still matches after switching back to Game. Native ignores reflections on the older update.
+// The menus show Custom when no preset matches.
 // Output size, the upscaler and frame generation are left alone: they depend on the display and the GPU, not on how much detail is wanted.
 //
 //            [fefw] render_ratio   [fefw] shadow_size   [fefw] quality
@@ -37,9 +37,20 @@
 #include "ObeliskChamber_build.h"
 #include "nxrt/config.h"
 #include "nxrt/platform.h"
+#include "nxrt/menu_i18n.h"
 #include "nxrt/own_scene.h"
 
 namespace nxrt::games::ObeliskChamber {
+
+inline constexpr const char* kRendererNames[] = {"Game", "{renderer}"};
+inline constexpr const char* kRendererVals[] = {"0", "1"};
+inline constexpr const char* kGlowNames[] = {"Wide (Console)", "Narrow"};
+inline constexpr const char* kGlowVals[] = {"console", "picture"};
+
+// Game is a renderer name here, but a translated tab title elsewhere in F1.
+inline const char* option_label(const char* const* names, int i) {
+    return names == kRendererNames && i == 0 ? names[i] : gfx::tr(names[i]);
+}
 
 // Comparing pictures does not change the renderer or the settings it accepts.
 inline const char* scene_view_note() {

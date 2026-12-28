@@ -201,9 +201,11 @@ NXTEST(reset_restores_render_scale_and_dynamic_resolution) {
 }
 
 NXTEST(environment_blocks_edits_but_reset_saves_defaults_for_next_start) {
-    Files files("[fefw]\nquality = console\nfps240 = 1\noutput = console\ncamera_speed_mouse = 2\n"
+    Files files("[gfx]\nown_renderer = 1\nown_glow_width = picture\n"
+                "[fefw]\nquality = console\nfps240 = 1\noutput = console\ncamera_speed_mouse = 2\n"
                 "[dlss]\nupscaler = dlss\npreset = j\nframe_gen = dlss\n");
     {
+        Override renderer("NXRT_GFX_OWN_RENDERER", "0"), glow("NXRT_GFX_OWN_GLOW_WIDTH", "console");
         Override quality("NXRT_FEFW_QUALITY", "console"), rate("NXRT_FEFW_FPS240", "0"), model("NXRT_DLSS_PRESET", "m");
         Override output("NXRT_FEFW_OUTPUT", "screen"), speed("NXRT_FEFW_CAMERA_SPEED_MOUSE", "1"), fg("NXRT_DLSS_FRAME_GEN", "0");
         extras::set_dlss_preset_override(extras::dlss_preset_from_word("m"));
@@ -221,6 +223,8 @@ NXTEST(environment_blocks_edits_but_reset_saves_defaults_for_next_start) {
     }
     extras::set_dlss_preset_override(-1);
     REQUIRE(config_load_file(files.ini.string().c_str()));
+    CHECK_EQ(config_get_str("gfx", "own_renderer"), "0");
+    CHECK_EQ(config_get_str("gfx", "own_glow_width"), "console");
     CHECK_EQ(config_get_str("dlss", "preset"), "default");
     CHECK_EQ(config_get_str("dlss", "frame_gen"), "0");
     CHECK_EQ(config_get_str("fefw", "output"), "screen");

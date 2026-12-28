@@ -113,7 +113,6 @@ render_status::Backend status_backend(Upscaler u) {
     }
 }
 
-std::atomic<int> g_in_use{-1};   // the Upscaler the last evaluation ran (dlss_upscaler_in_use, the F1 menu); -1 = none yet
 Upscaler chosen_upscaler() {
     const int live = g_upscaler_live.load(std::memory_order_relaxed);
     return live >= 0 ? static_cast<Upscaler>(live) : settings().upscaler;
@@ -887,7 +886,6 @@ void dlss_replay(gpu::Frame& f, Obj* o) {
             n.resets += sdk_reset ? 1 : 0;
             h.valid = false;   // the built-in history is not kept meanwhile
             ++n.evals;
-            g_in_use.store(static_cast<int>(u), std::memory_order_relaxed);
             render_status::set_upscaler(configured, status_backend(u), static_cast<int>(in_img.width), static_cast<int>(in_img.height),
                                         static_cast<int>(out_img.width), static_cast<int>(out_img.height));
             if (!direct) maybe_dump(f, n, *e, c, rm, n.sdk[3].img);   // (sdk_direct: no scratch image to dump)
@@ -941,7 +939,6 @@ void dlss_replay(gpu::Frame& f, Obj* o) {
     h.prev_jitter[1] = jy;
     n.resets += reset ? 1 : 0;
     ++n.evals;
-    g_in_use.store(static_cast<int>(tf.spatial ? Upscaler::Bilinear : Upscaler::Taau), std::memory_order_relaxed);
     render_status::set_upscaler(configured, status_backend(tf.spatial ? Upscaler::Bilinear : Upscaler::Taau), static_cast<int>(in_img.width),
                                 static_cast<int>(in_img.height), static_cast<int>(out_img.width), static_cast<int>(out_img.height), fallback);
     gpu::counters().dispatches.fetch_add(1, std::memory_order_relaxed);
@@ -950,11 +947,6 @@ void dlss_replay(gpu::Frame& f, Obj* o) {
     if (n.evals % 1800 == 0)
         NXLOG_I(kTag, "network %u: %llu evaluations, %llu history resets, %s %ux%u -> %ux%u", net.id, static_cast<unsigned long long>(n.evals),
                 static_cast<unsigned long long>(n.resets), upscaler_name(u), in_img.width, in_img.height, out_img.width, out_img.height);
-}
-
-const char* dlss_upscaler_in_use() {
-    const int u = g_in_use.load(std::memory_order_relaxed);
-    return u < 0 ? nullptr : upscaler_name(static_cast<Upscaler>(u));
 }
 
 void dlss_left_out(Obj* eval) {

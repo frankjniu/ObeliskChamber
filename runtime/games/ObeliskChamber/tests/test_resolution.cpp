@@ -239,3 +239,64 @@ NXTEST(native_returns_to_dlaa) {
     CHECK(!return_to_dlaa(0, true, false, true, 1, full, full));
     CHECK(return_to_dlaa(0, false, false, false, 1, {1912, 1072}, full));
 }
+
+NXTEST(chinese_live_state) {
+    const auto game = std::filesystem::path(__FILE__).parent_path().parent_path();
+    std::ifstream zh(game / "../../../locales/zh.ini");
+    REQUIRE(zh.good());
+    std::unordered_set<std::string> keys;
+    for (std::string line; std::getline(zh, line);) {
+        const auto eq = line.find_first_of("=\t");
+        if (eq != std::string::npos && line.find_first_not_of(" \t", eq + 1) != std::string::npos)
+            keys.insert(line.substr(0, line.find_last_not_of(" \t", eq - 1) + 1));
+    }
+    const auto check = [&](const std::string& key) {
+        if (key.empty() || keys.contains(key)) return;
+        std::printf("Missing Chinese translation for %s\n", key.c_str());
+        CHECK(false);
+    };
+    for (const char* key : {"Clear##render", "Render %d x %d -> %d x %d (%d%%)",
+                            "Using Game. This game version or build has no {renderer} support.",
+                            "Using Game. The {renderer} hook record has the wrong size. Run Set up again.",
+                            "Using Game. {renderer} could not start. Check the log for details.",
+                            "Using Game. {renderer} ran out of memory and will retry.",
+                            "Using Game. This graphics card lacks a feature that {renderer} needs. The log names it.",
+                            "Using Game. The graphics driver refused a {renderer} shader. Update the driver. The log names it.",
+                            "{renderer} could not draw this scene. The driver refused a shader pipeline.",
+                            "{renderer} ran out of memory for this scene and will retry. Game is shown until then.",
+                            "{renderer} could not put its picture on the screen. Game is shown. The log names the cause.",
+                            "Fixed render size: %d x %d. Console output is 16:9.", "on", "asked for, not running (see the log)",
+                            "paused: vsync is on and the display is under twice the game's frame rate",
+                            "Running: %s, %s. Frame generation %s.", "Game renderer", "{renderer} renderer", "Split ({renderer} half)", "No scene",
+                            "no new upscaling", "no upscaler", "Live render state", "Scene: %s", "No upscaler ran on this scene.",
+                            "%s could not run on the {renderer} scene.", "With {renderer} each step rebuilds the render targets, which can cause a short pause.",
+                            "Each step rebuilds the render targets, which can cause a short pause.", "Dynamic resolution is running. Requested scale",
+                            "These aspect ratios differ by over 2%. Game will draw this scene instead of {renderer}.",
+                            "Choose Clear beside Fixed render size ([fefw] render) to use Render scale.",
+                            "Remove NXRT_FEFW_RENDER and restart to use Render scale.", "(render-target pool limit)", ", ultrawide"})
+        check(key);
+    for (int i = 0; i < static_cast<int>(own::Shown::Count); ++i)
+        check(nvn::be::gpu::scene_status(static_cast<own::Shown>(i), own::View::Own, nullptr, true).why);
+    check(nvn::be::gpu::scene_status(own::Shown::Nothing, own::View::Game, nullptr, true).why);
+    for (int i = 0; i <= static_cast<int>(render_status::Backend::Xess); ++i)
+        check(render_status::backend_name(static_cast<render_status::Backend>(i)));
+    for (int i = 0; i <= static_cast<int>(render_status::FrameGen::Missing); ++i)
+        check(render_status::framegen_name(static_cast<render_status::FrameGen>(i)));
+    for (int i = 0; i <= static_cast<int>(render_status::Pause::Unfocused); ++i)
+        check(render_status::pause_name(static_cast<render_status::Pause>(i)));
+    std::ifstream menu(game / "ObeliskChamber_menu.cpp");
+    REQUIRE(menu.good());
+    bool live = false;
+    for (std::string line; std::getline(menu, line);) {
+        if (line.starts_with("const char* live_tier_name(")) live = true;
+        if (line.starts_with("void graphics_page(")) break;
+        if (!live) continue;
+        for (const char* prefix : {"tr(\"", "return \""}) {
+            for (auto i = line.find(prefix); i != std::string::npos; i = line.find(prefix, i)) {
+                i = line.find('"', i) + 1;
+                check(line.substr(i, line.find('"', i) - i));
+            }
+        }
+    }
+    CHECK(live);
+}

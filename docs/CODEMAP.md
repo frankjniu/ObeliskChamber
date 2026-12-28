@@ -49,7 +49,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `bugreport.js` (12)
 - `experimental.js` (34) Experimental features: the off-by-default switches of runtime/docs/experimental.json, imported at build time, so the launcher's Settings > Experimental tab, the Play page's chip...
 - `gameart.js` (349) The launcher drawn with the game's own menu art, read from the player's own game files when the launcher starts (Settings, Launcher, "Use the game's assets").
-- `i18n.js` (98)
+- `i18n.js` (100)
 - `main.js` (170)
 - `menu.js` (388) Game-menu behaviour for the launcher: a cursor that follows the focus, the arrow keys and a controller to move it, confirm and back, tabs on Q / E (L / R on a pad), the help box...
 - `rusttext.js` (170)
@@ -65,12 +65,12 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `cpu.rs` (167) The CPU features the compiled game needs, and which build of the game code Set up makes for this processor.
 - `diag.rs` (264) Bug report: one .zip the player attaches to a GitHub issue, made on their request (About page, the Play page's report card) and saved in `<run folder>/bug-reports/`.
 - `diskspace.rs` (72) Free disk space and whether a folder can be written, for the Setup and Play pages' warnings: Set up needs about 30 GB free the first time (README), and a launcher unpacked into ...
-- `dump.rs` (491) Checks the player's own decrypted dump. Read-only: nothing here writes to the dump.
+- `dump.rs` (516) Checks the player's own decrypted dump. Read-only: nothing here writes to the dump.
 - `handheld.rs` (73) Whether this PC is a gaming handheld, so a first Set up can pick the Handheld graphics preset (settings.rs).
 - `ini.rs` (281) A careful line editor for the runtime's ini files (ObeliskChamber.ini, controls.ini).
 - `layout.rs` (216) Each supported update of the game keeps its own saves, save backups and mods: the newest update (1.2.0) uses the plain folders (`save`, `save-backups`, `mods`), an older one the...
 - `locale.rs` (112) Language packs: plain data files next to the launcher, `<launcher folder>/locales/<code>.json`.
-- `main.rs` (1529) Launcher for the fefw recomp (ObeliskChamber.exe).
+- `main.rs` (1535) Launcher for the fefw recomp (ObeliskChamber.exe).
 - `mod_browse.rs` (872) The Mods page's Browse tab: mods from GameBanana's public apiv11 for Fire Emblem: Fortune's Weave (game 26274), and optionally a curated JSON list (the launcher's `mods_registry...
 - `mod_install.rs` (1681) Installing a mod from an archive (.zip, .7z) or a folder into mods/, for the Mods page.
 - `mods.rs` (1046) The launcher's Mods page: the installed mods as the game finds them, their parts, their RomFS clashes, and the changes a player makes to them (switch a part on or off, change wh...
@@ -79,7 +79,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `play.rs` (487) Starts ObeliskChamber.exe in the run folder, watches it, and reports how it ended.
 - `prepare.rs` (366) `ObeliskChamber-launcher.exe --prepare --game <dump folder or .nup>`: Set up without a window, for RecompLauncher (recomplauncher.json at the top of the release;
 - `saves.rs` (996) Save backups: copies of the game's save folder in `save-backups/` of the run folder, made by the launcher before Play when something changed (the first Play, a new launcher vers...
-- `settings.rs` (493) Reads and edits the runtime's ini files in the run folder: ObeliskChamber.ini (every key: runtime/docs/CONFIG.md) and controls.ini (the play-mode file the game writes on its fir...
+- `settings.rs` (580) Reads and edits the runtime's ini files in the run folder: ObeliskChamber.ini (every key: runtime/docs/CONFIG.md) and controls.ini (the play-mode file the game writes on its fir...
 - `setup.rs` (1779) First-run setup from a source checkout. The repository ships no game code: every step runs one of the repository's own scripts on the player's PC, against the player's own dump,...
 - `steam.rs` (534) Linux: adds ObeliskChamber.exe to Steam as a non-Steam game (userdata/<account>/config/shortcuts.vdf), so it can be started from Steam and from the Steam Deck's Game Mode.
 - `trinity.rs` (707) Trinity Core (XiØN's shared plugin layer, github.com/XiONDiGiTaL/Trinity) as a bundled code mod with updates.
@@ -87,15 +87,15 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## launcher/src/locales
 
-- `en.js` (759) English: the source text. Every key here is the fallback for the other packs.
-- `zh.js` (757) 简体中文。键与 en.js 一一对应；缺的键回退英文，不会显示原始 key。
+- `en.js` (776) English: the source text. Every key here is the fallback for the other packs.
+- `zh.js` (774) 简体中文。键与 en.js 一一对应；缺的键回退英文，不会显示原始 key。
 
 ## launcher/src/pages
 
 - `about.js` (161)
 - `mods.js` (770)
 - `play.js` (210)
-- `settings.js` (707)
+- `settings.js` (732)
 - `setup.js` (304)
 - `trinity.js` (92) The launcher's Trinity page (ours; see ../trinity/README.md).
 
@@ -195,7 +195,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `menu_i18n.h` (18) Runtime menu translation (F1 overlay). Load a key = value table once and translate strings through nxrt::gfx::tr().
 - `mod_api.h` (295) Code mods as DLLs: the interface between the runtime and a mod (services/mods_dll.cpp loads them).
 - `mod_interfaces.h` (77) Named interface tables for code mods (NxModApi version 6, nxrt/mod_api.h).
-- `mod_notice.h` (86) Host-owned player notifications (NxModApi v7 `notice`).
+- `mod_notice.h` (89) Host-owned player notifications (NxModApi v7 `notice`).
 - `mod_nxp.h` (389) The optional NXP v1 host interfaces this runtime answers through get_interface (NxModApi 7): nxp.host, nxp.input, nxp.capture, nxp.render, nxp.notice and nxp.graphics (Trinity i...
 - `mod_panels.h` (34) The code mods' panels (mod API version 5, nxrt/mod_api.h add_panel;
 - `mod_swap.h` (41) Mod swap: the functions a mod changes come from a small DLL that Set up builds when the mods change, instead of a new ObeliskChamber.exe (recomp/nxrecomp/delta.py picks and lift...
@@ -206,7 +206,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn.h` (88) NVN front-end shell (S4b). The recompiled game finds NVN through `nvnBootstrapLoader(name)` and `nvnDeviceGetProcAddress(device, name)`;
 - `nvn_backend.h` (136) The NVN-on-Vulkan back end (S4d). install_backend() replaces the logging stubs of the NVN shell (nvn.h) with real implementations and starts the render thread that replays the g...
 - `nxmodule.h` (82) Registry of the lifter's module descriptors (NxModule, recomp/include/nxrecomp/ctx.h, ABI version 3).
-- `overlay.h` (119) Dear ImGui overlay on the Vulkan path (S4b): the settings / developer menu of the PC port.
+- `overlay.h` (122) Dear ImGui overlay on the Vulkan path (S4b): the settings / developer menu of the PC port.
 - `own_capsules.h` (30) Rounded occluders of one view, copied before the game updates the pose.
 - `own_characters.h` (198) Our own renderer's characters and other meshes that bend with their bones, as plain data (own_scene.h).
 - `own_color.h` (29) [gfx] own_renderer: the primaries our picture's light is reckoned in.
@@ -332,7 +332,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `menu_i18n.cpp` (202) The F1 menu's translation table (declarations in include/nxrt/menu_i18n.h).
 - `nxp_capture_sink.cpp` (85) Binds nxp.capture (nxrt/mod_nxp.h) to the renderer's presented-frame PNG path.
 - `nxp_render_sink.cpp` (30) Binds the renderer to nxp.graphics (nxrt/mod_nxp.h): the output size and kind a plugin reads.
-- `overlay.cpp` (1635) Dear ImGui overlay (declarations in include/nxrt/overlay.h).
+- `overlay.cpp` (1683) Dear ImGui overlay (declarations in include/nxrt/overlay.h).
 - `pad_diag.cpp` (139) Controller diagnostics for the log (declarations in pad_diag.h).
 - `pad_diag.h` (17) What the log says about controllers beyond the pads that were opened, for "no controller connected" reports.
 - `platform.cpp` (765) SDL3 platform layer (declarations in include/nxrt/platform.h): window, fullscreen, raw relative mouse, gamepad hot-plug, Vulkan surface, and the translation of SDL events into n...
@@ -409,8 +409,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `api_depth_poly_ms.cpp` (297) NVNdepthStencilState (8 bytes), NVNpolygonState (4 bytes) and NVNmultisampleState (0x18 bytes): plain data in the guest object.
 - `api_device.cpp` (697) NVNdevice, NVNqueue, NVNsync, NVNevent and NVNwindow (S4d).
 - `api_dlss.cpp` (359) NVN2 DLSS entry points (api_dlss.h): the network builder, the network, the evaluation parameters and nvnCommandBufferEvaluateDlss.
-- `api_dlss.h` (123) NVN2 DLSS on the host (api_dlss.cpp: the entry points;
-- `api_dlss_replay.cpp` (1018) The render-thread half of NVN2 DLSS (api_dlss.h): an EvaluateDlss command upscales the input colour region into the output region with the host upscaler of [dlss] upscaler, then...
+- `api_dlss.h` (121) NVN2 DLSS on the host (api_dlss.cpp: the entry points;
+- `api_dlss_replay.cpp` (1010) The render-thread half of NVN2 DLSS (api_dlss.h): an EvaluateDlss command upscales the input colour region into the output region with the host upscaler of [dlss] upscaler, then...
 - `api_memory.cpp` (570) NVNmemoryPool, NVNbuffer, NVNtexturePool and NVNsamplerPool (family memory).
 - `api_program.cpp` (271) NVNprogram: the host Program object (nvn_core.h) behind the 0xC0-byte guest object, and the entry points that set its stages.
 - `api_sampler.cpp` (322) NVNsamplerBuilder and NVNsampler through the typed thunks: plain data in the guest objects, no host resource.
@@ -592,7 +592,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `pad_map.h` (45) Play mode: from a gamepad as SDL reports it to the Switch pad the game expects.
 - `pad_orient.cpp` (101) Play mode pad orientation, see pad_orient.h.
 - `pad_orient.h` (20) Play mode: the pad's orientation from its gyro and accelerometer.
-- `play.cpp` (1733) Play mode: the glue. See include/nxrt/play.h for the start-up order and docs/S8.md for the design.
+- `play.cpp` (1738) Play mode: the glue. See include/nxrt/play.h for the start-up order and docs/S8.md for the design.
 - `play_camlook.cpp` (73) Play mode camera look maths, see play_camlook.h.
 - `play_camlook.h` (39) Play mode: mouse look that moves a camera and not the player's body.
 - `play_config.cpp` (1192) Play mode: factory settings and the settings file (reader and writer).
@@ -712,7 +712,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `logfault.cpp` (474) Log and fatal services (S3c): lm (ILogService / ILogger), fatal:u (fatal service) and fatal:p (private fatal service).
 - `misc.cpp` (999) Small Horizon services of the title's Service Access Control list (S3c): csrng, ldr:ro, mm:u, hwopus, aoc:u, caps:u, caps:su, mii:u, irs, nfc:user, nfc:mf:u, nfp:user, ectx:aw, ...
 - `mod_interfaces.cpp` (123) Named interface tables for NxModApi version 6: contract in nxrt/mod_interfaces.h, rules in docs/MOD_INTERFACES.md.
-- `mod_notice.cpp` (459) Host-owned notification queue behind NxModApi::notice and nxp.notice.
+- `mod_notice.cpp` (477) Host-owned notification queue behind NxModApi::notice and nxp.notice.
 - `mod_nxp_capture.cpp` (212) nxp.capture v1: request ids, path validation and status around the renderer's existing presented-frame PNG writer.
 - `mod_nxp_graphics.cpp` (198) nxp.graphics v1: read-only graphics capability, presentation state and frame timing.
 - `mod_nxp_host.cpp` (103) nxp.host version 1: this runtime's identity as a versioned interface (NxModApi get_interface).

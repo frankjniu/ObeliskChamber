@@ -110,8 +110,6 @@ void dlss_replay(gpu::Frame& f, Obj* eval);
 void dlss_left_out(Obj* eval);
 bool dlss_goes_on(const DlssNet& net);   // it has the last frame (tests)
 void dlss_replay_shutdown();
-// The upscaler the last evaluation ran ("taau (built-in temporal)", "FSR 3", ...), nullptr before the first. Any thread (the F1 menu).
-const char* dlss_upscaler_in_use();
 // What an evaluation would run now: [dlss] upscaler or the menu's choice, with auto resolved, and its settings. Our own renderer uses the same.
 struct DlssChoice {
     render_status::Backend upscaler = render_status::Backend::Taau;

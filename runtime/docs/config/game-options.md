@@ -50,7 +50,7 @@ The game's own options: output and render size, quality, the extra menu entries,
 ## Fortune's Weave graphics presets
 
 The launcher's Picture tab, Recomp Options (Graphics) and the F1 menu (Graphics > Resolution) offer **Graphics preset**: Low, Handheld,
-Medium, High, Ultra. A preset is not a key: picking one writes the seven keys below, and the preset shown is the one whose values the file holds now
+Medium, High, Ultra. A preset is not a key: picking one writes all seven keys below. Tessera ignores `reflections` when matching a preset on update 131072. The menus show the matching preset
 (*Custom* when none matches). Output size, the upscaler and frame generation are left alone. The table lives in
 `games/ObeliskChamber/ObeliskChamber_presets.h`, `launcher/src/pages/settings.js` (`PRESETS`) and `recomplauncher.json`, and the Handheld row
 also in `launcher/src-tauri/src/settings.rs` (`HANDHELD_PRESET`); keep them and this table in step.

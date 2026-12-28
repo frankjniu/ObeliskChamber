@@ -1571,6 +1571,11 @@ void attach_graphics_now(G& st, bool overlay) {
                 }
         }
     }
+    if (const std::string mark = config_get_str("gfx", "own_mark_key", ""); !mark.empty()) {   // the overlay sees a key only after these two (handle_event)
+        for (const auto& [id, what] : {std::pair{st.settings.fps.key, "[fps]"}, std::pair{st.settings.shot.key, "[screenshot]"}})
+            if (id.kind == InKind::Key && id.code == SDL_GetScancodeFromName(mark.c_str()) && id.code != SDL_SCANCODE_UNKNOWN)
+                NXLOG_W(kTag, "[gfx] own_mark_key %s is also the %s key of controls.ini: it makes no mark", mark.c_str(), what);
+    }
     if (st.renderer) {
         st.limiter.set_pre_frame_hook(&pre_frame, nullptr);
         if (!st.renderer->headless()) st.renderer->set_present_mode(present_mode_for(st.settings.display));
