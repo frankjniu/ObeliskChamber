@@ -137,6 +137,7 @@ inline uint8_t* host_ptr(uint64_t gpu_address) { return reinterpret_cast<uint8_t
 
 // The data of an NVNbuffer (0x30 bytes in the game's memory).
 struct BufferData {
+    static constexpr uint64_t kMagic = 0x4e58425546ull; // "NXBUF"
     uint64_t address;               // GPU address
     uint64_t size;
     uint64_t pool;                  // NVNmemoryPool*

@@ -1996,6 +1996,10 @@ void pool_note_layout(Texture* t, VkImageLayout layout) {
     g_layout_moves.push_back(Ref<Texture>::share(t));
 }
 
+void pool_look_at_all() noexcept {
+    for (auto& r : g_pool_res) r->all = true;
+}
+
 void pool_note_cpu_write(Texture* t) {
     if (!t) return;
     {
@@ -2045,6 +2049,19 @@ void pool_texture_remade(Texture* t) {
         for (size_t id = 0; id < n; ++id) {
             Texture* x = tp->entries[id].used ? tp->entries[id].tex.get() : nullptr;
             if (x && (x == t || (g && x->gpu == g))) pool_note_change(*tp, static_cast<int>(id));
+        }
+    }
+}
+
+void pool_textures_remade(bool (*which)(const Texture*)) {
+    for (auto& pp : g_pool_pairs) {
+        TexturePool* tp = pp->tp.get();
+        if (!tp) continue;
+        std::unique_lock<std::shared_mutex> lk(tp->lock);
+        const size_t n = std::min<size_t>(tp->entries.size(), kPoolTextureCount);
+        for (size_t id = 0; id < n; ++id) {
+            const Texture* x = tp->entries[id].used ? tp->entries[id].tex.get() : nullptr;
+            if (x && which(x)) pool_note_change(*tp, static_cast<int>(id));
         }
     }
 }

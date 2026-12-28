@@ -286,6 +286,8 @@ public:
     FormatCheckStats format_check_stats() const;
 
     VkResult create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, MemoryUse use, Buffer* out, const char* name = nullptr);
+    // Persistently mapped coherent transfer source with an independent lifetime.
+    VkResult create_dedicated_upload(VkDeviceSize size, Buffer* out, const char* name);
     void destroy_buffer(Buffer& b);
     void flush_buffer(const Buffer& b);         // after the CPU wrote an Upload buffer (non-coherent memory)
     void invalidate_buffer(const Buffer& b);    // before the CPU reads a Readback buffer the GPU wrote
@@ -304,6 +306,7 @@ public:
 
 private:
     Device() = default;
+    VkResult create_buffer_impl(VkDeviceSize size, VkBufferUsageFlags usage, MemoryUse use, Buffer* out, const char* name, bool dedicated_upload);
     bool init(const DeviceDesc& desc, std::string* error);
 
     VkInstance instance_ = VK_NULL_HANDLE;
@@ -389,6 +392,7 @@ public:
         // it went to the GPU in a submission of its own before this one.
         VkSemaphore wait = VK_NULL_HANDLE;
         uint64_t wait_value = 0;
+        uint64_t before = 0;              // with cmds: the timeline value of the work handed over before them, for the wait before a second try
     };
     // Runs the overlay hook, finishes and submits the command buffer (GPU timestamp 1), saves a requested screenshot and
     // presents.

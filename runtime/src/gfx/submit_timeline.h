@@ -46,6 +46,8 @@ void on_present(uint64_t present);
 void nvn_submission(uint64_t present, uint64_t serial, uint64_t t_enq, uint64_t t_rec0, uint64_t t_rec1, uint64_t t_sub, uint64_t gpu0,
                     uint64_t gpu1, uint64_t inside_idle, uint32_t parts);
 
+void split_part(uint64_t serial, uint32_t index, uint64_t ready, uint64_t submit, uint64_t returned,
+                uint64_t gpu_end, uint64_t gpu_next, bool truncated);
 
 // The present's CPU side, in two halves on the render thread: present_begin (nvn_present.cpp: entered the present, left the frame limiter,
 // acquired the swapchain image) and present_end (vk_renderer.cpp end_frame: vkQueueSubmit2 called, vkQueuePresentKHR returned), which

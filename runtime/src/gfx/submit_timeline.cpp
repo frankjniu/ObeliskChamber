@@ -113,6 +113,12 @@ void write_file(bool last) {
                              (unsigned long long)r.v[2], (unsigned long long)r.v[3], (unsigned long long)r.v[4], (unsigned long long)r.v[5],
                              (unsigned long long)r.v[6], (unsigned long long)r.v[7], (unsigned long long)r.v[8], (unsigned long long)r.v[9]);
                 break;
+            case 'p':
+                std::fprintf(f, "part,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
+                             (unsigned long long)r.v[0], (unsigned long long)r.v[1], (unsigned long long)r.v[2],
+                             (unsigned long long)r.v[3], (unsigned long long)r.v[4], (unsigned long long)r.v[5],
+                             (unsigned long long)r.v[6], (unsigned long long)r.v[7]);
+                break;
             case 'c':   // present,frame,t_enter,t_limited,t_acquired,t_qsubmit,t_presented
                 std::fprintf(f, "pcpu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n", (unsigned long long)r.v[0], (unsigned long long)r.v[1],
                              (unsigned long long)r.v[2], (unsigned long long)r.v[3], (unsigned long long)r.v[4], (unsigned long long)r.v[5],
@@ -185,6 +191,10 @@ void on_present(uint64_t present) {
     }
 }
 
+void split_part(uint64_t serial, uint32_t index, uint64_t ready, uint64_t submit, uint64_t returned,
+                uint64_t gpu_end, uint64_t gpu_next, bool truncated) {
+    push('p', {serial, index, ready, submit, returned, gpu_end, gpu_next, uint64_t(truncated)});
+}
 
 void nvn_submission(uint64_t present, uint64_t serial, uint64_t t_enq, uint64_t t_rec0, uint64_t t_rec1, uint64_t t_sub, uint64_t gpu0,
                     uint64_t gpu1, uint64_t inside_idle, uint32_t parts) {

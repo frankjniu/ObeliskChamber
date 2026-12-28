@@ -212,7 +212,7 @@ VkDescriptorSet pool_set(TexturePool* tp, SamplerPool* sp, Frame& f);
 // The textures registered in tp that are not ready to be sampled (written by the CPU since the last upload, or not in their sampled
 // layout), appended to `out`: the replay uploads and transitions them before a draw that samples through the pool. Cheap when nothing
 // moved: it looks at the ids registered since the last call and the textures tex_transition moved since (pool_note_layout), and at every
-// registered texture only when the CPU wrote textures since (g_tex_scan_epoch).
+// registered texture only when the CPU wrote textures since (g_tex_scan_epoch) or a submission was dropped (pool_look_at_all).
 void pool_textures_to_prepare(TexturePool* tp, std::vector<Texture*>& out);
 // The texture's first upload waits for a later frame ([nvn] pool_upload_ms): until this frame ends it is left out of the lists every draw looks
 // through (its pool elements keep the dummy); the next frame's first look takes it up again. Render thread.
