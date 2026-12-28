@@ -24,7 +24,11 @@
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
+#if defined(_WIN32)
 #include <intrin.h>
+#else
+#include <x86intrin.h>
+#endif
 #include <bit>
 
 #include "nxrt/config.h"
@@ -7890,6 +7894,31 @@ void run_list(const CmdList& list, int depth) {
 
 }  // namespace
 
+#ifndef _WIN32
+static PresentPass g_upscaled;
+
+bool draw_upscaled(Frame& f, const gfx::Image& src, Texture* out, uint32_t level, uint32_t layer, VkRect2D area) {
+    constexpr VkFormat fmt = VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+    if (out->b.samples > 1 || !(tex_usage(out) & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) return false;
+    if (!g_upscaled.initialised()) {
+        if (!g_upscaled.init(device(), fmt)) return false;
+        NXLOG_I("nvn.dlss", "R11G11B10F cannot be a blit destination: drawing the upscaled picture instead");
+    }
+    tex_ensure_current(out, f);
+    VkImageView view = tex_attachment_view(out, level, layer, 1, fmt);
+    if (!view) return false;
+    VkDescriptorSet set = f.alloc_set(g_upscaled.set_layout());
+    if (!set) return false;
+    tex_transition(out, f, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    tex_mark_gpu_written(out);
+    g_upscaled.record_region(f.cb, view, area, src.view, {src.extent.width, src.extent.height}, set);
+    memory_barrier(f.cb);
+    g_bound_pipeline = VK_NULL_HANDLE;
+    own_state_lost();
+    return true;
+}
+#endif
+
 int own_geometry_checks_for_test(const std::shared_ptr<const own::FrameScene>& scene) {
     return own_geometry_checks(scene);
 }
@@ -8443,6 +8472,9 @@ void replay_shutdown() {
     g_prims_generated = g_prims_xfb = 0;
     g_mask.shutdown();
     g_mask_ready = false;
+#ifndef _WIN32
+    g_upscaled.shutdown();
+#endif
     dlss_replay_shutdown();
     pipeline_shutdown();
     g_pl = nullptr;                // the layouts are gone with the pipelines

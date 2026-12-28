@@ -7,7 +7,7 @@
 // back to the English string, so a partial or broken table only means some lines stay English.
 #include "nxrt/menu_i18n.h"
 
-#include <windows.h>
+#include "nxrt/os/proc.h"
 
 #include <cstdio>
 #include <cstring>
@@ -29,10 +29,8 @@ std::unordered_map<std::string, std::string>& table() {
 }
 
 std::string exe_dir() {
-    char buf[MAX_PATH];
-    const DWORD n = GetModuleFileNameA(nullptr, buf, MAX_PATH);
-    if (n == 0 || n >= MAX_PATH) return {};
-    std::string p(buf);
+    const std::string p = os::exe_path();
+    if (p.empty()) return {};
     const size_t slash = p.find_last_of("\\/");
     return slash == std::string::npos ? std::string() : p.substr(0, slash);
 }
@@ -113,7 +111,7 @@ void fill_renderer(std::string& text, const char* name) {
 }
 
 // "key = value" lines; the value keeps inner spaces, the key is trimmed. UTF-8 in, UTF-8 out (ImGui is UTF-8 aware).
-void load_file(const std::string& path) {
+void load_file(const std::string& path, const char* renderer) {
     std::ifstream f(path.c_str(), std::ios::binary);
     if (!f) return;
     std::string line;
@@ -155,7 +153,7 @@ void load_file(const std::string& path) {
                     key.c_str());
             continue;
         }
-        fill_renderer(value, path.ends_with("\\zh.ini") ? RENDERER_zh : RENDERER_en);
+        fill_renderer(value, renderer);
         table()[key] = value;
         ++n;
     }
@@ -172,7 +170,7 @@ void menu_i18n_init() {
     if (lang.empty() || lang == "auto" || lang == "en" || lang == "en-US") return;   // English: the source strings
     const std::string dir = exe_dir();
     if (dir.empty()) return;
-    load_file(dir + "\\locales\\" + lang + ".ini");
+    load_file(dir + "/locales/" + lang + ".ini", lang == "zh" ? RENDERER_zh : RENDERER_en);
 }
 
 const char* renderer_text(const char* s) {

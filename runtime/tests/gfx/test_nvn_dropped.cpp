@@ -177,6 +177,7 @@ NXTEST(what_a_dropped_submission_was_to_copy) {
 }
 
 NXTEST(results_of_a_dropped_submission) {
+    const nvnapp::EachOnItsOwn each_on_its_own;
     Memory m;
     REQUIRE(m.make());
     bool copy = false;

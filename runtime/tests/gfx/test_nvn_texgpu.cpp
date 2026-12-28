@@ -4,8 +4,7 @@
 // layout transitions, samplers and border colours, CPU and GPU write rules, the download of a render target, the failure path and
 // the dummy views. Each case builds its own device and textures and checks that validation reports nothing and that no VMA
 // allocation is left after shutdown.
-#include <windows.h>
-
+#include "nxrt/os/os.h"
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -63,11 +62,7 @@ uint32_t g_next_id = 100;
 
 // Texture data is cached on disk by prepare_texture: the tests keep the cache off (the env var wins over the config).
 void no_cache() {
-#ifdef _WIN32
-    _putenv_s("NXRT_NVN_BC7_CACHE", "");
-#else
-    unsetenv("NXRT_NVN_BC7_CACHE");
-#endif
+    nxrt::os::unsetenv_utf8("NXRT_NVN_BC7_CACHE");
     config_set("nvn", "bc7_cache", "");
 }
 
@@ -199,7 +194,11 @@ bool bring_up(Rig& r) {
         std::printf("    device: %s\n", err.c_str());
         return false;
     }
+#ifdef _WIN32
     CHECK(r.dev->validation_enabled());
+#else
+    if (!r.dev->validation_enabled()) std::printf("    (no Khronos validation layer on this machine: the zero validation counts below prove nothing about Vulkan usage)\n");
+#endif
     r.baseline_allocs = r.dev->memory_stats().allocations;
     if (!gpu::init_for_test(*r.dev, nullptr)) {
         std::printf("    back end did not start\n");
@@ -469,6 +468,10 @@ NXTEST(color_target_transitions) {
 // Barriers of a recording that is thrown away never happen: the layouts are the ones from before it, but not from before a part of it that
 // was already handed to the GPU. The validation of the next use would say so too.
 NXTEST(layouts_after_a_recording_that_threw) {
+    struct EachOnItsOwn {   // a submission that waits for the present (submit_batch = frame, the default on Linux) is never split
+        EachOnItsOwn() { config_set("nvn", "submit_batch", "1"); }
+        ~EachOnItsOwn() { config_set("nvn", "submit_batch", "auto"); }
+    } each_on_its_own;
     Rig r;
     if (!bring_up(r)) {
         CHECK(false);
@@ -1010,11 +1013,7 @@ fs::path new_cache_dir(const char* tag) {
                           std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::error_code ec;
     fs::create_directories(dir, ec);
-#ifdef _WIN32
-    _putenv_s("NXRT_NVN_BC7_CACHE", dir.string().c_str());
-#else
-    setenv("NXRT_NVN_BC7_CACHE", dir.string().c_str(), 1);
-#endif
+    nxrt::os::setenv_utf8("NXRT_NVN_BC7_CACHE", dir.string().c_str());
     return dir;
 }
 
@@ -2137,8 +2136,9 @@ NXTEST(host_restrict_retires_a_finished_pool) {
         return;
     }
     const uint64_t kSize = 64ull << 10, kPg = 4096;
-    void* const p = VirtualAlloc(nullptr, kSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    CHECK(p != nullptr);
+    void* const p = os::vm_reserve(0, kSize);
+    REQUIRE(p != nullptr);
+    REQUIRE(os::vm_commit(p, kSize, os::Prot::RW));
     const uint64_t addr = reinterpret_cast<uint64_t>(p);
     Ref<be::MemoryPool> mp(new be::MemoryPool());
     mp->base = static_cast<uint8_t*>(p);
@@ -2193,11 +2193,10 @@ NXTEST(host_restrict_retires_a_finished_pool) {
     }
     unblocker.join();
     blocker.join();
-    DWORD old = 0;
-    CHECK(VirtualProtect(static_cast<uint8_t*>(p) + kPg, kPg, PAGE_NOACCESS, &old));
+    CHECK(os::vm_protect(static_cast<uint8_t*>(p) + kPg, kPg, os::Prot::None));
     gpu::run_frame_sync([](gpu::Frame&) {});   // the GPU still takes work
     gpu::finish();
-    CHECK(VirtualFree(p, 0, MEM_RELEASE));
+    CHECK(os::vm_release(p, kSize));
     if (!imported) nxtest::skip("the driver refused a host pointer import");
     teardown(r);
 }
@@ -2212,8 +2211,9 @@ NXTEST(host_restrict_waits_for_the_background_import) {
     }
     const uint64_t kSize = 4ull << 20;
     for (int i = 0; i < 8; ++i) {
-        void* const p = VirtualAlloc(nullptr, kSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        CHECK(p != nullptr);
+        void* const p = os::vm_reserve(0, kSize);
+        REQUIRE(p != nullptr);
+        REQUIRE(os::vm_commit(p, kSize, os::Prot::RW));
         Ref<be::MemoryPool> mp(new be::MemoryPool());
         mp->base = static_cast<uint8_t*>(p);
         mp->gpu_base = reinterpret_cast<uint64_t>(p);
@@ -2226,7 +2226,7 @@ NXTEST(host_restrict_waits_for_the_background_import) {
         if (i & 1) be::lifetime_pool_retired(mp.get());
         mp = Ref<be::MemoryPool>();
         CHECK(gpu::pool_prepare_host_restrict(reinterpret_cast<uint64_t>(p), kSize));
-        CHECK(VirtualFree(p, 0, MEM_RELEASE));
+        CHECK(os::vm_release(p, kSize));
     }
     teardown(r);
 }

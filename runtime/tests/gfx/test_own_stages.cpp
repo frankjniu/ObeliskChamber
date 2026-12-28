@@ -21,7 +21,7 @@
 #include "own/own_vk.h"
 #include "one_pipeline_store.h"
 #include "sdr_output.h"
-#include "test_framework.h"
+#include "test_platform.h"
 NXTEST_GROUP(gfx_own_stages)
 
 using namespace nxrt;
@@ -618,7 +618,7 @@ NXTEST(a_forgotten_question) {
         return std::make_unique<Forgets>("a", &log);
     };
     for (const auto& [loud, volume] : {std::pair{true, false}, std::pair{false, false}, std::pair{true, true}, std::pair{false, true}}) {
-        _putenv_s("NXRT_GFX_OWN_LOUD_GAPS", loud ? "1" : "0");
+        nxtest::set_env("NXRT_GFX_OWN_LOUD_GAPS", loud ? "1" : "0");
         Picture same;
         REQUIRE(picture(same, {{"a", {{Stage::Cover, Step::Paint, loud ? kPink : Color{1, 1, 1}}}}}));
         Rig r;
@@ -645,7 +645,7 @@ NXTEST(a_forgotten_question) {
             CHECK(near(middle(got), middle(same)));
         }
     }
-    _putenv_s("NXRT_GFX_OWN_LOUD_GAPS", before.c_str());
+    nxtest::set_env("NXRT_GFX_OWN_LOUD_GAPS", before.c_str());
 }
 
 NXTEST(stages_nobody_wants) {

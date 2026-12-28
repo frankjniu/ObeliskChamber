@@ -15,7 +15,9 @@
 #include "nxrt/lowlat.h"
 #include "nxrt/play.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <zstd.h>
 
@@ -26,6 +28,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -57,6 +60,9 @@
 #include "nxrt/mod_notice.h"
 #include "nxrt/mod_nxp.h"
 #include "nxrt/nvn_backend.h"
+#include "nxrt/os/proc.h"
+#include "nxrt/os/thread.h"
+#include "nxrt/os/time.h"
 #include "nxrt/overlay.h"
 #include "nxrt/platform.h"
 #include "nxrt/runtime.h"
@@ -93,11 +99,11 @@ namespace {
 // Keep-alive pump: the window's events are normally pumped at the frame boundary. While the game boots or loads it can go ten seconds and
 // more without one, and Windows then calls the window "Not Responding". busy_pump runs before every SVC (svc_set_busy_hook); on the
 // thread that owns the window it pumps the events when the last pump is 100 ms old. Elsewhere it costs a thread-id compare.
-std::atomic<DWORD> g_pump_tid{0};
+std::atomic<uint64_t> g_pump_tid{0};   // os::thread_current_id() (GetCurrentThreadId on Windows)
 std::atomic<uint64_t> g_last_pump_ms{0};
 void keyboard_service();
 void busy_pump() {
-    if (GetCurrentThreadId() != g_pump_tid.load(std::memory_order_relaxed)) return;
+    if (os::thread_current_id() != g_pump_tid.load(std::memory_order_relaxed)) return;
     keyboard_service();
     const uint64_t t = SDL_GetTicks();
     if (t - g_last_pump_ms.load(std::memory_order_relaxed) < 100) return;
@@ -487,12 +493,15 @@ bool key_sink(const char* name, bool down) {
 bool screenshot_provider(const char* path, void*) {
     G& st = g();
     if (!st.renderer || !path) return false;
-    DeleteFileA(path);
+    {
+        std::error_code ec;
+        std::filesystem::remove(std::filesystem::path(path), ec);   // an earlier shot of the same name goes first
+    }
     if (std::strstr(path, "nvntrace_")) nvn::backend_trace_next_frame();   // `@shot nvntrace_<name>`: also trace the frame that is captured
     // The caller is the game's thread at a frame boundary, and the capture happens at the render thread's next end of frame, which
     // needs the game's next frame: waiting here for the file held every shot for the 5 s timeout. Wait only for an earlier request to
     // be taken (one capture path at a time), then return; the file is written on a worker and the test runner waits for it at exit.
-    for (int i = 0; i < 200 && st.renderer->capture_pending(); ++i) Sleep(5);
+    for (int i = 0; i < 200 && st.renderer->capture_pending(); ++i) os::sleep_for_ms(5);
     st.renderer->request_screenshot(path);
     return true;
 }
@@ -507,6 +516,16 @@ void vib_sink(uint32_t slot, int hand, const hid::VibrationValue& v, void*) {
 }
 
 }  // namespace
+
+// Ends the process at once, without running static destructors or DLL detach: Windows TerminateProcess, Linux _exit (the caller flushed).
+[[noreturn]] void terminate_process(int code) {
+#ifdef _WIN32
+    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
+    for (;;) os::sleep_for_ms(1000);
+#else
+    std::_Exit(code);
+#endif
+}
 
 [[noreturn]] void exit_process(int code, const char* verdict, const std::string& message) {
     G& st = g();
@@ -524,8 +543,7 @@ void vib_sink(uint32_t slot, int hand, const hid::VibrationValue& v, void*) {
     nxrt::log_flush();
     nxrt::profile_flush();                          // profile-guided builds: the counters (TerminateProcess skips the profile runtime's atexit)
     if (tt::enabled() && !tt::finished()) tt::end_run(code, verdict, message);     // writes result.json, then terminates
-    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
-    for (;;) Sleep(1000);
+    terminate_process(code);
 }
 
 namespace {
@@ -617,10 +635,9 @@ ShotState& shots() {
 }
 
 std::filesystem::path screenshots_dir() {
-    wchar_t buf[MAX_PATH];
-    const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    const std::filesystem::path exe = (n == 0 || n >= MAX_PATH) ? std::filesystem::current_path() : std::filesystem::path(buf).parent_path();
-    return exe / "screenshots";
+    const std::string exe = nxrt::os::exe_path();
+    const std::filesystem::path dir = exe.empty() ? std::filesystem::current_path() : std::filesystem::path(std::u8string(exe.begin(), exe.end())).parent_path();
+    return dir / "screenshots";
 }
 
 void shot_done(bool ok, const std::string& path) {   // the renderer's completion hook: every capture path comes here, ours are kept
@@ -650,11 +667,18 @@ void take_screenshot() {
         nxrt::modnotice::post(nxrt::modnotice::kHostOwner, nxrt::modnotice::kLevelWarning, "The screenshots folder could not be made (the log says why).");
         return;
     }
-    SYSTEMTIME t;
-    GetLocalTime(&t);
+    const auto now = std::chrono::system_clock::now();
+    const std::time_t secs = std::chrono::system_clock::to_time_t(now);
+    const unsigned ms = static_cast<unsigned>(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000);
+    std::tm t{};
+#ifdef _WIN32
+    localtime_s(&t, &secs);
+#else
+    localtime_r(&secs, &t);
+#endif
     char name[64];
-    std::snprintf(name, sizeof name, "ObeliskChamber_%04u-%02u-%02u_%02u-%02u-%02u-%03u.png", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
-                  t.wSecond, t.wMilliseconds);
+    std::snprintf(name, sizeof name, "ObeliskChamber_%04d-%02d-%02d_%02d-%02d-%02d-%03u.png", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
+                  t.tm_hour, t.tm_min, t.tm_sec, ms);
     const std::u8string u8 = (dir / name).u8string();
     const std::string path(u8.begin(), u8.end());
     ShotState& ss = shots();
@@ -1234,6 +1258,7 @@ void keyboard_service() {
     // thread: exclusive fullscreen, alt-tab) are handled here while the window's thread is blocked; otherwise that sender waits until this
     // thread's next update_hook, and if this thread waits on it in turn, both wait for good (a suspected cause of freezes with the render
     // thread inside the NVIDIA driver). PM_QS_SENDMESSAGE: only sent messages; posted input stays queued for update_hook.
+#ifdef _WIN32   // Windows only: a Linux window has no messages sent across threads
     static const bool pump_sent = config_get_bool("play", "blocked_pump_sent", false);
     if (pump_sent && st.window && (HIWORD(GetQueueStatus(QS_SENDMESSAGE)) & QS_SENDMESSAGE)) {
         MSG m;
@@ -1244,6 +1269,7 @@ void keyboard_service() {
             NXLOG_W(kTag, "a message sent to the window was handled while its thread was blocked (%llu so far; [play] blocked_pump_sent)",
                     static_cast<unsigned long long>(n));
     }
+#endif
     if (!st.started || !st.overlay || !st.overlay->keyboard_open()) return;
     const uint64_t now = now_ns();
     platform::pump_events();          // also headless (scripted runs): SDL's virtual pads update here
@@ -1481,7 +1507,8 @@ bool load() {
     st.loaded = true;
     st.path = config_get_str("play", "controls", "controls.ini");
     std::string err;
-    const bool existed = GetFileAttributesA(st.path.c_str()) != INVALID_FILE_ATTRIBUTES;
+    std::error_code fs_ec;
+    const bool existed = std::filesystem::exists(std::filesystem::path(st.path), fs_ec);
     std::vector<std::string> skipped;
     st.load_ok = load_settings(st.path, &st.settings, &err, &skipped);
     if (!existed) {
@@ -1509,10 +1536,11 @@ bool load() {
         NXLOG_I(kTag, "settings loaded from %s (%zu bindings)", st.path.c_str(), st.settings.bindings.size());
     }
     // An older controls.ini got the newer factory bindings (play_config.cpp, kDefaultAdditions): keep the old file once as .bak, then
-    // write the upgraded one. CopyFileA with bFailIfExists = TRUE leaves an existing .bak alone.
+    // write the upgraded one. copy_file without overwrite leaves an existing .bak alone.
     if (existed && st.load_ok && st.settings.migrated && !st.no_save) {
         const std::string bak = st.path + ".bak";
-        if (CopyFileA(st.path.c_str(), bak.c_str(), TRUE)) NXLOG_I(kTag, "kept the previous %s as %s", st.path.c_str(), bak.c_str());
+        if (std::filesystem::copy_file(std::filesystem::path(st.path), std::filesystem::path(bak), std::filesystem::copy_options::none, fs_ec))
+            NXLOG_I(kTag, "kept the previous %s as %s", st.path.c_str(), bak.c_str());
         std::string e3;
         if (save_settings(st.path, st.settings, &e3))
             NXLOG_I(kTag, "controls.ini updated to defaults revision %d (added: %s)", st.settings.defaults_rev,
@@ -1654,7 +1682,7 @@ bool start(const StartOptions& opt) {
     apply_frame_cap(st.settings);                      // the display's refresh rate is known now (vsync cap)
     kernel::sched_set_process_priority(st.window);     // a person is playing: keep the frame out of the background load
     st.pump_thread = std::this_thread::get_id();
-    g_pump_tid.store(GetCurrentThreadId(), std::memory_order_relaxed);
+    g_pump_tid.store(os::thread_current_id(), std::memory_order_relaxed);
     st.engine = std::make_unique<Engine>(st.settings);
     st.engine->set_context(Ctx::Menu, now_ns());
     st.source_owner = std::make_unique<PlaySource>(st.engine.get());
@@ -1669,7 +1697,7 @@ bool start(const StartOptions& opt) {
         if (!st.selftest.parse(script, &err)) {
             NXLOG_E(kTag, "[play] selftest: %s", err.c_str());
             nxrt::log_flush();
-            TerminateProcess(GetCurrentProcess(), 2);
+            terminate_process(2);
         }
         NXLOG_I(kTag, "selftest script: %s", script.c_str());
     }
@@ -1678,7 +1706,7 @@ bool start(const StartOptions& opt) {
     // the window keeps answering while the game boots or loads (no frame boundary for seconds), and the on-screen keyboard works while the
     // game waits for it (keyboard_service; also headless with swkbd_prompt = force, which has an overlay and no window)
     if (st.window || st.overlay) svc_set_busy_hook(&busy_pump);
-    kernel::set_blocked_hook(GetCurrentThreadId(), &keyboard_service);
+    kernel::set_blocked_hook(static_cast<uint32_t>(os::thread_current_id()), &keyboard_service);
     // [boot] gpu_thread: with no renderer yet the swapchain is being made on another thread; the window moves after attach_graphics
     if (st.renderer) place_window(st);
 

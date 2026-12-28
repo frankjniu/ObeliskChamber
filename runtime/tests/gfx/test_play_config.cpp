@@ -424,6 +424,7 @@ NXTEST(parse_yaw_source_and_radians) {
 }
 
 NXTEST(file_with_only_mouse_keeps_default_bindings) {
+    nxtest_play::SampleGame game;
     Settings s;
     std::string err;
     REQUIRE(parse_settings("[mouse]\ninvert_y = 1\n", &s, &err));
@@ -1370,8 +1371,11 @@ NXTEST(extras_temporal_modes_off_for_a_game_with_its_own_upscaler) {
         nxrt::extras::set_settings(s);
         const bool temporal = m != UpscaleMode::Fsr1 && m != UpscaleMode::Nis;
         CHECK(nxrt::extras::settings().upscale.mode == m);
-        CHECK(nxrt::extras::upscale_mode() == (own && temporal ? UpscaleMode::Off : m));
-        CHECK(nxrt::extras::upscale_temporal() == (temporal && !own));
+        // Without a registered game, the build still limits which temporal modes can run.
+        const bool built = m == UpscaleMode::Fsr3 ? nxrt::extras::ffx_upscaler_built() : nxrt::extras::vendor_upscalers_built();
+        const bool blocked = temporal && (own || !built);
+        CHECK(nxrt::extras::upscale_mode() == (blocked ? UpscaleMode::Off : m));
+        CHECK(nxrt::extras::upscale_temporal() == (temporal && !blocked));
     }
     nxrt::extras::set_settings(before);
 }
@@ -1766,6 +1770,7 @@ NXTEST(old_file_gets_new_factory_binding_on_map) {
 }
 
 NXTEST(old_file_keeps_users_own_key_on_map) {
+    nxtest_play::SampleGame game;
     Settings s;
     std::string err;
     REQUIRE_MSG(parse_settings("[bindings.map]\nX = back\n", &s, &err), err);
@@ -1775,6 +1780,7 @@ NXTEST(old_file_keeps_users_own_key_on_map) {
 }
 
 NXTEST(file_at_current_revision_is_not_migrated) {
+    nxtest_play::SampleGame game;
     Settings s;
     std::string err;
     REQUIRE_MSG(parse_settings("[meta]\ndefaults_rev = 3\n[bindings.map]\nReturn = confirm\n", &s, &err), err);

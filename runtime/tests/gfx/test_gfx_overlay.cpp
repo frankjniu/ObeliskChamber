@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The ImGui overlay: toggle key through the input queue, which events it consumes, relative mouse released while it is shown and
 // restored when hidden, extra panels, the configured toggle key.
+#include "nxrt/os/os.h"
 #include <SDL3/SDL.h>
+
+#include <clocale>
+#include <string>
 
 #include "gfx_test_util.h"
 #include "nxrt/overlay.h"
+#include "nxrt/config.h"
 #include "nxrt/mod_notice.h"
 #include "nxrt/own_scene.h"
 #include "nxrt/menu_i18n.h"
@@ -110,6 +115,22 @@ input::Event motion(float x, float y) {
 
 }  // namespace
 
+NXTEST(bad_font_path_falls_back_to_another_face) {
+    nxrt::config_set("gfx", "ui_font", "missing-\xff.ttf");
+#ifdef _WIN32
+    // the game runs with UTF-8 as its code page, where this name is not valid text; a western one would accept it
+    const std::string before = std::setlocale(LC_ALL, nullptr);
+    CHECK(std::setlocale(LC_ALL, ".UTF8") != nullptr);
+#endif
+    Rig rig;
+    const bool made = rig.make(false);
+#ifdef _WIN32
+    std::setlocale(LC_ALL, before.c_str());
+#endif
+    nxrt::config_set("gfx", "ui_font", "");
+    CHECK(made);
+}
+
 NXTEST(toggle_key_through_the_input_queue) {
     Rig rig;
     REQUIRE(rig.make(false));
@@ -177,6 +198,7 @@ NXTEST(mouse_is_wanted_only_over_the_menu) {
 }
 
 NXTEST(relative_mouse_is_released_while_shown_and_restored_when_hidden) {
+    REQUIRE_DISPLAY();
     Rig rig;
     REQUIRE(rig.make(true));
     Overlay& o = *rig.overlay;
@@ -214,13 +236,13 @@ NXTEST(extra_panels_run_only_while_the_overlay_is_visible) {
 }
 
 NXTEST(comparison_note_follows_the_view_then_expires) {
-    _putenv_s("NXRT_GFX_OWN_RENDERER", "1");
-    _putenv_s("NXRT_GFX_OWN_RENDERER_KEY", "F9");
+    nxrt::os::setenv_utf8("NXRT_GFX_OWN_RENDERER", "1");
+    nxrt::os::setenv_utf8("NXRT_GFX_OWN_RENDERER_KEY", "F9");
     own::configure();
     Rig rig;
     const bool ok = rig.make(false);
-    _putenv_s("NXRT_GFX_OWN_RENDERER_KEY", "");
-    _putenv_s("NXRT_GFX_OWN_RENDERER", "");
+    nxrt::os::unsetenv_utf8("NXRT_GFX_OWN_RENDERER_KEY");
+    nxrt::os::unsetenv_utf8("NXRT_GFX_OWN_RENDERER");
     REQUIRE(ok);
     modnotice::reset_for_tests();
     modnotice::View note;
@@ -249,10 +271,10 @@ NXTEST(comparison_note_follows_the_view_then_expires) {
 }
 
 NXTEST(configured_toggle_key) {
-    _putenv_s("NXRT_GFX_OVERLAY_KEY", "F9");
+    nxrt::os::setenv_utf8("NXRT_GFX_OVERLAY_KEY", "F9");
     Rig rig;
     const bool ok = rig.make(false);
-    _putenv_s("NXRT_GFX_OVERLAY_KEY", "");
+    nxrt::os::unsetenv_utf8("NXRT_GFX_OVERLAY_KEY");
     REQUIRE(ok);
     Overlay& o = *rig.overlay;
     CHECK_EQ(o.toggle_scancode(), static_cast<int>(SDL_SCANCODE_F9));

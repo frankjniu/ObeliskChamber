@@ -13,6 +13,7 @@ NXTEST_GROUP(gfx_nvn_parallel_split)
 namespace backend = nxrt::nvn::be::gpu;
 
 NXTEST(split_handoff_and_slot_reuse) {
+    const nvnapp::EachOnItsOwn each_on_its_own;
     nvnapp::App app;
     nvnapp::App::Opts opts;
     opts.width = 64;
@@ -48,6 +49,7 @@ static VkResult VKAPI_PTR hand_over(VkQueue q, uint32_t n, const VkSubmitInfo2* 
 }
 
 NXTEST(a_part_that_the_queue_refuses) {
+    const nvnapp::EachOnItsOwn each_on_its_own;
     nvnapp::App app;
     nvnapp::App::Opts opts;
     opts.width = 64;

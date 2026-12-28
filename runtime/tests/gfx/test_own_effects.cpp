@@ -2460,6 +2460,7 @@ NXTEST(focus_in_squares) {
     Lensed l(r);
     REQUIRE(l.ok);
     struct Case { own::Lens lens; float hole, wall; int most; };
+    const int rounding = r.dev->properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;     // Mesa's software driver rounds a few points one step the other way
     // Behind the focus with a small blur; before it, where the blur goes over the wall. There the smaller copies, which do not move by two points, have a share.
     for (const Case& k : {Case{{0.09f, 5}, 0.0002f, 0.02f, 0}, {{1, 5, true}, 0.1f, 0.02f, 1}}) {
         std::vector<uint8_t> first;
@@ -2475,7 +2476,7 @@ NXTEST(focus_in_squares) {
             for (uint32_t y = 16; y < 72; ++y)
                 for (uint32_t x = 24; x < 80; ++x) {
                     const uint8_t *is = at(px, x + move, y + move), *was = at(first, x, y);
-                    for (int c = 0; c < 3; ++c) differ += std::abs(is[c] - was[c]) > k.most;
+                    for (int c = 0; c < 3; ++c) differ += std::abs(is[c] - was[c]) > std::max(k.most, rounding);
                     const bool changed = std::memcmp(is, at(sharp, x + move, y + move), 3) != 0;
                     soft += changed;
                     beside += changed && ((x + move) / 16 != x0 / 16 || (y + move) / 16 != y0 / 16);
@@ -2593,7 +2594,8 @@ NXTEST(focus_steadied_where_it_differs) {
         r.paint([](uint32_t, uint32_t y) { return Rgb{y % 6 < 3 ? 0.031f + 0.00001f * (static_cast<float>(y) - 48) : 0.009f, 0, 0}; })};
     constexpr const char* kNames[] = {"a flat slope", "a steep slope across", "a steep slope down", "corners with the near side", "rows with the near side", "rows before what stays sharp"};
     constexpr int kMost[] = {3, 0, 0, 0, 0, 0};     // 3: 0.0125 of the way from the darker light to the mean of both are two steps, and the rounding
-    const bool intel = r.dev->properties().vendorID == 0x8086;     // its cards round one step the other way in the last picture
+    // Intel's cards and Mesa's software driver round one step the other way in the last picture.
+    const bool other_way = r.dev->properties().vendorID == 0x8086 || r.dev->properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
     for (int k = 0; k < 6; ++k) {
         std::vector<uint8_t> px[3];           // the last one is not steadied at all
         for (int way = 0; way < (k >= 3 ? 3 : 2); ++way) {
@@ -2610,7 +2612,7 @@ NXTEST(focus_steadied_where_it_differs) {
             if (k >= 3) loose = std::max(loose, std::abs(px[0][i] - px[2][i]));
         }
         std::printf("      %s: off by %d at most\n", kNames[k], most);
-        CHECK(most <= (intel && k == 5 ? 1 : kMost[k]));
+        CHECK(most <= (other_way && k == 5 ? 1 : kMost[k]));
         if (k >= 3) std::printf("      not steadied: off by %d\n", loose);
         if (k >= 3) CHECK(loose > 8);
     }

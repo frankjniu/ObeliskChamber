@@ -6,8 +6,6 @@
 // buffers. Scene tests build on it (tests/gfx/test_nvn_scene_*.cpp). Nothing here is game data: shaders and textures of the real
 // game are read at run time from work/ (shader_cache/corpus_code and survey/textures), never committed.
 #pragma once
-#include <windows.h>
-
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -16,10 +14,12 @@
 #include <string>
 #include <vector>
 
+#include "nxrt/config.h"
 #include "nxrt/gfx.h"
 #include "nxrt/log.h"
 #include "nxrt/nvn.h"
 #include "nxrt/nvn_backend.h"
+#include "nxrt/os/os.h"
 #include "nvn_abi.h"
 #include "nvn_gpu.h"
 #include "project_root.h"
@@ -34,6 +34,15 @@ using nxrt::nvn::abi::PfnTraits;
 
 template <class Pfn>
 using Fn = Caller<typename PfnTraits<Pfn>::Sig>;
+
+// For a test of submissions that go in parts, made before the device: a submission that waits for the present ([nvn] submit_batch = frame,
+// the default on Linux) is never split.
+struct EachOnItsOwn {
+    EachOnItsOwn() { nxrt::config_set("nvn", "submit_batch", "1"); }
+    ~EachOnItsOwn() { nxrt::config_set("nvn", "submit_batch", "auto"); }
+    EachOnItsOwn(const EachOnItsOwn&) = delete;
+    EachOnItsOwn& operator=(const EachOnItsOwn&) = delete;
+};
 
 // Every NVN function with a PFN typedef, as a typed member: api.nvnTextureInitialize(&tex, &builder).
 struct Api {
@@ -66,21 +75,21 @@ inline bool real_data_available() {
     return a.good() && b.good();
 }
 
-// Host memory for pools: a pagefile-backed section viewed twice, like the runtime's heap (the back end imports the second view).
+// Host memory for pools: a shared section viewed twice, like the runtime's heap (the back end imports the second view).
 struct HostMem {
-    HANDLE section = nullptr;
+    nxrt::os::Section* section = nullptr;
     uint8_t* view = nullptr;
     size_t size = 0;
     bool alloc(size_t n) {
         size = (n + 0xfff) & ~size_t(0xfff);
-        section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, static_cast<DWORD>(static_cast<uint64_t>(size) >> 32), static_cast<DWORD>(size), nullptr);
+        section = nxrt::os::section_create(size);
         if (!section) return false;
-        view = static_cast<uint8_t*>(MapViewOfFile(section, FILE_MAP_ALL_ACCESS, 0, 0, size));
-        return view != nullptr;
+        view = static_cast<uint8_t*>(nxrt::os::section_map(section, 0, size, 0, nxrt::os::Prot::RW));
+        return view && nxrt::os::vm_commit(view, size, nxrt::os::Prot::RW);   // a section is only reserved on Windows (SEC_RESERVE)
     }
     void release() {
-        if (view) UnmapViewOfFile(view);
-        if (section) CloseHandle(section);
+        if (view) nxrt::os::section_unmap(view, size);
+        if (section) nxrt::os::section_close(section);
         view = nullptr;
         section = nullptr;
     }

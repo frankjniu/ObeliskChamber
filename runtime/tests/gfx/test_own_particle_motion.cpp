@@ -366,7 +366,7 @@ NXTEST(many) {
     One alone;
     make(alone, 7 * 5 * 3 * 11);                       // every sort of them once
     for (int f = 0; f < 5; ++f) alone.frame(0.7f * static_cast<float>(f), 0.7f);
-    for (const uint32_t emitters : {1u, 256u}) {
+    for (const uint32_t emitters : {1u, 8u, 256u}) {   // eight: the emitters and the particles within each can both ask for helpers
         std::vector<One> all(emitters);
         for (One& o : all) make(o, kAll / emitters);
         double ms = 0;

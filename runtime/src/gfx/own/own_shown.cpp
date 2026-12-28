@@ -5,6 +5,7 @@
 #include <atomic>
 #include <mutex>
 #include <string>
+#include <utility>
 
 #include "nxrt/log.h"
 #include "nxrt/own_scene.h"

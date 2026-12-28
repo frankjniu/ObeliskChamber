@@ -15,6 +15,7 @@
 #include "nxrt/config.h"
 #include "nxrt/gfx.h"
 #include "nxrt/log.h"
+#include "nvn_gpu.h"
 #include "nvn_gpu_internal.h"
 #include "nvn_shaders.h"
 

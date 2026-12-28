@@ -10,6 +10,7 @@
 //   * [gfx] astc_gpu_cache = on: the blocks reach the cache folder, and a second texture with the same storage is served from that entry
 //     with the same blocks
 // Each case checks the validation layer (when it is installed) and the allocation count after the back end is shut down.
+#include "nxrt/os/os.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -23,6 +24,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #include <nxrt/config.h>
@@ -65,12 +67,8 @@ namespace {
 uint32_t g_next_id = 9000;
 
 void set_env(const char* name, const char* value) {
-#ifdef _WIN32
-    _putenv_s(name, value);
-#else
-    if (*value) setenv(name, value, 1);
-    else unsetenv(name);
-#endif
+    if (*value) nxrt::os::setenv_utf8(name, value);
+    else nxrt::os::unsetenv_utf8(name);
 }
 
 struct Tex {
@@ -671,6 +669,24 @@ NXTEST(encoded_blocks_reach_the_cache) {
             b.t->mem = b.mem.data();
             const uint64_t n0 = gpu_transcodes();
             gpu::run_frame_sync([&](Frame& f) { gpu::tex_ensure_current(a.t.get(), f); });
+            // nvn_astc_gpu.h: a texture the GPU is done with sooner than the render thread would be with its stand-in (1.5 ms at the
+            // measured rate) is transcoded in the frame that first uses it; a larger one on a slow GPU is queued instead and
+            // astc_gpu_pump records it over the next presents, the image holding the CPU stand-in meanwhile. Run those presents, as a
+            // game's frames would, until the transcode has landed -- otherwise this checks the cache for blocks the GPU has not made
+            // yet. On a fast GPU the first frame already did it and the loop does nothing.
+            const auto landed = [&](const Tex& x) {
+                const auto pending = [&] {
+                    std::unordered_set<const Texture*> p;
+                    gpu::astc_gpu_pending_textures(p);
+                    return p.count(x.t.get()) != 0;
+                };
+                for (int i = 0; i < 200 && pending(); ++i) {
+                    gpu::counters().presents.fetch_add(1);   // a present went by
+                    gpu::run_frame_sync([&](Frame& f) { gpu::astc_gpu_pump(f); });
+                }
+                return !pending();
+            };
+            CHECK_MSG(landed(a), "the transcode of the texture never landed");
             CHECK(read_image(*r.dev, a.t.get(), a.L, true, got_a));
             // the entry appears once the GPU has run the frame and the writer thread has written it
             size_t files = 0;
@@ -684,9 +700,16 @@ NXTEST(encoded_blocks_reach_the_cache) {
             CHECK_EQ(files, static_cast<size_t>(1));
             // the same storage under another texture: the entry serves it (no transcode), with the blocks the GPU made
             gpu::run_frame_sync([&](Frame& f) { gpu::tex_ensure_current(b.t.get(), f); });
+            CHECK_MSG(landed(b), "the second texture never landed");   // a GPU taken for a fast one transcodes again instead of reading the entry
             CHECK(read_image(*r.dev, b.t.get(), b.L, true, got_b));
             CHECK_EQ(gpu_transcodes() - n0, 2ull);   // (the counter counts every upload of transcoded data, from the cache too)
             CHECK(got_a == got_b);
+            // transcoded again, it is stored again: the entry cannot be read while it is replaced
+            for (int i = 0; i < 200 && gpu::astc_gpu_readback_for_test(); ++i) {
+                gpu::run_frame_sync([](Frame&) {});
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            CHECK_EQ(gpu::astc_gpu_readback_for_test(), 0ull);
             be::TexCaps caps;
             caps.cache_only = true;                  // an entry or nothing
             be::PreparedTexture prep;

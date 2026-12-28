@@ -12,7 +12,9 @@
 #include <thread>
 #include <vector>
 
+#include "nxrt/os/os.h"
 #include "nvn_app.h"
+#include "vulkan_driver.h"
 #include "nvn_pipeline.h"
 #include "nxrt/config.h"
 NXTEST_GROUP(gfx_nvn_prewarm)
@@ -35,7 +37,7 @@ struct TempDir {
     fs::path path;
     TempDir() {
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        path = fs::temp_directory_path() / ("nxrt_gfx_prewarm_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(stamp));
+        path = fs::temp_directory_path() / ("nxrt_gfx_prewarm_" + std::to_string(nxrt::os::process_id()) + "_" + std::to_string(stamp));
         std::error_code ec;
         fs::create_directories(path, ec);
     }
@@ -383,9 +385,10 @@ NXTEST(build_all_before_play) {
 
         nxrt::nvn::PipelineBuildResult again;
         REQUIRE(nxrt::nvn::build_pipelines(bo, &again));
-        CHECK(again.already_ready);
-        CHECK_EQ(again.todo, 0ull);
-        CHECK_EQ(again.built, 0ull);
+        const uint64_t left = gfxtest::cache_keeps_nothing(*app.dev) ? again.keys : 0;   // nothing was kept: all of them are built again
+        CHECK_EQ(again.already_ready, left == 0);
+        CHECK_EQ(again.todo, left);
+        CHECK_EQ(again.built, left);
 
         bo.force = true;
         nxrt::nvn::PipelineBuildResult forced;
