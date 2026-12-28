@@ -1457,6 +1457,7 @@ NXTEST(fading) {
     std::vector<uint8_t> px;
     const auto red = [&] {                         // of a hundred pixels
         CHECK(r.draw(s, &px));
+        if (px.empty()) return -1;
         uint32_t n = 0;
         for (size_t i = 0; i < px.size(); i += 4) n += px[i] > px[i + 1];
         return static_cast<int>(n * 100 / (px.size() / 4));
