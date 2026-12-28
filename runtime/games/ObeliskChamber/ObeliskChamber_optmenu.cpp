@@ -644,6 +644,10 @@ const Row kRows[] = {
     FN_ROW(kPageDisplay, "Camera Speed (Mouse)", "How fast the mouse turns the camera, on top of the game's own Camera Speed (Mouse). 100% is the game's own. Applies at once.",
            cam_count, [] { return cam_index("camera_speed_mouse"); }, [](int i) { cam_write("camera_speed_mouse", i); }, cam_name),
     // Graphics
+    INI_ROW(kPageGraphics, "3D Renderer", "{renderer} is our experimental renderer for 3D scenes. Restart to switch renderers. Menus and movies stay the same.",
+            "gfx", "own_renderer", "0", kRendererNames, kRendererVals, nullptr),
+    INI_ROW(kPageGraphics, "Glow", "Wide keeps the console look. Narrow uses the picture's pixels, so glows shrink at higher resolutions. Applies at once.",
+            "gfx", "own_glow_width", "console", kGlowNames, kGlowVals, apply_glow),
     FN_ROW(kPageGraphics, "Graphics Preset", "Render Scale, Shadow Resolution and Quality apply now. Reflections, Ambient Occlusion, Crowd Detail and Scenery Detail apply on restart.",
            preset_count, preset_get, preset_set, preset_name),
     INI_ROW(kPageGraphics, "Render Scale", "The 3D render size per side as a share of the output. Handheld: 540p, or half an output above 1080p. Applies at once, with a short pause.", "fefw", "render_ratio", "0",
@@ -652,7 +656,7 @@ const Row kRows[] = {
             kShadowNames, kShadowVals, rebuild_after),
     INI_ROW(kPageGraphics, "Quality", "Docked: the docked shadows and effects always. Handheld: the lighter handheld ones, for frame rate. Applies with two short pauses.", "fefw", "quality", "console",
             kQualityNames, kQualityVals, rebuild_after),
-    INI_ROW(kPageGraphics, "Reflections", "Reflections on floors and water. Reduced limits each ray to 8 steps. Applies on restart.", "fefw",
+    INI_ROW(kPageGraphics, "Reflections", "Both scene renderers show nearby reflections in water from 1.2.0. Reduced limits each ray to 8 steps. Applies on restart.", "fefw",
             "reflections", "full", kReflNames, kReflVals, nullptr),
     INI_ROW(kPageGraphics, "Ambient Occlusion", "The soft shading in corners. Off saves GPU time everywhere, with flatter lighting. Applies on restart.", "fefw",
             "ambient_occlusion", "1", kOnOffAoNames, kOnOffAoVals, nullptr),
@@ -760,6 +764,7 @@ int page_of(const Row& r) { return r.page == kPageAccess && !five_tabs() ? kPage
 int row_count(const Row& r) { return r.sec ? r.n : r.count(); }
 int row_get(const Row& r) {
     if (!r.sec) return r.get();
+    if (r.vals == kRendererVals) return config_get_bool(r.sec, r.key, false) ? 1 : 0;
     const std::string now = r.after == preset_after ? extras::dlss_preset_word(extras::dlss_preset()) : norm(ini(r.sec, r.key, r.def));
     for (int i = 0; i < r.n; ++i)
         if (norm(r.vals[i]) == now) return i;
@@ -767,7 +772,8 @@ int row_get(const Row& r) {
 }
 const char* row_blocked(const Row& r) {
     if (!r.sec) return nullptr;
-    if (r.after == preset_after && !std::strcmp(config_source(r.sec, r.key), "env"))
+    if (const char* reason = scene_setting_reason(r.key)) return reason;
+    if ((r.vals == kRendererVals || r.vals == kGlowVals || r.after == preset_after) && !std::strcmp(config_source(r.sec, r.key), "env"))
         return "Set by the environment. Change the override before starting the game.";
     return nullptr;
 }
@@ -789,7 +795,7 @@ void row_name(const Row& r, int i, char* out, size_t n) {
     if (!r.sec) r.name(i, out, n);
     else if (r.after == preset_after && i >= 0 && i < r.n && !std::strcmp(config_source(r.sec, r.key), "env"))
         std::snprintf(out, n, "%s (env)", r.names[i]);
-    else if (i >= 0 && i < r.n) std::snprintf(out, n, "%s", r.names[i]);
+    else if (i >= 0 && i < r.n) std::snprintf(out, n, "%s", r.vals == kRendererVals ? gfx::renderer_text(r.names[i]) : r.names[i]);
     else std::snprintf(out, n, "%.24s", ini(r.sec, r.key, r.def).c_str());
 }
 // One step along the row's values; false at an end without wrap (and for a row with one value).
@@ -866,7 +872,9 @@ void item_value(::Ctx* c) {
     if (!r || !base) return;
     char* text = g_value[r - kRows];
     const bool blocked = row_blocked(*r) != nullptr;
-    row_name(*r, row_get(*r), text, sizeof g_value[0]);
+    if (blocked && scene_setting_reason(r->key))
+        std::snprintf(text, sizeof g_value[0], "%s", r->vals == kGlowVals ? "Set by Game" : "Game only");
+    else row_name(*r, row_get(*r), text, sizeof g_value[0]);
     call(c, g_base + kSetText, {base, g_base + kStrTxt, ptr(text)});
     if (blocked && g_arrows_ok) call(c, g_base + kArrowsShow, {base, 0});
 }
@@ -939,6 +947,11 @@ void rows_redraw_soon() { g_rows_until = std::chrono::steady_clock::now() + std:
 void item_update(::Ctx* c) {
     const uint64_t item = c->x[0];
     pass(c, g_update_orig);
+    static const char* last_note = nullptr;
+    if (const char* note = scene_view_note(); note != last_note) {
+        last_note = note;
+        rows_redraw_soon();
+    }
     const Row* r = row_of(item);
     const auto now = std::chrono::steady_clock::now();
     if (!r || now >= g_rows_until) return;
@@ -1494,14 +1507,28 @@ void menu_help(::Ctx* c) {
     const int li = cur ? list_row(cur) : -1;
     if (!r && li < 0) return;
     const char* text = r && r->help ? r->help : kEmpty;
+    std::string dynres_help;
     if (r) {
         if (const char* reason = row_blocked(*r)) text = reason;
+        else if (r->vals == kGlowVals) {
+            if (const char* note = scene_view_note()) text = note;
+        } else if (r->key && !std::strcmp(r->key, "dynres") && res_rebuild_steps()) {
+            dynres_help = text;
+            dynres_help += own::running() ? " {renderer} rebuilds at each step, which can pause play." : " Rebuilding at each step can pause play.";
+            text = dynres_help.c_str();
+        } else if (r->vals == kRendererVals) {
+            if (const char* problem = scene_view_note()) {
+                std::snprintf(g_list_help, sizeof g_list_help, "%s Restart to apply changes.", problem);
+                text = g_list_help;
+            }
+        }
     }
     if (li >= 0) {
         g_list_help[0] = 0;
         if (g_list.help) g_list.help(li, g_list_help, sizeof g_list_help);
         text = g_list_help;
     }
+    if (r && li < 0) text = gfx::renderer_text(text);
     text = help_wrap(text);
     call(c, g_base + kSetText, {menu + kMenuLayout, g_base + kStrInfoTxt, ptr(text)});
     if (const uint64_t align = call(c, g_base + kFindAlign, {menu + kMenuLayout, g_base + kStrInfo})) call(c, g_base + kAlignUpdate, {align});
@@ -1553,7 +1580,7 @@ void reset_all() {
             if (norm(r.vals[i]) != want) continue;
             // The effective value can hide a different value on disk, even when it matches the default.
             if (row_get(r) != i || !std::strcmp(config_source(r.sec, r.key), "env"))
-                record(reset == OptionReset::SaveOnly ? quiet_write(r.sec, r.key, def) : row_set(r, i, false));
+                record(reset == OptionReset::SaveOnly ? save_option_default(r.sec, r.key, def, quiet_write) : row_set(r, i, false));
             break;
         }
     }

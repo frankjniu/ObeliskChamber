@@ -20,6 +20,10 @@ const SECTIONS = [
   {
     title: 'settings.sec.picture', tab: 'settings.tab.picture', icon: 'monitor', file: 'game',
     fields: [
+      { id: 'own_renderer', type: 'select', label: 'settings.renderer.label', sec: 'gfx', key: 'own_renderer', def: '0',
+        options: [['0', 'settings.renderer.game'], ['1', 'settings.renderer.native']], hint: 'settings.renderer.hint' },
+      { id: 'own_glow_width', type: 'select', label: 'settings.glow.label', sec: 'gfx', key: 'own_glow_width', def: 'console',
+        options: [['console', 'settings.glow.wide'], ['picture', 'settings.glow.narrow']], hint: 'settings.glow.hint' },
       // Low / Handheld / Medium / High / Ultra: render scale, shadow map size, quality and the four detail keys together (PRESETS below). Not a key of its
       // own: it shows the preset those seven hold, Custom when they hold anything else, as the F1 menu and Recomp Options do (games/ObeliskChamber/ObeliskChamber_presets.h).
       { id: 'preset', type: 'preset', label: 'settings.preset.label', hint: 'settings.preset.hint' },
@@ -212,10 +216,10 @@ const aoOn = (x) => !['0', 'false', 'off', 'no'].includes(String(x).trim().toLow
 const sameNum = (a, b) => Number(a) === Number(b);
 const sameRatio = (a, b) => String(a).trim().toLowerCase() === b || sameNum(a, b);   // a number, or the word handheld
 /** The preset the Picture fields hold now ('' = Custom). */
-const presetOf = (m) => {
+const presetOf = (m, skipReflections) => {
   const hit = PRESETS.find(([, , v]) => sameRatio(m.render_ratio, v.render_ratio) && sameNum(m.shadow_size, v.shadow_size)
     && String(m.quality).trim().toLowerCase() === v.quality
-    && DETAIL_KEYS.every((k) => String(m[k]).trim().toLowerCase() === v[k]) && aoOn(m.ambient_occlusion) === (v.ambient_occlusion === '1'));
+    && DETAIL_KEYS.every((k) => (skipReflections && k === 'reflections') || String(m[k]).trim().toLowerCase() === v[k]) && aoOn(m.ambient_occlusion) === (v.ambient_occlusion === '1'));
   return hit ? hit[0] : '';
 };
 
@@ -268,7 +272,12 @@ export async function render(el, ctx) {
 
   // ----- model: one UI value per field -----
   const READ = {
-    select: (f) => get(f, f.key, f.def),
+    select: (f) => {
+      const v = data.scene_env?.[f.id] ?? get(f, f.key, f.def);
+      if (f.id === 'own_renderer') return truthy(v) ? '1' : '0';
+      if (f.id === 'own_glow_width') return String(v).toLowerCase() === 'picture' ? 'picture' : 'console';
+      return v;
+    },
     toggle: (f) => (f.off !== undefined ? ![f.off, '0', 'false', 'no'].includes(String(get(f, f.key, f.def)).trim().toLowerCase()) : truthy(get(f, f.key, f.def))),
     size: (f) => ({ w: get(f, f.keys[0], f.def[0]), h: get(f, f.keys[1], f.def[1]) }),
     rate: (f) => (truthy(get(f, f.keys[1], '0')) ? '120' : truthy(get(f, f.keys[0], '0')) ? '60' : '30'),
@@ -310,11 +319,22 @@ export async function render(el, ctx) {
     model[f.id] = READ[f.type](f);
     orig[f.id] = JSON.stringify(model[f.id]);
   }
-  const dirtyFields = () => all.filter((f) => f.type !== 'preset' && JSON.stringify(model[f.id]) !== orig[f.id]);
+  const native = () => model.own_renderer === '1' && !data.native_hooks && (data.game_version == null || ['131072', '1.2.0'].includes(data.game_version));
+  const roomOnly = () => native() && data.game_version === '131072';
+  const nativeReason = () => t('settings.renderer.' + (data.native_hooks || 'fallback'));
+  const blocked = (f) => {
+    if (data.scene_env?.[f.id]) return t('settings.renderer.env', { name: ('NXRT_' + f.sec + '_' + f.key).toUpperCase() });
+    if (f.id === 'own_glow_width' && !native()) return model.own_renderer === '1' ? nativeReason() : t('settings.glow.game');
+    if (f.id === 'reflections' && roomOnly()) return t('settings.reflections.native');
+    return '';
+  };
+  // Keep edits to Game's reflections even if Native was selected before saving.
+  const dirtyFields = () => all.filter((f) => f.type !== 'preset' && !data.scene_env?.[f.id] && (f.id === 'reflections' || !blocked(f))
+    && JSON.stringify(model[f.id]) !== orig[f.id]);
   const monitor = monitorSize();
 
   // ----- markup -----
-  const dis = (f) => (exists[f.file] ? '' : 'disabled');
+  const dis = (f) => (exists[f.file] && !blocked(f) ? '' : 'disabled');
   const CONTROL = {
     // ['--', label] starts an option group. The output list also offers the monitor the launcher is on: marked on the entry of its size,
     // or added to the last group when the list has no such size.
@@ -342,7 +362,7 @@ export async function render(el, ctx) {
       return `<select data-f="${f.id}" ${dis(f)}>${html}</select>`;
     },
     preset: (f) => {
-      const cur = presetOf(model);
+      const cur = presetOf(model, roomOnly());
       const opts = PRESETS.map(([v, l]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${esc(t(l))}</option>`).join('');
       const custom = cur ? '' : `<option value="" selected disabled>${esc(t('settings.preset.custom'))}</option>`;
       return `<select data-f="${f.id}" ${dis(f)}>${custom}${opts}</select>`;
@@ -361,7 +381,7 @@ export async function render(el, ctx) {
   // One tab per section, as the game's Settings; the open one survives a redraw.
   let tab = Math.min(openTab, SECTIONS.length - 1);
   const step = (dir) => `<button class="step" tabindex="-1" data-step="${dir}" aria-hidden="true">${dir < 0 ? '\u00AB' : '\u00BB'}</button>`;
-  const stepped = (f) => ['select', 'rate', 'toggle', 'language', 'preset', 'exp'].includes(f.type);
+  const stepped = (f) => !blocked(f) && ['select', 'rate', 'toggle', 'language', 'preset', 'exp'].includes(f.type);
 
   // A line under a field that says what the chosen values mean together (warn: shown as a warning).
   const NOTES = {
@@ -390,7 +410,11 @@ export async function render(el, ctx) {
     },
   };
   const noteHtml = (f) => {
-    const n = f.note && NOTES[f.note] ? NOTES[f.note]() : null;
+    const reason = blocked(f);
+    const fallback = f.id === 'own_renderer' && model.own_renderer === '1' && !native();
+    const n = reason || fallback
+      ? { text: [reason, fallback && nativeReason()].filter(Boolean).join(' '), warn: fallback }
+      : NOTES[f.note]?.();
     // shown under the name as the file checks are (data-status); a warning in the warning colour
     return n ? `<span class="hint" data-status="note-${f.id}">${n.warn ? `<span class="status-warn">${esc(n.text)}</span>` : esc(n.text)}</span>` : '';
   };
@@ -564,6 +588,7 @@ export async function render(el, ctx) {
       const f = byId[input.dataset.f];
       const part = input.dataset.part;
       const onChange = async () => {
+        if (blocked(f)) return;
         const v = input.type === 'checkbox' ? input.checked : input.value;
         // The first experimental feature a player ever turns on asks first (launcher.json experimental_ack).
         if (f.type === 'exp' && v && !cfg.experimental_ack) {
@@ -590,7 +615,7 @@ export async function render(el, ctx) {
             model.render_ratio = model.sr_tier = p[2].render_ratio;
             model.shadow_size = p[2].shadow_size;
             model.quality = p[2].quality;
-            for (const k of [...DETAIL_KEYS, 'ambient_occlusion']) model[k] = p[2][k];
+            for (const k of [...DETAIL_KEYS, 'ambient_occlusion']) if (!data.scene_env?.[k]) model[k] = p[2][k];
           }
           draw();
           return;

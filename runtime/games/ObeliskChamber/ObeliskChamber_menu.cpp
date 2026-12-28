@@ -59,14 +59,11 @@
 #include "nxrt/menu_i18n.h"
 #include "nxrt/haptic.h"
 #include "nxrt/platform.h"
+#include "nxrt/own_scene.h"
 #include "nxrt/render_status.h"
 #include "play_selftest.h"   // play::exit_process (Quit game)
 #include "play_types.h"
 #include "play_ui.h"
-
-namespace nxrt::nvn::be {
-const char* dlss_upscaler_in_use();   // nvn/api_dlss_replay.cpp
-}
 
 namespace nxrt::games::ObeliskChamber {
 
@@ -126,6 +123,8 @@ void live_hitch() {   // the summary period is the thread's argument: start it a
 }
 
 constexpr IniKey kIni[] = {
+    {"gfx", "own_renderer", "0", Norm::Bool, true, "3D Renderer"},
+    {"gfx", "own_glow_width", "console", Norm::Text, false, "glow", apply_glow},
     {"fefw", "output", "console", Norm::Text, true, "output size"},
     {"fefw", "ultrawide", "auto", Norm::Text, true, "ultrawide"},
     {"fefw", "ultrawide_hud", "centre", Norm::Text, true, "ultrawide HUD"},
@@ -243,7 +242,10 @@ bool ini_env(const IniKey& k) { return std::strcmp(config_source(k.sec, k.key), 
 const std::string& ini_boot(Menu& m, const IniKey& k) {
     const std::string id = std::string(k.sec) + "." + k.key;
     auto it = m.boot_ini.find(id);
-    if (it == m.boot_ini.end()) it = m.boot_ini.emplace(id, ini_now(k)).first;
+    if (it == m.boot_ini.end()) {
+        // Recomp Options may already have changed the choice before F1 first opens.
+        it = m.boot_ini.emplace(id, id == "gfx.own_renderer" ? (own::enabled() || own::start_problem() ? "1" : "0") : ini_now(k)).first;
+    }
     return it->second;
 }
 bool ini_pending(Menu& m, const IniKey& k) { return k.restart && normalized(k, ini_now(k)) != normalized(k, ini_boot(m, k)); }
@@ -328,9 +330,12 @@ void row(Menu& m, const char* label, When when, const char* help) {
 }
 
 // Under a restart-only control: what runs until the restart.
+void running_note(const char* label) {
+    ImGui::TextColored(kOrange, tr("Applies on restart (running: %s)"), label);
+}
+
 void pending_note(bool pending, const std::string& running) {
-    if (!pending) return;
-    ImGui::TextColored(kOrange, tr("Applies on restart (running: %s)"), running.empty() ? tr("default") : tr(running.c_str()));
+    if (pending) running_note(running.empty() ? tr("default") : tr(running.c_str()));
 }
 
 // A value row that is set by an environment variable: shown, locked.
@@ -344,11 +349,11 @@ bool env_locked(const IniKey& k) {
 bool combo(Menu& m, const char* id, int* idx, const char* const* names, int n, const char* other = "Custom",
            bool other_is_text = false) {  // tr() at the sites
     bool changed = false;
-    const char* preview = *idx >= 0 && *idx < n ? tr(names[*idx]) : other_is_text ? other : tr(other);
+    const char* preview = *idx >= 0 && *idx < n ? option_label(names, *idx) : other_is_text ? other : tr(other);
     if (ImGui::BeginCombo(id, preview, ImGuiComboFlags_HeightLarge)) {
         for (int i = 0; i < n; ++i) {
             const bool sel = i == *idx;
-            if (ImGui::Selectable(tr(names[i]), sel) && !sel) {
+            if (ImGui::Selectable(option_label(names, i), sel) && !sel) {
                 *idx = i;
                 changed = true;
             }
@@ -427,6 +432,13 @@ bool button(Menu& m, const char* label, const char* help = nullptr) {
 // A ObeliskChamber.ini list row: the entries' values in `vals`, the label of the running value when it is pending.
 void ini_combo_row(Menu& m, const IniKey& k, const char* label, const char* help, const char* const* names, const char* const* vals, int n,
                    const char* other = "Custom (set in the ini)") {
+    if (const char* reason = scene_setting_reason(k.key)) {
+        row(m, label, When::Info, reason);
+        ImGui::BeginDisabled();
+        ImGui::TextWrapped("%s", tr(reason));
+        ImGui::EndDisabled();
+        return;
+    }
     row(m, label, k.restart ? When::Restart : When::Live, help);
     if (env_locked(k)) return;
     const std::string now = normalized(k, ini_now(k));
@@ -438,10 +450,10 @@ void ini_combo_row(Menu& m, const IniKey& k, const char* label, const char* help
     ImGui::PopID();
     if (k.restart && ini_pending(m, k)) {
         const std::string boot = normalized(k, ini_boot(m, k));
-        std::string running = ini_boot(m, k);
+        if (names == kRendererNames && own::start_problem()) return running_note(option_label(names, 0));
         for (int i = 0; i < n; ++i)
-            if (normalized(k, vals[i]) == boot) running = names[i];
-        pending_note(true, running);
+            if (normalized(k, vals[i]) == boot) return running_note(option_label(names, i));
+        pending_note(true, ini_boot(m, k));
     }
 }
 
@@ -758,9 +770,16 @@ void wide_notes() {
 
 void resolution_group(Menu& m) {
     section("Resolution");
-    ImGui::TextWrapped("%s", tr("Presets change render scale, shadows and quality at once. Restart for output size, Ultrawide, "
+    ImGui::TextWrapped("%s", tr("Presets change render scale, shadows and quality at once. Restart for 3D Renderer, output size, Ultrawide, "
                                 "reflections, ambient occlusion, crowd and scenery detail."));
     if (begin_rows("res")) {
+        ini_combo_row(m, *ini_key("gfx", "own_renderer"), "3D Renderer",
+                      "{renderer} is our experimental renderer for 3D scenes. Restart to switch renderers. Menus and movies stay the same.",
+                      kRendererNames, kRendererVals, 2);
+        if (const char* note = scene_view_note(); note && !own::start_problem()) ImGui::TextWrapped("%s", tr(note));
+        ini_combo_row(m, *ini_key("gfx", "own_glow_width"), "Glow",
+                      "Wide keeps the console look. Narrow uses the picture's pixels, so glows shrink at higher resolutions.",
+                      kGlowNames, kGlowVals, 2);
         preset_row(m);
         // the output: the entries, or a WxH from the ini shown as it is
         const IniKey& out = *ini_key("fefw", "output");
@@ -799,6 +818,9 @@ void resolution_group(Menu& m) {
                           "Adjusts 3D resolution in 10% steps to reach the target frame rate. Keeps a lower scale only if it helps "
                           "enough. Menus and output size stay unchanged. Requires an output size other than Console.",
                           std::array<const char*, 2>{"Off", "On"}.data(), std::array<const char*, 2>{"0", "1"}.data(), 2);
+            if (res_rebuild_steps())
+                ImGui::TextWrapped("%s", own::running() ? tr("With {renderer} each step rebuilds the render targets, which can cause a short pause.")
+                                                        : tr("Each step rebuilds the render targets, which can cause a short pause."));
             const IniKey& tk = *ini_key("nvn", "dynres_target");
             const IniKey& mk = *ini_key("nvn", "dynres_min");
             const IniKey& gk = *ini_key("nvn", "dynres_gain");
@@ -842,7 +864,7 @@ void resolution_group(Menu& m) {
         constexpr const char* kReflNames[] = {"Full", "Reduced (8 steps per ray)", "Off"};
         constexpr const char* kReflVals[] = {"full", "reduced", "off"};
         ini_combo_row(m, *ini_key("fefw", "reflections"), "Reflections",
-                      "Reflections on floors and water. Reduced limits each ray to 8 steps. Applies on restart.", kReflNames, kReflVals, 3);
+                      "Both scene renderers show nearby reflections in water from 1.2.0. Reduced limits each ray to 8 steps. Applies on restart.", kReflNames, kReflVals, 3);
         constexpr const char* kOnOff[] = {"On", "Off"};
         constexpr const char* kOnOffVals[] = {"1", "0"};
         ini_combo_row(m, *ini_key("fefw", "ambient_occlusion"), "Ambient occlusion",
@@ -870,13 +892,31 @@ void resolution_group(Menu& m) {
     } else if (next.render_w > 0) {
         ImGui::TextDisabled(tr("Fixed render size: %d x %d. Console output is 16:9."), next.render_w, next.render_h);
     }
+    if (next.mismatch && config_get_bool("gfx", "own_renderer", false) && !own::refused_for_good()) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(kOrange, "%s", tr("These aspect ratios differ by over 2%. Game will draw this scene instead of {renderer}."));
+        const IniKey& fixed = *ini_key("fefw", "render");
+        if (!ini_now(fixed).empty())
+            ImGui::TextWrapped("%s", ini_env(fixed) ? tr("Remove NXRT_FEFW_RENDER and restart to use Render scale.")
+                                                   : tr("Choose Clear beside Fixed render size ([fefw] render) to use Render scale."));
+        ImGui::PopTextWrapPos();
+    }
     const WideInfo wi = wide_info();
     if (wi.active)
         ImGui::TextDisabled(tr("Ultrawide now: %d x %d, %.2fx a 16:9 picture's width; UI in the centred %d x %d"), wi.out_w, wi.out_h,
                             static_cast<double>(wi.k), static_cast<int>(std::lround(wi.out_h * 16.0 / 9.0)), wi.out_h);
 }
 
-void upscaler_group(Menu& m) {
+const char* picture_name(render_status::Picture p) {
+    switch (p) {
+        case render_status::Picture::Native: return "{renderer} renderer";
+        case render_status::Picture::Split: return "Split ({renderer} half)";
+        case render_status::Picture::None: return "No scene";
+        default: return "Game renderer";
+    }
+}
+
+void upscaler_group(Menu& m, const render_status::Snapshot& s) {
     section("Upscaler and frame generation");
     if (begin_rows("ups")) {
         const IniKey& up = *ini_key("dlss", "upscaler");
@@ -914,7 +954,7 @@ void upscaler_group(Menu& m) {
                           "stay sharp. First use needs a restart and rebuilds shader pipelines. Later changes apply immediately.",
                           std::array<const char*, 4>{"Off (every pixel)", "2x1 (half, horizontal)", "1x2 (half, vertical)", "2x2 (quarter)"}.data(),
                           std::array<const char*, 4>{"off", "scene:2x1", "scene:1x2", "scene:2x2"}.data(), 4, "Custom rules (set in the ini)");
-            if (!ini_env(sk)) nxrt::nvn::backend_set_shading_rate(lower(ini_now(sk)).c_str());
+            if (!scene_setting_reason(sk.key) && !ini_env(sk)) nxrt::nvn::backend_set_shading_rate(lower(ini_now(sk)).c_str());
         }
         if (u == "fsr3")
             ini_combo_row(m, *ini_key("dlss", "sharpness"), "FSR 3 sharpening", nullptr,
@@ -943,8 +983,10 @@ void upscaler_group(Menu& m) {
         }
         end_rows();
     }
-    const char* in_use = nvn::be::dlss_upscaler_in_use();
-    ImGui::TextDisabled(tr("Running: %s; frame generation %s."), in_use ? in_use : tr("no DLSS call yet"),
+    const char* in_use = !s.seen ? tr("no new upscaling")
+                         : s.actual == render_status::Backend::Unknown ? tr("no upscaler")
+                                                                       : tr(render_status::backend_name(s.actual));
+    ImGui::TextDisabled(tr("Running: %s, %s. Frame generation %s."), tr(picture_name(s.picture)), in_use,
                         extras::framegen_vsync_paused() ? tr("paused: vsync is on and the display is under twice the game's frame rate")
                         : extras::framegen_running()    ? tr("on")
                         : extras::framegen_requested()  ? tr("asked for, not running (see the log)")
@@ -1086,9 +1128,8 @@ const char* live_tier_name(int percent) {
 }
 
 // Graphics > Live render state (render_status.h): what ran, at which sizes, and whether frame generation really inserts frames. Read only:
-// no row writes anything, and the snapshot is a plain copy taken here (the render thread publishes at most four times a second).
-void live_status_group() {
-    const render_status::Snapshot s = render_status::snapshot();
+// both readouts use the same snapshot, even if a new scene arrives while the page is open.
+void live_status_group(const render_status::Snapshot& s) {
     // The same numbers in the log, once a second, while the page is open: what the rows say can be checked against the render thread's own
     // lines (nvn.dlss: network 2: first evaluation ...) without a screenshot.
     if (nxrt::log_enabled(nxrt::LogLevel::Debug)) {
@@ -1097,30 +1138,39 @@ void live_status_group() {
         if (!last || now - last >= 1000000000ull) {
             last = now;
             NXLOG_D(kTag,
-                    "live render state: seen %d, upscaler %s -> %s (fallback %d)%s%s, render %dx%d -> %dx%d (%d%%), screen %dx%d, "
+                    "live render state: %s (%s), seen %d, upscaler %s -> %s (fallback %d)%s%s, render %dx%d -> %dx%d (%d%%), screen %dx%d, "
                     "frame generation %s (dlss %d, fsr3 %d), pause %s, status %u, %u game frames, %u shown, %u generated (%.1f -> %.1f fps), measured %d",
-                    s.seen ? 1 : 0, render_status::backend_name(s.configured), render_status::backend_name(s.actual), s.fallback ? 1 : 0,
+                    gfx::renderer_text(picture_name(s.picture)), gfx::renderer_text(*s.detail ? s.detail : s.why), s.seen ? 1 : 0,
+                    render_status::backend_name(s.configured), render_status::backend_name(s.actual), s.fallback ? 1 : 0,
                     s.reason[0] ? ", reason: " : "", s.reason, s.render_w, s.render_h, s.output_w, s.output_h, s.percent, s.screen_w, s.screen_h,
                     render_status::framegen_name(s.fg), s.fg_dlss ? 1 : 0, s.fg_ffx ? 1 : 0, render_status::pause_name(s.pause), s.status,
                     s.game_frames, s.shown_frames, s.generated, s.game_fps, s.shown_fps, s.measured ? 1 : 0);
         }
     }
     section("Live render state");
-    if (!s.seen && s.fg == render_status::FrameGen::Unknown) {
+    if (!s.screen_w && !s.seen && s.fg == render_status::FrameGen::Unknown) {
         ImGui::TextDisabled("%s", tr("Nothing has been rendered yet."));
         return;
     }
+    ImGui::Text(tr("Scene: %s"), tr(picture_name(s.picture)));
+    if (*s.why) ImGui::TextWrapped("%s", tr(s.why));
     if (s.seen) {
         // The backend that really ran, and the one the configuration asked for when they differ.
-        if (s.fallback)
+        if (s.actual == render_status::Backend::Unknown)
+            ImGui::TextUnformatted(tr("No upscaler ran on this scene."));
+        else if (s.fallback)
             ImGui::Text(tr("Upscaler: %s -> %s (fell back)"), tr(render_status::backend_name(s.configured)),
                         tr(render_status::backend_name(s.actual)));
         else
             ImGui::Text(tr("Upscaler: %s (%s)"), tr(render_status::backend_name(s.actual)),
                         s.configured == render_status::Backend::Auto ? tr("chosen by Auto") : tr("as configured"));
-        if (s.fallback && s.reason[0]) ImGui::TextWrapped("%s", s.reason);
+        if (s.failed_native != render_status::Backend::Unknown)
+            ImGui::TextWrapped(tr("%s could not run on the {renderer} scene."), tr(render_status::backend_name(s.failed_native)));
+        else if (s.fallback && s.reason[0]) ImGui::TextWrapped("%s", s.reason);
         // The pass's own extents: the input it upscaled and the output it wrote.
-        if (s.output_w > 0)
+        if (s.output_w > 0 && s.actual == render_status::Backend::Unknown)
+            ImGui::Text(tr("Render %d x %d -> %d x %d (%d%%)"), s.render_w, s.render_h, s.output_w, s.output_h, s.percent);
+        else if (s.output_w > 0)
             ImGui::Text(tr("Render %d x %d -> %d x %d (%d%%, %s)"), s.render_w, s.render_h, s.output_w, s.output_h, s.percent,
                         tr(live_tier_name(s.percent)));
         if (s.screen_w > 0 && (s.screen_w != s.output_w || s.screen_h != s.output_h))
@@ -1146,8 +1196,9 @@ void live_status_group() {
 
 void graphics_page(UiHost& host, Menu& m) {
     resolution_group(m);
-    upscaler_group(m);
-    live_status_group();
+    const auto live = render_status::live_snapshot();
+    upscaler_group(m, live);
+    live_status_group(live);
     hdr_group(host, m);
     picture_group(host, m);
 }
@@ -2076,7 +2127,7 @@ void draw_footer_for_tests(const char* help, const char* notice) {
 
 void menu_ask_quit() { g_quit_asked_ms.store(now_ms(), std::memory_order_release); }
 
-void draw_upscaler_for_tests() { upscaler_group(menu()); }
+void draw_upscaler_for_tests() { upscaler_group(menu(), render_status::live_snapshot()); }
 
 // Either menu can edit a restart-only setting before the other has opened.
 void menu_remember_start(play::UiHost& host) {
