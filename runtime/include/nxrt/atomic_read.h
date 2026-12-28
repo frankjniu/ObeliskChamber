@@ -13,12 +13,18 @@
 #define NXRT_ATOMIC_TARGET
 #endif
 
+#ifdef _MSC_VER
+#define NXRT_FORCEINLINE __forceinline
+#else
+#define NXRT_FORCEINLINE inline __attribute__((always_inline))
+#endif
+
 namespace nxrt {
 // clang-cl can outline even a single word load and pass its order at run time.
 // Keep the order constant at the instruction. Each use must still perform
 // the actual ordered load, including the guard and epoch probes.
 template<std::memory_order order = std::memory_order_seq_cst, class T>
-[[nodiscard]] __forceinline T atomic_read(const std::atomic<T>& value) noexcept {
+[[nodiscard]] NXRT_FORCEINLINE T atomic_read(const std::atomic<T>& value) noexcept {
     static_assert(std::is_unsigned_v<T> || std::is_enum_v<T>);
     static_assert(order == std::memory_order_seq_cst || order == std::memory_order_acquire ||
                   order == std::memory_order_relaxed);

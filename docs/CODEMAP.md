@@ -159,7 +159,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## runtime/include/nxrt
 
 - `abi.h` (30) The generated-code ABI as the runtime sees it.
-- `atomic_read.h` (46)
+- `atomic_read.h` (52)
 - `audio_post.h` (63) Player output processing on the final mix, after the game's own DSP and the master volume: night mode (less dynamic range), headphone crossfeed, left/right balance, speaker leve...
 - `audio_sink.h` (192) Host audio output for the audio services (S3c).
 - `boot_gpu.h` (15) [boot] gpu_thread (C1, a shorter start): the graphics device, the renderer and the NVN back end are made on their own thread while the main thread loads and links the game's mod...
@@ -249,7 +249,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `tt_inputfile.h` (58) Input trace file (S5): the per-frame pad state of a run, recorded from a live session or written by a scripted run, replayed frame for frame.
 - `tt_script.h` (183) Scripted-run DSL (S5): text format, parser and step list.
 - `video_codec.h` (47) Host implementation of the Switch 2 SDK's hardware video decoders (nn::codec Vp9Decoder / Vp8Decoder, the decoder image pools) and of the sync objects their output is fenced wit...
-- `write_watch.h` (136) Page write tracking of guest memory (S38).
+- `write_watch.h` (135) Page write tracking of guest memory (S38).
 
 ## runtime/include/nxrt/os
 
@@ -650,10 +650,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `svc.cpp` (311) SVC table and dispatcher (see include/nxrt/svc.h).
 - `svc_info.cpp` (303) Info SVCs (include/nxrt/svc.h): GetInfo 0x29, GetSystemInfo 0x6F, GetResourceLimitLimitValue 0x30, GetResourceLimitCurrentValue 0x31, GetResourceLimitPeakValue 0x37, GetProcessI...
 - `svc_ipc.cpp` (40) IPC SVCs: ConnectToNamedPort (0x1F), SendSyncRequest (0x21), SendSyncRequestWithUserBuffer (0x22).
-- `svc_memory.cpp` (893) Memory SVC group (include/nxrt/svc.h): heap, MapMemory/UnmapMemory, QueryMemory, permission and attribute calls, shared, transfer and physical memory views in the alias region.
+- `svc_memory.cpp` (910) Memory SVC group (include/nxrt/svc.h): heap, MapMemory/UnmapMemory, QueryMemory, permission and attribute calls, shared, transfer and physical memory views in the alias region.
 - `svc_thread.cpp` (280) Thread, event, synchronisation, time and diagnostic SVCs.
 - `thread.cpp` (362) Guest threads: one host thread per guest thread (CreateThread on Windows, pthreads on Linux), a TLS region per thread (TPIDRRO_EL0) and a static TLS block (TPIDR_EL0).
-- `thread_diag.cpp` (217) [kernel] thread_log (diagnostic, off by default): how a game sizes its thread pools.
+- `thread_diag.cpp` (216) [kernel] thread_log (diagnostic, off by default): how a game sizes its thread pools.
 - `time.cpp` (73) System tick and high-resolution sleep. Pattern from smo-recomp runtime/os/os_threads.c sleep_ns and SuperMarioWonderRecomp kernel.cpp system_tick.
 
 ## runtime/src/loader
@@ -672,13 +672,14 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## runtime/src/mem
 
-- `memory.cpp` (1301) Guest address space on the host (layout and contract: include/nxrt/memory.h).
-- `unmapped.cpp` (729) Reads (and writes) of guest addresses nothing is mapped at: [memory] unmapped_access = zero (default) answers them the way the yuzu family of emulators (yuzu, Eden, Citron, Suyu...
-- `write_watch.cpp` (1085) Page write tracking by page protection (include/nxrt/write_watch.h).
+- `memory.cpp` (1345) Guest address space on the host (layout and contract: include/nxrt/memory.h).
+- `unmapped.cpp` (875) Reads (and writes) of guest addresses nothing is mapped at: [memory] unmapped_access = zero (default) answers them the way the yuzu family of emulators (yuzu, Eden, Citron, Suyu...
+- `write_watch.cpp` (1300) Page write tracking by page protection (include/nxrt/write_watch.h).
 
 ## runtime/src/os
 
 - `sync.cpp` (586) Guest-address keyed sync objects. Contract and design: include/nxrt/sync.h.
+- `vm_inline.h` (102) Inline the Windows page operations used by the heap and the write tracker.
 
 ## runtime/src/os/posix
 
@@ -691,6 +692,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `spawn.cpp` (168) nxrt::os child processes on Linux: fork + execve.
 - `thread.cpp` (451) nxrt::os threads on Linux: pthreads with an explicit stack size, names through pthread_setname_np (15 characters), priorities as nice values on the thread's kernel tid (setprior...
 - `time.cpp` (39) nxrt::os time on Linux: CLOCK_MONOTONIC in nanoseconds (frequency 1e9) and clock_nanosleep(TIMER_ABSTIME) for deadline sleeps.
+- `vm.cpp` (236) nxrt::os virtual memory on Linux. A reservation is an anonymous PROT_NONE MAP_NORESERVE mapping placed with MAP_FIXED_NOREPLACE (never replaces a mapping);
 
 ## runtime/src/os/win
 
@@ -702,6 +704,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `spawn.cpp` (139) nxrt::os child processes on Windows: CreateProcessW with one quoted command line.
 - `thread.cpp` (208) nxrt::os threads on Windows: CreateThread with a stack *reservation* (STACK_SIZE_PARAM_IS_A_RESERVATION, as kernel/thread.cpp does), SetThreadPriority with the THREAD_PRIORITY_*...
 - `time.cpp` (52) nxrt::os time on Windows: QueryPerformanceCounter ticks, and a sleep to a deadline on a per-thread high-resolution waitable timer (CreateWaitableTimerExW CREATE_WAITABLE_TIMER_H...
+- `vm.cpp` (85) nxrt::os virtual memory on Windows: VirtualAlloc/VirtualFree/VirtualProtect/VirtualQuery and file-mapping sections, with the flags memory.cpp uses today (MEM_RESERVE + PAGE_NOAC...
 - `win_util.h` (52) Windows-only helpers of the nxrt::os implementation: UTF-8 <-> UTF-16 and the nxrt::os::Prot mapping.
 
 ## runtime/src/services

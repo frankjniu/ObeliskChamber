@@ -85,7 +85,6 @@ public:
     ImportFreeze& operator=(const ImportFreeze&) = delete;
 private:
     int slot_ = -1;
-    std::vector<std::pair<uint64_t, uint64_t>> runs_;   // the runs made read-only here, made read-write again at the end
 };
 // Any thread: the operating system is about to read [p, p + n) (WriteFile from guest memory): guarded pages in the range are made
 // current by the guard handler and become readable. Armed pages stay armed. Cheap when no region exists.
