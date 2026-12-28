@@ -187,7 +187,8 @@ if(NXRT_BUILD_TESTS)
         target_compile_definitions(nxrt_gfx_tests PRIVATE NXRT_HAVE_BC7_REF=1)
     endif()
     if(WIN32)
-        target_link_options(nxrt_gfx_tests PRIVATE /MAP /STACK:8388608 /DEBUG)
+        # HIGHENTROPYVA:NO as in the game and nxrt_tests: Windows then puts nothing where the guest ranges go, which some of these tests reserve
+        target_link_options(nxrt_gfx_tests PRIVATE /MAP /STACK:8388608 /HIGHENTROPYVA:NO /DEBUG)
     else()
         # Linux: -no-pie keeps static data and the brk heap below 39 bits (tests/test_main.cpp explains why); -rdynamic as for nxrt_tests.
         target_link_options(nxrt_gfx_tests PRIVATE -no-pie -rdynamic)

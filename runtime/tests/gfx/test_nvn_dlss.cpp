@@ -552,6 +552,15 @@ NXTEST(packed_hdr_output_preserves_the_border) {
     App::Opts o;
     o.width = o.height = 64;
     REQUIRE(app.init(o));
+#ifdef _WIN32
+    // Only the Linux build draws the result where the driver cannot blit to this format. The driver of a real card can (seen on NVIDIA); lavapipe cannot.
+    VkFormatProperties fp = {};
+    vkGetPhysicalDeviceFormatProperties(app.dev->physical(), VK_FORMAT_B10G11R11_UFLOAT_PACK32, &fp);
+    if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT)) {
+        nxtest::skip("this driver cannot blit to R11G11B10F");
+        return;
+    }
+#endif
     Pass ps(app, 32, 18, 64, 36, NVN_FORMAT_R11G11B10F, 80, 48);
     REQUIRE(ps.ok());
     REQUIRE(ps.init(0));

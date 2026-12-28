@@ -111,8 +111,8 @@ printf 'hash\tgroup\tstage\tstages_using\tstatus\nfixture\tg\tvs\t1\tunsupported
     assert (data / "mods/Mixed/romfs/data").read_text() == "keep"
     shutil.move(data / "mods/Mixed", root / "Mixed")
     game = data / "ObeliskChamber"
-    shutil.copy2("/bin/sleep", game)
-    with subprocess.Popen([game, "120"]) as child:
+    shutil.copy2("/bin/sh", game)   # not sleep: where the coreutils are one program, a copy under another name does nothing
+    with subprocess.Popen([game, "-c", "read line"], stdin=subprocess.PIPE) as child:
         try:
             assert "game is running" in run(*setup, ok=False)
         finally:
