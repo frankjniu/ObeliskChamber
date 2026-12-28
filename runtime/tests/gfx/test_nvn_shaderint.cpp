@@ -1478,6 +1478,11 @@ NXTEST(our_picture_leaves_compute_results_where_they_are) {
     o.width = kW;
     o.height = kH;
     REQUIRE_WHY(app.init(o), app.error.c_str());
+    const VkPhysicalDeviceType type = app.dev->properties().deviceType;
+    if (type == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU || type == VK_PHYSICAL_DEVICE_TYPE_CPU) {
+        nxtest::skip("no pool copies on a device that shares the system's memory (nvn_mirror_cap.h)");
+        return;
+    }
     auto& api = app.api;
     App::ShaderBlob cs = blob(push_cs_block(), "compute");
     auto push = nvn2_proc<PushFn>("nvnCommandBufferPushComputeConstants");
