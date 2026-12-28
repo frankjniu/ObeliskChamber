@@ -368,6 +368,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `win_display.cpp` (204) Windows display HDR query (win_display.cpp), see win_display.h.
 - `win_display.h` (24) Windows display HDR query (win_display.h): whether the monitor under a window has Windows HDR (advanced colour) on, and its luminance numbers.
 
+## runtime/src/gfx/native
+
+- `pipeline_lifecycle.h` (29) Clearing the lists of shader variants: a module is destroyed only by the list that made it (nvn_pipeline.cpp).
+
 ## runtime/src/gfx/nvn
 
 - `api_blend_color.cpp` (237) NVNblendState, NVNcolorState and NVNchannelMaskState: plain data in the guest object (8, 4 and 4 bytes).
@@ -421,7 +425,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_mask_clear.h` (67) Masked colour clear of the NVN-on-Vulkan back end (src/gfx/nvn/nvn_mask_clear.cpp).
 - `nvn_mirror_cap.h` (36) S38: how much video memory the device-local pool copies ([nvn] pool_mirror) may take.
 - `nvn_objects.cpp` (183) Guest/host object binding and the memory pool registry (GPU address -> pool).
-- `nvn_pipeline.cpp` (2382) Pipeline layouts, shader modules and pipelines (see nvn_pipeline.h).
+- `nvn_pipeline.cpp` (2379) Pipeline layouts, shader modules and pipelines (see nvn_pipeline.h).
 - `nvn_pipeline.h` (324) Pipeline layouts and pipelines of the NVN back end (render thread only).
 - `nvn_pipeline_stats.cpp` (154) [nvn] pipeline_stats: the driver's statistics of chosen pipelines next to the console's register counts (nvn_pipeline_stats.h).
 - `nvn_pipeline_stats.h` (34) [nvn] pipeline_stats (measurement, default empty): what the driver's compiler made of chosen shaders.
