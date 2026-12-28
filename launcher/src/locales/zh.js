@@ -237,6 +237,8 @@ export const zh = {
     'settings.tab.input': '文件',
     'settings.tab.launcher': '启动器',
     'settings.tab.experimental': '实验性',
+    'settings.nintendoButtons.label': '任天堂按键布局',
+    'settings.nintendoButtons.hint': '仅在启动器中使用右侧的 A 键确认、下方的 B 键返回，X 键在上方，Y 键在左侧。保存后生效。',
     'settings.gameArt.label': '启动器使用游戏素材',
     'settings.gameArt.hint': '用你自己游戏文件里的菜单素材绘制启动器（不会复制任何文件，启动器启动时读取）。下次启动时生效。',
     'settings.discard': '不保存更改就离开吗？',

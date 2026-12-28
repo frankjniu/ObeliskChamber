@@ -1,4 +1,5 @@
 import { api, esc, icon, refreshIcons, toast, errText } from '../util.js';
+import { setNintendoButtons } from '../menu.js';
 import { t, getLang, listLangs, setLang } from '../i18n.js';
 import { fileDetail } from '../rusttext.js';
 import { FEATURES, valueOf, valueOn, isOn, textOf } from '../experimental.js';
@@ -174,6 +175,7 @@ const SECTIONS = [
       { id: 'save_backups', type: 'toggle', label: 'settings.saveBackups.label', sec: '', key: 'save_backups', def: '1', hint: 'settings.saveBackups.hint' },
       // S1: Play first runs ObeliskChamber.exe --build-pipelines when a build is due (launcher/src-tauri/src/pipelines.rs). Off unless ticked.
       { id: 'build_pipelines', type: 'toggle', label: 'settings.buildPipelines.label', sec: '', key: 'build_pipelines', def: '0', hint: 'settings.buildPipelines.hint' },
+      { id: 'nintendo_buttons', type: 'toggle', label: 'settings.nintendoButtons.label', sec: '', key: 'nintendo_buttons', def: '0', hint: 'settings.nintendoButtons.hint' },
       // The launcher drawn with the game's own menu art, read from the dump at start (src/gameart.js). Read once, when the launcher starts.
       { id: 'game_art', type: 'toggle', label: 'settings.gameArt.label', sec: '', key: 'game_art', def: '0', hint: 'settings.gameArt.hint' },
       // The Mods page's Browse tab (pages/mods.js, src-tauri/src/mod_browse.rs): off unless ticked; the featured list is the player's own choice.
@@ -261,7 +263,7 @@ export async function render(el, ctx) {
   if (ctx.tab === 'experimental' && EXP_TAB >= 0) openTab = EXP_TAB;   // the Play page's "experimental features on" chip
   let showAll = false;   // rows meant for another GPU vendor can be ticked too
   const data = await api('read_settings').catch(() => ({ game_dir: '', game: {}, controls: {}, controls_exists: false }));
-  const files = { game: data.game, controls: data.controls, config: { repo_dir: cfg.repo_dir, game_dir: cfg.game_dir, jobs: String(cfg.jobs || 0), minimize_on_play: cfg.minimize_on_play ? '1' : '0', build_pipelines: cfg.build_pipelines ? '1' : '0', game_art: cfg.game_art ? '1' : '0', runner: cfg.runner || '', mods_browse: cfg.mods_browse ? '1' : '0', mods_registry: cfg.mods_registry || '', save_backups: cfg.no_save_backups ? '0' : '1' } };
+  const files = { game: data.game, controls: data.controls, config: { repo_dir: cfg.repo_dir, game_dir: cfg.game_dir, jobs: String(cfg.jobs || 0), minimize_on_play: cfg.minimize_on_play ? '1' : '0', build_pipelines: cfg.build_pipelines ? '1' : '0', nintendo_buttons: cfg.nintendo_buttons ? '1' : '0', game_art: cfg.game_art ? '1' : '0', runner: cfg.runner || '', mods_browse: cfg.mods_browse ? '1' : '0', mods_registry: cfg.mods_registry || '', save_backups: cfg.no_save_backups ? '0' : '1' } };
   const exists = { game: true, controls: data.controls_exists, config: true };
   const keyOf = (f, k) => (f.file === 'config' ? k : `${f.sec}.${k}`);
   const get = (f, k, def) => files[f.file][keyOf(f, k)] ?? def;
@@ -683,7 +685,7 @@ export async function render(el, ctx) {
         if (f.file === 'config' && key === 'save_backups') {
           cfgNew.no_save_backups = value !== '1'; // stored inverted, so a launcher.json without it makes backups
         } else if (f.file === 'config') {
-          cfgNew[key] = key === 'minimize_on_play' || key === 'game_art' || key === 'build_pipelines' || key === 'mods_browse' ? value === '1' : key === 'jobs' ? parseInt(value, 10) || 0 : key === 'runner' || key === 'mods_registry' ? String(value).trim() : fwd(value);
+          cfgNew[key] = key === 'minimize_on_play' || key === 'nintendo_buttons' || key === 'game_art' || key === 'build_pipelines' || key === 'mods_browse' ? value === '1' : key === 'jobs' ? parseInt(value, 10) || 0 : key === 'runner' || key === 'mods_registry' ? String(value).trim() : fwd(value);
         } else if (value === null) {
           edits.push({ file: f.file, section: sec, key, value: '', remove: true });   // an experimental feature turned off
         } else {
@@ -694,6 +696,7 @@ export async function render(el, ctx) {
     try {
       if (edits.length) await api('write_settings', { edits });
       if (JSON.stringify(cfgNew) !== JSON.stringify(cfg)) await api('save_config', { config: cfgNew });
+      setNintendoButtons(cfgNew.nintendo_buttons);
       toast(t('common.settingsSaved'), 'ok');
       ctx.go('settings');
     } catch (e) {

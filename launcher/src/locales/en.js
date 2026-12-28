@@ -239,6 +239,8 @@ export const en = {
     'settings.tab.input': 'Files',
     'settings.tab.launcher': 'Launcher',
     'settings.tab.experimental': 'Experimental',
+    'settings.nintendoButtons.label': 'Nintendo button layout',
+    'settings.nintendoButtons.hint': 'In the launcher only, use A on the right to confirm and B at the bottom to go back. X is at the top and Y on the left. Applies when you save.',
     'settings.gameArt.label': "Use the game's assets for the launcher",
     'settings.gameArt.hint': "Draws the launcher with the menu art from your own game files (nothing is copied; it is read when the launcher starts). Applies at the next launch.",
     'settings.discard': 'Leave without saving your changes?',
