@@ -12,6 +12,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -44,8 +45,8 @@ bool apply_ips_all_or_nothing(const std::vector<uint8_t>& ips, std::vector<uint8
 class RomfsExt {
 public:
     explicit RomfsExt(bool exact = false) : exact_(exact) {}
-    // Reads one mod's romfs_ext/ folder. -> (stubs, patches) found in it.
-    std::pair<size_t, size_t> add(const std::string& host_dir, const std::string& mod);
+    // Publish the stubs and patches of one whole folder. A failed scan leaves earlier mods intact.
+    std::optional<std::pair<size_t, size_t>> add(const std::string& host_dir, const std::string& mod);
     bool empty() const { return stubs_.empty() && ips_.empty(); }
     bool removed(const std::string& path, bool is_dir) const;
     bool has_ips(const std::string& path) const;
@@ -70,8 +71,17 @@ private:
 // again by build(). Each tree is taken once (a later build reads the folder again). Folders that are not there, and .nup packages, are
 // left out. Call once; later calls are ignored.
 void romfs_prescan(const std::vector<std::string>& folders);
+// Check a missing update against the startup tree without consuming it. Unknown counts are checked at mount.
+bool romfs_base_short(const std::string& base, int64_t want);
 // Folders romfs_prescan read that build() has taken (tests).
 uint32_t romfs_prescan_taken();
+
+// One mod's data. Commit its stubs and patches only once both file layers have merged successfully.
+struct RomfsOverlay {
+    std::string full, lite, name;
+    std::function<bool()> commit_ext;
+    bool* required_failed = nullptr;   // set on a missing, unreadable or empty required layer, distinct from a base failure
+};
 
 class RomfsImage {
 public:
@@ -82,9 +92,9 @@ public:
     // folder does not exist or an entry cannot be described. Replaces an earlier build.
     // `overlays` are host folders laid over the tree in order (RomFS mods, LayeredFS style; a later one wins): a file at the same path
     // replaces the game's, a new path is added. Names match the game's ignoring ASCII case and keep the game's spelling. An overlay that
-    // cannot be read is skipped with a warning; it never fails the build.
+    // cannot be read is skipped with a warning unless required_failed is supplied, in which case the build fails.
     // `edits` (optional) is applied to the merged tree, so an edit sees a mod's replacement of a file, not the game's original.
-    bool build(const std::string& host_dir, std::string* err = nullptr, const std::vector<std::string>& overlays = {},
+    bool build(const std::string& host_dir, std::string* err = nullptr, const std::vector<RomfsOverlay>& overlays = {},
                const RomfsEdits* edits = nullptr);
     bool built() const;
     uint64_t size() const;                                  // total image size in bytes

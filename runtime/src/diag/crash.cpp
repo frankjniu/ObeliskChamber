@@ -73,6 +73,7 @@ void* g_user = nullptr;
 std::atomic<DWORD> g_handler_tid{0};           // the thread whose report is being written; 0 = none
 std::atomic<bool> g_overflow_reported{false};   // the vectored handler already reported this stack overflow
 std::atomic<uint32_t> g_reports{0};
+std::atomic<const char*> g_mod_run{nullptr};
 
 // Stack overflow: the faulting thread has no stack left, so its record and context are copied into these statics and a
 // helper thread builds the report from them.
@@ -290,6 +291,7 @@ std::string build_report(const EXCEPTION_RECORD* rec, const CONTEXT* cx, DWORD t
                 static_cast<unsigned long>(tid));
     }
     appendf(out, "  in %s\n", symbols_describe(rip).c_str());
+    if (const char* run = g_mod_run.load()) appendf(out, "Mod run: %s\n", run);
     if (*app_build()) appendf(out, "  build: %s\n", app_build());
     if (rec->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && rec->NumberParameters >= 2) {
         const ULONG_PTR kind = rec->ExceptionInformation[0];
@@ -690,6 +692,8 @@ std::string crash_build_report(void* exception_pointers) {
 }
 
 std::string crash_report_path() { return g_path_given ? g_path : default_report_path(); }
+
+void crash_set_mod_run(const char* token) { g_mod_run.store(token); }
 
 void crash_set_hint(const char* text) {
     std::lock_guard<std::mutex> lk(g_install_mu);

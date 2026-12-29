@@ -39,6 +39,7 @@
 #include "nxrt/config.h"
 #include "nxrt/diag.h"
 #include "nxrt/gauge.h"
+#include "nxrt/host_device.h"
 #include "nxrt/log.h"
 #include "nxrt/services_api.h"
 #include "services_internal.h"
@@ -76,6 +77,7 @@ struct FsState {
     std::mutex mu;
     std::shared_ptr<fs::RomfsImage> rom;
     bool rom_failed = false;
+    void (*update_dialog)(const std::string&) = nullptr;
     std::map<uint64_t, std::shared_ptr<fs::RomfsImage>> aoc_rom;   // add-on content data id -> its RomFS image
     std::map<std::string, std::weak_ptr<Volume>> saves;   // key -> open volume (one at a time per save)
     std::map<uint64_t, std::string> ids;                  // SaveDataId -> key, for the commands that name a save by id
@@ -561,17 +563,21 @@ void log_exefs_patches(const RomfsMod& m, const std::map<std::string, std::pair<
 // romfslite/ (Eden lays romfs, then romfslite, first layer wins: file_sys/patch_manager.cpp ApplyLayeredFS); the later overlay
 // replaces, so romfslite goes first. romfs_ext/ is added in the same order, so of two .ips for one file the one of the mod whose files
 // win is used, as Eden's layered romfs_ext folder does.
-std::shared_ptr<fs::RomfsExt> lay_mods(const std::vector<RomfsMod>& mods, std::vector<std::string>& overlays) {
+std::shared_ptr<fs::RomfsExt> lay_mods(const std::vector<RomfsMod>& mods, std::vector<fs::RomfsOverlay>& overlays) {
     std::string case_mode = config_get_str("fs", "mod_name_case", "ignore");
     for (char& c : case_mode) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    auto ext = std::make_shared<fs::RomfsExt>(case_mode == "exact");
+    std::shared_ptr<fs::RomfsExt> ext;
     for (const RomfsMod& m : mods) {
-        if (!m.romfslite.empty()) overlays.push_back(m.romfslite);
-        if (!m.romfs.empty()) overlays.push_back(m.romfs);
+        overlays.push_back({m.romfs, m.romfslite, m.name});
         if (!m.romfs_ext.empty()) {
-            const auto n = ext->add(m.romfs_ext, m.name);
-            NXLOG_I("mods", "%s: romfs_ext from %s: %zu stub(s) removing files or folders, %zu .ips patch(es) of files", m.name.c_str(),
-                    m.romfs_ext.c_str(), n.first, n.second);
+            if (!ext) ext = std::make_shared<fs::RomfsExt>(case_mode == "exact");
+            overlays.back().commit_ext = [ext, path = m.romfs_ext, name = m.name] {
+                const auto n = ext->add(path, name);
+                if (!n) return false;
+                NXLOG_I("mods", "%s: romfs_ext from %s: %zu stub(s) removing files or folders, %zu .ips patch(es) of files",
+                        name.c_str(), path.c_str(), n->first, n->second);
+                return true;
+            };
         }
     }
     return ext;
@@ -597,7 +603,7 @@ std::shared_ptr<fs::RomfsImage> rom_image() {
     auto img = std::make_shared<fs::RomfsImage>();
     std::string err;
     const std::string dir = romfs_dir();
-    std::vector<std::string> overlays;
+    std::vector<fs::RomfsOverlay> overlays;
     const auto record = exefs_record();
     std::vector<RomfsMod> romfs_mods;   // mods with romfs/, romfslite/ or romfs_ext/
     for (const RomfsMod& m : installed_mods()) {
@@ -629,15 +635,16 @@ std::shared_ptr<fs::RomfsImage> rom_image() {
     // [fs] romfs_patch: an update's own RomFS when the dump holds only the files it changed or added (a patch dump): laid over [fs] romfs
     // first, so its files win over the base's by path and the mods' files win over both
     const std::string patch = romfs_patch_dir();
+    bool update_failed = false;
     if (!patch.empty()) {
-        overlays.push_back(patch);
+        overlays.push_back({.full = patch, .name = "update", .required_failed = &update_failed});
         NXLOG_I("fs", "RomFS: the update's files from %s over %s", patch.c_str(), dir.c_str());
     }
     auto ext = lay_mods(romfs_mods, overlays);
     // romfs_ext stubs and .ips patches (Eden's ExtLayeredFS), then code mods' file edits (nxrt/mod_api.h edit_file), applied to the
     // tree with the RomFS mods laid over it; a code mod's edit sees the file as the .ips left it
     fs::RomfsEdits edits;
-    if (!ext->empty()) {
+    if (ext) {
         edits.removed = [ext](const std::string& path, bool is_dir) { return ext->removed(path, is_dir); };
         edits.wants = [ext](const std::string& path) {
             const bool mod_api = modapi::file_edit_wanted(path);   // always asked: it closes the code mods' edit registration
@@ -653,8 +660,12 @@ std::shared_ptr<fs::RomfsImage> rom_image() {
         edits.edit = &modapi::file_edit_run;
     }
     if (!img->build(dir, &err, overlays, &edits)) {
-        NXLOG_E("fs", "RomFS folder '%s' cannot be served: %s (set [fs] romfs)", dir.c_str(), err.c_str());
         st().rom_failed = true;
+        if (update_failed) {
+            report_fatal(romfs_error_message(patch, host_is_wine(), err), st().update_dialog);
+        } else {
+            NXLOG_E("fs", "RomFS folder '%s' cannot be served: %s (set [fs] romfs)", dir.c_str(), err.c_str());
+        }
         return nullptr;
     }
     boot_mark("RomFS ready (with its mods)");
@@ -706,7 +717,7 @@ std::shared_ptr<fs::RomfsImage> aoc_image(uint64_t id) {
         // on Eden: fsp-srv OpenDataStorageByDataId patches Data content with PatchManager{data id}, whose load root is load/<data id>/
         // alone (the parent-application merge in GetModificationLoadRoot is for program indexes 1..255, not add-on content). The
         // game's own mods are not laid over DLC files. Code mods' edit_file is not run on DLC files (Eden has no code mods).
-        std::vector<std::string> overlays;
+        std::vector<fs::RomfsOverlay> overlays;
         fs::RomfsEdits edits;
         if (config_get_bool("fs", "dlc_mods", true)) {
             std::vector<RomfsMod> mods;
@@ -726,7 +737,7 @@ std::shared_ptr<fs::RomfsImage> aoc_image(uint64_t id) {
             for (const RomfsMod& m : mods)
                 NXLOG_I("mods", "Add-on content %016llX: %s laid over it", static_cast<unsigned long long>(id), m.name.c_str());
             auto ext = lay_mods(mods, overlays);
-            if (!ext->empty()) {
+            if (ext) {
                 edits.removed = [ext](const std::string& path, bool is_dir) { return ext->removed(path, is_dir); };
                 edits.wants = [ext](const std::string& path) { return ext->has_ips(path); };
                 edits.edit = [ext](const std::string& path, std::vector<uint8_t>& data) { return ext->patch(path, data); };
@@ -1117,6 +1128,37 @@ void register_fs() {
             installed_aoc().size(), aoc_dir().c_str());
 }
 
+std::string romfs_error_message(const std::string& path, bool wine, const std::string& update_error) {
+    std::string shown = path, top;
+    if (wine && shown.size() > 2 && (shown[0] == 'Z' || shown[0] == 'z') && shown[1] == ':') {
+        shown.erase(0, 2);
+        for (char& ch : shown) ch = ch == '\\' ? '/' : ch;
+        top = shown.substr(0, shown.find('/', 1));
+    }
+    std::string msg;
+    if (!update_error.empty()) {
+        msg = "The game cannot start with this update.\n\nThe update's RomFS folder could not be loaded.\n  " + shown +
+              "\nReason: " + update_error + "\nCheck [fs] romfs_patch in ObeliskChamber.ini or NXRT_FS_ROMFS_PATCH.\n"
+              "Restore the update folder or select a complete dump of this version and run Set up again.\n";
+    } else {
+        msg = "The game's files (the RomFS folder of your dump) cannot be read:\n  " + shown +
+              "\n\nObeliskChamber.ini ([fs] romfs) points there. If the dump was moved or deleted, run Set up again in the launcher with "
+              "its new place, or set [fs] romfs to the dump's romfs folder.";
+    }
+    if (wine)
+        msg += "\n\nOn Linux, Steam runs the game in a container (the Steam Linux Runtime) that sees only your home folder, /mnt, "
+               "/media, /run/media and Steam's library folders. A dump anywhere else is invisible to the game. Move the dump under "
+               "one of those and run Set up again, or put STEAM_COMPAT_MOUNTS=" + (top.empty() ? std::string("<the dump's top folder>") : top) +
+               " %command% in the game's launch options in Steam.";
+    return msg;
+}
+
+void check_romfs_update(const std::string& patch, bool missing, void (*dialog)(const std::string&)) {
+    st().update_dialog = dialog;
+    if (missing && fs::romfs_base_short(romfs_dir(), config_get_int("fs", "romfs_files", 0)))
+        report_fatal(romfs_error_message(patch, host_is_wine(), "the folder cannot be found"), dialog);
+}
+
 // [fs] prescan (C1): the RomFS folder and the RomFS mods' folders are read on a background thread from here on, while the window and the
 // Vulkan device are made; rom_image() takes the trees (the game opens its RomFS 1.5 to 3 s later). The game's main calls this once [fs]
 // romfs is final (after its --romfs argument), not register_fs: the service tests and --build-pipelines never ask for the RomFS.
@@ -1141,6 +1183,7 @@ void fs_reset() {
     std::lock_guard<std::mutex> lk(st().mu);
     st().rom.reset();
     st().rom_failed = false;
+    st().update_dialog = nullptr;
     st().aoc_rom.clear();
     st().saves.clear();
     st().ids.clear();

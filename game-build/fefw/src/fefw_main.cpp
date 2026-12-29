@@ -60,6 +60,7 @@
 #include "nxrt/hooks.h"
 #include "nxrt/input_source.h"
 #include "nxrt/kernel.h"
+#include "nxrt/host_device.h"
 #include "nxrt/log.h"
 #include "nxrt/runlog.h"
 #include "nxrt/memguard.h"
@@ -281,30 +282,19 @@ void gpu_boot_wait() {
     b.cv.notify_all();
 }
 
+void show_romfs_error([[maybe_unused]] const std::string& msg) {
+#ifdef _WIN32
+    MessageBoxW(nullptr, widen_utf8(msg).c_str(), L"fefw: the game's files cannot be read", MB_OK | MB_ICONERROR);
+#endif
+}
+
 // The game's own files cannot be read: says so (message box, stderr, the log and ObeliskChamber_fatal.txt, which the launcher shows) and ends with
 // code 1, before the game's first fs call turns it into a guest abort and a bare "code 4" crash report (issue 142). Under Wine / Proton
 // the usual cause is Steam's container (the Steam Linux Runtime), which sees only the home folder, /mnt, /media, /run/media and the
 // Steam libraries: a dump elsewhere does not exist inside it.
 [[noreturn]] void die_romfs(const std::string& romfs) {
-#ifdef _WIN32
-    const bool wine = GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") != nullptr;
-#else
-    const bool wine = false;     // a native Linux process: no Steam-container advice
-#endif
-    std::string shown = romfs, top;
-    if (wine && shown.size() > 2 && (shown[0] == 'Z' || shown[0] == 'z') && shown[1] == ':') {
-        shown.erase(0, 2);                                       // Z:/cracks/... is /cracks/... on the Linux side
-        for (char& ch : shown) ch = ch == '\\' ? '/' : ch;
-        top = shown.substr(0, shown.find('/', 1));
-    }
-    std::string msg = "The game's files (the RomFS folder of your dump) cannot be read:\n  " + shown +
-                      "\n\nObeliskChamber.ini ([fs] romfs) points there. If the dump was moved or deleted, run Set up again in the launcher with "
-                      "its new place, or set [fs] romfs to the dump's romfs folder.";
-    if (wine)
-        msg += "\n\nOn Linux, Steam runs the game in a container (the Steam Linux Runtime) that sees only your home folder, /mnt, "
-               "/media, /run/media and Steam's library folders. A dump anywhere else is invisible to the game. Move the dump under "
-               "one of those and run Set up again, or put STEAM_COMPAT_MOUNTS=" + (top.empty() ? std::string("<the dump's top folder>") : top) +
-               " %command% in the game's launch options in Steam.";
+    const bool wine = nxrt::host_is_wine();
+    const auto msg = nxrt::services::romfs_error_message(romfs, wine);
     NXLOG_E("boot", "RomFS folder '%s' cannot be read (wine: %s)", romfs.c_str(), wine ? "yes" : "no");
     nxrt::log_flush();
     std::fprintf(stderr, "fefw: %s\n", msg.c_str());
@@ -312,9 +302,7 @@ void gpu_boot_wait() {
         std::fprintf(f, "fefw cannot find the game's files.\n\n%s\n", msg.c_str());
         std::fclose(f);
     }
-#ifdef _WIN32
-    MessageBoxW(nullptr, widen_utf8(msg).c_str(), L"fefw: the game's files cannot be read", MB_OK | MB_ICONERROR);
-#endif
+    show_romfs_error(msg);
     nxrt::os::process_terminate(1);
 }
 
@@ -1058,11 +1046,17 @@ int fefw_run(int argc, char** argv) {
     if (!dir_exists(romfs) && !file_exists(romfs)) die_romfs(romfs);
     nxrt::services::start_romfs_prescan();   // [fs] prescan: the folder trees are read while the window and the Vulkan device are made
 
+    const bool nvn = nxrt::config_get_bool("boot", "nvn", true);
+    // [boot] gfx = window (default) | headless (an offscreen image ring; also the default when [gfx] headless is set) | none (logging stubs only)
+    const std::string gfxmode = nvn ? nxrt::config_get_str("boot", "gfx", nxrt::config_get_bool("gfx", "headless", false) ? "headless" : "window") : "none";
+    if (mb && mb->romfs_patch) {
+        const auto patch = nxrt::services::romfs_patch_dir();
+        if (!patch.empty()) nxrt::services::check_romfs_update(patch, !dir_exists(patch), gfxmode == "window" ? show_romfs_error : nullptr);
+    }
+
     bool play_started = false;
-    if (nxrt::config_get_bool("boot", "nvn", true)) {
+    if (nvn) {
         nxrt::nvn::install();   // nvnBootstrapLoader and the NVN entry points (logging stubs for what no back end implements)
-        // [boot] gfx = window (default) | headless (an offscreen image ring; also the default when [gfx] headless is set) | none (logging stubs only)
-        const std::string gfxmode = nxrt::config_get_str("boot", "gfx", nxrt::config_get_bool("gfx", "headless", false) ? "headless" : "window");
         if (gfxmode != "none") {
             const bool headless = gfxmode != "window";
             nxrt::play::DisplayConfig disp;

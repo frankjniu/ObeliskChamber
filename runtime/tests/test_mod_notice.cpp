@@ -331,6 +331,4 @@ NXTEST(nxp_notice_bridge_posts_and_advertises) {
     reset_for_tests();
 }
 
-// EmblemWeave also loads two compiled fixture mods here (a v7 notice mod and one that declines in nxmod_early); this
-// runtime builds no fixture DLLs, so those two cases are left out. The loader side (withdraw releases the owner) is in
-// services/mods_dll.cpp.
+// test_mod_start.cpp checks notice withdrawal and the host's warning with a declining DLL.

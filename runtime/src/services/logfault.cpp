@@ -377,9 +377,15 @@ void write_file(const std::string& path, const std::string& text) {
     std::fclose(f);
 }
 
-// The whole flow of a fatal throw: report (log, file), fatal event, terminate unless [fatal] terminate is false.
 uint32_t throw_fatal(uint64_t code, uint32_t policy, uint64_t pid, const uint8_t* ctx) {
-    const std::string report = build_report(code, policy, pid, ctx);
+    report_fatal(build_report(code, policy, pid, ctx));
+    return 0;
+}
+
+}  // namespace
+
+// A fatal throw or a required game folder that could not be mounted.
+void report_fatal(const std::string& report, void (*dialog)(const std::string&)) {
     size_t s = 0;
     while (s < report.size()) {
         size_t e = report.find('\n', s);
@@ -397,9 +403,13 @@ uint32_t throw_fatal(uint64_t code, uint32_t policy, uint64_t pid, const uint8_t
         g.fatal_event.signal();
     }
     log_flush();
-    if (config_get_bool("fatal", "terminate", true)) os::process_terminate(5);
-    return 0;
+    if (config_get_bool("fatal", "terminate", true)) {
+        if (dialog) dialog(report);
+        os::process_terminate(5);
+    }
 }
+
+namespace {
 
 // Reads the CPU context buffer; false when it is absent or shorter than 0x250 bytes (a note goes to the log).
 bool read_context(const ipc::Request& req, uint8_t* out) {

@@ -33,6 +33,8 @@ void register_settings();    void settings_reset();    // settings.cpp    set, s
 void register_time();        void time_reset();        // time.cpp        time:u, time:a, time:s, time:r
 void register_power();       void power_reset();       // power.cpp       apm, apm:p, apm:am, psm
 void register_logfault();    void logfault_reset();    // logfault.cpp    lm, fatal:u, fatal:p, err:u
+// Log and write the launcher's fatal report, then show any dialog and stop unless termination is disabled.
+void report_fatal(const std::string& report, void (*dialog)(const std::string&) = nullptr);
 void register_am();          void am_reset();          // am.cpp          appletOE (appletAE)
 void register_acc();         void acc_reset();         // acc.cpp         acc:u0, acc:u1
 void register_hid();         void hid_reset();         // hid.cpp         hid

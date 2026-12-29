@@ -73,8 +73,8 @@ The player's dump decides the version; with both, Set up asks which to build. Wh
 - **Data files:** 1.2.0 changed about 3,000 RomFS files. Data mods are laid over the version's own files, so a replacement file
   made from 131072's copy can undo 1.2.0's changes to it. `romfs_ext/` patches and `edit_file` edits apply to the file as it is
   on that version.
-- **DLLs** load on both versions. There is no build ID in `NxModApi`: check a few bytes at known addresses in `nxmod_init` (and
-  `nxmod_early` for file edits, [5.2](#52-start-up)) and pick that version's addresses, or decline.
+- **DLLs** load on both versions. `NxModApi` has no build ID. Check a few bytes at known addresses in `nxmod_init` and
+  pick that version's addresses, or decline. For earlier file edits, check the input data itself ([5.2](#52-start-up)).
 - **1.2.0's add-on content** isn't out yet and isn't supported yet.
 
 ## 2. Mod folders
@@ -292,7 +292,9 @@ In C++, put `extern "C"` in front of both.
 
 Returning nonzero from either function **declines** the mod: its hooks, frame callbacks, panels and pending file edits are
 removed, and functions it gave the game return 0. A mod declined in `nxmod_early` never gets `nxmod_init`. File edits already
-applied when `nxmod_init` declines stay for that run, so **a mod that edits data checks the game version in `nxmod_early`**.
+applied when `nxmod_init` declines stay for that run. The game warns the player to switch off the whole mod folder and restart.
+The game code is still unmapped during `nxmod_early`. **Check the file's size and expected bytes before calling `replace`**.
+If the input is unfamiliar, leave it unchanged.
 
 Each mod gets its own copy of the `NxModApi` table, so `log` can name it.
 

@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <atomic>
 #include <chrono>
@@ -36,6 +37,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include "nxrt/config.h"
@@ -746,7 +748,7 @@ struct Layout {
 };
 
 // Lays out the host folder: entries sorted by full path in each table, file data in that order, 16-byte aligned.
-bool make_layout(const std::string& host_dir, const std::vector<std::string>& overlays, const RomfsEdits* edits, Layout& L,
+bool make_layout(const std::string& host_dir, const std::vector<RomfsOverlay>& overlays, const RomfsEdits* edits, Layout& L,
                  std::string* err) {
     std::string msg;
     HostStr wdir;
@@ -772,47 +774,58 @@ bool make_layout(const std::string& host_dir, const std::vector<std::string>& ov
     uint32_t taken = 0;
     t_clashes = 0;
     std::vector<HostStr> overlay_hosts;   // the applied overlays' folders, parallel to L.overlay_names
-    for (const std::string& o : overlays) {
-        HostStr wo;
-        std::error_code oec;
-        const std::filesystem::path oabs = to_host(o, wo) ? std::filesystem::absolute(std::filesystem::path(wo), oec) : std::filesystem::path();
-        if (oabs.empty() || oec || !std::filesystem::is_directory(oabs, oec)) {
-            NXLOG_W("fs", "romfs overlay '%s' is not a folder: left out", o.c_str());
-            continue;
-        }
-        Node ov;
-        ov.is_dir = true;
-        ov.host = long_path(oabs.native());
-        std::string omsg;
-        if (!scan_or_prescanned(ov, omsg)) {
-            NXLOG_W("fs", "romfs overlay '%s' left out: %s", o.c_str(), omsg.c_str());
-            continue;
-        }
-        // merge into a copy, so an overlay that fails halfway (a path too long) leaves the tree as it was
-        Node merged = root;
+    for (const RomfsOverlay& layer : overlays) {
+        Node merged;
         uint32_t n = 0;
-        if (!merge(merged, ov, n, omsg)) {
-            NXLOG_W("fs", "romfs overlay '%s' left out: %s", o.c_str(), omsg.c_str());
+        std::string why;
+        const size_t before = overlay_hosts.size();
+        const auto add = [&](const std::string& path) {
+            if (path.empty()) return true;
+            HostStr host;
+            std::error_code ec;
+            const auto abs = to_host(path, host) ? std::filesystem::absolute(std::filesystem::path(host), ec) : std::filesystem::path();
+            if (abs.empty() || ec || !std::filesystem::is_directory(abs, ec)) {
+                why = "not a folder: " + path;
+                return false;
+            }
+            Node ov;
+            ov.is_dir = true;
+            ov.host = long_path(abs.native());
+            if (!scan_or_prescanned(ov, why)) return false;
+            // Share one tentative tree between lite and full. A patch-only mod needs no copy.
+            if (overlay_hosts.size() == before) merged = root;
+            if (!merge(merged, ov, n, why)) return false;
+            overlay_hosts.push_back(ov.host);
+            return true;
+        };
+        const auto& owner = layer.name.empty() ? layer.full : layer.name;
+        if (!add(layer.lite) || !add(layer.full) || (layer.required_failed && !n) || (layer.commit_ext && !layer.commit_ext())) {
+            overlay_hosts.resize(before);
+            if (layer.required_failed) {
+                if (why.empty()) why = "the folder contains no files";
+                const int64_t want = config_get_int("fs", "romfs_files", 0);
+                if (want > 0 && count_files(root) >= want) {
+                    NXLOG_W("fs", "RomFS: update left out (%s). The base is complete. Check [fs] romfs_patch or NXRT_FS_ROMFS_PATCH.", why.c_str());
+                    continue;
+                }
+                *layer.required_failed = true;
+                if (err) *err = why;
+                drop_unasked_prescans();
+                return false;
+            }
+            NXLOG_W("mods", "%s: all its RomFS changes left out (%s)", owner.c_str(), why.empty() ? "cannot read romfs_ext" : why.c_str());
             continue;
         }
+        if (overlay_hosts.size() == before) continue;
         root = std::move(merged);
+        L.overlay_names.resize(overlay_hosts.size(), owner);
         taken += n;
-        NXLOG_I("fs", "romfs overlay '%s': %u files", o.c_str(), n);
-        {   // the mod's name: "mods/<name>/romfs" (or romfslite) gives <name>, any other folder its own name
-            std::filesystem::path q = oabs;
-            if (!q.has_filename()) q = q.parent_path();
-            std::string leaf;
-            const bool is_romfs = to_utf8(q.filename().native(), leaf) && (same_name_nocase(leaf, "romfs") || same_name_nocase(leaf, "romfslite"));
-            const std::filesystem::path named = is_romfs && q.has_parent_path() ? q.parent_path().filename() : q.filename();
-            std::string name;
-            if (!to_utf8(named.native(), name) || name.empty()) name = o;
-            L.overlay_names.push_back(name);
-            overlay_hosts.push_back(ov.host);
-        }
+        NXLOG_I("fs", "romfs overlay '%s': %u files", owner.c_str(), n);
     }
+
     // romfs_ext stubs: on the merged tree, so they also remove a mod's file
     const uint32_t stubbed = edits && edits->removed ? prune(root, edits->removed) : 0;
-    if (!overlays.empty()) sort_tree(root);
+    if (!overlay_hosts.empty()) sort_tree(root);
     drop_unasked_prescans();   // [fs] prescan: the trees this build did not ask for, read or still being read
 
     std::vector<Node*> dirs{&root}, files;
@@ -1135,12 +1148,28 @@ void romfs_prescan(const std::vector<std::string>& folders) {
     }
 }
 
+bool romfs_base_short(const std::string& base, int64_t want) {
+    if (want <= 0) return true;   // no complete dump size to exempt
+    HostStr host;
+    if (!to_host(base, host)) return false;
+    std::error_code ec;
+    const auto abs = std::filesystem::absolute(std::filesystem::path(host), ec);
+    if (ec) return false;
+    PrescanState& ps = prescan_state();
+    if (!ps.started.load()) romfs_prescan({base});   // even with read-ahead off, keep this required scan for build()
+    std::unique_lock<std::mutex> lk(ps.mu);
+    const auto it = ps.trees.find(long_path(abs.native()));
+    if (it == ps.trees.end()) return false;   // e.g. a package, counted by make_layout
+    ps.cv.wait(lk, [&] { return it->second.done; });
+    return it->second.ok && count_files(it->second.node) < want;
+}
+
 uint32_t romfs_prescan_taken() { return prescan_state().taken.load(std::memory_order_relaxed); }
 
 RomfsImage::RomfsImage() : p_(std::make_unique<Impl>()) {}
 RomfsImage::~RomfsImage() = default;
 
-bool RomfsImage::build(const std::string& host_dir, std::string* err, const std::vector<std::string>& overlays, const RomfsEdits* edits) {
+bool RomfsImage::build(const std::string& host_dir, std::string* err, const std::vector<RomfsOverlay>& overlays, const RomfsEdits* edits) {
     Layout fresh;
     const bool ok = make_layout(host_dir, overlays, edits, fresh, err);
     std::lock_guard<std::mutex> lk(p_->mu);
@@ -1248,8 +1277,9 @@ std::string RomfsExt::key(const std::string& path) const {
     return k;
 }
 
-std::pair<size_t, size_t> RomfsExt::add(const std::string& host_dir, const std::string& mod) {
+std::optional<std::pair<size_t, size_t>> RomfsExt::add(const std::string& host_dir, const std::string& mod) try {
     namespace stdfs = std::filesystem;
+    RomfsExt pending(exact_);
     size_t stubs = 0, patches = 0;
     std::error_code ec;
     std::error_code aec;
@@ -1263,29 +1293,54 @@ std::pair<size_t, size_t> RomfsExt::add(const std::string& host_dir, const std::
 #else
     const stdfs::path root = aec ? stdfs::u8path(host_dir) : abs.lexically_normal();
 #endif
-    stdfs::recursive_directory_iterator it(root, stdfs::directory_options::skip_permission_denied, ec), end;
+    stdfs::path entry = root;
+    stdfs::recursive_directory_iterator it(root, ec), end;
     for (; !ec && it != end; it.increment(ec)) {
-        std::error_code fec;
-        if (!it->is_regular_file(fec)) continue;
+        entry = it->path();
+        std::string suffix;
+        if (!to_utf8(entry.extension().native(), suffix)) continue;
+        suffix = key(suffix);
+        if (suffix != ".stub" && suffix != ".ips") continue;
+        const auto type = it->status(ec);   // a link to a regular file works like the file itself
+        if (ec) break;
+        if (!stdfs::is_regular_file(type)) continue;
         std::string rel;
-        if (!to_utf8(it->path().lexically_relative(root).generic_string<HostStr::value_type>(), rel) || rel.empty()) continue;
+        if (!to_utf8(entry.lexically_relative(root).generic_string<HostStr::value_type>(), rel) || rel.empty()) {
+            ec = std::make_error_code(std::errc::illegal_byte_sequence);
+            break;
+        }
         const std::string path = "/" + rel;
-        auto ends = [&](const char* sfx) {
-            const size_t n = std::strlen(sfx);
-            if (path.size() <= n + 1) return false;
-            const std::string tail = path.substr(path.size() - n);
-            return exact_ ? tail == sfx : key(tail) == sfx;
-        };
-        if (ends(".stub")) {
-            stubs_.insert(key(path.substr(0, path.size() - 5)));
+        if (suffix == ".stub") {
+            pending.stubs_.insert(key(path.substr(0, path.size() - 5)));
             stubs++;
-        } else if (ends(".ips")) {
-            ips_[key(path.substr(0, path.size() - 4))] = {it->path().wstring(), mod};
+        } else {
+            pending.ips_[key(path.substr(0, path.size() - 4))] = {it->path().wstring(), mod};
             patches++;
         }
     }
-    if (ec) NXLOG_W("mods", "%s: romfs_ext folder %s could not be read in full: %s", mod.c_str(), host_dir.c_str(), ec.message().c_str());
-    return {stubs, patches};
+    if (ec) {
+        std::string where;
+        if (!to_utf8(entry.native(), where)) {
+            // Keep even an invalid name identifiable in the log.
+            for (auto ch : entry.native()) {
+                const unsigned c = static_cast<std::make_unsigned_t<decltype(ch)>>(ch);
+                if (c >= 32 && c < 127) where += static_cast<char>(c);
+                else {
+                    char escaped[8];
+                    std::snprintf(escaped, sizeof escaped, "\\u%04x", c);
+                    where += escaped;
+                }
+            }
+        }
+        NXLOG_W("mods", "%s: cannot read romfs_ext entry %s: %s", mod.c_str(), where.c_str(), ec.message().c_str());
+        return std::nullopt;
+    }
+    stubs_.merge(pending.stubs_);
+    for (auto& [path, ips] : pending.ips_) ips_[path] = std::move(ips);
+    return std::pair{stubs, patches};
+} catch (const std::filesystem::filesystem_error& e) {
+    NXLOG_W("mods", "%s: cannot read romfs_ext: %s", mod.c_str(), e.what());
+    return std::nullopt;
 }
 
 bool RomfsExt::removed(const std::string& path, bool) const { return !stubs_.empty() && stubs_.count(key(path)) != 0; }
