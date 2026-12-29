@@ -190,7 +190,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `ftrace.h` (47) Frame trace: a tiny zone recorder for frame-time work.
 - `game.h` (103) The game boundary (docs/GAME_BOUNDARY.md): everything one title supplies to the game-independent base.
 - `gauge.h` (165) Gauges for long-session monitoring (S34).
-- `gfx.h` (490) Vulkan 1.3 device layer of the graphics shell (S4b).
+- `gfx.h` (492) Vulkan 1.3 device layer of the graphics shell (S4b).
 - `gfx_tuning.h` (26) Display tuning that the NVN back end reads on the render thread (S10): texture filtering overrides.
 - `gpu_capture.h` (35) [gfx] renderdoc: one-frame GPU captures through RenderDoc's in-application API (src/gfx/gpu_capture.cpp).
 - `guest_snapshot.h` (22) A copy of the guest's memory in a file, for work on code that reads the game's structures: a tool maps it at the same addresses and runs that code without the game.
@@ -231,14 +231,14 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_light.h` (90) Our own renderer's light: direct and hemispherical irradiance before exposure, in linear RGB.
 - `own_light_cubes.h` (48) What our own renderer makes the light cubes of a place's rooms from ([gfx] own_light_cubes, gfx/own/own_light_cubes.h).
 - `own_materials.h` (181) Our own renderer's materials, as plain data (own_scene.h).
-- `own_particles.h` (371) Our own renderer's particles (fire, smoke, water, magic, weather, stars) as plain data (own_effects.h).
+- `own_particles.h` (372) Our own renderer's particles (fire, smoke, water, magic, weather, stars) as plain data (own_effects.h).
 - `own_projection.h` (26) Both a placed spot and a mark from an effect project a texture in a box.
 - `own_reading.h` (87) [gfx] own_reading_thread: a scene of the game is read by a thread of ours while the game goes on.
 - `own_scene.h` (277) Our own renderer's scene: what the game wants drawn, as plain data.
 - `own_sight.h` (74) Ground hidden from the player in a scouting battle.
 - `own_surfaces.h` (55) Light lost in corners and short shadows from the depth of this view.
 - `own_surroundings.h` (33) Our own renderer's surroundings: the light that comes from all around a place, as two cubes, one for what is rough and one for what mirrors.
-- `own_takeover.h` (127) [gfx] own_renderer: marks in the game's command stream, so that our picture takes the place of the game's scene picture where the menus start to be drawn on it.
+- `own_takeover.h` (128) [gfx] own_renderer: marks in the game's command stream, so that our picture takes the place of the game's scene picture where the menus start to be drawn on it.
 - `own_trace.h` (21) [gfx] own_effects_trace: writes what moves the effects, picture by picture, next to the log.
 - `pgo.h` (14) Profile-guided builds (docs/PGO.md): writes the LLVM profile counters before the process ends.
 - `platform.h` (92) Platform layer (S4b): SDL3 window, fullscreen, relative (raw) mouse, gamepad hot-plug, Vulkan surface creation.
@@ -368,11 +368,11 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `submit_timeline.cpp` (223) [prof] submit_timeline: see submit_timeline.h.
 - `submit_timeline.h` (67) [prof] submit_timeline (measurement only, off by default): a per-submission timeline of a window of presents, written to a CSV file, to find where the GPU is idle at 4K (between...
 - `video_alloc_stats.h` (157) What the video memory allocator (VMA) holds against what it has handed out.
-- `vk_device.cpp` (2325) Vulkan device layer (declarations in include/nxrt/gfx.h): instance + validation, GPU choice, logical device, VMA, image-format checks, buffers, one-shot submits.
+- `vk_device.cpp` (2361) Vulkan device layer (declarations in include/nxrt/gfx.h): instance + validation, GPU choice, logical device, VMA, image-format checks, buffers, one-shot submits.
 - `vk_gauges.h` (47) Live-object gauges of the Vulkan layer (leak monitor, see nxrt/gauge.h).
 - `vk_layer_filter.cpp` (281) Overwolf installs Vulkan layers (VK_LAYER_OW_*, ow-graphics-vulkan.dll, ow-graphics-hook64.dll) in the registry.
 - `vk_layer_filter.h` (24) Process-local exclusion of Overwolf's Vulkan layers (see vk_layer_filter.cpp).
-- `vk_renderer.cpp` (1435) Renderer (declarations in include/nxrt/gfx.h): swapchain or offscreen image ring, present modes, frames in flight, GPU timestamps, resize and minimise handling, screenshots, ove...
+- `vk_renderer.cpp` (1438) Renderer (declarations in include/nxrt/gfx.h): swapchain or offscreen image ring, present modes, frames in flight, GPU timestamps, resize and minimise handling, screenshots, ove...
 - `vma_impl.cpp` (9) The one translation unit that holds the VulkanMemoryAllocator implementation (MIT, pinned in cmake/gfx_deps.cmake).
 
 ## runtime/src/gfx/extras
@@ -480,7 +480,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_memo_list.h` (48) What [nvn] compute_memo says: whose dispatches are skipped while their output holds what they would compute, and with which renderer.
 - `nvn_mirror_cap.h` (36) S38: how much video memory the device-local pool copies ([nvn] pool_mirror) may take.
 - `nvn_objects.cpp` (183) Guest/host object binding and the memory pool registry (GPU address -> pool).
-- `nvn_own.cpp` (1297) [gfx] own_renderer: our picture of the scene goes into the image that holds the game's finished 3D picture, right before the game draws its menus on that image (nxrt/own_takeove...
+- `nvn_own.cpp` (1318) [gfx] own_renderer: our picture of the scene goes into the image that holds the game's finished 3D picture, right before the game draws its menus on that image (nxrt/own_takeove...
 - `nvn_own.h` (159) [gfx] own_renderer in the NVN back end: the marks of nxrt/own_takeover.h as a command list holds them, and our picture in the game's.
 - `nvn_paths.h` (18) File names of the NVN back end. Paths from the ini, the shader cache and the texture folders are UTF-8 std::strings;
 - `nvn_pipeline.cpp` (2569) Pipeline layouts, shader modules and pipelines (see nvn_pipeline.h).
@@ -490,7 +490,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_present.cpp` (293) nvnQueuePresentTexture: the window texture is drawn into the Renderer's frame (swapchain or headless image) and presented.
 - `nvn_present_pass.cpp` (263) Present pass (declarations in nvn_present_pass.h): one graphics pipeline with dynamic rendering, a linear and a nearest sampler, and a ring of descriptor sets.
 - `nvn_present_pass.h` (65) Present pass of the NVN-on-Vulkan back end: draws a game's window texture (a VkImageView in SHADER_READ_ONLY_OPTIMAL) onto a destination image (the swapchain image or the headle...
-- `nvn_prewarm.cpp` (1357) Pipeline prewarm (S10). A graphics pipeline is created the first time a draw needs its combination of shaders and baked state, and on the real GPU that costs from a few to a few...
+- `nvn_prewarm.cpp` (1386) Pipeline prewarm (S10). A graphics pipeline is created the first time a draw needs its combination of shaders and baked state, and on the real GPU that costs from a few to a few...
 - `nvn_proven.h` (23) How far the graphics card really is. After a failed submission the render thread signals the timeline itself, so that nobody waits for ever: the value then says nothing about ea...
 - `nvn_register.cpp` (32)
 - `nvn_replay.cpp` (8539) The command list interpreter of the NVN back end (render thread).
@@ -529,14 +529,14 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_card.cpp` (62) What our renderer needs of a graphics card (own_card.h).
 - `own_card.h` (26) What our renderer needs of a graphics card beyond what Vulkan 1.3 promises of every one, in one table.
 - `own_caster_box.h` (42) Whether a sun map holds a box, and where a thing stands in one number.
-- `own_characters.cpp` (1922) Our own renderer's character part. Shared skeletons are uploaded once, equal skins draw as instances with their own palette and tint.
+- `own_characters.cpp` (1923) Our own renderer's character part. Shared skeletons are uploaded once, equal skins draw as instances with their own palette and tint.
 - `own_characters_motion.cpp` (98) What moved among the characters (own_characters_motion.h).
 - `own_characters_motion.h` (44) The motion of the characters (own_motion.h): each mesh with its matrices of this frame and of the last one.
 - `own_covered.h` (27) How a picture is taken with fewer points, each the mean of the pixels it covers (shaders/covered.glsl): the reads to a point in one direction, and how wide one is.
-- `own_crowd.cpp` (204) Our own renderer's crowds (nxrt/own_crowd.h): one instanced draw of flat pictures for each.
+- `own_crowd.cpp` (209) Our own renderer's crowds (nxrt/own_crowd.h): one instanced draw of flat pictures for each.
 - `own_effects.cpp` (322) Our own renderer's effects part: the sky with its clouds (nxrt/own_effects.h), drawn after the solid things and only where none is.
-- `own_final.cpp` (1487) Our own renderer's last step (own_final.h).
-- `own_final.h` (159) Our own renderer's last step: the linear scene becomes the picture that is shown, and the split view gets the game's half.
+- `own_final.cpp` (1513) Our own renderer's last step (own_final.h).
+- `own_final.h` (165) Our own renderer's last step: the linear scene becomes the picture that is shown, and the split view gets the game's half.
 - `own_focus.cpp` (455) The focus blur (own_focus.h).
 - `own_focus.h` (52) Our own renderer's focus blur: what lies behind the distance the game's camera is focused on gets soft, in some cutscenes also what lies before it.
 - `own_hidden.cpp` (133) Hidden ground drawn independently of grid lines and cursors.
@@ -544,8 +544,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_lamp_shadows.cpp` (267)
 - `own_lamp_shadows.h` (48) Shadows of people in the light of single lamps (shaders/lamp_shadow.glsl).
 - `own_lamp_sides.h` (231) Shadows of people in the light of single lamps: which way each map looks, and which places a shadow can reach.
-- `own_light_cubes.cpp` (544) See own_light_cubes.h. Our cubes have 16-bit floats, which every card can write and read smoothly;
-- `own_light_cubes.h` (89) [gfx] own_light_cubes: the light cubes of a place and its rooms made by our own renderer (nxrt/own_light_cubes.h says from what).
+- `own_light_cubes.cpp` (554) See own_light_cubes.h. Our cubes have 16-bit floats, which every card can write and read smoothly;
+- `own_light_cubes.h` (90) [gfx] own_light_cubes: the light cubes of a place and its rooms made by our own renderer (nxrt/own_light_cubes.h says from what).
 - `own_lighting.cpp` (1466) Set 2 of our own renderer: light, cached static depths and live maps with moving casters on top.
 - `own_lighting.h` (124) Set 2 of our own renderer: the scene's light and cached sun shadow maps (shaders/lighting.glsl).
 - `own_lines.cpp` (155) Our own renderer's lines inside clothes: shaders/lines.frag finds them in the two pictures of the solid scene (own_surfaces.h), into which the people's shader has written what i...
@@ -557,29 +557,29 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_marks.cpp` (176) Our scene as a target for the game's markers (own_marks.h).
 - `own_marks.h` (40) Our scene as a target for what the game draws into its own: markers, cursors, health bars.
 - `own_mirror.h` (48)
-- `own_motion.cpp` (167) Drawing what moved by itself (own_motion.h).
-- `own_motion.h` (110) How our own renderer's parts find and draw what moved by itself since the last frame (Part::draw_motion).
-- `own_orders.cpp` (272) The threads that make our pipelines, and what they still have to do (own_orders.h).
+- `own_motion.cpp` (169) Drawing what moved by itself (own_motion.h).
+- `own_motion.h` (111) How our own renderer's parts find and draw what moved by itself since the last frame (Part::draw_motion).
+- `own_orders.cpp` (273) The threads that make our pipelines, and what they still have to do (own_orders.h).
 - `own_orders.h` (57) Pipelines that are made by threads of ours, so that nobody who draws waits for the driver.
 - `own_overlay.cpp` (201) The picture of the effects that come after the focus blur (own_overlay.h).
 - `own_overlay.h` (41) Our own renderer's picture for the few effects that come after the focus blur and the upscaler: marks over people's heads, sparks and smoke of close shots.
 - `own_part.h` (430) What our own renderer (own_renderer.h) and its parts share.
-- `own_particle_motion.cpp` (390) Moves particles step by step (own_particle_motion.h).
+- `own_particle_motion.cpp` (411) Moves particles step by step (own_particle_motion.h).
 - `own_particle_motion.h` (11) Our own renderer: moves the particles whose way no formula gives (nxrt/own_particles.h, ParticleMove).
 - `own_particle_way.h` (99) Our own renderer: where a particle is by the formula of its emitter, and how far its shape can reach (nxrt/own_particles.h).
-- `own_particles.cpp` (1238) Our own renderer's particles part (nxrt/own_particles.h): fire, smoke, splashes, magic, weather.
+- `own_particles.cpp` (1252) Our own renderer's particles part (nxrt/own_particles.h): fire, smoke, splashes, magic, weather.
 - `own_people_order.h` (62) The order in which CharactersPart draws. Two numbers for each mesh hold most of it, so sorting seldom has to compare whole skins.
-- `own_pipelines.cpp` (443) The pipelines of our own renderer and the file that keeps them (own_pipelines.h).
-- `own_pipelines.h` (78) Every pipeline of our own renderer is made here: timed, named in the log when it took 1 ms or more, and answered from one cache for all parts.
+- `own_pipelines.cpp` (452) The pipelines of our own renderer and the file that keeps them (own_pipelines.h).
+- `own_pipelines.h` (79) Every pipeline of our own renderer is made here: timed, named in the log when it took 1 ms or more, and answered from one cache for all parts.
 - `own_place.cpp` (149) Our picture into the game's image (own_place.h).
 - `own_place.h` (51) Puts our finished picture (own_final.h) into the image that holds the game's finished 3D picture, before the game draws its menus on it.
-- `own_projected_marks.cpp` (94)
-- `own_projected_marks.h` (22)
+- `own_projected_marks.cpp` (97)
+- `own_projected_marks.h` (23)
 - `own_pushes.h` (102) How people bend the grass and leaves around their feet: a map of the ground round the camera, a cell for each 10 cm, with the way and the strength of the push.
 - `own_reading.cpp` (425) The thread that reads the game's scene for our own renderer (nxrt/own_reading.h), and the comparison of two readings.
 - `own_renderer.cpp` (1256) Our own renderer (own_renderer.h): the frame's targets, the camera, and the order in which the parts run.
-- `own_renderer.h` (224) Our own renderer: draws an own::FrameScene (nxrt/own_scene.h) straight to Vulkan.
-- `own_scene.cpp` (390) Our own renderer's switch, its view and the hand-over of scenes from the game's threads to the renderer (nxrt/own_scene.h).
+- `own_renderer.h` (231) Our own renderer: draws an own::FrameScene (nxrt/own_scene.h) straight to Vulkan.
+- `own_scene.cpp` (391) Our own renderer's switch, its view and the hand-over of scenes from the game's threads to the renderer (nxrt/own_scene.h).
 - `own_seen_copy.cpp` (169)
 - `own_seen_copy.h` (73) The copy of the scene's colour for water that shows it bent (Context::behind_color), made only around where that water is seen.
 - `own_shown.cpp` (157) [gfx] own_renderer: whose picture of the 3D scene each frame shows, and why it is not ours (Shown in nxrt/own_takeover.h).
@@ -587,24 +587,24 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_sky.h` (65) What the sky (own_effects.cpp) and the fog in the last step (own_final.cpp) share: the picture's rays and the scene's unit of light.
 - `own_sky_rim.cpp` (378) Light of the sky over the edges of far things (own_sky_rim.h).
 - `own_sky_rim.h` (49) Light of the sky that comes over the edges of far things (own::SkyRim in nxrt/own_effects.h): the smooth sky where nothing solid is, softened in four sizes.
-- `own_smooth.cpp` (614) Smooth edges and upscaling (own_smooth.h).
-- `own_smooth.h` (111) Our own renderer's smooth edges and upscaling, between the linear scene and the last step (own_final.h).
-- `own_spots.cpp` (131)
-- `own_spots.h` (24) Static patches of darkness that lie on the ground, in a picture of losses of the scene's full size.
+- `own_smooth.cpp` (654) Smooth edges and upscaling (own_smooth.h).
+- `own_smooth.h` (112) Our own renderer's smooth edges and upscaling, between the linear scene and the last step (own_final.h).
+- `own_spots.cpp` (134)
+- `own_spots.h` (25) Static patches of darkness that lie on the ground, in a picture of losses of the scene's full size.
 - `own_surfaces.cpp` (428) Half-size visibility from this view's surfaces, then a depth-guided multiplication of the solid scene's light.
 - `own_surfaces.h` (64) Two pictures of the solid scene and the light lost from it before the sky and see-through things go on.
-- `own_targets.cpp` (68) The pictures that the steps after the scene share (own_targets.h).
-- `own_targets.h` (59) Whole pictures for the steps between the scene and the last one (own_blurs.h, own_focus.h).
-- `own_textures.cpp` (336) Set 1 of our own renderer: the game's textures and the materials (own_textures.h).
+- `own_targets.cpp` (96) The pictures that the steps after the scene share (own_targets.h).
+- `own_targets.h` (84) Whole pictures for the steps between the scene and the last one (own_blurs.h, own_focus.h).
+- `own_textures.cpp` (342) Set 1 of our own renderer: the game's textures and the materials (own_textures.h).
 - `own_textures.h` (127) Set 1 of our own renderer, for every part (shaders/material.glsl): one table with the game's textures and one list with the materials that use them.
 - `own_trace.cpp` (65) The rows of [gfx] own_effects_trace (nxrt/own_trace.h).
 - `own_vk.cpp` (367) Small Vulkan helpers for our own renderer's parts (own_vk.h).
-- `own_vk.h` (146) Small Vulkan helpers for our own renderer's parts.
-- `own_water_history.cpp` (360) The nearest water sheet, its filtered reflection and the preceding forward picture.
-- `own_water_history.h` (57) The water layer supplies coverage and normals.
+- `own_vk.h` (149) Small Vulkan helpers for our own renderer's parts.
+- `own_water_history.cpp` (364) The nearest water sheet, its filtered reflection and the preceding forward picture.
+- `own_water_history.h` (58) The water layer supplies coverage and normals.
 - `own_water_view.h` (34) Size and conservative visibility of the water reflection layer.
-- `own_world.cpp` (852) Our own renderer's world part: the solid objects of an own::Scene.
-- `own_world_clear.cpp` (731) The see-through things of the world (own_world_clear.h).
+- `own_world.cpp` (857) Our own renderer's world part: the solid objects of an own::Scene.
+- `own_world_clear.cpp` (732) The see-through things of the world (own_world_clear.h).
 - `own_world_clear.h` (102) The see-through things of the world part (Scene::clear_draws): water and fog in a mesh, the only kinds that the game has.
 - `own_world_motion.cpp` (185) What moved in the world (own_world_motion.h): the transforms of the last frame's scene, found again by the scene's stable names.
 - `own_world_motion.h` (51) The motion of the world's things that move by themselves, that the wind or a person moves, or that turn to the camera (own_motion.h).

@@ -51,6 +51,7 @@ private:
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline pipe_ = VK_NULL_HANDLE, shaded_ = VK_NULL_HANDLE;   // the second writes the surface images too (Context::surfaces)
     SlotSets sets_;
+    AllocationRetry no_people_;
     std::vector<Held> held_;
     std::vector<Run> runs_;                            // this frame's
     bool told_ = false;                                // logged
@@ -111,13 +112,17 @@ const CrowdPart::Held* CrowdPart::hold(Context& c, const Crowd& crowd) {
         it->used = c.number;
         return &*it;
     }
+    if (no_people_.waits(c.number)) return nullptr;
+    if (held_.size() == held_.capacity()) held_.reserve(held_.size() * 2 + 1);
     Held h = {crowd.stamp, {}, c.number};
     const size_t bytes = crowd.people->size() * sizeof(CrowdPerson);
     if (shared_->dev->create_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gfx::MemoryUse::Upload, &h.people, "own crowd") != VK_SUCCESS || !h.people.mapped) {
+        no_people_.note(false, c.number);
         if (h.people) shared_->dev->destroy_buffer(h.people);
         if (!std::exchange(told_, true)) NXLOG_W(kTag, "no memory for a crowd of %zu: it is left out", crowd.people->size());
         return nullptr;
     }
+    no_people_ = {};
     std::memcpy(h.people.mapped, crowd.people->data(), bytes);
     shared_->dev->flush_buffer(h.people);
     return &held_.emplace_back(h);

@@ -272,6 +272,7 @@ private:
     VkBuffer exposure_ = VK_NULL_HANDLE;
     bool bends_ = false;                               // something shows the picture behind it
     bool not_people_ = false;                          // something is not drawn over people
+    AllocationRetry no_frame_;
     std::vector<gfx::Buffer> old_;                     // no longer used, to be retired by the render thread
     bool may_beside_ = false;                          // [gfx] own_particles_beside
     bool beside_ = false;                              // this frame's are placed by another thread, which asks for no textures
@@ -532,6 +533,7 @@ void ParticlesPart::hold_meshes(Context& c, const Particles& all) {
         const VkDeviceSize size = std::clamp<VkDeviceSize>(total * 3 / 2, 256 * 1024, kMostMeshBytes);
         const bool better = !meshes_ || size > meshes_.size || gaps_;
         gfx::Buffer b;
+        if (better) old_.reserve(old_.size() + 1);
         if (better && shared_->dev->create_buffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gfx::MemoryUse::Upload, &b, "own particle meshes") == VK_SUCCESS && b.mapped) {
             old_.push_back(meshes_);
             meshes_ = b;
@@ -706,6 +708,7 @@ void ParticlesPart::place_all(Context& c) {
     }
     for (const ParticleEmitter& e : all->emitters) {
         const MovedParticles* moved = moved_of(*all, e);
+        if (moved && moved->failed) { ++no_room_; continue; }
         most_particles += moved ? moved->particles.size() : e.count;
         own_axes = own_axes || (e.on_screen && e.count);
     }
@@ -906,6 +909,7 @@ void ParticlesPart::place_all(Context& c) {
         const ParticleEmitter& e = listed.on_screen ? flat : listed;
         since(static_cast<uint32_t>(next & kEmitterIndex));
         const MovedParticles* moved = moved_of(*all, e);
+        if (moved && moved->failed) continue;
         const uint32_t count = moved ? static_cast<uint32_t>(moved->particles.size()) : e.count;
         if (e.kind >= look_.size() || look_[e.kind] == kNone || !(count || e.bands) || (!moved && size_t{e.first} + count > all->particles.size())) continue;
         if (e.mesh != kSquareParticle && (e.mesh >= held_of_.size() || held_of_[e.mesh] == kNone)) {
@@ -1124,16 +1128,26 @@ bool ParticlesPart::room(Context& c, const VkDeviceSize (&bytes)[kFrameParts]) {
     gfx::Buffer& b = frames_[c.slot];
     const VkDeviceSize size = std::max<VkDeviceSize>(all * 3 / 2, 256 * 1024);
     if (all * 4 > b.size || b.size <= 256 * 1024) fits_[c.slot] = c.number;
-    if (!b || b.size < all || c.number - fits_[c.slot] > kMeshAge) {   // too small, or long far too large
-        fits_[c.slot] = c.number;
-        old_.push_back(b);
-        b = {};
-        if (shared_->dev->create_buffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gfx::MemoryUse::Upload, &b, "own particles") != VK_SUCCESS ||
-            !b.mapped) {
-            if (b) shared_->dev->destroy_buffer(b);
-            b = {};
-            NXLOG_E(kTag, "no memory for %llu bytes of particles", static_cast<unsigned long long>(all));
-            return false;
+    const bool small = !b || b.size < all;
+    if (small || (c.number - fits_[c.slot] > kMeshAge && !no_frame_.waits(c.number))) {
+        if (small && no_frame_.waits(c.number)) return false;
+        old_.reserve(old_.size() + 1);
+        gfx::Buffer next;
+        if (shared_->dev->create_buffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gfx::MemoryUse::Upload, &next, "own particles") != VK_SUCCESS ||
+            !next.mapped) {
+            if (next) shared_->dev->destroy_buffer(next);
+            no_frame_.note(false, c.number);
+            if (small) {
+                old_.push_back(b);
+                b = {};
+                NXLOG_E(kTag, "no memory for %llu bytes of particles", static_cast<unsigned long long>(all));
+                return false;
+            }   // a smaller buffer can wait, the particles still fit
+        } else {
+            old_.push_back(b);
+            b = next;
+            fits_[c.slot] = c.number;
+            no_frame_ = {};
         }
     }
     for (auto& p : parts_) p.buffer = b.buffer;

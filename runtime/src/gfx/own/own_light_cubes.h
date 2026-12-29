@@ -83,7 +83,8 @@ private:
     std::vector<std::pair<uint64_t, const gfx::Image*>> views_;   // of this frame
     uint64_t logged_ = 0;
     Counts told_;                                   // counts at the last line of the log
-    bool refused_ = false;                          // there was no memory for one
+    bool told_room_ = false;
+    AllocationRetry no_room_, no_glow_, no_carrier_, no_texels_;
 };
 
 }  // namespace nxrt::own

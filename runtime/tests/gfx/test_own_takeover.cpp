@@ -34,6 +34,7 @@
 #include "nxrt/nvn_backend.h"
 #include "api_dlss.h"
 #include "nvn_gpu_internal.h"
+#include "nvn_astc_gpu.h"
 #include "nvn_graph_recording.h"
 #include "out_of_memory.h"
 #include "nvn_own.h"
@@ -75,6 +76,7 @@ struct Rig {
     std::unique_ptr<Tex> target;
     App::Buf mesh;
     int menu = 40;                           // where the menu begins
+    bool from_game = false;                  // ask for ours only after the device is ready
     bool slow = false;                       // the game does not wait until our renderer is ready
     bool pools = false;                      // the frame names the game's textures and samplers, so that ours finds them by their handles
     enum { Can, Cannot, HasRefused } card = Can;   // the card of the test: ours cannot start on it, and that is known or not before the first frame
@@ -86,6 +88,7 @@ struct Rig {
         config_set("gfx", "own_renderer_only", only ? "true" : "false");
         config_set("gfx", "own_renderer_view", "own");
         own::configure();
+        if (from_game) own::set_view(own::View::Game);
         App::Opts o;
         o.width = kW;
         o.height = kH;
@@ -97,7 +100,7 @@ struct Rig {
         // The start of ours began with the back end, on a thread of its own: on such a card it may be over already.
         const auto t0 = std::chrono::steady_clock::now();
         while (card == HasRefused && own::wanted() && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(20)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        return cb && target && (card == Cannot || own::wanted() == (card == Can));
+        return cb && target && (card == Cannot || own::wanted() == (card == Can && !from_game));
     }
     ~Rig() {
         if (app.dev) {                       // a test may have ended it
@@ -1571,6 +1574,7 @@ struct Only : Rig {
         bool from_picture = false;           // a copy out of the picture that the pass makes
         const Upload* upload = nullptr;      // a copy out of a buffer into a layered texture, and work that may write into that buffer
         bool report_later = false;           // the count that the pass starts is reported after it
+        std::shared_ptr<own::GraphFrame> queued;   // its graph began earlier
         bool not_called = false;             // the game's side left its passes out: what is recorded here is not marked as the scene's
         bool late = false;                   // ... and the mark that says so comes after the end
         bool only_draws = false;             // nothing in the pass but settings and a clear
@@ -1622,7 +1626,7 @@ struct Only : Rig {
         api.nvnCommandBufferBeginRecording(c);
         api.nvnCommandBufferSetTexturePool(c, app.tex_pool.get());
         api.nvnCommandBufferSetSamplerPool(c, app.smp_pool.get());
-        const auto graph = own::new_graph_frame();
+        const auto graph = how.queued ? how.queued : own::new_graph_frame();
         if (how.apart) {
             const auto reading = own::start_reading([f = how.apart](own::Reading&) { f(); });
             own::scene_promised(*graph, reading);
@@ -2012,6 +2016,40 @@ NXTEST(a_start_without_memory) {
     }
 }
 
+NXTEST(a_refused_texture_upload_retries_after_300_presents) {
+    static PFN_vkQueueSubmit submit;
+    static thread_local bool gap;
+    static std::atomic<bool> refuse;
+    Only r;
+    r.from_game = true;
+    REQUIRE(r.begin());
+    (void)nvn::be::gpu::astc_gpu_enabled(true);
+    refuse = true;
+    gfx::allocation_result_for_test = [](const char* name) {
+        if (!std::strcmp(name, "own no texture")) gap = true;
+        return VK_SUCCESS;
+    };
+    submit = std::exchange(vkQueueSubmit, [](VkQueue q, uint32_t n, const VkSubmitInfo* s, VkFence f) {
+        if (std::exchange(gap, false) && refuse.exchange(false)) return VK_ERROR_UNKNOWN;
+        return submit(q, n, s, f);
+    });
+    struct Restore {
+        ~Restore() { vkQueueSubmit = submit; gfx::allocation_result_for_test = nullptr; }
+    } const restore;
+    own::set_view(own::View::Own);
+    for (int i = 0; i < 250; ++i) {
+        REQUIRE(r.frame());
+        CHECK(r.theirs());
+    }
+    CHECK(!refuse && own::wanted() && !own::refused_for_good());
+    CHECK(own::start_problem() && std::strstr(own::start_problem(), "will retry"));
+    CHECK(std::strstr(own::last_not_made().text, "vkQueueSubmit"));
+    int n = 250;
+    for (; n < 400 && !r.ours(); ++n) REQUIRE(r.frame());
+    CHECK(n > 290 && n < 310);
+    CHECK(r.ours() && !own::start_problem());
+}
+
 // There is no thread for the start, and no memory for the line that says so: it is tried again all the same, and nothing of it gets into the frame.
 NXTEST(a_start_without_a_thread_or_a_word) {
     const Slow slow;
@@ -2265,6 +2303,30 @@ NXTEST(why_a_scene_is_not_ours) {
         CHECK_EQ(others_asked > 0, others != VK_SUCCESS);
         modnotice::reset_for_tests();
     }
+}
+
+// The game ends while a scene still needs a new pipeline. Stopping the compiler must not blame the card.
+NXTEST(no_driver_notice_while_leaving) {
+    config_set("gfx", "own_world_depth_first", "false");
+    Only r;
+    modnotice::reset_for_tests();
+    struct Restore {
+        ~Restore() {
+            config_set("gfx", "own_world_depth_first", "true");
+            own::pipeline_result_for_test = nullptr;
+            own::stop_pipelines(false);
+            modnotice::reset_for_tests();
+        }
+    } const restore;
+    own::pipeline_result_for_test = [](const char* name) {
+        if (std::strcmp(name, "the world")) return VK_SUCCESS;
+        own::stop_pipelines(true);
+        return VK_ERROR_UNKNOWN;
+    };
+    REQUIRE(r.begin(NVN_FORMAT_RGBA8, false));
+    REQUIRE(r.frame());
+    CHECK(own::pipelines_stopped() && r.theirs());
+    CHECK(modnotice::entries_for_tests().empty());
 }
 
 // A mark that there is no memory for is not there at all: the graph does not promise it, and the recording goes on as before.
@@ -3034,6 +3096,39 @@ NXTEST(a_scene_that_was_left_out_is_no_loading_screen) {
         CHECK(loading(2));
         CHECK(!loading(60));
     }
+}
+
+NXTEST(resize_with_two_omitted_scenes_in_flight) {
+    Only r;
+    REQUIRE(r.begin());
+    REQUIRE(r.frames_until(own::scene_unneeded) >= 0);
+    Only::How first, second;
+    first.not_called = second.not_called = true;
+    first.queued = own::new_graph_frame();
+    own::frame_asked();
+    second.queued = own::new_graph_frame();
+    own::size_changes();
+    CHECK(!own::scene_unneeded());
+    REQUIRE(r.frame(r.scene(), first));
+    CHECK(r.ours() && !own::scene_unneeded());
+    const auto before = r.px;
+    auto failed = std::make_shared<own::FrameScene>(*r.scene());
+    auto w = std::make_shared<own::Scene>(*failed->world);
+    w->clear_draws = std::exchange(w->draws, {});
+    failed->world = w;
+    REQUIRE(r.frame(failed, second));
+    CHECK(own::shown_in(second.queued->frame) == own::Shown::Again && r.px == before);
+    CHECK(!own::scene_unneeded());
+    REQUIRE(r.frame());
+    CHECK_EQ(r.did.passes, 0u);
+    REQUIRE(r.frames_until(own::scene_unneeded) >= 0);
+    own::size_changes();
+    REQUIRE(r.frame());
+    CHECK_EQ(r.did.passes, 0u);
+    REQUIRE(r.frames_until(own::scene_unneeded) >= 0);
+    REQUIRE(r.frame(r.scene(kW / 2, kH / 2), {}));
+    CHECK(r.ours() && !own::scene_unneeded());
+    CHECK_EQ(r.did.passes, 0u);
 }
 
 // Frames whose scene is in no recording are under way when one of them is lost or thrown away. The camera moves, as it does in the game. The next one that fails gets our

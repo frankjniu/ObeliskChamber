@@ -45,12 +45,18 @@ std::atomic<uint32_t> g_asked{1};            // the game's presents
 // The present at which the render thread last left a scene out and drew ours for it, and below it the frame in which that graph began. One value, so that nobody
 // sees the one without the other. 0: something went wrong since. An old one says nothing: there was a film or a menu in between.
 std::atomic<uint64_t> g_settled{0};
+std::atomic<uint32_t> g_size_since{0};      // a queued success from before a rebuild cannot give the all clear
 constexpr uint32_t kSettledFor = 4;
 std::atomic<uint32_t> g_breaks{0};           // calls of interrupted()
 }  // namespace
 
+void size_changes() { g_size_since.store(frame_number() + 1); }
+static bool after_resize(uint32_t frame) {
+    const uint32_t since = g_size_since.load();
+    return !since || static_cast<int32_t>(frame - since) >= 0;
+}
 static bool still_settled(uint64_t s) {
-    return s && g_asked.load(std::memory_order_relaxed) - static_cast<uint32_t>(s >> 32) <= kSettledFor && only() && view() == View::Own;
+    return s && after_resize(static_cast<uint32_t>(s)) && g_asked.load(std::memory_order_relaxed) - static_cast<uint32_t>(s >> 32) <= kSettledFor && only() && view() == View::Own;
 }
 bool scene_unneeded() { return still_settled(g_settled.load(std::memory_order_relaxed)); }
 bool scene_unneeded_since(uint32_t frame) {
@@ -212,6 +218,7 @@ struct Kept {
     uint32_t set = kNoSet;                  // the slot whose set in g_place names it
     Point of;                               // the scene that it was drawn for
     bool marked = false;                    // markers of the game were drawn into it
+    VkExtent2D scene = {};                  // before scaling to the attachment
 } g_kept;
 Kept g_last;                                // the same picture for as long as the image holds it, however old and whatever was up since. It is better than black
 Point g_seen;                               // the last one that had the turn at the place for our picture, drawn or not
@@ -334,6 +341,12 @@ void start_main() {
              (g_start.waits || does("its threads", [&] { return own::start_orders(threads > 0 ? static_cast<unsigned>(std::min<int64_t>(threads, 16)) : std::clamp(host_threads() / 4, 1u, 4u)); })) &&
              does("the renderer", [&] { return g_own.init(device(), own_probe, own_flat); }) && does("putting its picture up", [&] { return g_place.init(device().device(), own::kSlots); }) &&
              does("the game's markers", [&] { return g_marks.init(device(), own::kSlots); }) && !own::pipelines_stopped();
+        if (ok) g_own.completion_check([](uint32_t taken) {
+            const uint64_t done = proven_completed();
+            for (uint32_t i = 0; i < own::kSlots; ++i)
+                if (i != taken && g_serial[i] > done) return false;
+            return true;
+        });
         if (ok) g_own.hand_over(replay_hand_over, static_cast<uint32_t>(std::clamp<int64_t>(config_get_int("gfx", "own_early_parts", 3), 0, 7)));
         if (ok && !g_start.waits) {
             g_own.ahead();
@@ -352,7 +365,7 @@ void start_main() {
         last = own::last_not_made();
         if (problem == own::StartProblem::Device && last.shader) problem = own::StartProblem::Shader;
         if (memory) own::no_memory(VK_ERROR_OUT_OF_DEVICE_MEMORY);   // for a picture or a buffer
-        now = problem != own::StartProblem::Feature && !own::pipelines_stopped() && own::pipelines_short() ? Start::Short : Start::Failed;
+        now = problem != own::StartProblem::Feature && !own::pipelines_stopped() && (own::pipelines_short() || last.retry) ? Start::Short : Start::Failed;
         g_start.shorts += now == Start::Short;
         own::end_orders();
         g_marks.shutdown();
@@ -365,10 +378,10 @@ void start_main() {
         if (ok) NXLOG_I(kTag, "our renderer is ready after %.0f ms, %.0f ms after it was asked for", ms(t0), ms(g_start.asked));
         else if (own::pipelines_stopped()) NXLOG_I(kTag, "our renderer did not finish its start: the game ends");
         else if (now == Start::Failed) NXLOG_E(kTag, "our renderer could not start: the game's picture is shown. It failed at %s%s%s", part, and_last, last.text);
-        if (now == Start::Short) NXLOG_W(kTag, "our renderer could not start for want of memory, it is tried again: the game's picture is shown until then. It failed at %s%s%s", part, and_last, last.text);
+        if (now == Start::Short) NXLOG_W(kTag, "our renderer could not start, it is tried again: the game's picture is shown until then. It failed at %s%s%s", part, and_last, last.text);
     });
     if (ok) own::report_start_problem(own::StartProblem::None);
-    else if (now == Start::Short) own::report_start_problem(own::StartProblem::Memory);
+    else if (now == Start::Short) own::report_start_problem(last.retry ? own::StartProblem::Submit : own::StartProblem::Memory);
     else if (!own::pipelines_stopped()) own::cannot_start(true, problem);
     g_start.state.store(now, std::memory_order_release);
     g_start.state.notify_all();
@@ -400,6 +413,7 @@ void stood_until(std::chrono::steady_clock::time_point now) {
 // Why a scene cannot be ours. The notice comes once each, as the game's picture can come and go with it. The log has a line each time after one of ours.
 enum class Trouble { Shader, Memory, Place };
 void tell(Trouble t) noexcept {
+    if (own::pipelines_stopped()) return;   // a missing pipeline during exit is expected
     const auto i = static_cast<size_t>(t);
     if (!std::exchange(g_logged[i], true)) own::say_quietly([&] {
         const auto last = own::last_not_made();
@@ -791,6 +805,7 @@ render_status::Scene scene_status(own::Shown shown, own::View view, const char* 
 }
 
 render_status::Scene own_status(uint32_t frame) {
+    if (own::view() == own::View::Game && g_start.state.load(std::memory_order_acquire) == Start::Ready) g_own.collect_finished();
     const auto shown = own::shown_in(frame);
     auto s = scene_status(shown, own::view(), own::start_problem(), g_whole);
     s.detail = own::shown_name(shown);
@@ -853,7 +868,11 @@ bool own_may_skip(own::GraphFrame& graph, OwnAhead ahead, const OwnGoal& goal) {
     if (g_discarded.load(std::memory_order_relaxed) || g_debtor || !g_ready || present < g_wait_until || present == g_present || no_canvas(present) ||
         !graph.scene || !recent(graph) || !goes_on(graph, *graph.scene, g_kept.of))
         return no(OwnDoubt::Before);
-    if (!as_before(graph, goal)) return no(OwnDoubt::Target);
+    if (!own::after_resize(g_kept.of.frame) || !own::after_resize(graph.frame) || graph.width != g_kept.scene.width || graph.height != g_kept.scene.height ||
+        !as_before(graph, goal)) {
+        own::g_settled.store(0);
+        return no(OwnDoubt::Target);
+    }
     g_debtor = &graph;
     g_debt_present = present;
     g_counts.later += ahead == OwnAhead::Later;
@@ -924,6 +943,7 @@ const OwnCanvas* own_canvas(Frame& f, own::GraphFrame& graph, const OwnGoal& goa
             g_open.scene = g_own.scene(f.cb, turn.slot, with_marks(*graph.scene), e, top_first, VK_NULL_HANDLE, own_resolve, own_texture,
                                        smoothing(*graph.scene->world, goal.texture, goal.level, e, turn.pause), true);
         refusals.name();
+        if (!g_open.scene && turn.proven && !mixed && g_own.short_of_memory()) not_ready();
         if (g_open.scene) {
             g_marks.use(turn.slot, *g_open.scene);
             put_people(f, turn.slot, *g_open.scene, people);
@@ -1067,7 +1087,7 @@ bool own_place(Frame& f, own::GraphFrame& graph, const own::FrameScene* scene, f
     Kept now;                                // what our image holds once ours is in
     if (draw) {
         const own::Output out = own_output(format, scene);
-        now = {VK_NULL_HANDLE, e, out.encoding == own::Output::Encoding::Linear, out.wide, kNoSet, g_seen, begun};
+        now = {VK_NULL_HANDLE, e, out.encoding == own::Output::Encoding::Linear, out.wide, kNoSet, g_seen, begun, {scene->world->width, scene->world->height}};
         const Refusals refusals;
         bool tried = false;                  // the renderer was asked, so it knows whether our last picture is still there (kept)
         if (begun) {
@@ -1281,6 +1301,7 @@ void own_shutdown() {
     g_debtor = nullptr;
     g_wait_until = 0;
     g_fit = {};
+    own::g_size_since.store(0);
     g_frames = 0;                           // the counts begin again too
     g_counts = {};
     g_skipped = {};

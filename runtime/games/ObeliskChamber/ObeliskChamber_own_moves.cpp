@@ -34,7 +34,7 @@ template<class T> T at(const uint8_t* p, uint32_t offset) {
 
 // An emitter whose particles ours moves.
 struct Mover {
-    uint32_t set = 0, number = 0;                      // the game's running numbers of its set and of it in the set. Its address is used again and again
+    MoveSource source = {};                            // its address is used again and again
     std::shared_ptr<own::MovedParticles> particles;
     uint32_t born = 0;                                 // before ours began. Their places in the game's memory are for the time `from`
     float from = 0;
@@ -51,9 +51,8 @@ std::atomic<bool> g_called{false};                     // the hook: the game's c
 std::atomic<uint64_t> g_left_out{0};
 uint32_t g_hook = 0;
 
-struct Name { uint32_t set, number; };
-bool name_of(Reader& r, Addr emitter, Name& n) {
-    n = {r.get<uint32_t>(r.ptr(emitter, 120), 44), r.get<uint32_t>(emitter, 20)};
+bool name_of(Reader& r, Addr emitter, MoveSource& n) {
+    n = {r.ptr(emitter, 160), r.get<uint32_t>(r.ptr(emitter, 120), 44), r.get<uint32_t>(emitter, 20)};
     return r.ok;
 }
 
@@ -61,12 +60,12 @@ void before_step(::Ctx* c, uint64_t, void*) {
     if (!g_called.load(std::memory_order_relaxed)) g_called.store(true, std::memory_order_relaxed);
     if (!g_ours.load(std::memory_order_acquire) || !(own_moves_forced || own::scene_unneeded())) return;
     const Addr emitter = c->x[2];
-    Name n;
+    MoveSource n;
     bool ok = false;
     if (!guarded([&] { Reader r; ok = name_of(r, emitter, n); }) || !ok) return;
     std::lock_guard<std::mutex> lk(g_mutex);
     const auto it = g_movers.find(emitter);
-    if (it == g_movers.end() || it->second.set != n.set || it->second.number != n.number) return;
+    if (it == g_movers.end() || it->second.source != n) return;
     it->second.used = g_read;
     c->x[5] &= ~uint64_t{1};
     ++g_left_out;
@@ -197,18 +196,18 @@ void own_move_starts(Addr emitter) {
     g_movers.erase(emitter);
 }
 
-bool own_move(Addr emitter, uint32_t capacity, uint32_t kind, const own::ParticleAxes& axes, own::Particles& out, uint32_t& move, bool* dark) {
+bool own_move(Addr emitter, MoveSource source, uint32_t capacity, uint32_t kind, const own::ParticleAxes& axes, own::Particles& out, uint32_t& move, bool* dark) {
     move = own::kNoMove;
     const size_t births = out.births.size();
     own::ParticleMove m;
     Mover known;
-    Name n;
+    MoveSource n;
     uint32_t born = 0, places = 0, in_use = 0, next = 0;
     float clock = 0, step = 0;
     bool ok = false, ahead = false;
     if (!guarded([&] {
             Reader r;
-            if (!name_of(r, emitter, n) || !r.span(emitter, 0x380 + 64)) return;
+            if (!name_of(r, emitter, n) || n != source || !r.span(emitter, 0x380 + 64)) return;
             const auto* e = reinterpret_cast<const uint8_t*>(emitter);
             born = at<uint32_t>(e, 28);
             in_use = at<uint32_t>(e, 40);
@@ -228,9 +227,10 @@ bool own_move(Addr emitter, uint32_t capacity, uint32_t kind, const own::Particl
     {
         std::lock_guard<std::mutex> lk(g_mutex);
         const auto it = g_movers.find(emitter);
-        if (it != g_movers.end() && it->second.set == n.set && it->second.number == n.number && clock >= it->second.clock && born >= it->second.all && !(ahead && clock > it->second.clock)) known = it->second;
+        if (it != g_movers.end() && it->second.source == n && clock >= it->second.clock && born >= it->second.all && !(ahead && clock > it->second.clock)) known = it->second;
     }
-    if (!known.particles) known = {n.set, n.number, std::make_shared<own::MovedParticles>(), born, ahead ? clock : clock - step, clock, born, 0};
+    if (!known.particles) known = {n, std::make_shared<own::MovedParticles>(), born, ahead ? clock : clock - step, clock, born, 0};
+    else if (known.particles->failed) known.particles = std::make_shared<own::MovedParticles>();   // keep when the game last moved them
     known.clock = clock;
     known.all = born;
     m.particles = known.particles;
@@ -244,15 +244,17 @@ bool own_move(Addr emitter, uint32_t capacity, uint32_t kind, const own::Particl
     ok = false;
     const auto read = [&] {
         Reader r;
+        if (!name_of(r, emitter, n) || n != source || !r.span(source.block, kParticleBlockBytes)) return;
         const auto* e = reinterpret_cast<const uint8_t*>(emitter);
         using Four = std::array<float, 4>;
         const auto list = [&](uint32_t offset, uint32_t bytes) {
             const Addr a = at<Addr>(e, offset);
-            return a % 4 == 0 && r.span(a, uint64_t{in_use} * bytes) ? reinterpret_cast<const uint8_t*>(a) : nullptr;
+            if (a % 4) r.ok = false;
+            return r.span(a, uint64_t{in_use} * bytes) ? reinterpret_cast<const uint8_t*>(a) : nullptr;
         };
         const auto number = [&](const uint8_t* p, uint32_t i) { return at<Four>(p, 16 * i); };
         const uint8_t *place = list(200, 16), *velocity = list(208, 16), *size = list(224, 16), *random = list(232, 16), *turn = list(240, 16), *record = list(176, 32);
-        const auto* settings = reinterpret_cast<const uint8_t*>(at<Addr>(e, 160));
+        const auto* settings = reinterpret_cast<const uint8_t*>(source.block);
         const bool own_axes = at<uint8_t>(settings, 1875) != 0;
         const uint8_t* way = own_by_way(settings) ? list(216, 16) : velocity;   // the last way, which the processor has worked out too
         const uint8_t* tint = (m.tinted = own_tinted(e, settings)) ? list(248, 16) : nullptr;
@@ -307,19 +309,19 @@ bool own_move(Addr emitter, uint32_t capacity, uint32_t kind, const own::Particl
 
 // Forgets the emitters that are gone. One that sleeps keeps its particles: the game's memory does not have them where they are.
 size_t own_moves_end() {
-    std::vector<std::pair<Addr, Name>> old;
+    std::vector<std::pair<Addr, MoveSource>> old;
     size_t count = 0;
     {
         std::lock_guard<std::mutex> lk(g_mutex);
         count = g_movers.size();
         if (g_read % 256) return count;
         for (const auto& [emitter, m] : g_movers)
-            if (g_read - m.used > kForget) old.push_back({emitter, {m.set, m.number}});
+            if (g_read - m.used > kForget) old.push_back({emitter, m.source});
     }
     for (const auto& [emitter, known] : old) {
-        Name n = {};
+        MoveSource n = {};
         bool ok = false;
-        const bool there = guarded([&, e = emitter] { Reader r; ok = name_of(r, e, n); }) && ok && n.set == known.set && n.number == known.number;
+        const bool there = guarded([&, e = emitter] { Reader r; ok = name_of(r, e, n); }) && ok && n == known;
         if (there) continue;
         std::lock_guard<std::mutex> lk(g_mutex);
         g_movers.erase(emitter);

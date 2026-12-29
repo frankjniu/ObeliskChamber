@@ -10,7 +10,6 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
-#include <exception>
 #include <new>
 #include <type_traits>
 #include "nxrt/os/thread.h"
@@ -43,7 +42,6 @@ class Helper {
     os::Thread* thread_ = nullptr;
     os::ThreadFn run_ = nullptr;
     void* job_ = nullptr;
-    std::exception_ptr* failure_ = nullptr;
 
     void wake() {
         ready_.store(true, std::memory_order_release);
@@ -53,18 +51,14 @@ class Helper {
         for (;;) {
             ready_.wait(false, std::memory_order_acquire);
             if (!run_) return;
-            try {
-                run_(job_);
-            } catch (...) {
-                *failure_ = std::current_exception();   // e.g. making room for new particles
-            }
+            run_(job_);                // never throws: a job marks what failed (shared_out)
             ready_.store(false, std::memory_order_release);
             ready_.notify_one();
         }
     }
 
 public:
-    bool start(os::ThreadFn run, void* job, std::exception_ptr& failure) {
+    bool start(os::ThreadFn run, void* job) {
         if (taken_.test_and_set(std::memory_order_acquire)) return false;
         if (!thread_) {
             try {
@@ -79,7 +73,6 @@ public:
         }
         run_ = run;
         job_ = job;
-        failure_ = &failure;
         wake();
         return true;
     }
@@ -103,16 +96,20 @@ struct Shutdown {
 } g_shutdown;
 #endif
 
-// Calls work(0) to work(count - 1), each once and in any order, on this thread and up to `helpers` others.
-template<class F> void shared_out(size_t count, uint32_t helpers, const F& work) {
+// Calls work(0) to work(count - 1), each once and in any order, on this thread and up to `helpers` others. fail(i) instead of an exception out of work(i).
+template<class F, class Fail> void shared_out(size_t count, uint32_t helpers, const F& work, const Fail& fail) {
     struct Job {
         const F& work;
+        const Fail& fail;
         const size_t count;
         std::atomic<size_t> next{0};
-        void run() {
-            for (size_t i; (i = next.fetch_add(1, std::memory_order_relaxed)) < count;) work(i);
+        void run() noexcept {
+            for (size_t i; (i = next.fetch_add(1, std::memory_order_relaxed)) < count;) {
+                try { work(i); }
+                catch (...) { fail(i); }   // never leave a pool callback or a helper, or skip the join on the submitting thread
+            }
         }
-    } job{work, count};
+    } job{work, fail, count};
 #ifdef _WIN32
     TP_WORK* const others = helpers && count > 1 ? CreateThreadpoolWork([](PTP_CALLBACK_INSTANCE, void* j, PTP_WORK) { static_cast<Job*>(j)->run(); }, &job, nullptr) : nullptr;
     for (uint32_t i = 0; others && i < helpers; ++i) SubmitThreadpoolWork(others);
@@ -124,17 +121,12 @@ template<class F> void shared_out(size_t count, uint32_t helpers, const F& work)
     if (!helpers || count < 2) return job.run();
     struct Borrowed {
         Helper* list[kMostThreads - 1];
-        std::exception_ptr failures[kMostThreads - 1];
         uint32_t used = 0;
         ~Borrowed() { while (used) list[--used]->finish(); }
     } others;
     for (uint32_t i = 0; i < helpers && others.used + 1 < count && job.next.load(std::memory_order_relaxed) < count; ++i)
-        if (g_helpers[i].start([](void* j) { static_cast<Job*>(j)->run(); }, &job, others.failures[others.used])) others.list[others.used++] = &g_helpers[i];
+        if (g_helpers[i].start([](void* j) { static_cast<Job*>(j)->run(); }, &job)) others.list[others.used++] = &g_helpers[i];
     job.run();
-    while (others.used) {
-        others.list[--others.used]->finish();
-        if (auto& failure = others.failures[others.used]) std::rethrow_exception(failure);
-    }
 #endif
 }
 uint32_t helpers_for(size_t particles) {
@@ -322,10 +314,42 @@ private:
     Waves waves_ = {}, start_ = {};
 };
 
+// Grow every list before submitting any work. Until all reserves succeed the old sizes still agree,
+// so even a queued frame cannot see a particle without its way or its axes.
+void make_room(const Particles& all, const ParticleMove& m) {
+    if (!m.particles || m.kind >= all.kinds.size() || !all.kinds[m.kind] || !all.kinds[m.kind]->forces ||
+        size_t{m.first} + m.count > all.births.size() || !(m.step >= 0)) return;
+    auto& to = *m.particles;
+    const uint32_t taken = to.taken.load(std::memory_order_relaxed);
+    if (to.failed.load(std::memory_order_relaxed) || m.born < taken) return;
+    size_t size = to.particles.size();
+    for (size_t i = m.first, end = i + m.count; i < end; ++i) {
+        const auto& b = all.births[i];
+        if (b.number >= taken) size = std::max(size, size_t{b.at} + 1);
+    }
+    if (size > (1u << 16)) { to.failed = true; return; }   // the reader's maximum emitter capacity
+    const bool axes = all.kinds[m.kind]->forces->follow != ParticleForces::Follow::Emitter || !to.axes.empty();
+    const auto reserve = [size](auto& list) {
+        if (size > list.capacity()) list.reserve(std::max(size, list.capacity() + list.capacity() / 2));
+    };
+    reserve(to.particles);
+    reserve(to.ways);
+    if (axes) reserve(to.axes);
+    if (m.tinted) reserve(to.tints);
+    if (size != to.particles.size()) {
+        Particle none = {};
+        none.life = -1;
+        to.particles.resize(size, none);
+        to.ways.resize(size);
+    }
+    if (axes && to.axes.size() < size) to.axes.resize(size);
+    if (m.tinted && to.tints.size() < size) to.tints.resize(size, {1, 1, 1, 1});
+}
+
 void move_one(const Particles& all, const ParticleMove& m) {
     if (m.kind >= all.kinds.size() || !all.kinds[m.kind]) return;
     const ParticleKind& kind = *all.kinds[m.kind];
-    if (!m.particles || !kind.forces || !(m.step >= 0)) return;
+    if (!m.particles || m.particles->failed.load(std::memory_order_relaxed) || !kind.forces || !(m.step >= 0)) return;
     const ParticleForces& f = *kind.forces;
     if (f.which & f.kSwirl && (!f.table || f.table->size() < 32 * 32 * 32)) return;
     MovedParticles& to = *m.particles;
@@ -351,20 +375,10 @@ void move_one(const Particles& all, const ParticleMove& m) {
     for (uint32_t i = 0; i < m.count; ++i) {
         const ParticleBirth& b = all.births[m.first + i];
         if (b.number < taken) continue;   // a frame before brought it
-        if (b.at >= to.particles.size()) {
-            Particle none = {};
-            none.life = -1;
-            to.particles.resize(b.at + 1, none);
-            to.ways.resize(b.at + 1);
-            if (own_axes) to.axes.resize(b.at + 1);
-        }
         to.particles[b.at] = b.particle;
         to.ways[b.at] = {b.way[0], b.way[1], b.way[2], 0};
         if (own_axes) to.axes[b.at] = b.axes;
-        if (m.tinted) {
-            if (to.tints.size() < to.particles.size()) to.tints.resize(to.particles.size(), {1, 1, 1, 1});
-            to.tints[b.at] = b.tint;
-        }
+        if (m.tinted) to.tints[b.at] = b.tint;
         catch_up(to.particles[b.at], to.ways[b.at].data(), own_axes ? &to.axes[b.at] : nullptr, std::max(b.from, b.particle.born));
     }
     const float now = m.time + m.step;
@@ -374,7 +388,8 @@ void move_one(const Particles& all, const ParticleMove& m) {
         shared_out((count + kShare - 1) / kShare, helpers_for(count), [&](size_t part) {
             for (size_t i = part * kShare, end = std::min(i + kShare, count); i < end; ++i)
                 if (Particle& p = to.particles[i]; lives(p, m.time)) go(p, to.ways[i].data(), own_axes ? &to.axes[i] : nullptr, m.time);
-        });
+        }, [&](size_t) noexcept { to.failed = true; });
+        if (to.failed) return;
     }
     to.time = std::max(was, now);
     to.taken.store(m.born, std::memory_order_release);
@@ -383,8 +398,14 @@ void move_one(const Particles& all, const ParticleMove& m) {
 
 void move_particles(const Particles& all) {
     size_t sum = 0;
-    for (const ParticleMove& m : all.moves) sum += m.particles ? std::max<size_t>(m.particles->particles.size(), m.count) : 0;
-    shared_out(all.moves.size(), helpers_for(sum), [&](size_t i) { move_one(all, all.moves[i]); });
+    for (const ParticleMove& m : all.moves) {
+        if (!m.particles) continue;
+        sum += std::max<size_t>(m.particles->particles.size(), m.count);
+        try { make_room(all, m); }
+        catch (...) { m.particles->failed = true; }
+    }
+    shared_out(all.moves.size(), helpers_for(sum), [&](size_t i) { move_one(all, all.moves[i]); },
+               [&](size_t i) noexcept { if (auto& p = all.moves[i].particles) p->failed = true; });
 }
 
 }  // namespace nxrt::own

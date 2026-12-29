@@ -36,7 +36,7 @@ constexpr const char* kTag = "own";
 constexpr uint32_t kGroups = 31;                       // that the passes of the 3D scene look at
 constexpr uint32_t kMaxSets = 4096, kMaxEmitters = 9216 /* the game's own limit */, kMaxParticles = 1u << 17, kMaxCapacity = 1u << 16;
 constexpr uint64_t kListsTogether = 1 << 20;           // the widest that was seen in four saved scenes is 86 KiB
-constexpr uint32_t kSetBytes = 624, kEmitterBytes = 0x840, kBlockBytes = 2700, kListsNow = 192, kLists = 200, kListsBytes = 88;
+constexpr uint32_t kSetBytes = 624, kEmitterBytes = 0x840, kBlockBytes = kParticleBlockBytes, kListsNow = 192, kLists = 200, kListsBytes = 88;
 constexpr uint32_t kMaxSlots = 1u << 18;               // places for particles, most of them empty, that one read looks at. A full scene has 24,000
 constexpr uint32_t kMaxTriangles = 1u << 16;
 
@@ -566,7 +566,7 @@ struct Raw {
     Addr at;                                           // itself
     uint32_t resource_number;
     Kept* kept;                                        // null: its kind is new or has changed
-    Addr moves;                                        // the emitter, when ours moves its particles
+    MoveSource source;                                 // when ours moves its particles
     uint32_t capacity;                                 // for that, the places that it may have
     bool dark = false;                                 // one of its particles took a colour below nothing from what made it
     own::ParticleEmitter e;
@@ -1047,7 +1047,7 @@ bool read_emitter(Addr emitter, Addr set, uint32_t resource_number, const float 
     }
     walk.slots += capacity;
     if (motion == 2 && walk.ours && !to.on_screen && (raw.kept ? raw.kept->ours() : value<uint32_t>(settings, kCustom) != kMark)) {
-        raw.moves = emitter;
+        raw.source = {raw.block, value<uint32_t>(s, 44), value<uint32_t>(e, 20)};
         raw.capacity = capacity;
         g_raw.push_back(raw);
         return true;
@@ -1808,7 +1808,7 @@ std::shared_ptr<const own::Particles> own_read_particles(Addr argument, Addr set
     for (Raw& raw : g_raw) {
         Kept* k = raw.kept ? raw.kept : keep(raw);
         if (!k || !k->kind) {
-            walk.left += raw.e.count || raw.e.bands || raw.moves;
+            walk.left += raw.e.count || raw.e.bands || raw.source.block;
             continue;
         }
         if (!std::equal(k->maps, k->maps + 3, k->kind->map)) {   // its textures were loaded again
@@ -1822,11 +1822,11 @@ std::shared_ptr<const own::Particles> own_read_particles(Addr argument, Addr set
         if (own_wrap_seen)
             for (int i = 0; i < 3; ++i)
                 if (k->textures[i]) own_wrap_seen(k->kind->map[i], k->block->bytes[kWrap + 32 * i], k->block->bytes[kWrap + 1 + 32 * i]);
-        if (raw.moves && !k->ours()) {                 // a new kind that ours cannot move. The next read takes it as the game has it
+        if (raw.source.block && !k->ours()) {                 // a new kind that ours cannot move. The next read takes it as the game has it
             ++out->left_out;
             continue;
         }
-        if (!raw.e.count && !raw.e.bands && !raw.moves) continue;
+        if (!raw.e.count && !raw.e.bands && !raw.source.block) continue;
         if (k->stars && walk.stars != 1) {
             raw.e.color[0][3] *= walk.stars;
             if (!(raw.e.color[0][3] > 0)) continue;
@@ -1840,8 +1840,8 @@ std::shared_ptr<const own::Particles> own_read_particles(Addr argument, Addr set
         }
         raw.e.kind = k->kind_number;
         raw.e.mesh = k->mesh_number;
-        if (raw.moves) {
-            if (!own_move(raw.moves, raw.capacity, raw.e.kind, raw.e.axes, *out, raw.e.move, &raw.dark)) ++walk.failed;
+        if (raw.source.block) {
+            if (!own_move(raw.at, raw.source, raw.capacity, raw.e.kind, raw.e.axes, *out, raw.e.move, &raw.dark)) ++walk.failed;
             if (raw.e.move == own::kNoMove) continue;
         }
         particles += raw.e.count;

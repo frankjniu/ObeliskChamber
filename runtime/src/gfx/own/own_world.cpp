@@ -203,6 +203,7 @@ private:
     SlotSets sets_;
     gfx::Buffer instances_[kSlots];
     Shortage no_instances_;
+    AllocationRetry no_push_;
     struct PushHead { float corner[2], grass, leaves; };   // Pushes in shaders/sway.glsl begins with it, the cells follow
     PushMap push_map_;
     // The map as the graphics card has it. A frame reads its own and the last one's, so one is free again when both frames are through. Made when
@@ -384,13 +385,16 @@ void WorldPart::push_plants(Context& c) {
     if (!copy) return;
     gfx::Buffer& b = copy->buffer;
     if (!b) {
+        if (no_push_.waits(c.number)) return;
         const VkDeviceSize bytes = sizeof(PushHead) + sizeof(PushMap::Packed) * PushMap::kEdge * PushMap::kEdge;
         if (shared_->dev->create_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gfx::MemoryUse::Upload, &b, "own pushed plants") != VK_SUCCESS || !b.mapped) {
+            no_push_.note(false, c.number);
             if (b) shared_->dev->destroy_buffer(b);
             b = {};
             return;
         }
         std::memset(b.mapped, 0, static_cast<size_t>(bytes));
+        no_push_ = {};
         copy->filled = {};
     }
     const PushHead head = {{p.corner[0], p.corner[1]}, p.grass, p.leaves};
@@ -402,12 +406,13 @@ void WorldPart::push_plants(Context& c) {
 
 bool WorldPart::instance_buffer(Context& c, VkDeviceSize bytes) {
     gfx::Buffer& b = instances_[c.slot];
-    if (!b || b.size < bytes) {
+    if (!b || !b.mapped || b.size < bytes) {
+        if (no_instances_.waits(c.number)) return false;
         shared_->retired->push(b, c.number);
         b = {};
         const VkDeviceSize size = std::max<VkDeviceSize>(bytes + bytes / 2, 256 * 1024);
         const bool made = shared_->dev->create_buffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gfx::MemoryUse::Upload, &b, "own instances") == VK_SUCCESS && b.mapped;
-        if (!no_instances_.note(made, "own instances", size)) return false;
+        if (!no_instances_.note(made, "own instances", size, c.number)) return false;
     }
     const VkDescriptorBufferInfo bi[] = {{b.buffer, 0, VK_WHOLE_SIZE}, {c.exposure_buffer ? c.exposure_buffer : zero_.buffer, 0, 6 * sizeof(float)},
                                          {push_now_ ? push_now_->buffer.buffer : zero_.buffer, 0, VK_WHOLE_SIZE}};

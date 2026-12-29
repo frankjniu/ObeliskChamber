@@ -68,6 +68,11 @@ public:
     enum Early : uint32_t { Prepared = 1, Solids = 2, Whole = 4 };
     // split: outside a render pass, hands over what was recorded and returns the command buffer to go on with (or the same one).
     void hand_over(VkCommandBuffer (*split)(), uint32_t early) { split_ = split, early_ = split ? early : 0; }
+    // With a slot just taken, check all earlier users except that slot (already proven). kSlots checks every slot.
+    void completion_check(bool (*done)(uint32_t)) { done_ = done; }
+    void collect_finished(uint32_t taken = kSlots) {
+        if (!retired_.empty() && done_ && done_(taken)) retired_.all(*shared_.dev);
+    }
     bool initialised() const { return ready_; }
 
     // Records the scene into cb, outside a render pass. slot (below kSlots) goes round: its earlier commands have finished. game (optional) is
@@ -103,7 +108,8 @@ public:
     const Guides* guides() const { return guides_.depth ? &guides_ : nullptr; }   // of the last picture, when Smoothing::guides asked for them
 
 private:
-    bool targets(VkExtent2D extent);
+    bool targets(VkExtent2D extent, uint32_t slot);
+    bool (*done_)(uint32_t) = nullptr;
     bool marks_targets(VkExtent2D extent);
     bool behind_targets(VkExtent2D extent, bool color, bool depth, bool late = false);
     bool lacks();                         // a pipeline that this scene needs is not ready
@@ -154,7 +160,8 @@ private:
     uint64_t marks_used_ = 0;
     bool no_marks_ = false;               // there was no memory for them, and the log says so
     uint64_t behind_used_ = 0, behind_depth_used_ = 0, late_depth_used_ = 0;
-    NotMade no_targets_, no_behind_, no_behind_depth_, no_late_depth_;   // the frame where there was no memory for it, 0: none, and its size
+    PictureRetry no_targets_;
+    NotMade no_behind_, no_behind_depth_, no_late_depth_;   // the frame where there was no memory for it, 0: none, and its size
     uint64_t frame_ = 0;
     uint64_t again_at_ = 0;               // the frame of try_again. 0: nothing failed
     uint64_t tried_again_ = 0;            // the frame of the last one. 0: none

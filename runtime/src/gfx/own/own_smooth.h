@@ -89,7 +89,7 @@ private:
     VkPipeline guides_pipe_ = VK_NULL_HANDLE;
     bool guides_failed_ = false;          // then frame generation gets the full copy
     bool water_ready_ = false;
-    SlotSets water_sets_, motion_sets_, taau_sets_, prep_sets_, color_sets_, mask_sets_;
+    SlotSets water_sets_, motion_sets_, taau_sets_, prep_sets_, color_sets_, guides_sets_, mask_sets_;
     bool prep_ready_ = false, taau_ready_ = false;   // its two sets are made on first use
     NotMade no_motion_, no_inputs_, no_output_, no_history_, no_mask_;   // each by itself: without the output of an SDK the built-in one still gets its try
     gfx::Image motion_, history_[2], inputs_[3], output_;   // inputs_: the colour for the SDKs, which must hold no wrong numbers, and depth and motion for frame generation
@@ -103,6 +103,7 @@ private:
     gfx::Buffer no_exposure_;             // zero, for the built-in upscaler where the exposure is known without a buffer or not at all
     uint32_t next_ = 0;                   // the one of history_ that is written next
     render_status::Backend ran_ = render_status::Backend::Unknown, told_ = render_status::Backend::Unknown;
+    uint64_t history_at_ = 0, sdk_at_ = 0, color_at_ = 0;   // the colour can also be used to prepare frame generation
     uint64_t ran_at_ = 0, prepared_at_ = 0;   // the frame
     bool knows_white_ = false;            // the sets are for the pass that is told the exposure
     std::chrono::steady_clock::time_point last_ = {};

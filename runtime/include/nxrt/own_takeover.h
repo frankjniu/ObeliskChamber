@@ -68,6 +68,7 @@ bool scene_unneeded_since(uint32_t frame);
 // The game shows something else than a scene with our picture: a film, a menu of its own, its own scene. What ours showed before that says nothing about the
 // next scene, so it is not shown again, and the game's scene is drawn until ours went in once more. Any thread.
 void interrupted();
+void size_changes();   // draw both until a graph begun after the request succeeds. Already omitted scenes can still repeat ours
 uint32_t frame_number();   // the game's presents so far, while own_renderer is on. Any thread
 void frame_asked();        // the game presents
 

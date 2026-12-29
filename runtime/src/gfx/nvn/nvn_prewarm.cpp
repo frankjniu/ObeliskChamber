@@ -40,6 +40,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -1317,8 +1318,36 @@ void prewarm_program_shaders(const ShaderInfo* const stages[6]) try {
 }
 
 void flush_caches() {
-    pipeline_cache_flush();
-    own::save_pipelines(true);
+    // Only on the way to TerminateProcess, never before teardown. Neither a driver call nor a disk write can be
+    // cancelled safely. The game's cache can be hundreds of MB and take seconds to write, even with Tessera off.
+    // Its longer deadline only guards against a stuck driver. Both writers start together.
+    own::stop_pipelines(true);
+    const auto began = std::chrono::steady_clock::now();
+    const auto start = [](void (*write)()) {
+        try {
+            std::packaged_task<void()> task(write);
+            auto done = task.get_future();
+            std::thread(std::move(task)).detach();
+            return done;
+        } catch (const std::exception&) {
+            return std::future<void>{};
+        }
+    };
+    auto ours = start([] {
+        if (!own::save_pipelines(true) && own::pipelines_fresh()) NXLOG_W(kTag, "the last Tessera pipelines could not be saved at exit");
+    });
+    auto game = start(pipeline_cache_flush);
+    const auto finish = [&](std::future<void>& done, const char* name, std::chrono::seconds budget) {
+        try {
+            if (done.valid() && done.wait_until(began + budget) == std::future_status::ready) {
+                done.get();
+                return;
+            }
+        } catch (const std::exception&) {}
+        NXLOG_W(kTag, "the %s pipeline cache save did not finish before exit", name);
+    };
+    finish(ours, "Tessera", std::chrono::seconds(1));
+    finish(game, "game", std::chrono::seconds(15));
 }
 
 // Gauges (nxrt/gauge.h). The callbacks take g_mu; they are removed before the containers they read are destroyed.

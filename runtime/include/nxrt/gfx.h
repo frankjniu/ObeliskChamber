@@ -188,6 +188,7 @@ struct GpuQuirks {
 };
 const GpuQuirks& gpu_quirks();
 uint64_t video_budget_bytes();      // the OS's video memory budget for this process on the largest device-local heap (0: no device yet)
+[[noreturn]] void device_lost(const char* where, VkResult r, uint64_t frames);
 // The device-lost report appends what this returns (nvn_checkpoints.cpp: the draws and dispatches the GPU was at). Set once; may be null.
 void set_device_lost_extra(std::string (*fn)());
 bool video_memory_pressure();       // [gfx] pressure_detail is on and the usage is over 90% of that budget (sampled at most every 250 ms)
@@ -305,6 +306,7 @@ public:
 
     // Runs fn on a command buffer of a transient pool, submits it and waits for it (uploads, tests).
     bool submit_once(const std::function<void(VkCommandBuffer)>& fn);
+    VkResult submit_once_checked(const std::function<void(VkCommandBuffer)>& fn, const char*& operation);
     VkResult wait_idle();   // vkDeviceWaitIdle's result (VK_ERROR_DEVICE_LOST after a driver reset)
 
     void set_name(VkObjectType type, uint64_t handle, const char* name);     // VK_EXT_debug_utils, no-op without it

@@ -2919,11 +2919,11 @@ NXTEST(places_without_memory) {
         asked = 0;
         hears.lines = 0;
         for (int i = 0; i < 3; ++i) CHECK_MSG(!r.draw(s, &px, 1), name);
-        CHECK(asked > 0);
+        CHECK_MSG(asked == 1, name);
         const bool picture = none == "own depth behind";   // is not tried again in the very next frame, and tells it in its own words
         if (!picture) CHECK_MSG(hears.lines == 1, name + std::string(": ") + std::to_string(hears.lines));
         none = "-";
-        for (int i = 0; picture && i < 8 && !r.draw(s, &px, 1); ++i) {}
+        for (int i = 0; i < 8 && !r.draw(s, &px, 1); ++i) {}
         CHECK_MSG(r.draw(s, &px), name);
         CHECK_MSG(seen(px, 32, 24) == "g", name);         // whoever stands before the water
     }

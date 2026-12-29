@@ -199,7 +199,6 @@ bool save(bool waits) {
 // Makes one pipeline by `create`, which gets the cache and the driver's feedback to fill in.
 template<class F> VkPipeline make(VkDevice d, const char* name, F create) {
     t_kept = false;
-    if (pipelines_stopped()) return VK_NULL_HANDLE;
     VkPipeline p = VK_NULL_HANDLE;
     VkPipelineCreationFeedback feedback = {};
     bool used = false;                    // the cache, and it has a file
@@ -209,6 +208,8 @@ template<class F> VkPipeline make(VkDevice d, const char* name, F create) {
         Making() { ++g_making; }
         ~Making() { --g_making; }
     } const making;
+    // Register before testing the stop flag so the exit writer cannot miss a compile that goes ahead.
+    if (pipelines_stopped()) return VK_NULL_HANDLE;
     VkResult r = pipeline_result_for_test ? pipeline_result_for_test(name) : VK_SUCCESS;
     if (r == VK_SUCCESS) {
         struct Compiling {
@@ -316,12 +317,19 @@ bool pipelines_open() {
 bool pipelines_fresh() { return g_fresh.load(std::memory_order_relaxed); }
 
 static bool save_now(bool leaving, bool waits) {
-    if (leaving) g_pause = false;         // one that waits for its turn gives up
-    if (leaving && g_making.load()) return false;
-    if (!pipelines_fresh()) {
-        if (leaving) { const std::lock_guard one(g_cache.writes); }   // one that has begun ends first
-        return false;
-    }
+    if (leaving) {
+        g_pause = false;
+        // Leave part of the exit budget for the write. An earlier writer may still restore the dirty flag on failure,
+        // so check it inside save, after taking the writer lock.
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(800);
+        while (g_making.load()) {
+            if (std::chrono::steady_clock::now() >= until) {
+                NXLOG_W(kTag, "skipping the final pipeline cache save: the driver is still compiling");
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    } else if (!pipelines_fresh()) return false;
     try {
         return save(waits);
     } catch (const std::exception& e) {   // no memory for the copy. The thread that saves and the end of the program have nobody who catches it
@@ -403,8 +411,8 @@ VkPipeline create_pipeline(VkDevice d, VkPipelineLayout layout, VkShaderModule c
     });
 }
 
-void stop_pipelines(bool stop) { g_stopped.store(stop, std::memory_order_relaxed); }
-bool pipelines_stopped() { return g_stopped.load(std::memory_order_relaxed); }
+void stop_pipelines(bool stop) { g_stopped.store(stop); }
+bool pipelines_stopped() { return g_stopped.load(); }
 bool no_memory(VkResult r) {
     if (r != VK_ERROR_OUT_OF_HOST_MEMORY && r != VK_ERROR_OUT_OF_DEVICE_MEMORY) return false;
     g_short.store(true, std::memory_order_relaxed);
@@ -416,12 +424,13 @@ bool no_memory(const std::exception& e) {
     const bool memory = dynamic_cast<const std::bad_alloc*>(&e) || (system && (system->code() == std::errc::resource_unavailable_try_again || system->code() == std::errc::not_enough_memory));
     return memory && no_memory(VK_ERROR_OUT_OF_HOST_MEMORY);
 }
-static void name_last(const char* what, VkResult r, bool shader) noexcept {
+static void name_last(const char* what, VkResult r, bool shader, bool retry = false) noexcept {
     const std::lock_guard lk(g_last_mutex);
     std::snprintf(g_last.text, sizeof g_last.text, "%s (VkResult %d)", what, static_cast<int>(r));
     g_last.shader = shader;
+    g_last.retry = retry;
 }
-void name_not_made(const char* what, VkResult r) noexcept { name_last(what, r, false); }
+void name_not_made(const char* what, VkResult r, bool retry) noexcept { name_last(what, r, false, retry); }
 bool not_made(const char* what, VkResult r, bool shader) noexcept {
     const bool memory = no_memory(r);
     name_last(what, r, shader && !memory);

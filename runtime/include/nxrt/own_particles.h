@@ -270,9 +270,10 @@ using ParticleAxes = std::array<float, 12>;   // rows of an object-to-world matr
 using ParticleTint = std::array<float, 4>;    // from its birth on, on its first colour and alpha: what the particle that set it free looked like then
 
 // An emitter's particles that go on from frame to frame, as no formula says where they are. The reader makes one for each emitter and gives it with
-// every frame. All but `taken` belongs to the renderer's thread, which moves them (own_particle_motion.h),
+// every frame. All but `taken` and `failed` belongs to the renderer's thread, which moves them (own_particle_motion.h),
 // or to the thread that places the particles for it meanwhile ([gfx] own_particles_beside).
 struct MovedParticles {
+    std::atomic<bool> failed{false};     // rebuild the mover from the same births and starting time
     std::atomic<uint32_t> taken{0};       // of those born so far, so many are here
     std::vector<Particle> particles;      // with holes: the dead. `axes` has no meaning
     std::vector<std::array<float, 4>> ways;   // of the last step, in a unit of time

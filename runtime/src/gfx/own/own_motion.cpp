@@ -61,10 +61,12 @@ void Movers::shutdown() {
 void* Movers::memory(const Context& c, VkDeviceSize bytes) {
     gfx::Buffer& b = memory_[c.slot];
     if (!b || !b.mapped || b.size < bytes) {
+        if (no_memory_.waits(c.number)) return nullptr;
         shared_->retired->push(b, c.number);
         b = {};
         const VkDeviceSize size = std::max<VkDeviceSize>(bytes + bytes / 2, 64 * 1024);
-        if (shared_->dev->create_buffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gfx::MemoryUse::Upload, &b, "own movers") != VK_SUCCESS || !b.mapped) return nullptr;
+        const bool made = shared_->dev->create_buffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gfx::MemoryUse::Upload, &b, "own movers") == VK_SUCCESS && b.mapped;
+        if (!no_memory_.note(made, c.number)) return nullptr;
     }
     return b.mapped;
 }

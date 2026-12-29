@@ -971,12 +971,13 @@ bool CharactersPart::upload(Context& c, const Characters& data) {
     const bool styled = data.figures.strength > 0;   // also with no row in the mask: a body in view is tinted without one
     const VkDeviceSize bytes = styled ? style + sizeof(FigureStyle) : meter + 6 * sizeof(float);
     if (!b || !b.mapped || b.size < bytes) {
+        if (no_frame_.waits(c.number)) return false;
         shared_->retired->push(b, c.number);
         b = {};
         constexpr auto usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
         const VkDeviceSize size = std::max<VkDeviceSize>(bytes + bytes / 2, 256 * 1024);
         const bool made = shared_->dev->create_buffer(size, usage, gfx::MemoryUse::Upload, &b, "own characters") == VK_SUCCESS && b.mapped;
-        if (!no_frame_.note(made, "own characters", size)) return false;
+        if (!no_frame_.note(made, "own characters", size, c.number)) return false;
     }
     std::memcpy(b.mapped, data.bones.data(), matrices);
     const uint32_t first = first_material_;

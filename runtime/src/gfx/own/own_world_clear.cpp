@@ -205,12 +205,13 @@ void WorldClear::shutdown() {
 
 gfx::Buffer* WorldClear::memory(Context& c, gfx::Buffer (&buffers)[kSlots], Shortage& none, VkDeviceSize bytes, const char* name) {
     gfx::Buffer& b = buffers[c.slot];
-    if (b && b.size >= bytes) return &b;
+    if (b && b.mapped && b.size >= bytes) return &b;
+    if (none.waits(c.number)) return nullptr;
     shared_->retired->push(b, c.number);
     b = {};
     const VkDeviceSize size = std::max<VkDeviceSize>(2 * bytes, 16 * 1024);
     const bool made = shared_->dev->create_buffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gfx::MemoryUse::Upload, &b, name) == VK_SUCCESS && b.mapped;
-    return none.note(made, name, size) ? &b : nullptr;
+    return none.note(made, name, size, c.number) ? &b : nullptr;
 }
 
 void WorldClear::prepare(Context& c, uint32_t first_material) {
@@ -271,7 +272,7 @@ void WorldClear::prepare(Context& c, uint32_t first_material) {
         gather(scene.water_draws, true);
         if (items_.size() > plain && !ready_for_rays(c, plain)) items_.resize(plain);
     }
-    gfx::Buffer* instances = memory(c, instances_, no_instances_, items_.size() * sizeof(Instance), "own see-through instances");
+    gfx::Buffer* instances = memory(c, instances_, items_.size() > plain ? no_rays_ : no_instances_, items_.size() * sizeof(Instance), "own see-through instances");
     if (!instances && items_.size() > plain) {
         items_.resize(plain);
         instances = memory(c, instances_, no_instances_, plain * sizeof(Instance), "own see-through instances");

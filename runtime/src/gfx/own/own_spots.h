@@ -19,6 +19,7 @@ private:
     VkPipeline pipeline_ = VK_NULL_HANDLE;
     SlotSets sets_;
     gfx::Buffer rows_[kSlots];
+    AllocationRetry no_buffer_;
     uint32_t count_ = 0, misses_ = 0;
 };
 }  // namespace nxrt::own

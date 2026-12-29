@@ -12,6 +12,21 @@
 namespace nxrt::own {
 
 struct Shared;
+class Retired;
+
+// Essential targets. A new low in pixel count gets a try even during a shortage. After the first refusal give the latest size
+// one early try when older pictures return their memory, then use the pipeline retry intervals.
+class PictureRetry {
+public:
+    bool waits(uint64_t frame, VkExtent2D size, const Retired& retired) const;
+    bool failed(uint64_t frame, VkExtent2D size, const Retired& retired, bool resizing);
+private:
+    bool paused(uint64_t frame, const Retired& retired) const;
+    uint64_t again_ = 0, returned_ = 0;
+    uint64_t smallest_ = UINT64_MAX;
+    unsigned failures_ = 0;
+    bool early_ = false;
+};
 
 // There was no memory for a picture, or for one of several that are needed together. It is not tried again in each frame, which would be a stutter in each,
 // but kPipelineRetry frames later or at another size.
@@ -26,10 +41,20 @@ struct NotMade {
     }
 };
 
-// There was no memory for a buffer that a scene needs. It is small, so each frame tries again. The log says so once until there is one.
-class Shortage {
+// Like the personal shadow map, try again after 8 frames, doubling to 120. One clock per resource,
+// shared by its slots so that one shortage does not turn into four attempts in as many frames.
+class AllocationRetry {
 public:
-    bool note(bool made, const char* name, uint64_t bytes);   // gives made
+    bool waits(uint64_t frame) const { return frame < again_; }
+    bool note(bool made, uint64_t frame);
+private:
+    uint64_t again_ = 0;
+    unsigned delay_ = 0;
+};
+
+class Shortage : public AllocationRetry {
+public:
+    bool note(bool made, const char* name, uint64_t bytes, uint64_t frame = 0);   // gives made
 
 private:
     bool told_ = false;

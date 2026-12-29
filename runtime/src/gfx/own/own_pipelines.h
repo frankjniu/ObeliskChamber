@@ -18,8 +18,8 @@ void open_pipelines(gfx::Device& dev, const std::string& file);
 bool pipelines_open();
 bool pipelines_fresh();                   // save_pipelines has something to write
 // Writes the file if there is something new to keep. Any thread, while others make pipelines. False: there was nothing, or it failed and is still to be
-// written, or the driver can only give it while none is being made. Throws nothing. leaving: the process ends right after, so nothing is waited for: while
-// one is being made, what was written before counts, but a write that has begun is waited for. When a write fails the log says so once, and the next tries
+// written, or the driver can only give it while none is being made. Throws nothing. On the exit writer, leaving gives current compiles a short time
+// to finish and bypasses the retry delay. During play, when a write fails the log says so once, and the next tries
 // come after 2 s, 30 s and then every 5 minutes.
 bool save_pipelines(bool leaving = false);
 bool pipelines_pause();                   // a driver that cannot do both wants to read the cache out: threads of ours begin no other pipeline until then
@@ -43,10 +43,11 @@ bool no_memory(const std::exception& e);  // the same for one that was thrown: n
 // The same for something that the driver was asked for. It logs what it was and the answer, and keeps both for last_not_made. Any thread.
 // shader: it is one, or a pipeline. True: for want of memory.
 bool not_made(const char* what, VkResult r, bool shader = false) noexcept;
-void name_not_made(const char* what, VkResult r) noexcept;   // for last_not_made alone
+void name_not_made(const char* what, VkResult r, bool retry = false) noexcept;   // for last_not_made alone
 struct NotMadeLast {                     // no string: it is asked for when there is no memory
     char text[160] = {};
     bool shader = false;                 // the driver refused it, a shader or a pipeline, and not for want of memory
+    bool retry = false;                  // a transient refusal even without a shortage
     bool empty() const { return !text[0]; }
 };
 NotMadeLast last_not_made();             // since the last call of pipelines_again, "a sampler (VkResult -1)". Empty: nothing failed

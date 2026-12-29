@@ -38,7 +38,11 @@ public:
     static float brightest(const Output& out, const Effects* e);   // the brightest exposed colour that this output shows as such
     void discard() { cleared_ = prepared_ = open_ = false; }   // recorded commands did not reach the queue
     bool no_fogged(uint64_t frame, VkExtent2D size) const { return no_fogged_.waits(frame, size); }   // there was no memory for the picture that fog is laid over
-    bool waits(uint64_t frame, VkExtent2D size) const { return no_picture_.waits(frame, size); }   // there was no memory for a picture of this size: record would give none
+    bool short_of_memory(uint64_t frame, VkExtent2D size, const Retired& retired) const { return no_picture_.waits(frame, size, retired); }
+    bool waits(uint64_t frame, VkExtent2D size, const Retired& retired) const {
+        return short_of_memory(frame, size, retired) && (!picture_ || picture_.format != refused_format_ ||
+               picture_.extent.width != size.width || picture_.extent.height != size.height);
+    }
     // Before the scene is drawn: sets c.exposure, c.exposure_buffer and the fog for the parts. record does this itself when it was not done for its frame.
     // Without a record after it the frame did not happen: the next prepare goes on from the exposure before it.
     void prepare(Context& c, const Shared& shared);
@@ -76,7 +80,7 @@ private:
     static constexpr VkDeviceSize kExposureBytes = 48;            // as the shaders have it
     static constexpr uint32_t kLevels = 4, kBloomDraws = kLevels + 2 * kLevels + kLevels - 1, kSmallDraws = kBloomDraws + 4;
     enum Pipe : uint32_t { kShowSrgb, kShowLinear, kShowPq, kDown, kJoin, kBlur, kBlurJoin, kSoft, kSoftOn, kFogOver, kPlainSrgb, kPlainLinear, kPlainPq, kPipes };   // kPlain*: as kShow*, without the looks of few scenes
-    bool sizes(const Context& c, const Shared& shared, gfx::Image& i, NotMade& none, VkFormat format, const char* name);
+    bool sizes(const Context& c, const Shared& shared, gfx::Image& i, VkFormat format, const char* name);
     bool bloom_sizes(const Context& c, const Shared& shared);
     void copy_exposure(VkCommandBuffer cb, VkDeviceSize from, VkDeviceSize to);
     float known_exposure(Context& c, const Effects& effects, double dt);
@@ -117,7 +121,9 @@ private:
     float read_exposure_ = 0;                           // the measured one of some frames ago. 0: none yet
     bool dark_eye_ = false;                             // the fog needs fogged_ because so little light is seen
     VkFormat bloom_format_ = VK_FORMAT_UNDEFINED;
-    NotMade no_picture_, no_unsharp_, no_bloom_, no_soft_, no_fogged_;
+    PictureRetry no_picture_;
+    VkFormat refused_format_ = VK_FORMAT_UNDEFINED;
+    NotMade no_unsharp_, no_bloom_, no_soft_, no_fogged_;
     Clock clock_ = std::chrono::steady_clock::now;
     uint64_t meter_place_ = 0;
     bool warned_meter_ = false;

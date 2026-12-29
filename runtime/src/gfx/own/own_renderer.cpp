@@ -238,7 +238,8 @@ void Renderer::shutdown() {
     if (color_) dev.destroy_image(color_);
     if (depth_) dev.destroy_image(depth_);
     color_ = depth_ = {};
-    no_targets_ = no_behind_ = no_behind_depth_ = no_late_depth_ = {};   // the next start asks for them at once
+    no_targets_ = {};
+    no_behind_ = no_behind_depth_ = no_late_depth_ = {};   // the next start asks for them at once
     if (behind_color_) dev.destroy_image(behind_color_);
     if (behind_depth_) dev.destroy_image(behind_depth_);
     if (late_depth_) dev.destroy_image(late_depth_);
@@ -277,12 +278,13 @@ void Renderer::discard() {
     last_ = {};                           // the smoothing starts anew
 }
 
-bool Renderer::targets(VkExtent2D extent) {
+bool Renderer::targets(VkExtent2D extent, uint32_t slot) {
     if (color_ && depth_ && color_.extent.width == extent.width && color_.extent.height == extent.height && !shared_.dev->picture_withdrawn("own scene colour")) return true;
+    const bool resizing = color_ && (color_.extent.width != extent.width || color_.extent.height != extent.height);
     retired_.push(color_, frame_);
     retired_.push(depth_, frame_);
-    color_ = depth_ = {};
-    if (no_targets_.waits(frame_, extent)) return false;
+    if (resizing) collect_finished(slot);
+    if (no_targets_.waits(frame_, extent, retired_)) return false;
     gfx::ImageDesc id;
     id.width = extent.width;
     id.height = extent.height;
@@ -292,19 +294,18 @@ bool Renderer::targets(VkExtent2D extent) {
     std::string why;
     if (shared_.dev->create_image(id, &color_, &why) != VK_SUCCESS) {
         NXLOG_E(kTag, "%ux%u colour target: %s. The game's picture stays for a while", extent.width, extent.height, why.c_str());
-        color_ = {};
-        return no_targets_.note(false, frame_, extent);
+        return no_targets_.failed(frame_, extent, retired_, resizing);
     }
     id.format = kDepthFormat;
     id.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     id.name = "own scene depth";
     if (shared_.dev->create_image(id, &depth_, &why) != VK_SUCCESS) {
         NXLOG_E(kTag, "%ux%u depth target: %s. The game's picture stays for a while", extent.width, extent.height, why.c_str());
-        retired_.push(color_, frame_);    // meanwhile others can have its memory
-        color_ = depth_ = {};
-        return no_targets_.note(false, frame_, extent);
+        shared_.dev->destroy_image(color_);   // never recorded
+        return no_targets_.failed(frame_, extent, retired_, resizing);
     }
-    return no_targets_.note(true, frame_, extent);
+    no_targets_ = {};
+    return true;
 }
 
 bool Renderer::behind_targets(VkExtent2D extent, bool color, bool depth, bool late) {
@@ -529,7 +530,7 @@ bool Renderer::begin(VkCommandBuffer cb, uint32_t slot, const FrameScene& scene,
     const VkExtent2D render = smooth && smoothing.render.width && smoothing.render.height
                                   ? VkExtent2D{std::min(smoothing.render.width, extent.width), std::min(smoothing.render.height, extent.height)}
                                   : extent;
-    if (final_.waits(frame_, extent) || !targets(render)) {   // no memory for the pictures
+    if (final_.waits(frame_, extent, retired_) || !targets(render, slot)) {   // no memory for the pictures
         no_memory_ = true;
         return false;
     }
@@ -1156,7 +1157,6 @@ bool Renderer::lacks() {
 VkImageView Renderer::finish(VkCommandBuffer cb, const Output& out) {
     const std::unique_ptr<Open> open = std::move(open_);
     if (!open) return VK_NULL_HANDLE;
-    kept_ = false;
     const VkExtent2D render = open->now.render, extent = open->now.out;
     const bool top_first = open->now.top_first;
     const VkImageView game = open->game;
@@ -1224,12 +1224,12 @@ VkImageView Renderer::finish(VkCommandBuffer cb, const Output& out) {
     if (can_blur_) picture = blurs_.soften(f, picture);
     targets_.end(shared_, c.number);
     if (lacks() || refused(*open)) {
-        kept_ = true;
         last_ = {};
         return VK_NULL_HANDLE;
     }
     const VkImageView finished = final_.record(f, shared_, picture, game, out, depth, smoothed_now, picture == small ? render : extent,
                                                 picture == small ? open->now.area : f.area.extent);
+    kept_ = !finished;   // Final gives up only before it writes the picture
     if (finished && looks_) orders_rest();
     if (finished && !std::exchange(shown_, true) && orders_on()) {
         const OrderAhead rare(Urgency::Rare);
@@ -1248,7 +1248,7 @@ VkImageView Renderer::finish(VkCommandBuffer cb, const Output& out) {
     }
     last_ = std::move(open->now);         // the context is done with both
     last_.moved = motion;
-    if (!finished) no_memory_ = final_.waits(f.number, f.extent);
+    if (!finished) no_memory_ = final_.short_of_memory(f.number, f.extent, retired_);
     if (!finished && !no_memory_ && last_.scene.world && last_.scene.world->sight) keep_covered_scene(*last_.scene.world->sight);
     return finished;
 }

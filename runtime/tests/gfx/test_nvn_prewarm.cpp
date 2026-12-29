@@ -3,13 +3,16 @@
 // whose draw takes the pipeline that a worker built ahead; a disabled prewarm writes nothing; a key file of another layout is
 // ignored; the pipeline cache is written while the process is still running. The scene is the triangle of
 // test_nvn_scene_triangle (two real translated shaders, skipped when work/shader_cache is not on this machine).
+#include <atomic>
 #include <chrono>
+#include <cstring>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "nxrt/os/os.h"
@@ -17,6 +20,12 @@
 #include "vulkan_driver.h"
 #include "nvn_pipeline.h"
 #include "nxrt/config.h"
+#include "nvn_gpu_internal.h"
+#include "nvn_astc_gpu.h"
+#include "own/own_orders.h"
+#include "own/own_pipelines.h"
+#include "own/own_vk.h"
+#include "shaderint_spirv.inc"
 NXTEST_GROUP(gfx_nvn_prewarm)
 
 namespace nxrt::nvn::be::gpu {
@@ -424,5 +433,118 @@ NXTEST(build_all_before_play) {
         const auto v = app.validation();
         CHECK_EQ(v.errors, 0ull);
         app.shutdown();
+    }
+}
+
+// Big game caches can take several seconds to save. The process must not leave halfway through the write.
+NXTEST(the_game_cache_can_take_longer_than_a_second) {
+    TempDir td;
+    const auto file = td.path / "game.bin";
+    PrewarmConfig config(td.path / "keys", file);
+    nxrt::config_set("nvn", "prewarm", "0");
+    App app;
+    REQUIRE(app.init());
+    (void)gpu::astc_gpu_enabled(true);
+    static VkPipelineCache game;
+    game = gpu::pipeline_cache_handle();
+    REQUIRE(game);
+    gpu::note_pipeline_created(3, "test");
+    static PFN_vkGetPipelineCacheData read;
+    read = std::exchange(vkGetPipelineCacheData, [](VkDevice d, VkPipelineCache c, size_t* n, void* data) {
+        if (c != game) return read(d, c, n, data);
+        if (data) std::memset(data, 1, 32);
+        else std::this_thread::sleep_for(2s);
+        *n = 32;                                     // not the driver's own: some keep nothing in a cache
+        return VK_SUCCESS;
+    });
+    gpu::flush_caches();
+    CHECK(file_bytes(file, nullptr) >= 32);
+    // Even on a failed check, finish the writer before releasing its device.
+    for (const auto end = std::chrono::steady_clock::now() + 4s; !fs::exists(file) && std::chrono::steady_clock::now() < end;)
+        std::this_thread::sleep_for(10ms);
+    vkGetPipelineCacheData = read;
+    nxrt::own::stop_pipelines(false);
+    CHECK_EQ(app.validation().errors, 0ull);
+}
+
+// Close with one compile in the driver, before the first periodic save or just after one. A slow file must not hold up exit either.
+NXTEST(the_last_pipeline_at_exit) {
+    namespace own = nxrt::own;
+    using Clock = std::chrono::steady_clock;
+    static std::atomic<bool> compiling, hold_file, writing;
+    static PFN_vkCreateComputePipelines create;
+    static VkPipelineLayout tested;
+    for (const bool locked : {false, true}) for (const bool periodic : {false, true}) {
+        TempDir td;
+        PrewarmConfig config(td.path / "keys", td.path / "game.bin");
+        nxrt::config_set("nvn", "prewarm", periodic ? "1" : "0");
+        App app;
+        REQUIRE(app.init());
+        (void)gpu::astc_gpu_enabled(true);   // the decoder also makes compute pipelines on its own thread
+        gpu::prewarm_init();
+        const auto file = td.path / "own.bin";
+        own::open_pipelines(*app.dev, file.string());
+        const VkDevice d = app.dev->device();
+        auto ubo = own::make_set_layout(d, {{1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}});
+        auto ssbo = own::make_set_layout(d, {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}});
+        auto layout = own::make_pipeline_layout(d, {ubo, ssbo});
+        own::LocalModule code(d, kSpvPushCs, sizeof kSpvPushCs);
+        REQUIRE(layout && code && own::start_orders(1));
+        if (locked) own::locked_cache_for_test = [](const char*) {};
+        if (periodic) {
+            auto first = own::create_pipeline(d, layout, code, "first");
+            CHECK(first && own::save_pipelines());
+            own::drop(d, first);
+            CHECK(fs::remove(file));
+        }
+        tested = layout;
+        compiling = writing = false;
+        hold_file = locked && !periodic;
+        own::pipeline_result_for_test = [](const char* what) {
+            if (!std::strcmp(what, "the file")) {
+                writing = true;
+                const auto end = Clock::now() + 4s;
+                while (hold_file && Clock::now() < end) std::this_thread::sleep_for(1ms);
+            }
+            return VK_SUCCESS;
+        };
+        create = std::exchange(vkCreateComputePipelines, [](VkDevice dev, VkPipelineCache cache, uint32_t n, const VkComputePipelineCreateInfo* i,
+                                                          const VkAllocationCallbacks* a, VkPipeline* out) {
+            if (n != 1 || i->layout != tested) return create(dev, cache, n, i, a, out);
+            compiling = true;
+            const auto end = Clock::now() + 3s;
+            while (!own::pipelines_stopped() && Clock::now() < end) std::this_thread::sleep_for(1ms);
+            std::this_thread::sleep_for(20ms);
+            const auto r = create(dev, cache, n, i, a, out);
+            // Model a miss even on a driver that already had this shader.
+            if (r == VK_SUCCESS) static_cast<const VkPipelineCreationFeedbackCreateInfo*>(i->pNext)->pPipelineCreationFeedback->flags = 0;
+            return r;
+        });
+        bool later = false;
+        own::order(d, "last", [&] { return own::create_pipeline(d, layout, code, "last"); }, later);
+        for (const auto end = Clock::now() + 2s; !compiling && Clock::now() < end;) std::this_thread::sleep_for(1ms);
+        CHECK(later && compiling);
+        const auto start = Clock::now();
+        gpu::flush_caches();
+        CHECK(Clock::now() - start < 1500ms);
+        CHECK(own::pipelines_stopped() && writing);
+        if (hold_file) {
+            CHECK(!fs::exists(file));
+            hold_file = false;
+            own::save_pipelines(true);    // the test tears down the device, so let the writer finish
+        }
+        CHECK(!own::pipelines_fresh() && file_bytes(file, nullptr) > 32);
+        own::order(d, "late", [] { return VkPipeline{}; }, later);
+        CHECK(!later);
+        own::end_orders();
+        vkCreateComputePipelines = create;
+        own::pipeline_result_for_test = nullptr;
+        own::locked_cache_for_test = nullptr;
+        own::close_pipelines();
+        own::stop_pipelines(false);
+        own::drop(d, layout);
+        own::drop(d, ssbo);
+        own::drop(d, ubo);
+        CHECK_EQ(app.validation().errors, 0ull);
     }
 }

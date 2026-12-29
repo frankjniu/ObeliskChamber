@@ -16,6 +16,9 @@
 #include "nxrt/config.h"
 #include "nxrt/log.h"
 #include "submit_again.h"
+#include "own/own_pipelines.h"
+#include "own/own_textures.h"
+#include "vk_gauges.h"
 NXTEST_GROUP(gfx_submit_again)
 
 namespace {
@@ -236,6 +239,76 @@ NXTEST(one_second_try_and_only_for_want_of_memory) {
         }
     }
     app.shutdown();
+}
+
+NXTEST(a_refused_startup_upload) {
+    using namespace nxrt;
+    gfx::DeviceDesc desc;
+    desc.headless = desc.validation = 1;
+    std::string error;
+    auto dev = gfx::Device::create(desc, &error);
+    REQUIRE(dev);
+    own::Shared shared{dev.get()};
+    enum Step { Allocate, Begin, End, Reset, Submit, Wait, Done };
+    static Step refuse;
+    static int submits, checks;
+    static PFN_vkAllocateCommandBuffers alloc;
+    static PFN_vkBeginCommandBuffer begin;
+    static PFN_vkEndCommandBuffer end;
+    static PFN_vkResetFences reset;
+    static PFN_vkQueueSubmit submit;
+    static PFN_vkWaitForFences wait;
+    static PFN_vkGetFenceStatus status;
+    alloc = std::exchange(vkAllocateCommandBuffers, [](VkDevice d, const VkCommandBufferAllocateInfo* i, VkCommandBuffer* out) {
+        return refuse == Allocate ? VK_ERROR_OUT_OF_HOST_MEMORY : alloc(d, i, out);
+    });
+    begin = std::exchange(vkBeginCommandBuffer, [](VkCommandBuffer c, const VkCommandBufferBeginInfo* i) {
+        return refuse == Begin ? VK_ERROR_OUT_OF_DEVICE_MEMORY : begin(c, i);
+    });
+    end = std::exchange(vkEndCommandBuffer, [](VkCommandBuffer c) { return refuse == End ? VK_ERROR_OUT_OF_DEVICE_MEMORY : end(c); });
+    reset = std::exchange(vkResetFences, [](VkDevice d, uint32_t n, const VkFence* f) { return refuse == Reset ? VK_ERROR_OUT_OF_DEVICE_MEMORY : reset(d, n, f); });
+    submit = std::exchange(vkQueueSubmit, [](VkQueue q, uint32_t n, const VkSubmitInfo* s, VkFence f) {
+        ++submits;
+        return refuse == Submit ? VK_ERROR_UNKNOWN : submit(q, n, s, f);
+    });
+    wait = std::exchange(vkWaitForFences, [](VkDevice d, uint32_t n, const VkFence* f, VkBool32 all, uint64_t ns) {
+        return refuse == Wait ? VK_ERROR_OUT_OF_HOST_MEMORY : wait(d, n, f, all, ns);
+    });
+    status = std::exchange(vkGetFenceStatus, [](VkDevice d, VkFence f) { return ++checks == 1 ? VK_NOT_READY : status(d, f); });
+    struct Restore {
+        ~Restore() {
+            vkAllocateCommandBuffers = alloc;
+            vkBeginCommandBuffer = begin;
+            vkEndCommandBuffer = end;
+            vkResetFences = reset;
+            vkQueueSubmit = submit;
+            vkWaitForFences = wait;
+            vkGetFenceStatus = status;
+            own::pipelines_again();
+            (void)own::short_here();
+        }
+    } const restore;
+    const char* names[] = {"vkAllocateCommandBuffers", "vkBeginCommandBuffer", "vkEndCommandBuffer", "vkResetFences", "vkQueueSubmit", "vkWaitForFences"};
+    const auto before = vk_gauge_command_buffers().get();
+    for (const auto step : {Allocate, Begin, End, Reset, Submit, Wait}) {
+        own::Textures textures;
+        refuse = step;
+        submits = checks = 0;
+        own::pipelines_again();
+        CHECK(!textures.init(shared));
+        textures.shutdown(shared);
+        CHECK_EQ(submits, step >= Submit ? 1 : 0);
+        CHECK(step != Wait || checks >= 2);
+        CHECK_EQ(vk_gauge_command_buffers().get(), before);
+        CHECK_EQ(own::pipelines_short(), step != Submit);
+        CHECK_EQ(own::last_not_made().retry, step == Submit);
+        CHECK(std::string_view(own::last_not_made().text).starts_with(names[step]));
+        refuse = Done;
+        own::pipelines_again();
+        CHECK(textures.init(shared));
+        textures.shutdown(shared);
+    }
+    CHECK_EQ(dev->validation_stats().errors, 0ull);
 }
 
 // A submission of the game: it brings a texture in from memory, clears another one and copies the first out. What it shows, and what the ones after it find.
