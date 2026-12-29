@@ -91,7 +91,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `prepare.rs` (429) `ObeliskChamber-launcher.exe --prepare --game <dump folder or .nup>`: Set up without a window, for RecompLauncher (recomplauncher.json at the top of the release;
 - `saves.rs` (1271) Save backups: copies of the game's save folder in `save-backups/` of the run folder, made by the launcher before Play when something changed (the first Play, a new launcher vers...
 - `settings.rs` (592) Reads and edits the runtime's ini files in the run folder: ObeliskChamber.ini (every key: runtime/docs/CONFIG.md) and controls.ini (the play-mode file the game writes on its fir...
-- `setup.rs` (2188) First-run setup from a source checkout. The repository ships no game code: every step runs one of the repository's own scripts on the player's PC, against the player's own dump,...
+- `setup.rs` (2201) First-run setup from a source checkout. The repository ships no game code: every step runs one of the repository's own scripts on the player's PC, against the player's own dump,...
 - `steam.rs` (587) Linux: adds ObeliskChamber.exe to Steam as a non-Steam game (userdata/<account>/config/shortcuts.vdf), so it can be started from Steam and from the Steam Deck's Game Mode.
 - `trinity.rs` (781) Trinity Core (XiØN's shared plugin layer, github.com/XiONDiGiTaL/Trinity) as a bundled code mod with updates.
 - `update.rs` (786) Updates of the release package from inside the launcher: asks GitHub for the latest release, downloads its package for this platform (the -win64.zip, or the -linux-x64.tar.gz) w...
@@ -267,7 +267,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## runtime/include/nxrt/os
 
 - `dynlib.h` (18) nxrt::os dynamic libraries: LoadLibrary / dlopen with UTF-8 paths or bare names (searched by the platform loader).
-- `fault.h` (48) nxrt::os memory-fault dispatch: one place that owns the process's access-violation hook (Windows vectored exception handler, POSIX SIGSEGV/SIGBUS sigaction) and calls the regist...
+- `fault.h` (65) nxrt::os memory-fault dispatch: one place that owns the process's access-violation hook (Windows vectored exception handler, POSIX SIGSEGV/SIGBUS sigaction) and calls the regist...
 - `file.h` (48) nxrt::os files: handle-based I/O with UTF-8 paths and explicit offsets (ReadFile/WriteFile with OVERLAPPED offsets / pread, pwrite), so concurrent readers need no seek lock.
 - `futex.h` (15) nxrt::os futex: wait on a 32-bit word until it changes (WaitOnAddress / FUTEX_WAIT_PRIVATE) and wake waiters.
 - `lock.h` (134) Inline lock and condition variable types for the runtime's hot paths (the kernel lock, guest sync objects, write tracking).
@@ -314,7 +314,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `config.cpp` (553)
 - `cpu_info.cpp` (541) The host processor: what it is and how busy the game keeps it (nxrt/cpu_info.h).
 - `crash.cpp` (717) Crash handler (declared in nxrt/diag.h): an unhandled-exception filter that writes the "HOST EXCEPTION" report, plus a vectored handler that catches stack overflow on a fresh he...
-- `crash_posix.cpp` (711) Crash handler on Linux (declared in nxrt/diag.h;
+- `crash_posix.cpp` (718) Crash handler on Linux (declared in nxrt/diag.h;
 - `experimental.cpp` (179) Experimental features (nxrt/experimental.h): the table from docs/experimental.json, what is on now, the start-up log line, the freeze dump and crash report lines, and <exe>_gpu....
 - `fault_watch.cpp` (238) [diag] fault_watch: where the process' page faults land and which code takes them (declared in nxrt/gauge.h).
 - `fn_record.cpp` (329) Call recorder for the lifter's whole-function tests (recomp/oracle/fncheck, [diag] fn_record;
@@ -698,7 +698,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## runtime/src/mem
 
 - `memory.cpp` (1345) Guest address space on the host (layout and contract: include/nxrt/memory.h).
-- `unmapped.cpp` (875) Reads (and writes) of guest addresses nothing is mapped at: [memory] unmapped_access = zero (default) answers them the way the yuzu family of emulators (yuzu, Eden, Citron, Suyu...
+- `unmapped.cpp` (1063) Reads (and writes) of guest addresses nothing is mapped at: [memory] unmapped_access = zero (default) answers them the way the yuzu family of emulators (yuzu, Eden, Citron, Suyu...
 - `write_watch.cpp` (1464) Page write tracking by page protection (include/nxrt/write_watch.h).
 
 ## runtime/src/os
@@ -709,7 +709,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## runtime/src/os/posix
 
 - `dynlib.cpp` (33) nxrt::os dynamic libraries on Linux: dlopen(RTLD_NOW / RTLD_LOCAL) / dlsym / dlclose;
-- `fault.cpp` (219) nxrt::os fault dispatch on Linux: one SIGSEGV + SIGBUS sigaction (SA_SIGINFO / SA_ONSTACK / SA_NODEFER) installed on first use.
+- `fault.cpp` (316) nxrt::os fault dispatch on Linux: one SIGSEGV + SIGBUS sigaction (SA_SIGINFO / SA_ONSTACK / SA_NODEFER) installed on first use.
 - `file.cpp` (127) nxrt::os files on Linux: open(2) with O_CLOEXEC, pread/pwrite looped over short transfers and EINTR, fsync, statx for the times.
 - `futex.cpp` (33) nxrt::os futex on Linux: the futex(2) syscall with FUTEX_WAIT_PRIVATE / FUTEX_WAKE_PRIVATE on the 32-bit word (relative timeout).
 - `proc.cpp` (295) nxrt::os process facts on Linux: /proc/self/exe, /proc/self/status (VmRSS, VmHWM) and getrusage for page faults, sched_getaffinity for the CPU count (honours taskset / cgroup cp...

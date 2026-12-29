@@ -6,6 +6,11 @@
 // is called, SIG_DFL is restored and the access retried so the process dies with the usual signal). Inside fault_guarded, a fault no
 // repairing handler fixed leaves through the guard before any last-chance handler (kFaultLastChance: the crash report) runs. A fault inside a handler that itself
 // faults, three deep, also falls to the default action instead of recursing forever.
+//
+// fault_step: a fault handler that changed a register sets the trap flag in the signal's saved context, so that exactly one instruction runs
+// when the handler returns; the SIGTRAP after it hands the context back. What is pending is the thread's own. A signal that comes in between
+// (the kernel clears the trap flag for its handler and restores it afterwards) leaves the step pending: only a fault at that very instruction,
+// or its trap, ends it.
 #include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -34,6 +39,26 @@ std::mutex g_mu;
 std::atomic<Node*> g_head{nullptr};   // descending priority, registration order within equal priorities; nodes are never freed
 bool g_installed = false;
 struct sigaction g_prev_segv, g_prev_bus;
+
+// fault_step: the instruction that runs on its own. initial-exec: the first access from a signal handler must not allocate the block.
+struct Step {
+    FaultStepDone done;      // nullptr: none is pending
+    uintptr_t pc;
+    bool unblocked;          // SIGTRAP was blocked in the interrupted code and has to be again
+};
+[[gnu::tls_model("initial-exec")]] constinit thread_local Step t_step{};
+constexpr greg_t kTrapFlag = 0x100;
+bool g_trap_installed = false;
+struct sigaction g_prev_trap;
+std::atomic<TrapHandler> g_trap_handler{nullptr};
+
+void end_step(ucontext_t* ctx, bool finished) {
+    const Step s = t_step;
+    t_step.done = nullptr;
+    ctx->uc_mcontext.gregs[REG_EFL] &= ~kTrapFlag;
+    if (s.unblocked) sigaddset(&ctx->uc_sigmask, SIGTRAP);
+    s.done(ctx, finished);
+}
 constexpr size_t kAltStack = 256 * 1024;
 thread_local int t_depth = 0;
 // fault_guarded: the innermost active guard of this thread; a fault no handler fixed jumps back to it
@@ -97,6 +122,7 @@ void on_signal(int sig, siginfo_t* si, void* uc) {
     }
     const int saved_errno = errno;
     auto* ctx = static_cast<ucontext_t*>(uc);
+    fault_step_failed(ctx);
     // page-fault error code: bit 1 a write, bit 4 an instruction fetch
     FaultInfo fi{reinterpret_cast<uintptr_t>(si->si_addr), (ctx->uc_mcontext.gregs[REG_ERR] & 2) != 0,
                  static_cast<uintptr_t>(ctx->uc_mcontext.gregs[REG_RIP]), uc, (ctx->uc_mcontext.gregs[REG_ERR] & 0x10) != 0};
@@ -117,6 +143,44 @@ void on_signal(int sig, siginfo_t* si, void* uc) {
     }
     chain(sig, si, uc);
     errno = saved_errno;
+}
+
+void on_trap(int sig, siginfo_t* si, void* uc) {
+    const int saved_errno = errno;
+    auto* ctx = static_cast<ucontext_t*>(uc);
+    // ours: the trap flag's own trap (not int3, a hardware breakpoint or a SIGTRAP somebody sent), one instruction after the one that was let run
+    const uintptr_t ran = static_cast<uintptr_t>(ctx->uc_mcontext.gregs[REG_RIP]) - t_step.pc;
+    if (t_step.done && si->si_code == TRAP_TRACE && ran >= 1 && ran <= 15) {
+        end_step(ctx, true);
+        errno = saved_errno;
+        return;
+    }
+    if (const TrapHandler fn = g_trap_handler.load(std::memory_order_acquire)) {
+        fn(sig, si, uc);
+    } else if ((g_prev_trap.sa_flags & SA_SIGINFO) && g_prev_trap.sa_sigaction) {
+        g_prev_trap.sa_sigaction(sig, si, uc);
+    } else if (!(g_prev_trap.sa_flags & SA_SIGINFO) && g_prev_trap.sa_handler != SIG_DFL && g_prev_trap.sa_handler != SIG_IGN) {
+        g_prev_trap.sa_handler(sig);
+    } else if (g_prev_trap.sa_handler != SIG_IGN || si->si_code > 0) {   // ignored: only one that was sent (the kernel's own end the process)
+        struct sigaction dfl{};
+        dfl.sa_handler = SIG_DFL;
+        sigemptyset(&dfl.sa_mask);
+        sigaction(sig, &dfl, nullptr);
+        raise(sig);
+    }
+    errno = saved_errno;
+}
+
+bool install_trap_locked() {
+    if (g_trap_installed) return true;
+    struct sigaction sa{};
+    sa.sa_sigaction = on_trap;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGTRAP, nullptr, &g_prev_trap) != 0) return false;      // before the handler can run
+    if (sigaction(SIGTRAP, &sa, nullptr) != 0) return false;
+    g_trap_installed = true;
+    return true;
 }
 
 bool install_locked() {
@@ -210,6 +274,39 @@ void* fault_add_handler(int priority, FaultHandler fn, void* user) {
     n->next.store(link->load(), std::memory_order_relaxed);
     link->store(n, std::memory_order_release);
     return n;
+}
+
+bool fault_step_install() {
+    std::lock_guard lk(g_mu);
+    return install_trap_locked();
+}
+
+bool fault_trap_handler(TrapHandler fn) {
+    std::lock_guard lk(g_mu);
+    if (fn && !install_trap_locked()) return false;
+    g_trap_handler.store(fn, std::memory_order_release);
+    return true;
+}
+
+bool fault_step(const FaultInfo& fi, FaultStepDone done) {
+    auto* ctx = static_cast<ucontext_t*>(fi.context);
+    greg_t& flags = ctx->uc_mcontext.gregs[REG_EFL];
+    if (t_step.done || (flags & kTrapFlag)) return false;
+    // a library that put its own handler in the place of ours would get the trap: then nothing may be changed
+    struct sigaction now{};
+    if (sigaction(SIGTRAP, nullptr, &now) != 0 || !(now.sa_flags & SA_SIGINFO) || now.sa_sigaction != on_trap) return false;
+    const bool blocked = sigismember(&ctx->uc_sigmask, SIGTRAP) == 1;      // a blocked trap would end the process
+    if (blocked) sigdelset(&ctx->uc_sigmask, SIGTRAP);
+    t_step.pc = fi.pc;
+    t_step.unblocked = blocked;
+    t_step.done = done;
+    flags |= kTrapFlag;
+    return true;
+}
+
+void fault_step_failed(void* context) {
+    auto* ctx = static_cast<ucontext_t*>(context);
+    if (t_step.done && static_cast<uintptr_t>(ctx->uc_mcontext.gregs[REG_RIP]) == t_step.pc) end_step(ctx, false);
 }
 
 void fault_remove_handler(void* token) {

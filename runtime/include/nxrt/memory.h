@@ -151,8 +151,8 @@ bool main_stack_rw(uint64_t addr, uint64_t size);
 // Single-page, confirmed RW spans in the distinct MapMemory stack view.
 // Unknown and cross-page spans require the original OS check.
 bool mapped_stack_rw(uint64_t addr, uint64_t size);
-// [memory] unmapped_access = zero (default): guest reads of unmapped addresses below 4 GiB return 0 (and writes there land in zeroed
-// memory) instead of crashing, as on the yuzu-family emulators (src/mem/unmapped.cpp). unmapped_release gives back the zeroed granules
+// [memory] unmapped_access = zero (default): guest reads of unmapped addresses below 4 GiB return 0 and the lifted game's writes are dropped
+// (native Linux: from 64 KiB up they stay in zeroed memory), as on yuzu-family emulators (src/mem/unmapped.cpp). unmapped_release gives back the zeroed granules
 // that overlap a range about to be reserved.
 void unmapped_install();
 void unmapped_release(uint64_t addr, uint64_t size);

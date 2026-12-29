@@ -4,7 +4,8 @@
 //   * memory faults (SIGSEGV / SIGBUS, stack overflow included) arrive through nxrt::os::fault_add_handler at the lowest priority, after
 //     lazy commit, write-watch and zero-fill handlers declined; the report is written from inside the handler, on the thread's alternate
 //     signal stack (os::fault_thread_init gives every thread one);
-//   * SIGILL, SIGFPE, SIGABRT, SIGBUS-from-elsewhere and SIGTRAP have their own sigaction (SA_ONSTACK); abort(), std::terminate and
+//   * SIGILL, SIGFPE, SIGABRT, SIGBUS-from-elsewhere and SIGTRAP have their own sigaction (SA_ONSTACK; SIGTRAP's is in os/posix/fault.cpp,
+//     which keeps the traps of os::fault_step and hands on the others); abort(), std::terminate and
 //     crash_raise_guest() (a guest trap / untranslated instruction / svcBreak, Windows' RaiseException 0xE000000x) end up there too;
 //   * the report header keeps the "HOST EXCEPTION 0x<code>" shape with the Windows status code of the same meaning (0xC0000005 for a bad
 //     access, 0xE0000001/2/3 for the guest codes) and names the signal in parentheses, so tools that read the first line keep working;
@@ -544,6 +545,7 @@ os::FaultAction on_memory_fault(const os::FaultInfo& fi, void*) {
 }
 
 void on_signal(int sig, siginfo_t* si, void* uc) {
+    os::fault_step_failed(uc);      // an instruction that ran with a changed register raised this: the report shows the register's own value
     Crash cr;
     fill_from_context(cr, static_cast<const ucontext_t*>(uc));
     switch (sig) {
@@ -615,6 +617,10 @@ void test_crash_thread(std::string kind) {
 }
 
 void hook_signal(int sig) {
+    if (sig == SIGTRAP) {      // shared with os::fault_step, whose own traps never come here
+        g_hooked[sig] = os::fault_trap_handler([](int s, void* si, void* uc) { on_signal(s, static_cast<siginfo_t*>(si), uc); });
+        return;
+    }
     struct sigaction sa{};
     sa.sa_sigaction = on_signal;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
@@ -665,7 +671,8 @@ void crash_uninstall() {
     if (!g_installed) return;
     for (int sig = 1; sig < NSIG; ++sig)
         if (g_hooked[sig]) {
-            sigaction(sig, &g_prev[sig], nullptr);
+            if (sig == SIGTRAP) os::fault_trap_handler(nullptr);
+            else sigaction(sig, &g_prev[sig], nullptr);
             g_hooked[sig] = false;
         }
     if (g_fault_token) os::fault_remove_handler(g_fault_token);
