@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -31,6 +32,34 @@ namespace nxrt::services::fs {
 namespace {
 
 std::atomic<int> g_crash_point{0};
+std::atomic<uint64_t> g_copy_number{0};
+
+// A scanner can keep a discarded scratch file open past unmount. Only retry files this process
+// has finished with: a concurrent read-only mount can run recovery while a copy is in progress.
+std::mutex g_scratch_mu;
+std::vector<stdfs::path> g_scratch_leftovers;
+void cleanup_scratch(const stdfs::path& discard = {}, bool held_for_test = false) {
+    std::lock_guard<std::mutex> lk(g_scratch_mu);
+    if (!discard.empty()) g_scratch_leftovers.push_back(discard);
+    if (held_for_test) return;
+    std::erase_if(g_scratch_leftovers, [](const auto& file) {
+        std::error_code ec;
+        stdfs::remove(file, ec);
+        return !ec;
+    });
+}
+
+// Match only .copy.<pid>.<number>, never another save with a similar name.
+bool dead_scratch(const std::string& tail) {
+    if (!tail.starts_with(".copy.")) return false;
+    const char* end = tail.data() + tail.size();
+    uint32_t pid = 0;
+    const auto owner = std::from_chars(tail.data() + 6, end, pid);
+    if (owner.ec != std::errc{} || !pid || owner.ptr == end || *owner.ptr != '.') return false;
+    uint64_t n;
+    const auto number = std::from_chars(owner.ptr + 1, end, n);
+    return number.ec == std::errc{} && number.ptr == end && pid != os::process_id() && !os::process_alive(pid);
+}
 
 stdfs::path u8(const std::string& s) { return stdfs::u8path(s); }
 std::string to_u8(const stdfs::path& p) {
@@ -202,21 +231,9 @@ bool remove_all_but(const stdfs::path& at, const std::string& rel, const std::se
     for (const auto& [p, r] : children) all = remove_all_but(p, r, kept, err) && all;
     return all;
 }
-
-const stdfs::path* failed_copy(const std::set<stdfs::path>& copies, const stdfs::path& file) {
-    if (auto it = copies.find(file); it != copies.end()) return &*it;
-#ifdef _WIN32
-    // The game and the directory iterator can spell the same name with different case.
-    for (const auto& other : copies) {
-        std::error_code ec;
-        if (stdfs::equivalent(other, file, ec)) return &other;
-    }
-#endif
-    return nullptr;
-}
 }  // namespace
 
-int apply_marker(const stdfs::path& marker, int stop_after = 0, const std::set<stdfs::path>& failed_copies = {}) {
+int apply_marker(const stdfs::path& marker, int stop_after = 0) {
     bool readable = false;
     const std::vector<std::string> lines = marker_lines(marker, &readable);
     if (!readable) return -1;
@@ -231,8 +248,7 @@ int apply_marker(const stdfs::path& marker, int stop_after = 0, const std::set<s
         for (const std::string& line : lines)
             if (line[0] == 'F') {
                 const std::string arg = line.substr(2);
-                const auto file = work / u8(arg);
-                if ((failed_copy(failed_copies, file) || !stdfs::exists(file, ec)) && stdfs::exists(root / u8(arg), ec)) moved.insert(arg);
+                if (!stdfs::exists(work / u8(arg), ec) && stdfs::exists(root / u8(arg), ec)) moved.insert(arg);
             }
     int n = 0;
     bool failed = false;   // a step that failed: the others still run (each left undone would be lost if a later commit replaces this marker)
@@ -259,7 +275,7 @@ int apply_marker(const stdfs::path& marker, int stop_after = 0, const std::set<s
         } else if (line[0] == 'F') {
             const stdfs::path a = work / u8(arg), b = root / u8(arg);
             ec.clear();
-            const bool staged = !failed_copy(failed_copies, a) && stdfs::exists(a, ec);
+            const bool staged = stdfs::exists(a, ec);
             if (ec) {
                 NXLOG_E("fs", "commit: checking %s failed: %s", arg.c_str(), ec.message().c_str());
                 failed = true;
@@ -392,7 +408,6 @@ struct Volume::Impl {
     std::set<std::string> tomb;   // committed paths deleted since the last commit (journalled volumes)
     std::set<std::string> failed_tombs;   // the deletions of this mount's last commit whose apply failed (its marker stays)
     bool journal = false, ro = false, ok = false;
-    std::set<stdfs::path> failed_copies;   // incomplete work files still held by another program
     bool fail_next_copy = false;
     unsigned busy_removals = 0;
     std::function<void(const std::string&)> after_copy;
@@ -414,36 +429,11 @@ struct Volume::Impl {
         return stdfs::exists(cpath(path), ec);
     }
 
-    // remove() also succeeds (no error) when the file is already gone. A scanner can deny delete
-    // sharing briefly. Give it the same time as open_file, then keep the committed file visible.
-    void discard_copy(stdfs::path file, int attempts) {
-        std::error_code ec;
-        for (int i = 0; i < attempts; ++i) {
-            if (i) os::sleep_for_ms(10);
-            if (busy_removals) { --busy_removals; continue; }   // tests
-            stdfs::remove(file, ec);
-            if (!ec) {
-                failed_copies.erase(file);
-                return;
-            }
-        }
-        failed_copies.insert(file);
-    }
-
-    // A recursive cleanup can remove some failed copies while others remain held.
-    // Forget the ones it removed before their names can be reused.
-    void forget_removed_copies() {
-        std::erase_if(failed_copies, [](const auto& file) {
-            std::error_code ec;
-            return !stdfs::exists(file, ec) && !ec;
-        });
-    }
-
     struct Found {
         bool exists = false, is_dir = false, in_work = false;
         stdfs::path host;
     };
-    Found lookup(const std::string& path) {
+    Found lookup(const std::string& path) const {
         Found f;
         std::error_code ec;
         if (path == "/") {
@@ -452,9 +442,7 @@ struct Volume::Impl {
             return f;
         }
         const stdfs::path w = wpath(path);
-        if (const auto* partial = failed_copy(failed_copies, w)) {
-            discard_copy(*partial, 1);
-        } else if (stdfs::exists(w, ec)) {
+        if (stdfs::exists(w, ec)) {
             f.exists = f.in_work = true;
             f.is_dir = stdfs::is_directory(w, ec);
             f.host = w;
@@ -482,27 +470,53 @@ struct Volume::Impl {
     // Makes sure a committed file also exists in the work layer (copy on write).
     uint32_t materialize_file(const std::string& path) {
         std::error_code ec;
-        if (!journal) return 0;
-        auto copy = wpath(path);
-        if (const auto* partial = failed_copy(failed_copies, copy)) copy = *partial;
-        else if (stdfs::exists(copy, ec)) return 0;
-        if (ec) return rc::kGenericFailure;
+        if (!journal || stdfs::exists(wpath(path), ec)) return 0;
         if (!committed_visible(path)) return rc::kPathNotFound;
         if (const uint32_t r = ensure_parents(path)) return r;
-        if (fail_next_copy) {
-            fail_next_copy = false;
-            std::ofstream(copy, std::ios::binary).put('x');
-            ec = std::make_error_code(std::errc::no_space_on_device);
-        } else {
-            stdfs::copy_file(cpath(path), copy, stdfs::copy_options::overwrite_existing, ec);
-        }
-        if (after_copy) after_copy(to_u8(copy));
+        // No work file exists until the whole copy is ready, even if a short write leaves
+        // a file that cannot be removed. A marker from a previous commit cannot replay it.
+        cleanup_scratch();
+        const auto source = cpath(path), dest = wpath(path);
+        stdfs::path scratch;
+        do {
+            scratch = root;
+            scratch += ".copy." + std::to_string(os::process_id()) + "." + std::to_string(++g_copy_number);
+        } while (stdfs::exists(scratch, ec));
+        if (ec) return rc::kGenericFailure;
+        auto copy = [&](const stdfs::path& to) {
+            if (fail_next_copy) {
+                fail_next_copy = false;
+                std::ofstream(to, std::ios::binary).put('x');
+                ec = std::make_error_code(std::errc::no_space_on_device);
+            } else {
+                stdfs::copy_file(source, to, stdfs::copy_options::overwrite_existing, ec);
+            }
+        };
+        copy(scratch);
+        if (after_copy) after_copy(to_u8(scratch));
         if (ec) {
-            discard_copy(copy, 100);
+            cleanup_scratch(scratch, busy_removals != 0);
+            busy_removals = 0;
             return rc::kGenericFailure;
         }
-        failed_copies.erase(copy);
-        return 0;
+        // A scanner may share reads and writes but briefly deny renames.
+        for (int i = 0; i < 100; ++i) {
+            if (i) os::sleep_for_ms(10);
+            stdfs::rename(scratch, dest, ec);
+            if (!ec) return 0;
+        }
+        cleanup_scratch(scratch);
+        // Fall back to the original direct copy. If it runs out of space and another
+        // program also blocks removal for a second, a partial work file can still remain.
+        copy(dest);
+        if (!ec) return 0;
+        for (int i = 0; i < 100; ++i) {
+            if (i) os::sleep_for_ms(10);
+            if (busy_removals) { --busy_removals; continue; }   // tests
+            stdfs::remove(dest, ec);
+            if (!ec) break;
+        }
+        return rc::kGenericFailure;
     }
 
     // Copies the visible committed subtree under `path` into the work layer (before a directory rename).
@@ -533,7 +547,6 @@ struct Volume::Impl {
                 d.name = to_u8(it->path().filename());
                 const std::string child = (path == "/" ? "" : path) + "/" + d.name;
                 if (committed && tomb.count(child)) continue;
-                if (!committed && failed_copy(failed_copies, it->path())) continue;
                 std::error_code e2;
                 d.is_dir = it->is_directory(e2);
                 d.size = d.is_dir ? 0 : static_cast<int64_t>(it->file_size(e2));
@@ -598,6 +611,7 @@ Volume::Volume(const std::string& root, bool journal, bool read_only, uint64_t c
 
 Volume::~Volume() {
     if (!p_ || !p_->journal) return;
+    cleanup_scratch();
     std::error_code ec;
     // A decided commit that was not finished keeps its work folder: the next open rolls it forward. Otherwise the uncommitted
     // changes are dropped, as they are when a save is unmounted on the console without Commit.
@@ -607,6 +621,7 @@ Volume::~Volume() {
 bool Volume::ok() const { return p_->ok; }
 
 void Volume::set_crash_point_for_tests(int point) { g_crash_point = point; }
+
 void Volume::fail_next_copy_for_tests(unsigned busy_removals) {
     p_->fail_next_copy = true;
     p_->busy_removals = busy_removals;
@@ -628,13 +643,19 @@ void Volume::recover(const std::string& root_s) {
         } else
             NXLOG_W("fs", "a commit of %s was interrupted after it was decided: finished now (%d changes)", root_s.c_str(), n);
     }
-    // Work folders and journals of processes that no longer run.
+    cleanup_scratch();
+    // Work folders, journals and scratch copies of processes that no longer run.
     const stdfs::path dir = root.parent_path();
     const std::string stem = root.filename().string();
     for (stdfs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = it->path().filename().string();
         if (name.compare(0, stem.size(), stem) != 0) continue;
         const std::string tail = name.substr(stem.size());
+        if (dead_scratch(tail)) {
+            std::error_code e2;
+            if (stdfs::is_regular_file(it->path(), e2)) stdfs::remove(it->path(), e2);
+            continue;
+        }
         const bool is_work = tail.rfind(".work.", 0) == 0, is_journal = tail.rfind(".journal.", 0) == 0;
         if (!is_work && !is_journal) continue;
         const uint32_t pid = static_cast<uint32_t>(std::strtoul(tail.c_str() + (is_work ? 6 : 9), nullptr, 10));
@@ -704,7 +725,6 @@ uint32_t Volume::delete_dir_recursive(const std::string& path) {
     if (path == "/" || !f.exists || !f.is_dir) return rc::kPathNotFound;
     std::error_code ec;
     stdfs::remove_all(p_->wpath(path), ec);
-    p_->forget_removed_copies();
     if (p_->committed_visible(path)) p_->tomb.insert(path);
     // work-layer tombstones below a re-created directory no longer apply
     for (auto it = p_->tomb.begin(); it != p_->tomb.end();)
@@ -835,7 +855,6 @@ int Volume::move_pending(const std::string& from, const std::string& to) {
     const stdfs::path wf = s.wpath(from), wt = s.wpath(to);
     // `to` starts from its committed state
     stdfs::remove_all(wt, ec);
-    s.forget_removed_copies();
     for (auto it = s.tomb.begin(); it != s.tomb.end();) it = inside(*it, to) ? s.tomb.erase(it) : std::next(it);
     // Files written below `from`, one by one: a file the game still holds open can be renamed (open_host shares delete) and its handle
     // keeps writing into the new place; the folder holding it cannot be renamed. All or nothing: a rename that fails puts the ones done
@@ -844,7 +863,6 @@ int Volume::move_pending(const std::string& from, const std::string& to) {
     if (stdfs::exists(wf, ec)) {
         for (stdfs::recursive_directory_iterator it(wf, ec), end; !ec && it != end; it.increment(ec)) {
             std::error_code e2;
-            if (failed_copy(s.failed_copies, it->path())) continue;
             (it->is_directory(e2) ? dirs : files).push_back(stdfs::relative(it->path(), wf, e2));
         }
         if (ec) return -1;
@@ -883,8 +901,7 @@ int Volume::move_pending(const std::string& from, const std::string& to) {
     for (const std::string& t : moved_tombs)
         if (s.committed_visible(t)) s.tomb.insert(t);
     n += static_cast<int>(moved_tombs.size());
-    stdfs::remove_all(wf, ec);   // `from` reads its committed state again
-    s.forget_removed_copies();
+    stdfs::remove_all(wf, ec);   // only folders are left: `from` reads its committed state again
     return n;
 }
 
@@ -908,8 +925,7 @@ uint32_t Volume::commit() {
                 if (line.size() > 2 && line[0] == 'D') its_d.insert("/" + line.substr(2));
             }
         }
-        // An earlier marker can name a file it already moved, then copied unsuccessfully on the next open.
-        if (apply_marker(s.marker, 0, s.failed_copies) >= 0) {
+        if (apply_marker(s.marker) >= 0) {
             for (const std::string& t : its_d) s.tomb.erase(t);
             s.failed_tombs.clear();
             NXLOG_I("fs", "commit %s: an earlier decided commit is finished now", to_u8(s.root).c_str());
@@ -931,7 +947,6 @@ uint32_t Volume::commit() {
     for (stdfs::recursive_directory_iterator it = have_work ? stdfs::recursive_directory_iterator(s.work, ec) : stdfs::recursive_directory_iterator(), end;
          !ec && it != end; it.increment(ec)) {
         std::error_code e2;
-        if (failed_copy(s.failed_copies, it->path())) continue;
         const std::string rel = to_u8(stdfs::relative(it->path(), s.work, e2));
         if (e2 || rel.empty()) {
             ec = e2 ? e2 : std::make_error_code(std::errc::invalid_argument);
@@ -987,7 +1002,6 @@ uint32_t Volume::commit() {
     s.tomb.clear();
     s.failed_tombs.clear();
     stdfs::remove_all(s.work, ec);
-    s.forget_removed_copies();
     stdfs::create_directories(s.work, ec);
     NXLOG_I("fs", "commit %s: %d changes", to_u8(s.root).c_str(), changes);
     return 0;

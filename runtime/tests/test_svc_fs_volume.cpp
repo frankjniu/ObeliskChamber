@@ -6,6 +6,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <thread>
 #endif
 
 #include <cstring>
@@ -216,89 +217,188 @@ NXTEST(journal_short_copy_never_replaces_the_save) {
     }
 }
 
-#ifdef _WIN32
-// A scanner may share reads and writes without allowing a rename or deletion.
+// A scanner on Windows can share reads and writes without allowing a rename or deletion.
 struct Scanner {
+    stdfs::path path;
+#ifdef _WIN32
     HANDLE handle = INVALID_HANDLE_VALUE;
-    void hold(const std::string& path) {
-        handle = CreateFileW(stdfs::u8path(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+#endif
+    void hold(const std::string& name) {
+        path = stdfs::u8path(name);
+#ifdef _WIN32
+        handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         CHECK(handle != INVALID_HANDLE_VALUE);
+#endif
     }
     void release() {
+#ifdef _WIN32
         if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
         handle = INVALID_HANDLE_VALUE;
+#endif
     }
     ~Scanner() { release(); }
+
+    void hold_short_copy(Volume& v, const std::string& file) {
+        v.after_copy_for_tests([&](const std::string& name) { hold(name); });
+#ifdef _WIN32
+        v.fail_next_copy_for_tests();
+#else
+        v.fail_next_copy_for_tests(1);   // Unix allows removal even while open.
+#endif
+        std::shared_ptr<VFile> f;
+        CHECK_EQ(v.open_file(file, kModeWrite, &f), rc::kGenericFailure);
+        v.after_copy_for_tests({});
+        REQUIRE(stdfs::is_regular_file(path));
+        CHECK_EQ(stdfs::file_size(path), 1u);
+    }
 };
+
+#ifdef _WIN32
+NXTEST(journal_scanner_releases_during_rename_retries) {
+    TempDir t("brief");
+    Volume v(t.root("save"), true, false, 0);
+    REQUIRE(put(v, "/data", "complete save"));
+    REQUIRE(v.commit() == 0);
+    Scanner scanner;
+    std::thread release;
+    v.after_copy_for_tests([&](const std::string& path) {
+        scanner.hold(path);
+        release = std::thread([&] { Sleep(100); scanner.release(); });
+    });
+    std::shared_ptr<VFile> file;
+    CHECK_EQ(v.open_file("/data", kModeWrite, &file), 0u);
+    REQUIRE(release.joinable());
+    release.join();
+    CHECK(!stdfs::exists(scanner.path));
+    CHECK_EQ(read_all(v, "/data"), std::string("complete save"));
+}
 
 NXTEST(journal_scanner_allows_open_after_copy) {
     TempDir t("scan");
     Volume v(t.root("save"), true, false, 0);
     REQUIRE(put(v, "/data", "complete save"));
+    REQUIRE(put(v, "/other", "another save"));
     REQUIRE(v.commit() == 0);
     Scanner scanner;
     v.after_copy_for_tests([&](const std::string& path) { scanner.hold(path); });
     std::shared_ptr<VFile> file;
     CHECK_EQ(v.open_file("/data", kModeWrite, &file), 0u);
-    CHECK(scanner.handle != INVALID_HANDLE_VALUE);
+    REQUIRE(scanner.handle != INVALID_HANDLE_VALUE);
     CHECK_EQ(read_all(v, "/data"), std::string("complete save"));
+    CHECK(stdfs::exists(scanner.path));
+    stdfs::path second;
+    v.after_copy_for_tests([&](const std::string& path) { second = stdfs::u8path(path); });
+    REQUIRE(v.open_file("/other", kModeWrite, &file) == 0);
+    CHECK(second != scanner.path);
+    CHECK_EQ(read_all(v, "/other"), std::string("another save"));
+    scanner.release();
+    v.after_copy_for_tests({});
+    file.reset();
+    REQUIRE(v.commit() == 0);
+    REQUIRE(v.open_file("/data", kModeWrite, &file) == 0);
+    CHECK(!stdfs::exists(scanner.path));
+}
+
+NXTEST(journal_failed_direct_copy_retries_removal) {
+    TempDir t("fallback");
+    Scanner scanner;
+    {
+        Volume v(t.root("save"), true, false, 0);
+        REQUIRE(put(v, "/data", "complete save"));
+        REQUIRE(v.commit() == 0);
+        v.after_copy_for_tests([&](const std::string& path) {
+            scanner.hold(path);
+            v.fail_next_copy_for_tests(2);   // direct fallback leaves a short file
+        });
+        std::shared_ptr<VFile> file;
+        CHECK_EQ(v.open_file("/data", kModeWrite, &file), rc::kGenericFailure);
+        CHECK_EQ(read_all(v, "/data"), std::string("complete save"));
+        scanner.release();
+    }
+    CHECK(!stdfs::exists(scanner.path));
 }
 #endif
 
 NXTEST(journal_held_short_copy_stays_invisible) {
     TempDir t("held");
-    Volume v(t.root("save"), true, false, 0);
-    REQUIRE(v.create_dir("/slot") == 0);
-    REQUIRE(put(v, "/slot/data", "complete save"));
-    REQUIRE(v.commit() == 0);
-    const auto work = t.p / ("save.work." + std::to_string(nxtest::process_id())) / "slot" / "data";
-#ifdef _WIN32
     Scanner scanner;
-    v.after_copy_for_tests([&](const std::string& path) { scanner.hold(path); });
-    v.fail_next_copy_for_tests();
-#else
-    v.fail_next_copy_for_tests(1000);   // Unix allows removal even while open.
-#endif
-    std::shared_ptr<VFile> file;
-    CHECK_EQ(v.open_file("/slot/data", kModeWrite, &file), rc::kGenericFailure);
-    v.after_copy_for_tests({});
-    REQUIRE(stdfs::is_regular_file(work));
-    CHECK_EQ(stdfs::file_size(work), 1u);
-    CHECK_EQ(read_all(v, "/slot/data"), std::string("complete save"));
+    {
+        Volume v(t.root("save"), true, false, 0);
+        REQUIRE(v.create_dir("/slot") == 0);
+        REQUIRE(put(v, "/slot/data", "complete save"));
+        REQUIRE(v.commit() == 0);
+        scanner.hold_short_copy(v, "/slot/data");
+        CHECK(scanner.path.parent_path() == t.p);
+        CHECK_EQ(read_all(v, "/slot/data"), std::string("complete save"));
 #ifdef _WIN32
-    if (stdfs::exists(t.p / "save/SLOT/DATA"))
-        CHECK_EQ(read_all(v, "/SLOT/DATA"), std::string("complete save"));
+        if (stdfs::exists(t.p / "save/SLOT/DATA"))
+            CHECK_EQ(read_all(v, "/SLOT/DATA"), std::string("complete save"));
 #endif
-    std::vector<DirItem> items;
-    REQUIRE(v.list_dir("/slot", &items) == 0);
-    REQUIRE(items.size() == 1);
-    CHECK_EQ(items[0].size, 13);
+        std::vector<DirItem> items;
+        REQUIRE(v.list_dir("/slot", &items) == 0);
+        REQUIRE(items.size() == 1);
+        CHECK_EQ(items[0].size, 13);
+    }
+    Volume v(t.root("save"), true, false, 0);
+    CHECK_EQ(read_all(v, "/slot/data"), std::string("complete save"));
     REQUIRE(put(v, "/other", "new"));
     REQUIRE(v.commit() == 0);
     Volume disk(t.root("save"), false, true, 0);
     CHECK_EQ(read_all(disk, "/slot/data"), std::string("complete save"));
     CHECK_EQ(read_all(disk, "/other"), std::string("new"));
-#ifdef _WIN32
-    scanner.release();
-#endif
+    std::shared_ptr<VFile> file;
     REQUIRE(v.open_file("/slot/data", kModeWrite, &file) == 0);
     CHECK_EQ(read_all(v, "/slot/data"), std::string("complete save"));
+    scanner.release();
+    Volume::recover(t.root("save"));
+    CHECK(!stdfs::exists(scanner.path));
     file.reset();
     REQUIRE(put(v, "/slot/data", "next", false));
     REQUIRE(v.commit() == 0);
     CHECK_EQ(read_all(disk, "/slot/data"), std::string("next"));
 }
 
-NXTEST(journal_short_copy_removal_retries) {
-    TempDir t("retry");
+NXTEST(journal_recovery_cannot_replay_a_short_copy) {
+    TempDir t("replay");
     Volume v(t.root("save"), true, false, 0);
     REQUIRE(put(v, "/data", "complete save"));
-    REQUIRE(v.commit() == 0);
-    v.fail_next_copy_for_tests(2);
-    std::shared_ptr<VFile> file;
-    CHECK_EQ(v.open_file("/data", kModeWrite, &file), rc::kGenericFailure);
-    CHECK(!stdfs::exists(t.p / ("save.work." + std::to_string(nxtest::process_id())) / "data"));
+    Volume::set_crash_point_for_tests(2);   // F data was moved, its marker is still present
+    CHECK(v.commit() != 0);
+    Volume::set_crash_point_for_tests(0);
+    REQUIRE(stdfs::exists(t.p / "save.commit"));
+    Scanner scanner;
+    scanner.hold_short_copy(v, "/data");
+    scanner.release();
+    Volume::recover(t.root("save"));
+    CHECK(!stdfs::exists(t.p / "save.commit"));
+    Volume disk(t.root("save"), false, true, 0);
+    CHECK_EQ(read_all(disk, "/data"), std::string("complete save"));
+}
+
+NXTEST(journal_rename_after_short_copy) {
+    for (bool folder : {false, true}) {
+        TempDir t("replace");
+        Volume v(t.root("save"), true, false, 0);
+        REQUIRE(v.create_dir("/slot") == 0);
+        REQUIRE(put(v, "/slot/data", "old"));
+        REQUIRE(v.commit() == 0);
+        Scanner scanner;
+        scanner.hold_short_copy(v, "/slot/data");
+        REQUIRE(v.delete_file("/slot/data") == 0);
+        if (folder) {
+            REQUIRE(v.rename_dir("/slot", "/new") == 0);
+            CHECK(names_are(v, "/new", {}));
+        } else {
+            REQUIRE(put(v, "/replacement", "complete new save"));
+            REQUIRE(v.rename_file("/replacement", "/slot/data") == 0);
+        }
+        scanner.release();
+        REQUIRE(v.commit() == 0);
+        Volume disk(t.root("save"), false, true, 0);
+        if (folder) CHECK(names_are(disk, "/new", {}));
+        else CHECK_EQ(read_all(disk, "/slot/data"), std::string("complete new save"));
+    }
 }
 
 NXTEST(journal_commit_applies_changes_and_deletions) {
@@ -564,9 +664,22 @@ NXTEST(journal_dead_process_leftovers_are_discarded) {
     stdfs::create_directories(t.p / "save");
     stdfs::create_directories(t.p / "save.work.4000000000");   // a pid that does not run
     std::ofstream(t.p / "save.journal.4000000000") << "junk";
+    std::ofstream(t.p / "save.copy.4000000000.7") << "partial";
+    std::ofstream(t.p / "save.copy.4000000000.7.bak") << "unrelated";
+#ifdef _WIN32
+    const uint32_t live = 4;   // System
+#else
+    const uint32_t live = 1;   // init
+#endif
+    REQUIRE(nxrt::os::process_alive(live));
+    const auto active = t.p / ("save.copy." + std::to_string(live) + ".9");
+    std::ofstream(active) << "active";
     Volume v(t.root("save"), true, false, 0);
     CHECK(!stdfs::exists(t.p / "save.work.4000000000"));
     CHECK(!stdfs::exists(t.p / "save.journal.4000000000"));
+    CHECK(!stdfs::exists(t.p / "save.copy.4000000000.7"));
+    CHECK(stdfs::exists(t.p / "save.copy.4000000000.7.bak"));
+    CHECK(stdfs::exists(active));
 }
 
 NXTEST(journal_space_accounting) {
