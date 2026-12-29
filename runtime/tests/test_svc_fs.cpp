@@ -10,7 +10,12 @@
 #include <fstream>
 #include <iterator>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include "nxrt/config.h"
+#include "nxrt/diag.h"
 #include "nxrt/services.h"
 #include "nxrt/services_api.h"
 #include "svc_test_util.h"
@@ -56,6 +61,21 @@ struct Fixture {
         o << s;
     }
 };
+
+stdfs::path unreadable_entry(const stdfs::path& dir) {
+#ifdef _WIN32
+    // Legal on Windows, one byte over the RomFS limit in UTF-8.
+    std::u8string name;
+    for (int i = 0; i < 128; ++i) name += u8"\u00e9";
+    const auto leaf = dir / name;
+    Fixture::write(leaf, "oversize");
+#else
+    // A host name over 255 bytes may itself be impossible to create.
+    const auto leaf = dir / "link";
+    stdfs::create_symlink(".", leaf);
+#endif
+    return leaf;
+}
 
 // A 0x301-byte path buffer for the A/X buffer of the IFileSystem commands.
 struct PathBuf {
@@ -233,13 +253,18 @@ NXTEST(rom_file_system_read_only) {
 }
 
 // The data of the root's first file (a.bin in the fixture) read through the RomFS tables of IStorage `st`.
-static std::string first_root_file(Session& st) {
+static std::string first_root_file(Session& st, bool next = false) {
     uint64_t f64[10] = {};
     if (!st.call(0, Args().i64(0).i64(0x50).buf_b(f64, 0x50)).ok()) return {};
     uint32_t root[6] = {};
     if (!st.call(0, Args().i64(static_cast<int64_t>(f64[3])).i64(24).buf_b(root, 24)).ok()) return {};
     uint8_t fe[0x28] = {};
     if (!st.call(0, Args().i64(static_cast<int64_t>(f64[7] + root[3])).i64(0x28).buf_b(fe, 0x28)).ok()) return {};
+    if (next) {
+        uint32_t sibling;
+        std::memcpy(&sibling, fe + 4, 4);
+        if (sibling == 0xffffffffu || !st.call(0, Args().i64(static_cast<int64_t>(f64[7] + sibling)).i64(0x28).buf_b(fe, 0x28)).ok()) return {};
+    }
     uint64_t off, size;
     std::memcpy(&off, fe + 0x08, 8);
     std::memcpy(&size, fe + 0x10, 8);
@@ -289,6 +314,53 @@ NXTEST(rom_storage_with_mods) {
     CHECK_EQ(first_root_file(st2), std::string(1000, 'a'));
 }
 
+NXTEST(mod_data_layers_stay_together) {
+    Fixture f;
+    nxrt::services::profile_reload();
+    const uint64_t id = nxrt::services::profile().program_id + 0x1001;
+    char title[17];
+    std::snprintf(title, sizeof title, "%016llX", static_cast<unsigned long long>(id));
+    const auto root = f.dir / "mods";
+    nxrt::config_set("fs", "mods", root.string().c_str());
+    nxrt::config_set("aoc", "dir", (f.dir / "dlc").string().c_str());
+    for (bool dlc : {false, true}) {
+        const auto base = dlc ? f.dir / "dlc" / title / "romfs" : f.rom;
+        const auto mods = dlc ? root / title : root;
+        const auto a = mods / "A", b = mods / "B";
+        for (const auto& p : {base, a / "romfs", a / "romfslite", a / "romfs_ext", b / "romfs"}) stdfs::create_directories(p);
+        Fixture::write(base / "a.bin", "base");
+        Fixture::write(base / "b.bin", "keep");
+        Fixture::write(b / "romfs" / "a.bin", "blue");
+        Fixture::write(a / "romfs" / "a.bin", "full");
+        Fixture::write(a / "romfslite" / "a.bin", "lite");
+        Fixture::write(a / "romfs_ext" / "b.bin.stub", "");
+        Fixture::write(a / "romfs_ext" / "a.bin.ips", std::string("PATCH\0\0\1\0\1ZEOF", 14));
+        auto check = [&](const char* priority, const char* first, const char* second) {
+            nxrt::config_set("fs", "mod_priority", priority);
+            nxrt::services::reset_all();
+            Session s = open_fsp();
+            Session st = s.sub(dlc ? s.call(202, Args().u8(0).pad(7).u64(id)) : s.call(200));
+            REQUIRE(st.valid());
+            CHECK_EQ(first_root_file(st), std::string(first));
+            CHECK_EQ(first_root_file(st, true), std::string(second));
+        };
+        // Fail both the read-ahead and its retry.
+        const auto bad = a / "romfs" / "sub";
+        stdfs::create_directory(bad);
+        const auto leaf = unreadable_entry(bad);
+        REQUIRE(stdfs::exists(leaf));
+        if (!dlc) nxrt::services::start_romfs_prescan();
+        check("first", "blue", "keep");
+        stdfs::remove(leaf);
+        check("first", "fZll", "");
+        check("last", "bZue", "");
+        stdfs::rename(a / "romfs", a / "hidden-full");
+        check("first", "lZte", "");
+        stdfs::rename(a / "romfslite", a / "hidden-lite");
+        check("first", "bZue", "");
+    }
+}
+
 // [fs] romfs_patch: a patch dump's RomFS (the files an update changed or added) laid over [fs] romfs. Its file wins over the base's by
 // path (case ignored, as mods), and a RomFS mod wins over both.
 NXTEST(rom_storage_with_update_patch) {
@@ -307,6 +379,10 @@ NXTEST(rom_storage_with_update_patch) {
         Session st = s.sub(s.call(200));
         REQUIRE(st.valid());
         CHECK_EQ(first_root_file(st), std::string("update"));
+        const auto recent = nxrt::diag_recent_files();
+        REQUIRE(!recent.empty());
+        CHECK(recent.back().find("[mod: update]") != std::string::npos);
+        CHECK(recent.back().find("patch_romfs") == std::string::npos);
     }
     stdfs::create_directories(mods / "m" / "romfs", ec);
     Fixture::write(mods / "m" / "romfs" / "a.bin", "mod");
@@ -325,6 +401,69 @@ NXTEST(rom_storage_with_update_patch) {
     Session st = s.sub(s.call(200));
     REQUIRE(st.valid());
     CHECK_EQ(first_root_file(st), std::string(1000, 'a'));
+}
+
+NXTEST(missing_update_before_window) {
+    Fixture f;
+    const auto report = f.dir / "fatal.txt";
+    nxrt::config_set("fatal", "terminate", "false");
+    nxrt::config_set("fatal", "report_path", report.string().c_str());
+    nxrt::config_set("fs", "romfs_files", "0");
+    nxrt::services::check_romfs_update("missing", true, [](const std::string&) { CHECK(false); });
+    CHECK(stdfs::exists(report));
+    const auto msg = nxrt::services::romfs_error_message("Z:\\games\\update", true, "empty");
+    CHECK(msg.find("/games/update") != std::string::npos);
+    CHECK(msg.find("STEAM_COMPAT_MOUNTS=/games %command%") != std::string::npos);
+    CHECK(msg.find("empty") != std::string::npos);
+}
+
+NXTEST(complete_romfs_needs_no_update_folder) {
+    Fixture f;
+    const auto patch = f.dir / "missing", report = f.dir / "fatal.txt";
+    nxrt::config_set("fs", "romfs_patch", patch.string().c_str());
+    nxrt::config_set("fs", "romfs_files", "2");
+    nxrt::config_set("fs", "mods", (f.dir / "no_mods").string().c_str());
+    nxrt::config_set("fatal", "terminate", "false");
+    nxrt::config_set("fatal", "report_path", report.string().c_str());
+    for (int i = 0; i < 2; ++i) {
+        nxrt::services::reset_all();
+        Session s = open_fsp();
+        Session st = s.sub(s.call(200));
+        REQUIRE(st.valid());
+        CHECK_EQ(first_root_file(st), std::string(1000, 'a'));
+        CHECK(!stdfs::exists(report));
+        stdfs::create_directories(patch);   // an empty folder is also unnecessary
+    }
+}
+
+NXTEST(required_update_cannot_be_skipped) {
+    Fixture f;
+    const auto patch = f.dir / "update", report = f.dir / "fatal.txt";
+    nxrt::config_set("fs", "romfs_patch", patch.string().c_str());
+    nxrt::config_set("fs", "mods", (f.dir / "no_mods").string().c_str());
+    nxrt::config_set("fatal", "terminate", "false");
+    nxrt::config_set("fatal", "report_path", report.string().c_str());
+    auto refused = [&] {
+        stdfs::remove(report);
+        nxrt::services::reset_all();
+        Session s = open_fsp();
+        CHECK_EQ(s.call(200).result, kTargetNotFound);
+        std::ifstream in(report);
+        const std::string text(std::istreambuf_iterator<char>(in), {});
+        CHECK(text.find(patch.string()) != std::string::npos);
+        CHECK(text.find("[fs] romfs_patch") != std::string::npos);
+        CHECK(text.find("NXRT_FS_ROMFS_PATCH") != std::string::npos);
+        CHECK(text.find("Set up") != std::string::npos);
+    };
+    refused();   // moved, no expected count
+    nxrt::config_set("fs", "romfs_files", "3");
+    refused();   // one file short
+    stdfs::create_directories(patch / "empty");
+    refused();   // no files
+    Fixture::write(patch / "a.bin", "update");
+    const auto leaf = unreadable_entry(patch / "empty");
+    REQUIRE(stdfs::exists(leaf));
+    refused();   // part of the tree cannot be read into the image
 }
 
 NXTEST(aoc_storage_by_data_id) {
@@ -564,3 +703,88 @@ NXTEST(mod_ini_switches_shared_cases) {
     }
     CHECK(n >= 10);
 }
+
+// Windows finds mod.ini however it is spelled. So does the lookup on Linux: a mod switched off there stays off, and a switch goes into the same file.
+NXTEST(mod_ini_spelled_with_a_capital) {
+    Fixture f;
+    const auto root = f.dir / "mods", mod = root / "Blue";
+    stdfs::create_directories(mod / "romfs");
+    stdfs::create_directories(mod / "exefs");
+    nxrt::config_set("fs", "mods", root.string().c_str());
+    Fixture::write(mod / "Mod.ini", "romfs = off\nexefs = off\ncustom = keep\n");
+    auto list = nxrt::services::mods_list();
+    REQUIRE(list.size() == 1);
+    CHECK(!list[0].romfs_on && !list[0].exefs_on);
+    REQUIRE(nxrt::services::mods_toggle(list[0], true, nullptr));
+    list = nxrt::services::mods_list();
+    REQUIRE(list.size() == 1);
+    CHECK(!list[0].romfs_on && list[0].exefs_on);
+    int files = 0;
+    for (const auto& e : stdfs::directory_iterator(mod)) files += e.is_regular_file();
+    CHECK_EQ(files, 1);
+    std::ifstream in(mod / "Mod.ini");
+    CHECK(std::string(std::istreambuf_iterator<char>(in), {}).find("custom = keep") != std::string::npos);
+}
+
+#ifdef _WIN32   // Windows sharing modes and byte-range locks
+NXTEST(mod_ini_failures_keep_switches_and_settings) {
+    Fixture f;
+    const auto root = f.dir / "mods", mod = root / "Blue", ini = mod / "mod.ini";
+    stdfs::create_directories(mod / "romfs");
+    stdfs::create_directories(mod / "exefs");
+    nxrt::config_set("fs", "mods", root.string().c_str());
+    const auto defaults = nxrt::services::mods_list();
+    REQUIRE(defaults.size() == 1 && defaults[0].romfs_on && defaults[0].exefs_on);
+    Fixture::write(ini, "romfs = on\nexefs = on\n");
+    HANDLE locked = CreateFileW(ini.c_str(), GENERIC_READ, FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    REQUIRE(locked != INVALID_HANDLE_VALUE);
+    auto stale = nxrt::services::mods_list();
+    CloseHandle(locked);
+    REQUIRE(stale.size() == 1 && !stale[0].romfs_on && !stale[0].exefs_on);
+    REQUIRE(nxrt::services::mods_toggle(stale[0], false, nullptr));
+    CHECK(!stale[0].romfs_on && stale[0].exefs_on);
+    const auto after = nxrt::services::mods_list();
+    CHECK(after.size() == 1 && !after[0].romfs_on && after[0].exefs_on);
+    const std::string original = "romfs = off\r\nexefs = off\r\ncustom = keep\r\n";
+    Fixture::write(ini, "romfs = on\nexefs = off\n");
+    HANDLE writer = CreateFileW(ini.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr, OPEN_EXISTING, 0, nullptr);
+    REQUIRE(writer != INVALID_HANDLE_VALUE);
+    const auto shared = nxrt::services::mods_list();
+    CloseHandle(writer);
+    CHECK(shared.size() == 1 && shared[0].romfs_on && !shared[0].exefs_on);
+    for (DWORD share : {FILE_SHARE_DELETE, FILE_SHARE_READ}) {
+        Fixture::write(ini, original);
+        // First deny reads but allow replacement, then allow reads but deny replacement.
+        HANDLE h = CreateFileW(ini.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, 0, nullptr);
+        REQUIRE(h != INVALID_HANDLE_VALUE);
+        const auto list = nxrt::services::mods_list();
+        CHECK(list.size() == 1 && !list[0].romfs_on && !list[0].exefs_on);
+        std::string error;
+        CHECK(!nxrt::services::mods_toggle(stale[0], false, &error));
+        CHECK(error.find("mod.ini") != std::string::npos);
+        CloseHandle(h);
+        std::ifstream in(ini, std::ios::binary);
+        CHECK(std::string(std::istreambuf_iterator<char>(in), {}) == original);
+    }
+    // Let the first blocks through, but lock the last line. A partial read must never supply defaults.
+    const std::string large = "#" + std::string(16384, 'x') + "\n" + original;
+    Fixture::write(ini, large);
+    HANDLE h = CreateFileW(ini.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    REQUIRE(h != INVALID_HANDLE_VALUE);
+    const DWORD last = static_cast<DWORD>(large.size() - 1);
+    CHECK(LockFile(h, last, 0, 1, 0));
+    const auto list = nxrt::services::mods_list();
+    CHECK(list.size() == 1 && !list[0].romfs_on && !list[0].exefs_on);
+    CHECK(!nxrt::services::mods_toggle(stale[0], false, nullptr));
+    UnlockFile(h, last, 0, 1, 0);
+    CloseHandle(h);
+    {
+        std::ifstream in(ini, std::ios::binary);
+        CHECK(std::string(std::istreambuf_iterator<char>(in), {}) == large);
+    }
+    REQUIRE(nxrt::services::mods_toggle(stale[0], false, nullptr));
+    std::ifstream in(ini);
+    CHECK(std::string(std::istreambuf_iterator<char>(in), {}).find("custom = keep") != std::string::npos);
+}
+#endif

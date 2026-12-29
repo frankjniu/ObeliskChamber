@@ -130,6 +130,10 @@ uint64_t language_code_u64(Language l);  // the same string as the little-endian
 std::string romfs_dir();
 // [fs] romfs_patch: an update's RomFS of only the files it changed or added, laid over romfs_dir() (fs.cpp rom_image); "" when none
 std::string romfs_patch_dir();
+// The same recovery advice for a missing folder at startup and a failed update scan at mount time.
+std::string romfs_error_message(const std::string& path, bool wine, const std::string& update_error = {});
+// After start_romfs_prescan, before the window opens. Pass no dialog in headless mode.
+void check_romfs_update(const std::string& patch, bool missing, void (*dialog)(const std::string&));
 // [fs] prescan (C1): start reading the RomFS folder and the RomFS mods' folders on a background thread (services/fs.cpp). Once [fs] romfs
 // is final; a no-op after the first call or with prescan = false.
 void start_romfs_prescan();
@@ -140,7 +144,7 @@ bool read_romfs_file(const std::string& path, std::vector<uint8_t>& out, uint64_
 
 // The mods folder ([fs] mods) as a list, for a mod menu: every mod found (a folder holding romfs/ or exefs/), with the switches of its
 // mod.ini (romfs = on|off, exefs = on|off; missing = on). A part that is off is left out of the run as if it were not there: RomFS
-// files are not laid over the game's, exefs DLLs are not loaded, and Set up does not apply its exefs patches. mods_set writes the file;
+// files are not laid over the game's, exefs DLLs are not loaded, and Set up does not apply its exefs patches. mods_toggle writes the file;
 // it takes effect at the next start (RomFS, DLLs) or the next Set up (exefs patches).
 struct ModInfo {
     std::string name;    // path below the mods folder, '/'-separated
@@ -157,7 +161,7 @@ std::vector<ModInfo> mods_list(uint64_t aoc_id = 0);
 // Whether an exefs/ folder (UTF-8) holds patch files Set up applies: .ips, .ips32 or .pchtxt, in it or in a folder below it (not one
 // whose name starts with '.'), as fefw_build.py exefs_files and EmblemWeave's patches.rs find them.
 bool exefs_patch_files(const std::string& exefs_dir);
-bool mods_set(const std::string& dir, bool romfs_on, bool exefs_on, std::string* err);
+bool mods_toggle(ModInfo& mod, bool exefs, std::string* err);
 
 // A game module's say over the paths of the account save data. The hook gets the save's host folder (UTF-8), the normalised guest path
 // ("/a/b", it may rewrite it) and whether the command changes the file system; it runs on the calling guest thread before the path is

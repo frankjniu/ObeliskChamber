@@ -90,6 +90,7 @@ std::terminate_handler g_prev_terminate = nullptr;
 
 std::atomic<uint32_t> g_handler_tid{0};   // the thread whose report is being written; 0 = none
 std::atomic<uint32_t> g_reports{0};
+std::atomic<const char*> g_mod_run{nullptr};
 const char* g_failure_what = nullptr;     // the header of a runtime failure report (abort, std::terminate)
 thread_local uint32_t t_guest_code = 0;   // set by crash_raise_guest before it raises SIGTRAP
 
@@ -284,6 +285,7 @@ std::string build_report(const Crash& cr, uint32_t tid) {
                 static_cast<unsigned long long>(rip), tname.c_str(), static_cast<unsigned long>(tid));
     }
     appendf(out, "  in %s\n", symbols_describe(rip).c_str());
+    if (const char* run = g_mod_run.load()) appendf(out, "Mod run: %s\n", run);
     if (*app_build()) appendf(out, "  build: %s\n", app_build());
     if (cr.code == kAccessViolationCode && cr.have_access) {
         appendf(out, "  %s address 0x%llx\n", cr.is_exec ? "executing" : cr.is_write ? "writing" : "reading", static_cast<unsigned long long>(cr.access_addr));
@@ -683,6 +685,8 @@ std::string crash_build_report(void* exception_pointers) {
 }
 
 std::string crash_report_path() { return g_path_given ? g_path : default_report_path(); }
+
+void crash_set_mod_run(const char* token) { g_mod_run.store(token); }
 
 void crash_set_hint(const char* text) {
     std::lock_guard<std::mutex> lk(g_install_mu);

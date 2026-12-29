@@ -36,6 +36,7 @@ namespace {
 
 using nxrt::services::fs::RomfsImage;
 using nxrt::services::fs::RomfsEdits;
+using nxrt::services::fs::RomfsOverlay;
 constexpr uint32_t kNone = 0xFFFFFFFFu;
 
 // One entry of a host test tree. `path` is an image path ("/dir/name").
@@ -75,24 +76,33 @@ std::string utf8(const std::filesystem::path& p) {
     return std::string(reinterpret_cast<const char*>(u.data()), u.size());
 }
 
-// Host paths of 240 characters or more get the extended-length prefix.
+// Host paths of 240 characters or more get the extended-length prefix on Windows.
 std::filesystem::path long_path(const std::filesystem::path& p) {
+#ifdef _WIN32
     const std::wstring w = p.wstring();
     if (w.size() < 240 || w.compare(0, 4, L"\\\\?\\") == 0) return p;
     if (w.compare(0, 2, L"\\\\") == 0) return std::filesystem::path(L"\\\\?\\UNC\\" + w.substr(2));
     return std::filesystem::path(L"\\\\?\\" + w);
+#else
+    return p;
+#endif
 }
 
-// The temp folder for one test, always in extended-length form so that 255-character names fit.
+// The temp folder for one test, on Windows always in extended-length form so that 255-character names fit.
 struct TempTree {
     std::filesystem::path root;
     TempTree() {
         static std::atomic<unsigned> seq{0};
         std::error_code ec;
+#ifdef _WIN32
         std::wstring base = std::filesystem::temp_directory_path(ec).wstring();
         while (!base.empty() && base.back() == L'\\') base.pop_back();   // the temp path ends with a separator
         root = std::filesystem::path(L"\\\\?\\" + base + L"\\nxrt_romfs_" + std::to_wstring(nxtest::process_id()) + L"_" +
                                      std::to_wstring(seq++));
+#else
+        root = std::filesystem::temp_directory_path(ec) /
+               ("nxrt_romfs_" + std::to_string(nxtest::process_id()) + "_" + std::to_string(seq++));
+#endif
         std::filesystem::create_directories(root, ec);
     }
     ~TempTree() {
@@ -813,7 +823,7 @@ NXTEST(romfs_overlays_replace_and_add) {
     write_host(mod2.root, {{"/top.txt", false, pattern(11, 7)}});
     RomfsImage img;
     std::string err;
-    const std::vector<std::string> overlays{utf8(mod1.root), utf8(base.root / L"does_not_exist"), utf8(mod2.root)};
+    const std::vector<RomfsOverlay> overlays{{utf8(mod1.root)}, {utf8(base.root / L"does_not_exist")}, {utf8(mod2.root)}};
     REQUIRE(img.build(utf8(base.root), &err, overlays));
     CHECK_EQ(img.stats().overlay_files, 4u);   // unit.bin, added.bin and top.txt from mod1, top.txt again from mod2
     check_tree(img, {{"/Data/Unit.bin", false, pattern(300, 4)},
@@ -834,7 +844,7 @@ NXTEST(romfs_overlays_exact_case) {
     nxrt::config_set("fs", "mod_name_case", "exact");
     RomfsImage img;
     std::string err;
-    const std::vector<std::string> overlays{utf8(mod1.root)};
+    const std::vector<RomfsOverlay> overlays{{utf8(mod1.root)}};
     const bool built = img.build(utf8(base.root), &err, overlays);
     nxrt::config_set("fs", "mod_name_case", "ignore");
     REQUIRE(built);
@@ -852,13 +862,15 @@ NXTEST(romfs_prescan_same_image) {
     write_host(mod3.root, {{"/later.bin", false, pattern(9, 8)}});
     write_host(mod1.root, {{"/data/unit.bin", false, pattern(300, 4)}, {"/Data/New/added.bin", false, pattern(20, 5)}});
     write_host(mod2.root, {{"/top.txt", false, pattern(11, 7)}});
-    const std::vector<std::string> overlays{utf8(mod1.root), utf8(mod2.root)};
+    const std::vector<RomfsOverlay> overlays{{utf8(mod1.root)}, {utf8(mod2.root)}};
     RomfsImage plain;
     std::string err;
     REQUIRE(plain.build(utf8(base.root), &err, overlays));
     const uint32_t before = nxrt::services::fs::romfs_prescan_taken();
     // base and mod1 read ahead (mod2 is not; a missing folder is left out); mod3 is read ahead but this build does not ask for it
     nxrt::services::fs::romfs_prescan({utf8(base.root), utf8(mod1.root), utf8(mod3.root), utf8(base.root / L"does_not_exist")});
+    CHECK(!nxrt::services::fs::romfs_base_short(utf8(base.root), 3));
+    CHECK(nxrt::services::fs::romfs_base_short(utf8(base.root), 4));
     RomfsImage pre;
     REQUIRE(pre.build(utf8(base.root), &err, overlays));
     CHECK_EQ(nxrt::services::fs::romfs_prescan_taken() - before, 2u);
@@ -882,7 +894,7 @@ NXTEST(romfs_prescan_same_image) {
     // mod3's start-up tree was dropped by the first build (asked for or not): a build after the folder changed sees it as it is now
     write_host(mod3.root, {{"/later2.bin", false, pattern(5, 9)}});
     RomfsImage later;
-    REQUIRE(later.build(utf8(base.root), &err, {utf8(mod3.root)}));
+    REQUIRE(later.build(utf8(base.root), &err, {{utf8(mod3.root)}}));
     CHECK_EQ(nxrt::services::fs::romfs_prescan_taken() - before, 2u);
     uint64_t off = 0, sz = 0;
     CHECK(later.file_extent("/later.bin", &off, &sz));
@@ -914,7 +926,7 @@ NXTEST(romfs_edits_replace_content_and_size) {
     };
     RomfsImage img;
     std::string err;
-    REQUIRE(img.build(utf8(base.root), &err, {utf8(mod.root)}, &edits));
+    REQUIRE(img.build(utf8(base.root), &err, {{utf8(mod.root)}}, &edits));
     CHECK_EQ(asked.size(), size_t{3});
     CHECK_EQ(img.stats().edited_files, 2u);
     std::vector<uint8_t> z = pattern(40, 4);
@@ -932,7 +944,7 @@ NXTEST(romfs_overlay_file_replaces_folder) {
     write_host(mod.root, {{"/a", false, pattern(5, 3)}});
     RomfsImage img;
     std::string err;
-    REQUIRE(img.build(utf8(base.root), &err, {utf8(mod.root)}));
+    REQUIRE(img.build(utf8(base.root), &err, {{utf8(mod.root)}}));
     check_tree(img, {{"/a", false, pattern(5, 3)}, {"/c.bin", false, pattern(10, 2)}});
 }
 
@@ -986,15 +998,16 @@ NXTEST(romfs_ext_stubs_and_ips_on_the_merged_tree) {
                           {"/Data/B.bin.ips", false, patch}, {"/nothere.bin.stub", false, {}}});
     nxrt::services::fs::RomfsExt rx(false);
     const auto n = rx.add(utf8(ext.root), "ExtMod");
-    CHECK_EQ(n.first, size_t{4});
-    CHECK_EQ(n.second, size_t{1});
+    REQUIRE(n);
+    CHECK_EQ(n->first, size_t{4});
+    CHECK_EQ(n->second, size_t{1});
     RomfsEdits edits;
     edits.removed = [&](const std::string& p, bool d) { return rx.removed(p, d); };
     edits.wants = [&](const std::string& p) { return rx.has_ips(p); };
     edits.edit = [&](const std::string& p, std::vector<uint8_t>& data) { return rx.patch(p, data); };
     RomfsImage img;
     std::string err;
-    REQUIRE(img.build(utf8(base.root), &err, {utf8(mod.root)}, &edits));
+    REQUIRE(img.build(utf8(base.root), &err, {{utf8(mod.root)}}, &edits));
     std::vector<uint8_t> b = pattern(16, 5);
     b[0] = 0x7F;
     check_tree(img, {{"/Data", true, {}}, {"/Data/B.bin", false, b}, {"/keep.bin", false, pattern(8, 4)}});
@@ -1021,4 +1034,38 @@ NXTEST(romfs_ext_last_added_ips_wins_and_exact_names) {
     CHECK(!exact.removed("/g", true));
     CHECK(exact.removed("/G", true));
     CHECK(!exact.has_ips("/F.bin"));
+}
+
+NXTEST(romfs_ext_follows_file_links_and_ignores_unrelated_links) {
+    TempTree ext, shared;
+    write_host(shared.root, {{"/shared", false, {}}});
+    std::error_code ec;
+    std::filesystem::create_symlink(shared.root / "shared", ext.root / "a.stub", ec);
+#ifdef _WIN32
+    if (ec.value() == ERROR_PRIVILEGE_NOT_HELD) {
+        nxtest::skip("creating a symbolic link requires Developer Mode or permission");
+        return;
+    }
+#endif
+    REQUIRE(!ec);
+    std::filesystem::create_symlink(shared.root / "missing", ext.root / "notes.txt", ec);
+    REQUIRE(!ec);
+    nxrt::services::fs::RomfsExt rx;
+    REQUIRE(rx.add(utf8(ext.root), "Linked"));
+    CHECK(rx.removed("/a", false));
+    std::filesystem::create_symlink(shared.root / "missing", ext.root / "b.ips", ec);
+    REQUIRE(!ec);
+    CHECK(!rx.add(utf8(ext.root), "Broken"));
+}
+
+NXTEST(missing_ext_directory_discards_its_file_layer) {
+    TempTree base, mod;
+    write_host(base.root, {{"/t", false, pattern(8, 1)}});
+    write_host(mod.root, {{"/t", false, pattern(8, 2)}});
+    nxrt::services::fs::RomfsExt ext;
+    RomfsOverlay layer{utf8(mod.root), {}, "Amber", [&] { return ext.add(utf8(mod.root / "missing"), "Amber").has_value(); }};
+    RomfsImage img;
+    REQUIRE(img.build(utf8(base.root), nullptr, {layer}));
+    CHECK_EQ(img.stats().overlay_files, 0u);
+    check_tree(img, {{"/t", false, pattern(8, 1)}});
 }

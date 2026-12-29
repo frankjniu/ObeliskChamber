@@ -19,6 +19,10 @@ Keys for logging, profiling, measuring, debugging and testing the runtime. Playe
 
 What the log writes, the hitch monitor and freeze reports. Players only need `[log]` (in the master reference).
 
+| Environment only | Read by | Meaning |
+|---|---|---|
+| `NXRT_MOD_RUN` | `src/services/mods_dll.cpp` | The launcher gives each start a unique token of 1–96 ASCII letters, digits, underscores or hyphens. With code mod status enabled, the status file and full crash report share that token. Direct starts and invalid tokens get a local identifier. There is no ini key. |
+
 | Section | Key | Default | Environment variable | Read by | Meaning |
 |---|---|---|---|---|---|
 | `audio` | `census` | `0` | `NXRT_AUDIO_CENSUS` | `src/services/audren/Integration/Census.cpp` | Logs which audio renderer features the title uses, counted from the DSP command lists that ran: every N seconds of audio, one `audren: census:` line with each command type per frame and its peak, and one with the voice channels by sample format, resampler quality and whether they are resampled. For scoping a renderer of our own. Counts the Ryujinx.Audio port's command lists, so it sees nothing with `renderer = native` (the default); use it with `renderer = ryujinx` or `shadow`. `0`: off. Read once. |

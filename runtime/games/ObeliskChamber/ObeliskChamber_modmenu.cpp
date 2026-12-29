@@ -7,7 +7,7 @@
 //   RomFS  the mods that have romfs/ (files laid over the game's)
 //   ExeFS  the mods that have exefs/ (code: this port's DLLs, and the .ips / .ips32 / .pchtxt patches Set up builds in)
 // A row is a mod, named by its folder; its value is On or Off and A flips it. The switch is the mod's own mod.ini
-// (services::mods_set: "romfs = on|off", "exefs = on|off"), read where mods are used: the RomFS overlay and the DLL loader at the next
+// (services::mods_toggle: "romfs = on|off", "exefs = on|off"), read where mods are used: the RomFS overlay and the DLL loader at the next
 // start, Set up's exefs patches at the next Set up. A mod's hook sites (exefs/*.sites) are built in by Set up whether the mod is on or off,
 // so switching it needs no Set up; a mod whose sites this build lacks (installed or updated since the last Set up) says "needs Set up".
 #include <cstdint>
@@ -95,16 +95,12 @@ uint32_t row_pick(::Ctx*, int i) {
     const Row* r = row(i);
     if (!r || r->mod < 0) return kNothing;
     services::ModInfo& m = g_mods[static_cast<size_t>(r->mod)];
-    bool romfs_on = m.romfs_on, exefs_on = m.exefs_on;
-    (r->exefs ? exefs_on : romfs_on) = !(r->exefs ? exefs_on : romfs_on);
     std::string err;
-    if (!services::mods_set(m.dir, romfs_on, exefs_on, &err)) {
+    if (!services::mods_toggle(m, r->exefs, &err)) {
         NXLOG_W(kTag, "%s: %s", m.name.c_str(), err.c_str());
         return kRefused;
     }
-    m.romfs_on = romfs_on;
-    m.exefs_on = exefs_on;
-    NXLOG_I(kTag, "%s: %s %s (mod.ini)", m.name.c_str(), r->exefs ? "exefs" : "romfs", (r->exefs ? exefs_on : romfs_on) ? "on" : "off");
+    NXLOG_I(kTag, "%s: %s %s (mod.ini)", m.name.c_str(), r->exefs ? "exefs" : "romfs", (r->exefs ? m.exefs_on : m.romfs_on) ? "on" : "off");
     return kRedraw;
 }
 

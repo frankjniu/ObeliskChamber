@@ -8,6 +8,7 @@
 #include <fstream>
 #include <mutex>
 #include <set>
+#include <sstream>
 
 #include "nxrt/config.h"
 #include "nxrt/game.h"
@@ -15,6 +16,7 @@
 #include "nxrt/kernel.h"
 #include "nxrt/log.h"
 #include "nxrt/memory.h"
+#include "nxrt/os/file.h"
 #include "nxrt/services.h"
 #include "services_internal.h"
 
@@ -29,8 +31,6 @@
 #else
 #include "nxrt/os/proc.h"
 #endif
-#include "nxrt/os/file.h"
-
 
 namespace nxrt::services {
 
@@ -479,11 +479,26 @@ std::string u8str(const std::filesystem::path& p) {
 bool is_hex_id(const std::string& s) {
     return s.size() == 16 && std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isxdigit(c) != 0; });
 }
+// Only a missing mod.ini has defaults. Read to a clean EOF before using any switches or replacing any settings.
+bool read_mod_ini(const std::filesystem::path& file, std::string& text) {
+    std::unique_ptr<os::File, decltype(&os::file_close)> f(os::file_open_read(u8str(file)), os::file_close);
+    if (!f) return os::file_open_error() == os::OpenError::NotFound;
+    uint64_t size;
+    if (!os::file_size(f.get(), &size)) return false;
+    char buf[4096];
+    size_t n;
+    do {
+        if (!os::file_try_read_at(f.get(), text.size(), buf, sizeof buf, &n)) return false;
+        text.append(buf, n);
+    } while (n == sizeof buf);
+    return text.size() == size;
+}
+
 // A mod's own on / off switches: <mod>/mod.ini with the lines "romfs = on|off" and "exefs = on|off" (also 1 / 0, true / false, yes /
-// no; spaces ignored, quotes around the value too). A missing file or line means on. The game's mod menu writes it (mods_set); tools/build's Set up reads the exefs line too.
-void read_mod_state(const std::filesystem::path& dir, bool* romfs_on, bool* exefs_on) {
+// no; spaces ignored, quotes around the value too). A missing file or line means on. The game's mod menu writes it (mods_toggle); tools/build's Set up reads the exefs line too.
+void parse_mod_state(std::string text, bool* romfs_on, bool* exefs_on) {
     *romfs_on = *exefs_on = true;
-    std::ifstream f(child_ci(dir, "mod.ini"));
+    std::istringstream f(std::move(text));
     std::string line;
     bool first = true;
     while (f && std::getline(f, line)) {
@@ -510,6 +525,15 @@ std::string lower_ascii(std::string s) {
     for (char& c : s)
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
     return s;
+}
+void read_mod_state(const std::filesystem::path& dir, bool* romfs_on, bool* exefs_on) {
+    std::string text;
+    if (!read_mod_ini(child_ci(dir, "mod.ini"), text)) {
+        NXLOG_W("mods", "%s: cannot read mod.ini, both parts left off", u8str(dir).c_str());
+        *romfs_on = *exefs_on = false;
+        return;
+    }
+    parse_mod_state(std::move(text), romfs_on, exefs_on);
 }
 bool exefs_patch_file(const std::filesystem::path& p) {
     const std::u8string ext = p.extension().u8string();
@@ -591,11 +615,22 @@ std::vector<ModInfo> mods_list(uint64_t aoc_id) {
 
 // Lines other than romfs and exefs (a mod's own "patch_rules = recomp", which Set up reads) are kept below the two, as they were;
 // the launcher's Mods page writes the file the same way (launcher/src-tauri/src/mods.rs mod_ini_with_parts).
-bool mods_set(const std::string& dir, bool romfs_on, bool exefs_on, std::string* err) {
+bool mods_toggle(ModInfo& mod, bool exefs, std::string* err) {
+    const auto& dir = mod.dir;
     const std::filesystem::path file = child_ci(std::filesystem::u8path(dir), "mod.ini");
+    bool romfs_on, exefs_on;
     std::vector<std::string> keep;
     {
-        std::ifstream in(file);
+        std::string text;
+        if (!read_mod_ini(file, text)) {
+            if (err) *err = "cannot read " + u8str(file);
+            return false;
+        }
+        // The menu may have opened while mod.ini was unreadable. Flip just one switch in the current file.
+        parse_mod_state(text, &romfs_on, &exefs_on);
+        bool& selected = exefs ? exefs_on : romfs_on;
+        selected = !selected;
+        std::istringstream in(std::move(text));
         std::string line;
         while (in && std::getline(in, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -615,13 +650,16 @@ bool mods_set(const std::string& dir, bool romfs_on, bool exefs_on, std::string*
     const std::filesystem::path tmp = std::filesystem::u8path(dir) / "mod.ini.tmp";
     {
         std::ofstream f(tmp, std::ios::trunc | std::ios::binary);
+        if (!f) {
+            if (err) *err = "cannot write " + u8str(tmp);
+            return false;
+        }
         f << "# Written by the game's mod menu. on = this part of the mod is used, off = it is left out.\n"
           << "romfs = " << (romfs_on ? "on" : "off") << "\n"
           << "exefs = " << (exefs_on ? "on" : "off") << "\n";
         for (const std::string& l : keep) f << l << "\n";
-        f.flush();
+        f.close();
         if (!f) {
-            f.close();
             std::error_code ec;
             std::filesystem::remove(tmp, ec);
             if (err) *err = "cannot write " + u8str(tmp);
@@ -634,6 +672,8 @@ bool mods_set(const std::string& dir, bool romfs_on, bool exefs_on, std::string*
         if (err) *err = "cannot write " + u8str(file);
         return false;
     }
+    mod.romfs_on = romfs_on;
+    mod.exefs_on = exefs_on;
     return true;
 }
 

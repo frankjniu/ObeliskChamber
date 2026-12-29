@@ -26,6 +26,7 @@
 #include "nxrt/boot_timeline.h"
 #include "nxrt/abi.h"
 #include "nxrt/config.h"
+#include "nxrt/diag.h"
 #include "nxrt/dispatch.h"
 #include "nxrt/game.h"
 #include "nxrt/hooks.h"
@@ -36,6 +37,7 @@
 #include "nxrt/mod_interfaces.h"
 #include "nxrt/mod_notice.h"
 #include "nxrt/mod_panels.h"
+#include "nxrt/os/time.h"
 #include "nxrt/services_api.h"
 #include "services_internal.h"
 
@@ -96,11 +98,13 @@ struct DllStatus {
     std::string dll;             // the DLL's file name
     uint64_t size = 0;           // its size and last write time (seconds since 1970) when loaded: the launcher compares them with the
     uint64_t mtime = 0;          // file's now, so a DLL replaced since (whatever its date) does not show this run's result
-    const char* state = "";      // load_error, not_code_mod, declined_early, loaded, declined_init, started
+    const char* state = "loading";   // then load_error, not_code_mod, declined_early, loaded, declined_init, started
     unsigned long error = 0;     // load_error: Windows' error code
     int code = 0;                // declined_early / declined_init: what nxmod_early / nxmod_init returned
     size_t hooks = 0;            // started: hooks it holds
     uint32_t bad_hooks = 0;      // hooks at sites this build lacks (they never run)
+    bool replaced = false;       // a file editor actually supplied replacement bytes
+    bool edits_remain = false;   // declined after such an edit
 };
 struct FrameFn {
     NxModFrameFn fn;
@@ -510,8 +514,7 @@ void withdraw(Mod* m) {
 }
 
 // ---- <exe>_mods.json: what became of each code mod, for the launcher ----------------------------------------------------------------
-// Written next to ObeliskChamber.exe (as <exe>_crash.txt is) when the DLLs are loaded and again once they have started, so a run that
-// stops in between still leaves the first. The launcher's Mods page reads it after play ([fs] mod_status = false: not written).
+// Publish before entering DLL code and after it returns. A call left in progress is a lead, not evidence of the cause.
 std::string json_str(const std::string& t) {
     std::string out = "\"";
     for (const unsigned char ch : t) {
@@ -522,31 +525,50 @@ std::string json_str(const std::string& t) {
     return out + "\"";
 }
 
-void write_status(const char* phase) {
+std::string run_token() {
+    if (const char* token = std::getenv("NXRT_MOD_RUN"); token && *token && std::strlen(token) <= 96 &&
+        !token[std::strspn(token, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")]) return token;
+    return std::to_string(os::process_id()) + "-" + std::to_string(os::time_ticks());
+}
+
+void status_failed() {
+    static bool warned = false;   // only the startup thread writes status
+    if (!warned) NXLOG_W(kTag, "Could not write the code mod status file. The launcher may lack results for this start.");
+    warned = true;
+}
+
+void write_status(const char* phase, const char* step = nullptr, size_t rec = 0) {
     static const bool on = config_get_bool("fs", "mod_status", true);
     if (!on) return;
     const std::string exe = os::exe_path();
-    if (exe.empty()) return;
+    if (exe.empty()) return status_failed();
     std::filesystem::path file(std::u8string(exe.begin(), exe.end()));
     file.replace_extension();
     file += "_mods.json";
     std::string j;
     {
         std::lock_guard<std::mutex> lk(st().mu);
-        if (st().status.empty() && st().missing_sites.empty() && st().dll_mods) {   // no code mods: nothing to say, no older run's file
+        if (st().status.empty() && st().missing_sites.empty()) {   // no code mods: nothing to say, no older run's file
             std::error_code ec;
             std::filesystem::remove(file, ec);
             return;
         }
-        j = "{\n  \"version\": 1,\n  \"phase\": " + json_str(phase) + ",\n  \"dll_mods\": " + (st().dll_mods ? "true" : "false") +
-            ",\n  \"dlls\": [";
+        static const std::string run = run_token();
+        crash_set_mod_run(run.c_str());
+        j = "{\n  \"version\": 1,\n  \"phase\": " + json_str(phase) + ",\n  \"run\": " + json_str(run);
+        if (step) {
+            const auto& d = st().status[rec];
+            j += ",\n  \"active\": {\"mod\": " + json_str(d.mod) + ", \"dll\": " + json_str(d.dll) + ", \"step\": " + json_str(step) + "}";
+        }
+        j += std::string(",\n  \"dll_mods\": ") + (st().dll_mods ? "true" : "false") + ",\n  \"dlls\": [";
         for (size_t i = 0; i < st().status.size(); ++i) {
             const DllStatus& d = st().status[i];
             j += (i ? ",\n    " : "\n    ");
             j += "{\"mod\": " + json_str(d.mod) + ", \"dll\": " + json_str(d.dll) + ", \"size\": " + std::to_string(d.size) +
                  ", \"mtime\": " + std::to_string(d.mtime) + ", \"state\": " + json_str(d.state) +
                  ", \"error\": " + std::to_string(d.error) + ", \"code\": " + std::to_string(d.code) +
-                 ", \"hooks\": " + std::to_string(d.hooks) + ", \"bad_hooks\": " + std::to_string(d.bad_hooks) + "}";
+                 ", \"hooks\": " + std::to_string(d.hooks) + ", \"bad_hooks\": " + std::to_string(d.bad_hooks) +
+                 (d.edits_remain ? ", \"edits_remain\": true}" : "}");
         }
         j += st().status.empty() ? "],\n  \"missing_sites\": [" : "\n  ],\n  \"missing_sites\": [";
         for (size_t i = 0; i < st().missing_sites.size(); ++i)
@@ -555,16 +577,31 @@ void write_status(const char* phase) {
         j += "]\n}\n";
     }
     std::filesystem::path tmp = file;
-    tmp += ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f) return;
+    tmp += "." + std::to_string(os::process_id()) + ".tmp";
+    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+    const bool opened = f.is_open();
+    if (opened) {
         f.write(j.data(), static_cast<std::streamsize>(j.size()));
-        if (!f) return;
+        f.close();
     }
+    static bool active_on_disk = false;
     std::error_code ec;
-    std::filesystem::rename(tmp, file, ec);   // replaces an existing file (MoveFileExW with REPLACE_EXISTING on Windows, rename(2))
-    if (ec) std::filesystem::remove(tmp, ec);
+    if (f) {
+        std::filesystem::rename(tmp, file, ec);
+        // A reader can briefly deny replacement just as the last DLL returns.
+        for (int retry = 0; ec && retry < 5; ++retry) {
+            os::sleep_for_ms(2);
+            std::filesystem::rename(tmp, file, ec);
+        }
+    }
+    if (!f || ec) {
+        if (opened) std::filesystem::remove(tmp, ec);
+        // A missing status is safer than naming a call that has already returned.
+        if (active_on_disk && std::filesystem::is_regular_file(file, ec) && std::filesystem::remove(file, ec)) active_on_disk = false;
+        status_failed();
+    } else {
+        active_on_disk = step != nullptr;
+    }
 }
 
 DllStatus& status_of(const Mod* m) { return st().status[m->status]; }   // under st().mu
@@ -578,9 +615,11 @@ void start_all() {
     }
     for (Mod* m : mods) {
         if (m->declined) continue;
+        write_status("loaded", "init", m->status);
         st().in_init = m;
         const int rc = m->init(&m->api, m->dir.c_str());
         st().in_init = nullptr;
+        bool edits_remain;
         {
             std::lock_guard<std::mutex> lk(st().mu);
             DllStatus& d = status_of(m);
@@ -588,10 +627,17 @@ void start_all() {
             d.code = rc;
             d.hooks = rc != 0 ? 0 : m->hooks.size();
             d.bad_hooks = m->bad_hooks;
+            edits_remain = d.edits_remain = rc != 0 && d.replaced;
         }
+        write_status("loaded");
         if (rc != 0) {
             withdraw(m);
             NXLOG_W(kTag, "%s: declined to start (nxmod_init returned %d); its hooks are removed", m->name.c_str(), rc);
+            if (edits_remain) {
+                const std::string warning = m->name + " did not start. Its data changes stay for this run. Switch off the whole mod folder and restart.";
+                NXLOG_W(kTag, "%s", warning.c_str());
+                modnotice::post(modnotice::kHostOwner, modnotice::kLevelWarning, warning.c_str());
+            }
             continue;   // the DLL stays loaded: it may still own memory the runtime saw
         }
         {
@@ -654,6 +700,7 @@ void load_one(const std::string& mod, const std::filesystem::path& mod_dir, cons
     // library path for a name without a slash): [fs] mods may be relative
     std::error_code ec;
     const std::filesystem::path full = std::filesystem::absolute(file, ec);
+    write_status("loaded", "load", rec);
     os::DynLib* dll = os::dynlib_open_module(u8(ec ? file : full));
     if (!dll) {
 #ifdef _WIN32
@@ -662,14 +709,18 @@ void load_one(const std::string& mod, const std::filesystem::path& mod_dir, cons
         const unsigned long err = 0;   // dlopen has a message, no number
 #endif
         set_state("load_error", err);
-        NXLOG_E(kTag, "%s: cannot be loaded (%s)", name.c_str(), os::dynlib_error().c_str());
+        const std::string why = os::dynlib_error();   // before anything else can fail
+        write_status("loaded");
+        NXLOG_E(kTag, "%s: cannot be loaded (%s)", name.c_str(), why.c_str());
         return;
     }
     const auto init = reinterpret_cast<NxModInitFn>(os::dynlib_symbol(dll, "nxmod_init"));
     if (!init) {
         set_state("not_code_mod");
+        write_status("loaded", "unload", rec);
         NXLOG_W(kTag, "%s: no nxmod_init export, not a code mod: unloaded", name.c_str());
         os::dynlib_close(dll);
+        write_status("loaded");
         return;
     }
     Mod* m = new Mod;
@@ -708,6 +759,7 @@ void load_one(const std::string& mod, const std::filesystem::path& mod_dir, cons
     m->dir = u8(mod_dir);
     m->status = rec;
     set_state("loaded");
+    write_status("loaded");
     {
         std::lock_guard<std::mutex> lk(st().mu);
         st().mods.push_back(m);
@@ -715,6 +767,7 @@ void load_one(const std::string& mod, const std::filesystem::path& mod_dir, cons
     NXLOG_I(kTag, "%s: loaded, starts at the first frame", name.c_str());
     // nxmod_early (optional): before the game's file system is set up, so the mod can register file edits
     if (const auto early = reinterpret_cast<NxModEarlyFn>(os::dynlib_symbol(dll, "nxmod_early"))) {
+        write_status("loaded", "early", rec);
         st().in_init = m;
         const int rc = early(&m->api, m->dir.c_str());
         st().in_init = nullptr;
@@ -728,6 +781,7 @@ void load_one(const std::string& mod, const std::filesystem::path& mod_dir, cons
             withdraw(m);
             NXLOG_W(kTag, "%s: declined at load (nxmod_early returned %d): not started", name.c_str(), rc);
         }
+        write_status("loaded");
     }
 }
 
@@ -818,6 +872,10 @@ bool file_edit_run(const std::string& image_path, std::vector<uint8_t>& data) {
         call.pub.replace = &file_replace;
         e.fn(&call.pub, e.user);
         if (!call.replaced) continue;
+        if (e.owner) {
+            std::lock_guard<std::mutex> lk(st().mu);
+            status_of(e.owner).replaced = true;
+        }
         NXLOG_I(kTag, "%s: %s edited (%zu -> %zu bytes)", e.owner ? e.owner->name.c_str() : !e.owner_name.empty() ? e.owner_name.c_str() : "?",
                 image_path.c_str(), data.size(),
                 call.next.size());

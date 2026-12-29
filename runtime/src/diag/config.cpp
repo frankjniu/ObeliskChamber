@@ -516,6 +516,7 @@ std::vector<ConfigEntry> config_given() {
     // the environment: every NXRT_ variable, by its name (section and key cannot be told apart from it: both may hold '_')
     for (const std::string& v : os::environment()) {
         if (v.compare(0, 5, "NXRT_") != 0) continue;
+        if (v.starts_with("NXRT_MOD_RUN=")) continue;   // launcher correlation token, never an ini setting
         const size_t eq = v.find('=');
         if (eq == std::string::npos || eq + 1 >= v.size()) continue;   // empty counts as not set
         out.push_back(ConfigEntry{"env", v.substr(0, eq), v.substr(eq + 1), "env"});
