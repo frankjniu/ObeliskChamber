@@ -265,3 +265,63 @@ NXTEST(nohook_still_paces_at_target_rate) {
     std::printf("    6 begin_frame_nohook calls at 100 fps: first to last start %.3f ms\n", ns_to_ms(static_cast<double>(last - first)));
     CHECK_MSG(last - first >= 38000000ull, "begin_frame_nohook did not pace: 6 starts at 100 fps spanned less than 38 ms");
 }
+
+// nxrt::LoadingRule at its limits: 3 frames in a row with fewer than 16 draws, a gap of more than 100 ms, and that less than 1.5 s ago.
+struct Loading {
+    static constexpr uint64_t kMs = 1'000'000;
+    nxrt::LoadingRule rule;
+    uint64_t now = 1000 * kMs;
+    // A frame so many ms after the one before. True: the next ones run without the limiter.
+    bool frame(uint64_t ms, uint64_t draws, bool new_scene = false, bool movie = false) { return rule.on_present(now += ms * kMs, draws, movie, new_scene); }
+    void play() { for (int i = 0; i < 90; ++i) frame(33, 300); }   // long enough that no gap counts any more
+};
+
+NXTEST(loading_rule_at_its_limits) {
+    for (const uint64_t draws : {15, 16}) {
+        Loading l;
+        l.play();
+        CHECK(!l.frame(120, draws) && !l.frame(33, draws));
+        CHECK_EQ(l.frame(33, draws), draws == 15);
+        CHECK_EQ(l.rule.low(), draws == 15);
+    }
+    for (const uint64_t gap : {100, 101}) {
+        Loading l;
+        l.play();
+        l.frame(gap, 3);
+        CHECK_EQ(l.rule.stalled(), gap == 101);
+        l.frame(33, 3);
+        CHECK_EQ(l.frame(33, 3), gap == 101);
+    }
+    for (const uint64_t age : {1499, 1500}) {
+        Loading l;
+        l.play();
+        l.frame(120, 3);
+        for (int i = 0; i < 14; ++i) l.frame(100, 3);
+        CHECK_EQ(l.frame(age - 1400, 3), age == 1499);
+    }
+}
+
+// The frames of a quiet 3D scene that the own renderer draws have as few draws as a loading screen's.
+NXTEST(a_new_picture_of_a_scene_is_no_loading_screen) {
+    Loading l;
+    l.play();
+    for (int i = 0; i < 40; ++i) CHECK(!l.frame(i ? 33 : 120, 3, true) && !l.rule.low());
+    CHECK(!l.frame(33, 3) && l.rule.low());
+
+    // One among a loading screen's frames: the limiter is back for as long as it takes to see 3 of those again.
+    l.play();
+    CHECK(!l.frame(120, 3) && !l.frame(1, 3) && l.frame(1, 3) && l.frame(1, 3));
+    CHECK(!l.frame(1, 3, true));
+    CHECK(!l.frame(1, 3) && !l.frame(1, 3) && l.frame(1, 3));
+    CHECK(!l.frame(1, 16) && !l.rule.low());
+
+    // A scene right after a movie, then a load.
+    l.play();
+    CHECK(!l.frame(120, 3, false, true));
+    for (int i = 0; i < 5; ++i) CHECK(!l.frame(1, 3, false, true));
+    for (int i = 0; i < 5; ++i) CHECK(!l.frame(1, 3, true));
+    CHECK(!l.frame(1, 3) && !l.frame(1, 3) && l.frame(1, 3));
+    // ... and a load without a scene in between: nothing waits for it.
+    l.play();
+    CHECK(!l.frame(120, 3, false, true) && !l.frame(1, 3, false, true) && l.frame(1, 3));
+}

@@ -69,7 +69,7 @@ constexpr uint64_t kMs = 1'000'000;
 // A light scene opens with one 120 ms frame, then draws 15 things a frame. Returns how many of the next 2 s of frames went without the limiter,
 // which paces to 30 fps and otherwise lets a frame through every 1 ms (as measured at the start of a movie).
 int unpaced_frames(nxrt::LoadingRule& rule, uint64_t& now, nxrt::media::MovieActivity* movie) {
-    const auto present = [&](uint64_t draws) { return rule.on_present(now, draws, movie && movie->playing(static_cast<int64_t>(now))); };
+    const auto present = [&](uint64_t draws) { return rule.on_present(now, draws, movie && movie->playing(static_cast<int64_t>(now)), false); };
     for (int i = 0; i < 90; ++i, now += 33 * kMs) present(300);   // play: far more draws
     if (movie) movie->picture(movie, static_cast<int64_t>(now));  // opened
     now += 120 * kMs;
@@ -97,7 +97,7 @@ NXTEST(loading_screens_still_run_without_the_limiter) {
     nxrt::LoadingRule rule;
     uint64_t now = 1000 * kMs;
     CHECK(unpaced_frames(rule, now, nullptr) > 1000);
-    CHECK(!rule.on_present(now, 15, false));         // steady for more than 1.5 s: paced again
+    CHECK(!rule.on_present(now, 15, false, false));         // steady for more than 1.5 s: paced again
 
     // Right after a movie ended or was closed a load is as fast as ever; one the game only stopped reading holds it for 2 s at most.
     nxrt::media::MovieActivity movie;

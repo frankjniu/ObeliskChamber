@@ -1248,7 +1248,7 @@ void framerate_page(UiHost& host, Menu& m, const play::LiveStatus& live, gfx::Ov
         const IniKey& k120 = *ini_key("fefw", "fps120");
         const IniKey& k240 = *ini_key("fefw", "fps240");
         row(m, "Gameplay frame rate", When::Live,
-            "30 is the game's own. 60 runs gameplay at 60 at the right speed. 120 needs a frame limit of 120 or more and a fast PC. "
+            "30 is the game's own. 60 runs gameplay at 60 at the right speed. 120 needs a fast PC. "
             "Frame-rate fixes below keep frame-counted effects at their 30 fps speed.");
         if (!(ini_env(k60) || ini_env(k120) || ini_env(k240))) {
             const auto is_on = [](const IniKey& k) { return normalized(k, ini_now(k)) == "1"; };
@@ -1317,7 +1317,7 @@ void framerate_page(UiHost& host, Menu& m, const play::LiveStatus& live, gfx::Ov
             const int want = ck.fps240 ? 240 : ck.fps120 ? 120 : ck.fps60 ? 60 : 0;      // the gameplay rate the hooks installed at start run at
             const FrameLimiter* l = ov.context().limiter;
             if (want > 0 && d.fps_cap > 0 && d.fps_cap < want)
-                ImGui::TextColored(kOrange, tr("Starting the game at %d fps raises this limit to %d fps. The saved limit stays at %d."), want, want, d.fps_cap);
+                ImGui::TextColored(kOrange, tr("Gameplay at %d fps raises this limit to %d fps. The saved limit stays at %d."), want, want, d.fps_cap);
             else if (want > 0 && l && l->target_fps() > 0 && l->target_fps() < want - 1)
                 ImGui::TextColored(kOrange, tr("%d fps gameplay is held to %.0f fps by %s: use a faster display, or turn vsync off and set a limit of %d or more."),
                                    want, l->target_fps(), d.vsync ? tr("vsync and the display's refresh rate") : tr("the display's refresh rate (limit: Refresh rate)"), want);

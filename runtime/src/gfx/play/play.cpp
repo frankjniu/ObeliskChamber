@@ -244,6 +244,7 @@ struct G {
     bool loaded = false, started = false, load_ok = true;
 
     FrameLimiter limiter;
+    double cap_floor = 0;                // frame_cap_floor() when the frame cap was last worked out (apply_frame_cap)
     std::unique_ptr<Engine> engine;
     std::unique_ptr<PlaySource> source_owner;
     std::shared_ptr<hid::InputSource> source;
@@ -382,7 +383,7 @@ float cap_refresh_hz(bool window) {
 void apply_frame_cap(const Settings& s) {
     G& st = g();
     double cap = s.display.fps_cap;
-    const double floor_fps = frame_cap_floor();
+    const double floor_fps = st.cap_floor = frame_cap_floor();
     static double logged_cap = -2, logged_floor = -2;
     static float logged_hz = -2;
     const bool changed = cap != logged_cap || floor_fps != logged_floor;
@@ -396,9 +397,11 @@ void apply_frame_cap(const Settings& s) {
         logged_hz = hz;
     } else if (floor_fps > 0 && cap > 0 && cap < floor_fps) {
         if (changed)
-            NXLOG_I(kTag, "[display] fps_limit = %.0f is below the game's %.0f fps: the limit is raised to %.0f for this run (controls.ini keeps %.0f)",
+            NXLOG_I(kTag, "[display] fps_limit = %.0f is below the game's %.0f fps: the limit is raised to %.0f while it is (controls.ini keeps %.0f)",
                     cap, floor_fps, floor_fps, cap);
         cap = floor_fps;
+    } else if (cap > 0 && cap == logged_cap && cap < logged_floor) {
+        NXLOG_I(kTag, "[display] fps_limit = %.0f holds again: the game runs at a lower rate now", cap);
     }
     logged_cap = s.display.fps_cap;
     logged_floor = floor_fps;
@@ -1028,6 +1031,8 @@ int update_hook(::Ctx*, uint64_t, void*) {
             } else NXLOG_I(kTag, "settings applied and saved to %s", st.path.c_str());
         }
     }
+    // The game's own rate was changed while it runs, which is no setting of play mode's: the cap follows it at once, up and down again.
+    if (frame_cap_floor() != st.cap_floor) apply_frame_cap(st.settings);
 
     apply_unfocused_mute();
 

@@ -3074,7 +3074,7 @@ NXTEST(a_scene_that_was_not_called) {
     CHECK(own::scene_unneeded());
 }
 
-// A loading screen is known by its few draws after a stall. A 3D scene that was left out has few as well, and is none.
+// A loading screen is known by its few draws after a stall. A 3D scene that was left out has few as well, and is none, however few things are in it.
 NXTEST(a_scene_that_was_left_out_is_no_loading_screen) {
     Only r;
     REQUIRE(r.begin());
@@ -3082,19 +3082,19 @@ NXTEST(a_scene_that_was_left_out_is_no_loading_screen) {
     for (const bool called : {false, true}) {
         Only::How how;
         how.not_called = !called;
-        const auto loading = [&](uint32_t things) {
+        for (const uint32_t things : {0u, 2u, 60u}) {
             auto f = std::make_shared<own::FrameScene>(*r.scene());
             auto w = std::make_shared<own::Scene>(*f->world);
             w->objects = things;
             f->world = std::move(w);
             std::this_thread::sleep_for(std::chrono::milliseconds(120));   // the stall
-            for (int i = 0; i < 6; ++i) CHECK(r.frame(f, how) && r.ours());
-            return frame_limiter_unpaced();
-        };
-        CHECK(loading(2));
-        CHECK(!loading(60));
-        CHECK(loading(2));
-        CHECK(!loading(60));
+            for (int i = 0; i < 6; ++i) {
+                const uint64_t n = nvn::be::gpu::counters().presents.load();
+                CHECK(r.frame(f, how) && r.ours());
+                CHECK(!frame_limiter_unpaced());
+                CHECK_EQ(nvn::be::gpu::own_new_picture_at(), n + 1);
+            }
+        }
     }
 }
 
@@ -3129,6 +3129,75 @@ NXTEST(resize_with_two_omitted_scenes_in_flight) {
     REQUIRE(r.frame(r.scene(kW / 2, kH / 2), {}));
     CHECK(r.ours() && !own::scene_unneeded());
     CHECK_EQ(r.did.passes, 0u);
+}
+
+// Only a new picture of ours says that there is a scene. One that was up before, one that never ran and one shown once more do not, so a load under
+// them is as fast as ever. The rule looks at a present when the next submission begins.
+NXTEST(a_load_without_a_new_picture_of_ours_is_still_one) {
+    using own::Shown;
+    Only r;
+    REQUIRE(r.begin());
+    REQUIRE(r.frames_until(own::scene_unneeded) >= 0);
+    Only::How film;
+    film.read = film.finished = film.place = false;
+    const auto quiet = [] { std::this_thread::sleep_for(std::chrono::milliseconds(120)); };
+    const auto presents = [] { return nvn::be::gpu::counters().presents.load(); };
+    const auto scene_again = [&] {
+        for (int i = 0; i < 4; ++i) CHECK(r.frame() && r.ours());
+        CHECK(!frame_limiter_unpaced());
+    };
+
+    // A loading screen: 3 frames, each looked at by the one after it. One of ours among them holds it up for as long.
+    quiet();
+    for (int i = 0; i < 4; ++i) { CHECK(!frame_limiter_unpaced()); CHECK(r.frame(nullptr, film)); }
+    CHECK(frame_limiter_unpaced());
+    CHECK(r.frame() && r.ours());
+    CHECK(frame_limiter_unpaced());
+    for (int i = 0; i < 3; ++i) { CHECK(r.frame(nullptr, film)); CHECK(!frame_limiter_unpaced()); }
+    CHECK(r.frame(nullptr, film));
+    CHECK(frame_limiter_unpaced());
+    scene_again();
+
+    // Our picture is kept up while the game holds its last one.
+    const auto held = std::make_shared<own::FrameScene>();
+    held->held = true;
+    const uint64_t last = nvn::be::gpu::own_new_picture_at();
+    CHECK_EQ(last, presents());
+    quiet();
+    for (int i = 0; i < 4; ++i) {
+        const uint32_t n = own::frame_number();
+        CHECK(r.frame(held, Only::How{}));
+        CHECK_MSG(own::shown_in(n) == Shown::Kept, own::shown_name(own::shown_in(n)));
+    }
+    CHECK(frame_limiter_unpaced());
+    CHECK_EQ(nvn::be::gpu::own_new_picture_at(), last);
+    scene_again();
+
+    // Its submission is thrown away after it went in.
+    const uint64_t before = nvn::be::gpu::own_new_picture_at();
+    Only::How thrown;
+    thrown.thrown = nvn::be::gpu::own_place_throws_for_test = true;
+    const uint32_t n = own::frame_number();
+    CHECK(r.frame(thrown));
+    CHECK(own::shown_in(n) == Shown::Dropped);
+    CHECK_EQ(nvn::be::gpu::own_new_picture_at(), before);
+    scene_again();
+
+    // Two presents before the next submission: the one with our picture counts for both. The second and one shown again are none.
+    const uint64_t with = presents() + 1;
+    CHECK(r.frame() && r.ours());
+    r.app.api.nvnQueuePresentTexture(r.app.queue.get(), r.app.window.get(), r.app.acquire());
+    r.app.finish();
+    CHECK_EQ(presents(), with + 1);
+    CHECK_EQ(nvn::be::gpu::own_new_picture_at(), with);
+    quiet();
+    nvn::be::gpu::present_again();
+    r.app.finish();
+    CHECK_EQ(presents(), with + 1);
+    CHECK_EQ(nvn::be::gpu::own_new_picture_at(), with);
+    for (int i = 0; i < 3; ++i) { CHECK(r.frame(nullptr, film)); CHECK(!frame_limiter_unpaced()); }   // the pair with ours in it, and 2 of the film
+    CHECK(r.frame(nullptr, film));
+    CHECK(frame_limiter_unpaced());
 }
 
 // Frames whose scene is in no recording are under way when one of them is lost or thrown away. The camera moves, as it does in the game. The next one that fails gets our
@@ -3458,6 +3527,7 @@ NXTEST(a_window_that_is_minimised) {
         CHECK(!r.frame(how));
         CHECK(own::shown_in(n) == own::Shown::Ours);
         CHECK_EQ(r.did.passes, 1u);
+        CHECK_EQ(nvn::be::gpu::own_new_picture_at(), nvn::be::gpu::counters().presents.load());   // there is a scene: no loading screen
     }
     CHECK_EQ(r.app.rend->stats().skipped - skipped, 5ull);
     for (const bool throws : {false, true}) {

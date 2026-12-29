@@ -27,6 +27,7 @@ public:
     // picture, and its commands may still be on their way. False: nothing was drawn.
     bool record(VkCommandBuffer cb, uint32_t slot, VkImageView picture, const Target& target, bool same = false);
     bool clear(VkCommandBuffer cb, const Target& target);   // black, all of it
+    bool ready(VkFormat target) { return d_ && pipeline(target); }   // record would find its pipeline. Else it is asked for here, as record does
     bool no_memory() const { return no_memory_; }   // the pipeline that the last call needed is missing for want of memory, not by the driver
     static bool holds_highlights(VkFormat target);           // values above 1 stay in it
 

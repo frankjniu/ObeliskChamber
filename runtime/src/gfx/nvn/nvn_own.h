@@ -35,6 +35,9 @@ struct GraphFrame {
     bool skipping = false;                   // a pass of its scene was left out: all are from then on, and the target must be written
     bool over = false;                       // Place was met
     bool marked = false;                     // without a scene of ours, or before one was known: the game may have drawn markers into its own, which our last picture would hide
+    bool left = false;                       // its markers went into the game's picture because ours was not ready for them. The game's is shown then, and ours from the next graph on
+    bool view_known = false;                 // own_view was asked
+    View view = {};                          // and what it said
     uint8_t doubt = 0;                       // OwnDoubt: why nothing was left out
     nvn::be::Ref<nvn::be::Texture> target;   // the finished 3D picture, as the last Finished mark found it bound
     uint32_t level = 0, layer = 0;
@@ -81,6 +84,9 @@ struct OwnGoal { Texture* texture = nullptr; uint32_t level = 0, layer = 0; VkFo
 // A pass of the graph's scene comes up, and our picture could go in now. True: its work is left out, because all that our picture needs is there: the
 // graph is recorded to its end with both marks, there is a scene to draw, and the target is one like the last that our picture went into.
 bool own_may_skip(own::GraphFrame& graph, OwnAhead ahead, const OwnGoal& goal);
+// The view that the graph is shown in. Whoever asks first, before a pass is left out or markers are drawn, settles it for all of the graph: another choice of the
+// player's holds from the next graph on. One whose passes were not called is ours, as there is nothing else to show. Render thread.
+own::View own_view(own::GraphFrame& graph);
 // Render thread, with each mark that is met: whether the frame that the graph was made for is over. Its scene is not drawn then, and it takes no turn
 // away from the frame that is being made. If a part of its own scene was left out, it gets our last picture.
 bool own_late(own::GraphFrame& graph);
@@ -91,6 +97,10 @@ void own_repeated(const own::GraphFrame& graph, const Texture* target, uint32_t 
 // Our picture is all there is of a scene in the present that is being made: only then do its depth and motion fit what is shown.
 bool own_alone();
 render_status::Scene scene_status(own::Shown shown, own::View view, const char* problem, bool whole);
+// The last present with a new picture of ours, whole and alone (0: none yet), also while the window is minimised. Not one of ours that was up before, nor
+// one that the game drew over, that was thrown away or that came late. Render thread.
+void own_presented_new(uint64_t present);
+uint64_t own_new_picture_at();
 render_status::Scene own_status(uint32_t frame);   // render thread, at present, after any draws over ours
 // Markers: a pass of the game that draws some into its scene comes up, or is over. Our scene is drawn before the first one of a frame, and they go into
 // it, by its depth. Then they are not in the game's picture any more, so that happens only when ours is as good as certain to be shown.
@@ -104,7 +114,9 @@ struct OwnCanvas {                           // takes the place of the game's sc
     float scale = 1;                         // ours over the game's. Never 1: that would stand for "not scaled"
     float shift[2] = {};                     // in our pixels: the game's camera to ours
 };
-bool own_canvas_wanted(const own::GraphFrame& graph, OwnAhead ahead, const OwnGoal& goal);
+bool own_canvas_wanted(own::GraphFrame& graph, OwnAhead ahead, const OwnGoal& goal);
+// Markers go into the game's picture for want of ours: whether that one can be shown for this graph (GraphFrame::left). No: ours is shown without them.
+bool own_can_wait(own::GraphFrame& graph);
 // Asked when a pass has markers and ours is wanted: there was no memory for the pictures that they need, and it is not time to try again. They go into the
 // game's scene, and its picture stays.
 bool own_canvas_waits();
