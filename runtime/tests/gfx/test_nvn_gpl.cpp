@@ -4,6 +4,10 @@
 // the whole pipeline; both ways draw the same pixels. The scene is the triangle of test_nvn_scene_triangle (two real translated shaders,
 // skipped when work/shader_cache is not on this machine).
 #include <algorithm>
+#include <atomic>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -18,10 +22,50 @@
 #include "nxrt/config.h"
 NXTEST_GROUP(gfx_nvn_gpl)
 
+namespace nxrt::nvn::be::gpu {
+bool gpl_part_for_test(bool render, VkPipeline (*build)());
+bool gpl_boosted_for_test();
+void gpl_clear_part_for_test(const GplStats&);
+bool gpl_started_for_test();
+}
+
 using namespace nvnapp;
 namespace fs = std::filesystem;
 namespace gpu = nxrt::nvn::be::gpu;
 using namespace std::chrono_literals;
+
+NXTEST(a_draw_waiting_for_a_failed_part_can_build_the_whole_pipeline) {
+    static std::atomic<bool> started{false}, boosted{false};
+    const auto before = gpu::gpl_stats();
+    std::jthread worker([] {
+        gpu::set_compile_thread_priority();
+#ifdef _WIN32
+        const int priority = GetThreadPriority(GetCurrentThread());
+#endif
+        CHECK(gpu::gpl_part_for_test(false, []() -> VkPipeline {
+            started.store(true);
+            for (int i = 0; i < 2000 && !gpu::gpl_boosted_for_test(); ++i) std::this_thread::sleep_for(1ms);
+            boosted.store(gpu::gpl_boosted_for_test());
+            throw std::bad_alloc();
+        }));
+#ifdef _WIN32
+        CHECK_EQ(GetThreadPriority(GetCurrentThread()), priority);
+#endif
+    });
+    while (!started.load()) std::this_thread::yield();
+    CHECK(gpu::gpl_part_for_test(true, []() -> VkPipeline { CHECK(false); return VK_NULL_HANDLE; }));
+    worker.join();
+#ifdef _WIN32
+    CHECK(boosted.load());
+#endif
+    CHECK_EQ(gpu::gpl_stats().parts_waited, before.parts_waited + 1);
+    gpu::gpl_clear_part_for_test(before);
+    CHECK_EQ(gpu::gpl_stats().parts_waited, before.parts_waited);
+}
+
+NXTEST(a_late_starter_sees_the_running_workers) {
+    CHECK(gpu::gpl_started_for_test());
+}
 
 namespace {
 

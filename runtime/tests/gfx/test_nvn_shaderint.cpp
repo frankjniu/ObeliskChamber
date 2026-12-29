@@ -30,14 +30,18 @@
 #include <vector>
 
 #include "nvn_app.h"
+#include "nvn_astc_gpu.h"
 #include "nvn_cmd.h"
 #include "nvn_gpu_internal.h"
 #include "nvn_impl.h"
 #include "nvn_own.h"
 #include "nvn_pipeline.h"
+#include "nvn_residency.h"
+#include "own/own_textures.h"
 #include "nvn_shaders.h"
 #include "nxrt/config.h"
 #include "nxrt/gauge.h"
+#include "nxrt/log.h"
 #include "nxrt/memory.h"
 #include "nxrt/write_watch.h"
 #include "nxrt/own_scene.h"
@@ -984,6 +988,145 @@ NXTEST(skipped_steps_can_be_checked) {
     CHECK_EQ(app.validation().errors, 0ull);
 }
 
+NXTEST(texture_tables_only_use_supported_layouts) {
+    REQUIRE(cache_ready());
+    App app;
+    REQUIRE_WHY(app.init(), app.error.c_str());
+    (void)gpu::astc_gpu_enabled(true);   // finish the background decoder setup before replacing driver calls
+    static PFN_vkGetDescriptorSetLayoutSupport query;
+    static PFN_vkCreateDescriptorSetLayout create;
+    static const VkDescriptorSetLayoutCreateInfo* accepted;
+    static uint32_t limit, last, created, game;
+    created = game = 0;
+    query = std::exchange(vkGetDescriptorSetLayoutSupport, [](VkDevice d, const VkDescriptorSetLayoutCreateInfo* i, VkDescriptorSetLayoutSupport* s) {
+        query(d, i, s);
+        const auto* flags = static_cast<const VkDescriptorSetLayoutBindingFlagsCreateInfo*>(i->pNext);
+        CHECK(flags && flags->sType == VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO && flags->bindingCount == i->bindingCount);
+        CHECK(flags && (flags->pBindingFlags[0] & VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT));
+        if (i->bindingCount == 2) {
+            CHECK_EQ(i->pBindings[0].descriptorType, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+            CHECK_EQ(i->pBindings[1].descriptorType, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+            CHECK_EQ(i->pBindings[1].descriptorCount, 1u);
+            last = i->pBindings[0].descriptorCount;
+            CHECK(last >= 1024 && last <= 4096);
+            if (last > limit) s->supported = VK_FALSE;
+        } else {
+            ++game;
+            CHECK_EQ(i->flags, VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT);
+            CHECK_EQ(i->bindingCount, kPoolBindingCount + (gpu::residency_on() ? 1u : 0u));
+            CHECK_EQ(i->pBindings[0].descriptorCount, kPoolSamplerCount);
+            CHECK_EQ(i->pBindings[1].descriptorCount, kPoolTextureCount);
+            CHECK_EQ(i->pBindings[2].descriptorCount, kPoolTextureCount);
+            s->supported = VK_FALSE;
+        }
+        accepted = s->supported ? i : nullptr;
+    });
+    create = std::exchange(vkCreateDescriptorSetLayout, [](VkDevice d, const VkDescriptorSetLayoutCreateInfo* i, const VkAllocationCallbacks* a, VkDescriptorSetLayout* out) {
+        if (!i->bindingCount || i->pBindings[0].descriptorCount < 1024) return create(d, i, a, out);
+        ++created;
+        CHECK(i == accepted);
+        if (i != accepted) return VK_ERROR_UNKNOWN;
+        return create(d, i, a, out);
+    });
+    struct Restore {
+        ~Restore() {
+            vkGetDescriptorSetLayoutSupport = query;
+            vkCreateDescriptorSetLayout = create;
+        }
+    } const restore;
+    own::Shared shared{app.dev.get()};
+    for (uint32_t max : {2048u, 0u}) {
+        own::Textures textures;
+        limit = max;
+        last = 0;
+        CHECK_EQ(textures.init(shared), max != 0);
+        CHECK_EQ(last, max ? 2048u : 1024u);
+        CHECK_EQ(created, 1u);
+        textures.shutdown(shared);
+    }
+    CHECK(!gpu::pool_set_layout());
+    CHECK(!gpu::pool_set_layout());
+    CHECK_EQ(game, 1u);
+    CHECK_EQ(created, 1u);
+    CHECK_EQ(app.validation().errors, 0ull);
+}
+
+namespace {
+// Refuse the pool twice, then its first set, then let the identical operation through.
+struct PoolRefusals {
+    static inline PFN_vkCreateDescriptorPool create;
+    static inline PFN_vkAllocateDescriptorSets allocate;
+    static inline VkDescriptorPool pool;
+    static inline int refused, lines;
+    PoolRefusals() {
+        (void)gpu::astc_gpu_enabled(true);
+        refused = lines = 0;
+        nxrt::log_set_sink([](nxrt::LogLevel, const char* line, void*) {
+            if (std::strstr(line, "pool arrays: descriptor pool for")) ++lines;
+        }, nullptr);
+        pool = VK_NULL_HANDLE;
+        create = std::exchange(vkCreateDescriptorPool, [](VkDevice d, const VkDescriptorPoolCreateInfo* i, const VkAllocationCallbacks* a, VkDescriptorPool* out) {
+            if (!(i->flags & VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT)) return create(d, i, a, out);
+            if (refused < 2) { ++refused; return VK_ERROR_OUT_OF_DEVICE_MEMORY; }
+            const auto r = create(d, i, a, out);
+            if (r == VK_SUCCESS) pool = *out;
+            return r;
+        });
+        allocate = std::exchange(vkAllocateDescriptorSets, [](VkDevice d, const VkDescriptorSetAllocateInfo* i, VkDescriptorSet* out) {
+            if (refused == 2 && i->descriptorPool == pool) { ++refused; return VK_ERROR_OUT_OF_POOL_MEMORY; }
+            return allocate(d, i, out);
+        });
+    }
+    ~PoolRefusals() {
+        nxrt::log_set_sink(nullptr, nullptr);
+        CHECK_EQ(lines, 1);
+        vkCreateDescriptorPool = create;
+        vkAllocateDescriptorSets = allocate;
+    }
+};
+}  // namespace
+
+NXTEST(pool_arrays_retry_a_dispatch) {
+    REQUIRE(cache_ready());
+    ShaderInfo shader;
+    App app;
+    REQUIRE_WHY(app.init(), app.error.c_str());
+    App::ShaderBlob cs = blob(push_cs_block(), "compute");
+    auto prog = app.make_program({&cs});
+    REQUIRE(prog);
+    // Require the table in this program's layout. The test shader only writes the group count.
+    auto* p = host_of<Program>(prog.get());
+    REQUIRE(p && p->stage[5]);
+    shader = *p->stage[5];
+    DescriptorBinding sampler;
+    sampler.set = kPoolSet;
+    sampler.binding = kPoolSamplers;
+    sampler.type = DescriptorType::Sampler;
+    sampler.count = kPoolSamplerCount;
+    sampler.used = true;
+    shader.refl.bindings.push_back(sampler);
+    p->stage[5] = &shader;
+    const auto sb = app.make_buffer(256);
+    auto cb = app.make_cmdbuf();
+    REQUIRE(cb && sb.ptr);
+    auto& api = app.api;
+    auto* c = cb->obj.get();
+    const auto before = backend_stats();
+    const PoolRefusals driver;
+    api.nvnCommandBufferBeginRecording(c);
+    api.nvnCommandBufferBindProgram(c, prog.get(), NVN_SHADER_STAGE_COMPUTE_BIT);
+    api.nvnCommandBufferSetTexturePool(c, app.tex_pool.get());
+    api.nvnCommandBufferSetSamplerPool(c, app.smp_pool.get());
+    api.nvnCommandBufferBindStorageBuffer(c, NVN_SHADER_STAGE_COMPUTE, 0, sb.address, 256);
+    for (int i = 0; i < 4; ++i) api.nvnCommandBufferDispatchCompute(c, 3, 2, 1);
+    app.end_and_submit(*cb);
+    app.finish();
+    CHECK_EQ(driver.refused, 3);
+    CHECK_EQ(backend_stats().dispatches - before.dispatches, 1ull);
+    CHECK_EQ(reinterpret_cast<uint32_t*>(sb.ptr)[2], 3u);
+    CHECK_EQ(app.validation().errors, 0ull);
+}
+
 NXTEST(pool_arrays_sample_by_handle) {
     REQUIRE(cache_ready());
     // For the watched texture below. It has a fixed address: before the device, whose driver could put something there.
@@ -1043,7 +1186,19 @@ NXTEST(pool_arrays_sample_by_handle) {
     const auto s0 = nxrt::nvn::backend_stats();
     const uint32_t h5 = static_cast<uint32_t>(app.texture_handle(5, smp)), h9 = static_cast<uint32_t>(app.texture_handle(9, smp)),
                    h12 = static_cast<uint32_t>(app.texture_handle(12, smp));
-    CHECK(all_pixels(frame(h9, h12), 32, 255, 0, 255, 1, "2D id 9 green + cube id 12"));
+    {
+        const PoolRefusals driver;
+        handles[0] = h9;
+        handles[1] = h12;
+        const auto pixels = render(app, prog.get(), *rt, out, [&](NVNcommandBuffer* c) {
+            api.nvnCommandBufferSetTexturePool(c, app.tex_pool.get());
+            api.nvnCommandBufferSetSamplerPool(c, app.smp_pool.get());
+            api.nvnCommandBufferBindUniformBuffer(c, NVN_SHADER_STAGE_FRAGMENT, 0, ub.address, 256);
+            for (int i = 0; i < 3; ++i) api.nvnCommandBufferDrawArrays(c, NVN_DRAW_PRIMITIVE_TRIANGLES, 0, 3);
+        });
+        CHECK_EQ(driver.refused, 3);
+        CHECK(all_pixels(pixels, 32, 255, 0, 255, 1, "2D id 9 green + cube id 12 after three refused draws"));
+    }
     CHECK(all_pixels(frame(h5, h12), 255, 0, 0, 255, 1, "2D id 5 red + cube id 12"));
     // id 9 registered again: the next draw samples the new texture (only that id is written)
     api.nvnTexturePoolRegisterTexture(app.tex_pool.get(), 9, blue->obj.get(), nullptr);
@@ -1076,7 +1231,7 @@ NXTEST(pool_arrays_sample_by_handle) {
     CHECK(all_pixels(frame(h5, h12), 128, 0, 0, -1, 1, "integer probe via explicit float view"));
     const auto s1 = nxrt::nvn::backend_stats();
     CHECK_EQ(s1.draws - s0.draws, 8ull);
-    CHECK_EQ(s1.draws_skipped - s0.draws_skipped, 0ull);
+    CHECK_EQ(s1.draws_skipped - s0.draws_skipped, 3ull);
     // The pool watch list must revisit a streamed image even after it reached the sampled layout and stopped reporting writes.
     auto moving = app.make_texture_2d(NVN_FORMAT_RGBA8, 256, 256, 0, 1, false);
     REQUIRE(moving);

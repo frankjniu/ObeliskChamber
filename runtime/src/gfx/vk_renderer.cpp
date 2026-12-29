@@ -1055,9 +1055,9 @@ bool Renderer::begin_frame(FrameInfo* out) {
     return true;
 }
 
-void Renderer::end_frame(SubmitPrefix* prefix) {
+bool Renderer::end_frame(SubmitPrefix* prefix) {
     Impl& s = *impl_;
-    if (!s.in_frame) return;
+    if (!s.in_frame) return false;
     s.in_frame = false;
     Impl::Slot& slot = s.slots[s.cur_slot];
     Impl::Target& t = s.targets[s.cur_image];
@@ -1190,7 +1190,7 @@ void Renderer::end_frame(SubmitPrefix* prefix) {
             pr.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
         }
     }
-    bool present_ok = true;
+    bool present_ok = true, taken = false;
     uint64_t tl_qsubmit = 0;   // [prof] submit_timeline
     {
         std::unique_lock<std::mutex> lk(s.dev->queue_mutex());
@@ -1222,7 +1222,13 @@ void Renderer::end_frame(SubmitPrefix* prefix) {
         } else if (probe_value) {
             s.probe_published.store(probe_value);
         }
-        if (prefix) prefix->submitted = r == VK_SUCCESS;
+        taken = r == VK_SUCCESS;
+        if (prefix) prefix->submitted = taken;
+        if (!taken && present_ok && r != VK_ERROR_DEVICE_LOST) {
+            lk.unlock();
+            log_if_possible([] { extras::framegen_present_refused(); });   // it logs too
+            lk.lock();
+        }
         if (!present_ok) {
             s.dirty = true;     // the acquired image is never presented: a new swapchain gives it back
             s.st.skipped++;
@@ -1324,6 +1330,7 @@ void Renderer::end_frame(SubmitPrefix* prefix) {
         finish_slot();
         s.st.screenshots++;
     }
+    return taken;
 }
 
 void Renderer::set_overlay_hook(std::function<void(const FrameInfo&)> hook) { impl_->overlay = std::move(hook); }

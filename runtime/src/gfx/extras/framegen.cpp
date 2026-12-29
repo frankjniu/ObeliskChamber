@@ -365,6 +365,18 @@ void set_mode(State& s, bool on) {
     s.on = on;
 }
 
+// Streamline forgets the images it was told of for the frame.
+void clear_tags(State& s) {
+    sl::FrameToken* t = nullptr;
+    sl::ResourceTag tags[] = {
+        {nullptr, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilPresent},
+        {nullptr, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilPresent},
+        {nullptr, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eValidUntilPresent},
+        {nullptr, sl::kBufferTypeBackbuffer, sl::ResourceLifecycle::eValidUntilPresent}};
+    if (s.f.token(t, &s.index) == sl::Result::eOk && t)
+        s.f.tag(*t, sl::ViewportHandle(0u), tags, 4, nullptr);
+}
+
 void report(State& s) {
     const uint64_t now = FrameLimiter::now_ns();
     if (!s.t0) s.t0 = now;
@@ -474,6 +486,21 @@ void framegen_leave_out() {
     State& s = st();
     s.choice.leave_out();
     drop_inputs(s);
+}
+
+void framegen_present_refused() {
+    if (!framegen_requested()) return;
+    State& s = st();
+    framegen_leave_out();
+    if (!s.on) return;
+    if (fg_setting() == 3) {
+        ffx_fg_off();
+        s.on = false;
+        NXLOG_I(kTag, "FSR 3 frame generation off at frame %u: the graphics card did not get its work", s.index);
+        return;
+    }
+    set_mode(s, false);
+    clear_tags(s);
 }
 
 namespace {
@@ -697,9 +724,10 @@ void free_retired(State& s, bool shown, const GpuProgress& gpu) {
 }
 }  // namespace
 
-void framegen_present_skipped(const GpuProgress& gpu) {
+void framegen_present_skipped(const GpuProgress& gpu, bool begun) {
     if (!framegen_requested()) return;
     State& s = st();
+    if (begun && s.markers) marker(s, sl::PCLMarker::ePresentEnd);
     s.choice.skipped();
     close_frame(s);
     free_retired(s, false, gpu);
@@ -778,16 +806,7 @@ void framegen_present_end(const GpuProgress& gpu) {
 void framegen_swapchain_reset() {
     State& s = st();
     if (s.on && s.f.fg_set) set_mode(s, false);
-    if (s.fg && s.f.tag) {
-        sl::FrameToken* t = nullptr;
-        sl::ResourceTag tags[] = {
-            {nullptr, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilPresent},
-            {nullptr, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilPresent},
-            {nullptr, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eValidUntilPresent},
-            {nullptr, sl::kBufferTypeBackbuffer, sl::ResourceLifecycle::eValidUntilPresent}};
-        if (s.f.token(t, &s.index) == sl::Result::eOk && t)
-            s.f.tag(*t, sl::ViewportHandle(0u), tags, 4, nullptr);
-    }
+    if (s.fg && s.f.tag) clear_tags(s);
     s.choice.break_off();
     s.inputs = false;
     s.held = nullptr;

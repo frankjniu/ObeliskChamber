@@ -48,15 +48,26 @@ bool Textures::init(const Shared& shared) {
                 card.limits.maxPerStageDescriptorSampledImages);
         return false;
     }
-    if (size.after_bind || capacity_ < kTable) NXLOG_I(kTag, "%u textures at once%s", capacity_, size.after_bind ? ", in a set with the larger limits" : "");
-    const VkDescriptorSetLayoutBinding bindings[2] = {
+    VkDescriptorSetLayoutBinding bindings[2] = {
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, capacity_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_ALL_GRAPHICS, nullptr}};
     // Only place 0 and the elements in use are written.
     const VkDescriptorBindingFlags flags[2] = {VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | (size.after_bind ? VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT : 0u), 0};
     VkDescriptorSetLayoutBindingFlagsCreateInfo fi = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO, nullptr, 2, flags};
     VkResult why = VK_SUCCESS;
-    layout_ = make_set_layout(d, {bindings[0], bindings[1]}, &fi, size.after_bind ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT : 0, &why);
+    // The stage limits need not fit in a single set. Only shrink on a negative support query, never on an allocation failure.
+    for (;;) {
+        bool supported;
+        bindings[0].descriptorCount = capacity_;
+        layout_ = make_set_layout(d, {bindings[0], bindings[1]}, &fi, size.after_bind ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT : 0, &why, &supported);
+        if (supported) break;
+        if (capacity_ == kLeast) {
+            NXLOG_E(kTag, "this graphics driver cannot fit even %u textures and the material buffer in one descriptor set", kLeast);
+            return false;
+        }
+        capacity_ = std::max(kLeast, capacity_ / 2);
+    }
+    if (size.after_bind || capacity_ < kTable) NXLOG_I(kTag, "%u textures at once%s", capacity_, size.after_bind ? ", in a set with the larger limits" : "");
     if (!layout_ || !sets_.init(d, layout_, {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, capacity_}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}}, kSlots,
                                     size.after_bind ? VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT : 0, &why)) {
         NXLOG_E(kTag, "no table of textures (VkResult %d): %u descriptors were wanted, %s; this GPU allows %u of those written after binding in all pools together",
@@ -277,6 +288,7 @@ bool Textures::finish(Context& c) {
     images_.clear();
     writes_.clear();
     images_.reserve(used_.size());
+    writes_.reserve(used_.size() + 1);   // before replacing the buffer or marking any image written
     VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     w.dstSet = set;
     w.descriptorCount = 1;

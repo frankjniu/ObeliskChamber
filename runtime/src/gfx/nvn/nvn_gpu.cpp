@@ -54,10 +54,10 @@
 #include "nvn_pipeline.h"
 #include "nvn_shaders.h"
 #include "nvn_texup.h"
+#include "nvn_framegen.h"
 #include "nvn_own.h"
 #include "nvn_present_pass.h"
 #include "nvn_proven.h"
-#include "extras/framegen.h"
 #include "extras/output_pass.h"
 
 namespace nxrt::nvn::be::gpu {
@@ -508,18 +508,47 @@ static VkResult wait_handed_over(uint64_t ns) {
     return vkWaitSemaphores(g->dev->device(), &wi, ns);
 }
 
+// The queue refused a submission for good and its serial is about to be signalled from here, or a command pool to be reset: until the GPU has finished all
+// that it got before. That signal releases everything older as well (slots, upload memory, buffers, images), and no signal of the GPU's own says so then.
+// Only after a failure. A driver without memory even for this is asked again; a lost device runs nothing any more.
+static void wait_queue_done() {
+    for (;;) {
+        VkResult r;
+        {
+            std::lock_guard<std::mutex> lk(g->dev->queue_mutex());
+            r = vkQueueWaitIdle(g->dev->queue());
+        }
+        if (r != VK_ERROR_OUT_OF_HOST_MEMORY && r != VK_ERROR_OUT_OF_DEVICE_MEMORY) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+// The batch was refused for good and all before it is done: nothing counts as current in the pools' device-local copies that only the batch would have brought
+// there. Before its serial is signalled, as the game's threads may wait for a result of it. A batch of one is the commands recorded last, of which parts may
+// have run (pool_settle), and what they brought into images is taken back as well. Images do not remember more than the last commands: what a larger batch
+// (the default under Wine and on Linux) was to bring into them stays lost until it is written again. A submission being recorded now counts on the batch and is dropped at its end.
+static void batch_never_ran() {
+    if (g->batch_max == 1) {
+        tex_settle_layouts(true);
+        pool_settle(true);
+    } else {
+        pool_never_ran(g->batch.front()->serial, g->batch.back()->serial);
+    }
+    if (g->recording) g->slots[(g->next_slot + kSlots - 1) % kSlots].split_refused = true;
+}
+
 // Hands the recorded submissions of the batch to the GPU in one vkQueueSubmit2, in recording order, signalling the timeline with the last
 // serial (the earlier ones of the batch complete with it). Every kernel submission costs a pass over all memory the device holds: on Linux
 // (Proton, RADV) the multi-gigabyte host-memory pool imports are user pages the kernel looks up again on each one, about 2 ms a
 // submission on a Legion Go S, so 11 submissions a frame took 20 of its 25 ms. Render thread.
 void flush_batch() {
     if (g->batch.empty()) return;
-    std::vector<VkCommandBufferSubmitInfo> cbi;
-    cbi.reserve(g->batch.size());
+    VkCommandBufferSubmitInfo cbi[kSlots];      // a slot is in it once at most; no allocation, as destroy_pool_gpu comes here without memory
+    uint32_t buffers = 0;
     for (const Slot* b : g->batch) {
         if (b->no_commands) continue;
-        cbi.push_back({VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO});
-        cbi.back().commandBuffer = b->cb;
+        cbi[buffers] = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+        cbi[buffers++].commandBuffer = b->cb;
     }
     const uint64_t serial = g->batch.back()->serial;
     VkSemaphoreSubmitInfo sig = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
@@ -527,8 +556,8 @@ void flush_batch() {
     sig.value = serial;
     sig.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     VkSubmitInfo2 si = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-    si.commandBufferInfoCount = static_cast<uint32_t>(cbi.size());
-    si.pCommandBufferInfos = cbi.data();
+    si.commandBufferInfoCount = buffers;
+    si.pCommandBufferInfos = cbi;
     si.signalSemaphoreInfoCount = 1;
     si.pSignalSemaphoreInfos = &sig;
     VkSemaphoreSubmitInfo wait = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
@@ -557,11 +586,8 @@ void flush_batch() {
         never_ran(g->batch.front()->serial, serial);
         gfx::log_if_possible([&] { nxrt::diag_vk_note(static_cast<int>(r), "vkQueueSubmit2 (nvn batch)", __FILE__, __LINE__); });   // before the signal: it notes how far the GPU was
         gfx::log_if_possible([&] { NXLOG_E(kTag, "vkQueueSubmit2 failed (%d): the device is lost or out of memory", static_cast<int>(r)); });
-        if (std::any_of(g->batch.begin(), g->batch.end(), [](const Slot* b) { return !b->split_used.empty(); })) {
-            // parts already handed to the GPU must finish before the signal lets their pool be reset
-            std::lock_guard<std::mutex> lk(g->dev->queue_mutex());
-            vkQueueWaitIdle(g->dev->queue());
-        }
+        wait_queue_done();
+        batch_never_ran();
         // keep the timeline moving so waiters do not hang: signal from the host
         VkSemaphoreSignalInfo ssi = {VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
         ssi.semaphore = g->timeline;
@@ -573,6 +599,7 @@ void flush_batch() {
     g->flushed_pub.store(serial);
     g->batch.clear();
     g->ctr.submits.fetch_add(1);
+    if (r != VK_SUCCESS) fg_work_lost();
 }
 
 std::atomic<uint64_t> g_splits{0};
@@ -1131,6 +1158,7 @@ Counters* counters_if() { return g ? &g->ctr : nullptr; }
 uint64_t completed_serial() { return g ? g->completed.load() : 0; }
 uint64_t poll_completed() { return g ? read_completed() : 0; }
 uint64_t proven_completed() { return g ? g->proven.done(read_completed()) : 0; }
+uint64_t handed_over() { return g ? g->flushed : 0; }
 uint64_t current_serial() { return g ? (g->recording ? g->recording : g->submitted) : 0; }
 
 void note_unsupported(const char* what) {
@@ -1477,7 +1505,6 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
     s.tl_rec1 = s.tl_sub = 0;
     s.tl_overflow = false;
     t_tl_enq = 0;
-    if (!unsignalled && !s.no_commands) residency_begin_submit(f);   // [gfx] residency: the pool marks' readback, demotions and promotions (nvn_residency.h)
     bool aborted = false;
     const auto drop = [&](const char* why) {
         // An empty command buffer still signals the serial, so every wait for it (fences, the game's syncs, slot reuse) returns.
@@ -1487,10 +1514,7 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
         });
         cmdq::sync();  // finish queued recording before taking the queue mutex or resetting the pool
         replay_abort_submit();
-        if (!s.split_used.empty()) {     // parts already handed to the GPU must finish before their pool is reset
-            std::lock_guard<std::mutex> lk(g->dev->queue_mutex());
-            vkQueueWaitIdle(g->dev->queue());
-        }
+        if (!s.split_used.empty()) wait_queue_done();     // parts already handed to the GPU must finish before their pool is reset
         vkResetCommandPool(g->dev->device(), s.pool, 0);
         if (!s.split_used.empty()) {
             s.split_free.insert(s.split_free.end(), s.split_used.begin(), s.split_used.end());
@@ -1505,6 +1529,7 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
     };
     try {
         if (s.no_commands) throw std::runtime_error("no buffer for it could be begun");
+        if (!unsignalled) residency_begin_submit(f);   // [gfx] residency: the pool marks' readback, demotions and promotions (nvn_residency.h)
         test_throw(g_test_records);
         record(f);
     } catch (const std::exception& e) {
@@ -1513,7 +1538,7 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
     if (g->gpool && !aborted) gpass_stamp(f, "tail", 0);
     if (g->qpool && !aborted) vkCmdWriteTimestamp(s.cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g->qpool, qi + 1);
     qscope.reset();       // every queued call made
-    if (!aborted && s.split_refused) drop("the queue refused a part of it");
+    if (!aborted && s.split_refused) drop("the queue refused a part of it, or what it counts on");
     const bool end_failed = !s.no_commands && vkEndCommandBuffer(s.cb) != VK_SUCCESS;
     if (end_failed) {
         s.no_commands = true;     // a buffer in that state must not be submitted
@@ -1527,10 +1552,12 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
     if (aborted || end_failed) {
         own_discard(serial, serial);
         astc_gpu_lost();
-        if (extras::framegen_requested()) extras::framegen_leave_out();   // depth and motion of it are not of the picture that is shown
+        fg_work_lost();
     }
-    tex_settle_layouts(aborted || end_failed);
-    pool_settle(aborted || end_failed);
+    if (aborted || end_failed) {   // else when the queue has them (batch_never_ran), or at the next submission's start
+        tex_settle_layouts(true);
+        pool_settle(true);
+    }
     if (s.tl_rec0) s.tl_rec1 = gfx::timeline::cpu_now();
     if (!unsignalled) {
         s.serial = serial;
@@ -1566,12 +1593,16 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
         nxrt::hitch_phase_add(nxrt::kHpRenderLockWait, nxrt::hitch_ticks() - tl);
         if (s.tl_rec0) s.tl_sub = gfx::timeline::cpu_now();   // [prof] submit_timeline
         r = gfx::submit_or_again(g->dev->queue(), si, VK_NULL_HANDLE, lk, "a submission that signals nothing", wait_handed_over);
-        if (r != VK_SUCCESS) never_ran(serial, serial);
         const VkResult idle = r == VK_SUCCESS ? vkQueueWaitIdle(g->dev->queue()) : VK_SUCCESS;   // nothing else tells when it is done
         gfx::log_if_possible([&] {
             if (r != VK_SUCCESS) nxrt::diag_vk_note(static_cast<int>(r), "vkQueueSubmit2 (nvn unsignalled)", __FILE__, __LINE__);
             if (idle != VK_SUCCESS) nxrt::diag_vk_note(static_cast<int>(idle), "vkQueueWaitIdle (nvn unsignalled)", __FILE__, __LINE__);
         });
+    }
+    if (r != VK_SUCCESS) {   // not while the queue is held: whoever fetches a compute result has the list of them locked and waits for the queue
+        never_ran(serial, serial);
+        tex_settle_layouts(true);
+        pool_settle(true);
     }
     if (pool_copy_pending()) pool_copy_end();
     g->recording = 0;
@@ -1583,6 +1614,10 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
 
 void submit_recorded() {
     if (g) flush_batch();
+}
+
+void submit_before_present() {
+    if (g && !g->frame_batch) flush_batch();
 }
 
 // Not merged ([nvn] submit_batch other than frame, or nothing recorded): the frame's work went to the GPU in submissions of its own, and the
@@ -1624,6 +1659,8 @@ void present_batch_done(const gfx::Renderer::SubmitPrefix& p) {
     }
     if (!p.submitted) {   // as flush_batch: keep the timeline moving so waiters do not hang
         never_ran(g->batch.empty() ? p.value : g->batch.front()->serial, p.value);
+        wait_queue_done();
+        if (!g->batch.empty()) batch_never_ran();
         VkSemaphoreSignalInfo ssi = {VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
         ssi.semaphore = g->timeline;
         ssi.value = p.value;
@@ -1961,7 +1998,18 @@ void destroy_pool_gpu(PoolGpu* p) {
     pool_copy_retire(p);
     if (!p) return;
     if (!g) { pool_gpu_destroy(p); return; }
-    defer_destroy([p] { pool_gpu_destroy(p); });
+    defer_destroy([p] {
+        if (pool_gpu_retire(p)) {
+            try {
+                defer_destroy([p] { pool_gpu_destroy(p); });
+                return;
+            } catch (const std::bad_alloc&) {
+                flush_batch();                           // no memory to remember it: at once then
+                wait_queue_done();
+            }
+        }
+        pool_gpu_destroy(p);
+    });
 }
 
 namespace {
@@ -2142,6 +2190,7 @@ void tear_down() {
         }
         wait_serial_blocking(gp->submitted);
         retire();
+        retire();         // pools with a device-local copy go in two steps (destroy_pool_gpu)
         reaper_flush();   // what retire() handed to the reaper is gone before the back end's own teardown
         replay_shutdown();
         tex_shutdown();

@@ -61,6 +61,8 @@ std::string unsupported_report();
 // Hands the submissions recorded so far to the GPU ([nvn] submit_batch keeps them back). Call before a queue operation that must come after
 // them: the present, sparse binds.
 void submit_recorded();
+// Before the present's commands take anything from the frame: what goes to the GPU without them goes now, so that a refusal is known by then.
+void submit_before_present();
 // The present: with [nvn] submit_batch = frame, the batch goes in the present's own vkQueueSubmit2 (one kernel submission a frame).
 // true: p is filled (cmds holds its command buffers); call present_batch_done(p) after Renderer::end_frame(p). false: the batch is
 // submitted already (submit_recorded), call end_frame without a prefix.
@@ -181,6 +183,7 @@ constexpr VkDeviceSize kDummyAttrFloatOffset = 65504, kDummyAttrIntOffset = 6552
 uint64_t pool_imports();          // statistics
 // Called from destroy_pool_gpu on the render thread.
 void pool_gpu_destroy(PoolGpu* p);
+bool pool_gpu_retire(PoolGpu* p);   // before it. True: it must wait for the submissions recorded so far as well
 void pool_shutdown();             // destroys every imported pool still alive and the dummy buffer (device idle)
 // mem::prepare_host_restrict's hook (AMD and Intel under Wine / Proton): destroys the imports of finalized pools that overlap [addr, addr +
 // size), after the submissions that use them; it waits for the render thread and the GPU only then. False: a pool still needs the pages, one the game
@@ -233,7 +236,8 @@ bool mirror_fill(VkCommandBuffer cb, uint64_t gpu_address, uint64_t size, uint64
 // True when a page of [gpu_address, gpu_address + size) that is not current in the pool copy is hot (per-frame CPU data): mirror_fill would
 // refuse it with kFillHot. Records nothing.
 bool mirror_range_hot(uint64_t gpu_address, uint64_t size);
-bool note_gpu_write(uint64_t gpu_address, uint64_t size, int use);
+// in_copy: the command writes the range in the device-local copy, as a result that out_add then holds, and not in the pool.
+bool note_gpu_write(uint64_t gpu_address, uint64_t size, int use, bool in_copy = false);
 void mirror_begin_submit(Frame& f, bool on);
 void mirror_destroy(PoolGpu* p);
 
@@ -288,9 +292,13 @@ enum OutWhy {
 uint64_t out_flush(VkCommandBuffer cb, uint64_t addr, uint64_t size, int why);
 // The end of a submission's recording (serial): each result written in it is held (guarded) or copied back.
 void out_end_submit(VkCommandBuffer cb, uint64_t serial);
-// The commands since the last call go to the GPU (a queue that refuses them later is not seen here), or were thrown away: then nothing counts as current in the copies that only they would have brought there, and
+// The commands since the last call go to the GPU, or were thrown away or refused by the queue: then nothing counts as current in the copies that only they would have brought there, and
 // the results held before them are held again. Render thread, together with tex_settle_layouts.
 void pool_settle(bool dropped) noexcept;
+// The same for submissions that were settled as going to the GPU and waited in a batch, first to last, when the queue refuses it. What was handed over before
+// them is done. Commands being recorded now must be dropped by the caller: they may count on what these were to do. Render thread.
+void pool_never_ran(uint64_t first, uint64_t last) noexcept;
+uint64_t handed_over();       // the last serial that the queue got, or refused. Render thread (nvn_gpu.cpp)
 // Any thread: the CPU will read [addr, +size) (nvnMemoryPool/BufferInvalidateMappedRange; a guard fault calls it too): results held
 // there are copied back now (waiting for the GPU), and later results there go back at the end of their submission.
 void out_fetch(uint64_t addr, uint64_t size, bool by_fault);

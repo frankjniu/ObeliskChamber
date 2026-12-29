@@ -394,9 +394,9 @@ bool gw_settled(uint64_t addr, uint64_t size) {
     return true;
 }
 
-void gpu_wrote(uint64_t addr, uint64_t size, int use) {
+void gpu_wrote(uint64_t addr, uint64_t size, int use, bool in_copy = false) {
     note_gw(addr, size);
-    if (note_gpu_write(addr, size, use)) {
+    if (note_gpu_write(addr, size, use, in_copy)) {
         g_dirty |= kVb | kDesc;
         g_mirror_stale = true;
     }
@@ -681,7 +681,7 @@ const char* tex_desc(const Texture* t, char* buf, size_t n) {
 
 // Percentage of the texture's storage (in the game's memory, first 16 MiB) that holds a non-zero 8-byte word; -1 without storage. Trace only.
 int storage_nonzero_pct(const Texture* t) {
-    if (!t || !t->mem || !t->storage_size) return -1;
+    if (!t || t->released || !t->mem || !t->storage_size) return -1;
     const uint64_t n = std::min<uint64_t>(t->storage_size, 16ull << 20) / 8;
     if (!n) return -1;
     uint64_t nz = 0;
@@ -1870,6 +1870,7 @@ void prepare_textures(const ProgLayout& pl) {
         // owned by the pass; a compute dispatch runs outside every pass, so the graphics attachments do not own what it samples
         if (shares_image(r.tex, tested) || (d.nvn_stage != kCompute && is_color_feedback(r.tex))) continue;
         if (r.tex->cpu_dirty.load() || tex_layout(r.tex) != tex_sampled_layout(r.tex)) {
+            if (tex_sample_retry_paused(r.tex)) continue;
             need.push_back(r.tex);
             if (r.tex->cpu_dirty.load() && ft::on()) ft::mark(b.nvn.source == NvnSource::SamplerBinding ? "tx.dirty_bind" : "tx.dirty_uniform", r.tex->id);
         }
@@ -1885,7 +1886,8 @@ void prepare_textures(const ProgLayout& pl) {
         need.erase(std::remove_if(need.begin() + static_cast<std::ptrdiff_t>(from), need.end(),
                                   [&](Texture* t) {
                                       if (!t->gpu && tex_first_upload_deferrable(t)) return false;   // an asset with no image yet: not an attachment
-                                      return shares_image(t, tested) || (!compute && is_color_feedback(t));
+                                      // Keep the pool watch for the retry, but do not end this pass for it.
+                                      return tex_sample_retry_paused(t) || shares_image(t, tested) || (!compute && is_color_feedback(t));
                                   }),
                    need.end());
     }
@@ -2592,6 +2594,11 @@ BufRef shadow_of(uint64_t addr, VkDeviceSize size, const BufRef& host, bool writ
     return r;
 }
 
+// This dispatch writes the range in the pool copy (shadow_of), not in the pool.
+bool bound_in_copy(uint64_t addr, VkDeviceSize size) {
+    return g_shadowing && std::any_of(g_shadow_uses.begin(), g_shadow_uses.end(), [&](const ShadowUse& u) { return u.direct && u.addr == addr && u.size == size; });
+}
+
 // After the dispatch: the written shadows go back to the pool; written direct ranges wait in g_out_pending. Shadows unused for a while
 // are freed.
 void shadows_after_dispatch() {
@@ -3070,7 +3077,7 @@ VkDescriptorSet build_set(const ProgLayout& pl, uint32_t set) {
                             if (hb.buffer != br.buffer) {
                                 bi.buffer = hb.buffer;
                                 bi.offset = hb.offset;
-                                gpu_wrote(bind.addr, bi.range, kWriteStorage);
+                                gpu_wrote(bind.addr, bi.range, kWriteStorage, true);
                                 out_add(bind.addr, bi.range, hb.buffer, hb.offset, br);   // what the draw writes there is held like a dispatch's
                                 break;
                             }
@@ -3103,7 +3110,7 @@ VkDescriptorSet build_set(const ProgLayout& pl, uint32_t set) {
                         // and the next draw does not have to bind again. (In the translated Fortune's Weave shaders no vertex or fragment shader writes one.)
                         static const bool ssbo_ro = nxrt::config_get_bool("nvn", "gfx_ssbo_readonly", true);
                         const bool read_only_gfx = ssbo_ro && d.nvn_stage != kCompute && !b.written;
-                        if (br.ok && !served && !read_only_gfx && !cs_ro) gpu_wrote(bind.addr, bi.range, kWriteStorage);      // a storage buffer may be written by the shader
+                        if (br.ok && !served && !read_only_gfx && !cs_ro) gpu_wrote(bind.addr, bi.range, kWriteStorage, bound_in_copy(bind.addr, bi.range));      // a storage buffer may be written by the shader
                     }
                     break;
                 }
@@ -3271,7 +3278,7 @@ VkDescriptorSet build_set(const ProgLayout& pl, uint32_t set) {
                 if (mv) v = mv;
                 else NVN_LOG_ONCE("out-texel", "a draw reads a compute result held in the pool copy as a texel buffer the copy cannot serve: it reads the pool");
             }
-            if (v && storage) gpu_wrote(addr, bytes, kWriteStorage);      // an image buffer may be written by the shader
+            if (v && storage) gpu_wrote(addr, bytes, kWriteStorage, bound_in_copy(addr, bytes));      // an image buffer may be written by the shader
             if (!v) {
                 if (r.tex && first_time_id(3, d.shader, static_cast<uint64_t>(d.index), r.tex->id))
                     NXLOG_W(kTag, "texel buffer: texture %u (%s, target %d, %dx%dx%d, storage %llu bytes at %p) has no buffer view: shader %s binding %s (NVN slot %d, set %u binding %u)",
@@ -3460,7 +3467,7 @@ void push_set0(VkPipelineBindPoint bp, const ProgLayout& pl, std::vector<VkWrite
     vkCmdPushDescriptorSetKHR(F->cb, bp, pl.layout, 0, static_cast<uint32_t>(ps.changed.size()), ps.changed.data());
 }
 
-void bind_sets(const ProgLayout& pl, VkPipelineBindPoint bp) {
+bool bind_sets(const ProgLayout& pl, VkPipelineBindPoint bp) {
     VkDescriptorSet ds[kPoolSet + 1] = {};
     if (g_push_stack.size() <= g_bind_depth) g_push_stack.push_back(std::make_unique<PushSet0>());
     PushSet0& push0 = *g_push_stack[g_bind_depth];
@@ -3479,7 +3486,13 @@ void bind_sets(const ProgLayout& pl, VkPipelineBindPoint bp) {
             g_push0.ready = false;
         }
     }
-    if (pl.has_set[kPoolSet]) ds[kPoolSet] = pool_set(S.tpool.get(), S.spool.get(), *F);   // the texture and sampler pools as arrays (nvn_pipeline.cpp)
+    if (pl.has_set[kPoolSet]) {
+        ds[kPoolSet] = pool_set(S.tpool.get(), S.spool.get(), *F);
+        if (!ds[kPoolSet]) {
+            g_dirty = kAllDirty;   // retry even if the next draw has exactly the same bindings
+            return false;
+        }
+    }
     if (push0.ready && !push0.writes.empty()) {   // a push of no writes is not allowed
         push_set0(bp, pl, push0.writes);
         push0.ready = false;
@@ -3492,6 +3505,7 @@ void bind_sets(const ProgLayout& pl, VkPipelineBindPoint bp) {
         vkCmdBindDescriptorSets(F->cb, bp, pl.layout, i, j - i, ds + i, 0, nullptr);
         i = j;
     }
+    return true;
 }
 
 // ---- draws -------------------------------------------------------------------------------------------------------------------
@@ -4263,7 +4277,7 @@ bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* top
             uint64_t addr = 0, bytes = 0;
             const VkBufferView v = tex_buffer_view(r.tex, r.has_view ? &r.view : nullptr, 0, VK_FORMAT_UNDEFINED, storage, &addr, &bytes);
             std::string words;
-            if (r.tex->mem) {
+            if (!r.tex->released && r.tex->mem) {
                 const uint32_t* w = reinterpret_cast<const uint32_t*>(r.tex->mem);
                 const size_t nw = std::min<size_t>(32, static_cast<size_t>(r.tex->b.width) * (r.tex->fmt ? r.tex->fmt->bytes : 4) / 4);
                 char wb[12];
@@ -4360,7 +4374,7 @@ bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* top
     }
     if (g_dirty & kDesc) {
         support_for_draw(*pl, false);
-        bind_sets(*pl, VK_PIPELINE_BIND_POINT_GRAPHICS);
+        if (!bind_sets(*pl, VK_PIPELINE_BIND_POINT_GRAPHICS)) return false;
         g_sets_pl = pl;
         g_sets_cb = F->cb;
     }
@@ -6221,7 +6235,7 @@ void do_dispatch(uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
                 const TexResolved r = img ? resolve_image(d) : resolve_texture(d);
                 char c[96];
                 std::string words;
-                if (r.tex && r.tex->mem) {
+                if (r.tex && !r.tex->released && r.tex->mem) {
                     const uint32_t* w = reinterpret_cast<const uint32_t*>(r.tex->mem);
                     for (uint32_t i = 0; i < 64; ++i) { char t[16]; std::snprintf(t, sizeof t, " %08x", w[i]); words += t; }
                 }
@@ -6278,7 +6292,15 @@ void do_dispatch(uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
             if (indirect) NVN_LOG_ONCE("cs-c0-indirect", "indirect dispatch of an NVN2 compute shader that reads c[0]: its work-group counts there read 0");
         }
     }
-    bind_sets(*pl, VK_PIPELINE_BIND_POINT_COMPUTE);
+    if (!bind_sets(*pl, VK_PIPELINE_BIND_POINT_COMPUTE)) {
+        // Copies into shadows may already be recorded. Nothing was dispatched to write back.
+        if (g_sh_copied) memory_barrier(F->cb);
+        g_shadow_uses.clear();
+        g_shadowing = false;
+        g_cs_c0 = UploadAlloc();
+        g_int_pl = nullptr;
+        return;
+    }
     verify_capture_dispatch(*cs, *pl, x, y, z, indirect);   // [nvn] verify_capture (off: an empty list, one check)
     g_int_pl = nullptr;
     if (g_sh_copied && narrow_shadow_barriers_on()) {

@@ -88,7 +88,11 @@ struct GpuProgress {
     uint64_t (*done)();
 };
 void framegen_present_end(const GpuProgress& gpu);
-void framegen_present_skipped(const GpuProgress& gpu);   // instead of both: the frame is not shown (no window to draw into, no image in time)
+// Instead of both: the frame is not shown (no window to draw into, no image in time). begun: instead of framegen_present_end only, the queue refused
+// the present's commands.
+void framegen_present_skipped(const GpuProgress& gpu, bool begun = false);
+// Renderer::end_frame, when the queue refused the frame's commands for good and an image without them is about to be shown: nothing is generated with it.
+void framegen_present_refused();
 void framegen_swapchain_reset();   // renderer is idle, before replacing/destroying a swapchain
 void framegen_shutdown(void* gfx_device);
 // Shown frames per game frame over the last 2 s report (DLSS-G or FSR 3), 0 while generation was on for less than half of them: the

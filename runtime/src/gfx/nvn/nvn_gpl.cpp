@@ -57,6 +57,7 @@
 #include "nxrt/overlay.h"
 #include "nvn_gpu_internal.h"
 #include "nvn_pipeline.h"
+#include "submit_again.h"
 
 namespace nxrt::nvn::be::gpu {
 namespace {
@@ -131,14 +132,20 @@ void predict_int_attributes(GraphicsKey& k);
 
 // Measurement only ([nvn] gpl_ab_pause = N presents): the background threads work in odd windows of N presents and rest in even ones, so the frame time of the two
 // kinds of window shows what the compile threads cost the game. 0 = always work.
-bool ab_pause_on() { return config_get_int("nvn", "gpl_ab_pause", 0) > 0; }
-bool workers_paused() {
+bool ab_pause_on() try {
+    return config_get_int("nvn", "gpl_ab_pause", 0) > 0;
+} catch (...) {
+    return false;
+}
+bool workers_paused() try {
     static const int64_t frames = config_get_int("nvn", "gpl_ab_pause", 0);
     if (frames <= 0) return false;
     static std::atomic<int64_t> last{-1};
     const int64_t w = static_cast<int64_t>(counters().presents.load(std::memory_order_relaxed)) / frames;
     if (last.exchange(w) != w) NXLOG_I(kTag, "ab: present %lld starts a window with the compile threads %s", static_cast<long long>(w * frames), (w & 1) ? "working" : "resting");
     return (w & 1) == 0;
+} catch (...) {
+    return false;
 }
 
 using Clock = std::chrono::steady_clock;
@@ -373,6 +380,12 @@ void boost_thread(void*) {}
 void* self_handle() { return nullptr; }
 #endif
 
+// Failed speculative work leaves the ordinary whole-pipeline build available at the draw.
+template<class Work>
+void try_compile(Work work) noexcept {
+    try { work(); } catch (...) {}
+}
+
 // ---- the part cache -------------------------------------------------------------------------------------------------------------
 // The part for `key`: from the cache, from a build in flight (waits for it) or built here. `render` = called by a draw (counted apart from
 // the workers' builds). A part that failed to build is cached as null so it is not retried at every draw.
@@ -402,16 +415,17 @@ VkPipeline get_part(const std::string& key, bool render, const std::function<VkP
     if (!render) e.owner = self_handle();
     lk.unlock();
     const auto t0 = Clock::now();
-    VkPipeline p;
-    if (render) {
-        NXFT("pipe.lib");
-        p = build();
-    } else {
-        NXFT("lib.build");
-        p = build();
-    }
+    VkPipeline p = VK_NULL_HANDLE;
+    try_compile([&] {
+        if (render) {
+            NXFT("pipe.lib");
+            p = build();
+        } else {
+            NXFT("lib.build");
+            p = build();
+        }
+    });
     const double ms = ms_since(t0);
-    if (e.boosted.load()) set_compile_thread_priority();                 // a draw lent this thread its speed: back to the background settings
     if (p && g_discard.load(std::memory_order_relaxed)) {
         if (ms < 2.0) g_prep_fast.fetch_add(1, std::memory_order_relaxed);
         vkDestroyPipeline(vkdev(), p, nullptr);
@@ -420,6 +434,7 @@ VkPipeline get_part(const std::string& key, bool render, const std::function<VkP
     lk.lock();
     e.pipe = p;
     e.state = 2;
+    g_cv.notify_all();
     if (render && ms > 8.0 && key[0] != 'V' && key[0] != 'O' && t_link_key) {      // g_mu is held here
         const std::array<const ShaderInfo*, 3> prog = {t_link_key->stage[0], t_link_key->stage[1], t_link_key->stage[2]};
         std::string act, pred;
@@ -439,8 +454,11 @@ VkPipeline get_part(const std::string& key, bool render, const std::function<VkP
     } else {
         ++g_stats.parts_ahead;
         g_stats.worker_ms += ms;
+        // No draw can still boost the builder after publication under g_mu. Reset even on a failed part.
+        const bool boosted = e.boosted.load();
+        lk.unlock();
+        if (boosted) try_compile([] { set_compile_thread_priority(); });
     }
-    g_cv.notify_all();
     return p;
 }
 
@@ -501,9 +519,11 @@ void run_job(const Job& j) {
 // burst: one of the [nvn] gpl_burst_threads, which only take what a draw or a dispatch is about to need (exact parts, compute pipelines, the
 // parts of programs a command buffer was recorded with), so a first-use burst (new area, spell, cutscene) is built with more threads while the
 // speculative backlog keeps the usual number.
-void worker_main(bool burst) {
-    log_set_thread_name(burst ? "nvn-gpl-burst" : "nvn-gpl");
-    set_compile_thread_priority();
+void worker_main(bool burst) try {
+    try_compile([&] {
+        log_set_thread_name(burst ? "nvn-gpl-burst" : "nvn-gpl");
+        set_compile_thread_priority();
+    });
     auto have = [burst] {
         return !g_exact_q.empty() || !g_task_q.empty() || !g_hot_q.empty() || (!burst && (!g_pre_q.empty() || (g_cold && !g_cold_q.empty())));
     };
@@ -534,8 +554,10 @@ void worker_main(bool burst) {
                 ++g_running;
                 publish_backlog_locked();
                 lk.unlock();
-                fn();
-                if (speculative) pace_shader_work();
+                try_compile([&] {
+                    fn();
+                    if (speculative) pace_shader_work();
+                });
                 lk.lock();
                 --g_running;
                 publish_backlog_locked();
@@ -553,19 +575,23 @@ void worker_main(bool burst) {
             ++g_running;
             publish_backlog_locked();
         }
-        run_job(j);
-        if (cold) pace_shader_work();
+        try_compile([&] {
+            run_job(j);
+            if (cold) pace_shader_work();
+        });
         {
             std::lock_guard<std::mutex> lk(g_mu);
             --g_running;
             publish_backlog_locked();
         }
     }
-}
+} catch (...) {}
 
-void upgrade_main() {
-    log_set_thread_name("nvn-gpl-up");
-    set_compile_thread_priority();
+void upgrade_main() try {
+    try_compile([] {
+        log_set_thread_name("nvn-gpl-up");
+        set_compile_thread_priority();
+    });
     for (;;) {
         UpJob j;
         {
@@ -579,7 +605,7 @@ void upgrade_main() {
         }
         VkPipeline p = VK_NULL_HANDLE;
         const auto t0 = Clock::now();
-        {
+        try_compile([&] {
             NXFT("pipe.upgrade");
             if (g_up_mode == UpMode::Lto) {
                 VkPipelineLibraryCreateInfoKHR lci = {VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR};
@@ -593,11 +619,11 @@ void upgrade_main() {
             } else {
                 p = build_graphics_pipeline(j.key, *j.layout);
             }
-        }
+        });
         const double ms = ms_since(t0);
         j.up->pipe = p;
         j.up->state.store(1, std::memory_order_release);
-        pace_shader_work();                  // an upgrade replaces a pipeline that already works: never urgent
+        try_compile([] { pace_shader_work(); });   // an upgrade replaces a pipeline that already works: never urgent
         {
             std::lock_guard<std::mutex> lk(g_mu);
             --g_up_running;
@@ -605,7 +631,7 @@ void upgrade_main() {
             publish_backlog_locked();
         }
     }
-}
+} catch (...) {}
 
 void init_once() {
     std::lock_guard<std::mutex> lk(g_mu);
@@ -632,7 +658,6 @@ void init_once() {
         g_up_mode = (m == "off" || m == "false" || m == "0") ? UpMode::Off : (m == "lto") ? UpMode::Lto : UpMode::Whole;
         g_retain = g_lto || g_up_mode == UpMode::Lto;
     }
-    g_on.store(g_enabled, std::memory_order_release);
     if (!g_enabled) {
         NXLOG_I(kTag, "pipeline libraries off (%s)", device().features().graphics_pipeline_library ? "[nvn] gpl is false" : "the GPU or driver does not support them");
         return;
@@ -649,6 +674,7 @@ void init_once() {
         const int64_t nup = config_get_int("nvn", "gpl_upgrade_threads", 1);
         for (int64_t i = 0; i < nup; ++i) g_up_workers.emplace_back(upgrade_main);
     }
+    g_on.store(true, std::memory_order_release);
     NXLOG_I(kTag, "pipeline libraries on: %lld background threads + %lld for urgent parts%s; linked pipelines are replaced by %s", static_cast<long long>(want),
             static_cast<long long>(burst), g_lto ? ", link-time optimisation requested" : "",
             g_up_mode == UpMode::Off ? "nothing (gpl_upgrade is off)" : g_up_mode == UpMode::Lto ? "link-time optimised links" : "whole pipelines");
@@ -785,15 +811,23 @@ void set_compile_thread_priority(bool background) {
 #endif
 }
 
-bool gpl_active() {
-    if (!g_on.load(std::memory_order_acquire)) {
-        {
-            std::lock_guard<std::mutex> lk(g_mu);
-            if (g_inited) return false;
-        }
+static bool start_gpl() {
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        // Another caller may have finished starting the workers while we waited for the lock.
+        if (g_inited) return g_on.load(std::memory_order_acquire);
+    }
+    try {
         init_once();
+    } catch (...) {
+        if (!g_on.load(std::memory_order_acquire))
+            gfx::log_if_possible([] { NXLOG_W(kTag, "Pipeline library startup failed. Draws will build whole pipelines."); });
     }
     return g_on.load(std::memory_order_acquire);
+}
+
+bool gpl_active() {
+    return g_on.load(std::memory_order_acquire) || start_gpl();
 }
 
 // Jobs of one program, shader parts first. `front` = urgent (a draw recorded with the program): ahead of everything queued speculatively.
@@ -876,12 +910,17 @@ bool part_done_locked(const std::string& key) {
 // g_mu held. The part `key` goes first in line for the background threads, unless it is built, being built or already queued.
 void queue_exact_locked(const std::string& key, std::function<VkPipeline()> build) {
     if (g_libs.count(key) || !g_exact_pending.insert(key).second) return;
-    ++g_stats.parts_async;
-    g_exact_q.push_back([key, build = std::move(build)] {
-        get_part(key, false, build);
-        std::lock_guard<std::mutex> lk(g_mu);
+    try {
+        g_exact_q.push_back([key, build = std::move(build)] {
+            try_compile([&] { get_part(key, false, build); });
+            std::lock_guard<std::mutex> lk(g_mu);
+            g_exact_pending.erase(key);
+        });
+    } catch (...) {
         g_exact_pending.erase(key);
-    });
+        throw;
+    }
+    ++g_stats.parts_async;
     publish_backlog_locked();
     g_cv.notify_all();
 }
@@ -958,18 +997,18 @@ VkPipeline gpl_link(const GraphicsKey& key, const ProgLayout& layout, std::share
     ++g_stats.linked;
     g_stats.link_ms += ms;
     note_pipeline_created(ms, "linked pipeline");
-    if (up && g_up_mode != UpMode::Off && !g_stop) {
+    if (up && g_up_mode != UpMode::Off && !g_stop) try_compile([&] {
         UpJob j;
         j.key = key;
         j.layout = &layout;
         for (int i = 0; i < 4; ++i) j.parts[i] = parts[i];
         j.up = std::make_shared<PipeUpgrade>();
-        *up = j.up;
         g_up_q.push_back(std::move(j));
+        *up = g_up_q.back().up;
         ++g_stats.upgrades_queued;
         publish_backlog_locked();
         g_up_cv.notify_one();
-    }
+    });
     return pipe;
 }
 
@@ -1120,7 +1159,34 @@ void gpl_progress_log() {
             static_cast<unsigned long long>(s.prebuild_jobs), static_cast<unsigned long long>(s.prebuild_run));
 }
 
-void program_bound(const ShaderInfo* const stages[6]) { gpl_program_bound(stages); }
+void program_bound(const ShaderInfo* const stages[6]) { try_compile([&] { gpl_program_bound(stages); }); }
+
+// One synthetic part, built without a device. Use the real cache lock, wait and priority handoff.
+bool gpl_part_for_test(bool render, VkPipeline (*build)()) {
+    return get_part("test failed part", render, build) == VK_NULL_HANDLE;
+}
+bool gpl_boosted_for_test() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    auto it = g_libs.find("test failed part");
+    return it != g_libs.end() && it->second.boosted.load();
+}
+
+void gpl_clear_part_for_test(const GplStats& before) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_libs.erase("test failed part");
+    g_stats = before;
+}
+
+// The second caller already saw the fast check fail. The first has now published the pool.
+bool gpl_started_for_test() {
+    if (g_inited || g_on.load()) return false;
+    g_inited = true;
+    g_on.store(true);
+    const bool active = start_gpl();
+    g_on.store(false);
+    g_inited = false;
+    return active;
+}
 
 GplStats gpl_stats() {
     std::lock_guard<std::mutex> lk(g_mu);
@@ -1317,7 +1383,7 @@ bool gpl_prepare(const PrepareOptions& o, PrepareResult* res) {
         for (const ShaderInfo* si : used) shader_cache().release_stub_spirv(si);
     }
     g_discard.store(false);
-    if (g_prepare_cache.load() && !cancel.load()) pipeline_cache_save();
+    if (g_prepare_cache.load() && !cancel.load()) pipeline_cache_save(true);
     if (o.progress) o.progress(done.load(), r.programs);
     r.fast_parts = g_prep_fast.load();
     r.prepared = prepared.load(); r.missing_shaders = missing.load(); r.failed = failed.load(); r.parts = parts.load();

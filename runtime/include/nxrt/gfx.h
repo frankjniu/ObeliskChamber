@@ -407,8 +407,8 @@ public:
         uint64_t before = 0;              // with cmds: the timeline value of the work handed over before them, for the wait before a second try
     };
     // Runs the overlay hook, finishes and submits the command buffer (GPU timestamp 1), saves a requested screenshot and
-    // presents.
-    void end_frame(SubmitPrefix* prefix = nullptr);
+    // presents. False: the queue refused the commands, also at the second try, and the image was shown without them or not at all.
+    bool end_frame(SubmitPrefix* prefix = nullptr);
 
     // Called from end_frame, after the caller's drawing, with the image still in COLOR_ATTACHMENT_OPTIMAL: record draws that
     // go on top (the ImGui overlay) with a dynamic-rendering pass that loads the image.

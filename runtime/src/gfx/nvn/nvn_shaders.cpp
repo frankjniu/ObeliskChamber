@@ -11,6 +11,7 @@
 // from the harness's results.tsv (apply_harness).
 #include "nvn_shaders.h"
 #include "nvn_paths.h"
+#include "submit_again.h"
 #include "nvn_spirv_patch.h"
 #include "nvn_residency.h"
 #include "nxrt/boot_timeline.h"
@@ -1114,6 +1115,7 @@ void ShaderCache::pack_open() {
     }
     os::File* f = os::file_open_read(path);
     if (!f) return;
+    std::unique_ptr<os::File, decltype(&os::file_close)> file(f, os::file_close);
     PackHeader h = {};
     uint64_t size = 0;
     const bool head_ok = os::file_size(f, &size) && read_at(f, 0, &h, sizeof h) && !std::memcmp(h.magic, kPackMagic, sizeof h.magic) &&
@@ -1122,7 +1124,6 @@ void ShaderCache::pack_open() {
     std::vector<PackDiskEntry> idx(head_ok ? h.count : 0);
     if (!head_ok || (h.count && !read_at(f, h.index_offset, idx.data(), static_cast<uint32_t>(idx.size() * sizeof(PackDiskEntry))))) {
         NXLOG_W("nvn", "shader pack: preload.pack is not a pack this runtime reads: the .spv files are read (and a new pack written)");
-        os::file_close(f);
         return;
     }
     size_t stale = 0;
@@ -1138,7 +1139,7 @@ void ShaderCache::pack_open() {
         bytes += e.usize;
         pack_.emplace(std::move(hash), PackEntry{e.offset, e.csize, e.usize});
     }
-    pack_file_ = f;
+    pack_file_ = file.release();
     pack_data_end_ = h.index_offset;
     NXLOG_I("nvn", "shader pack: preload.pack has %zu shaders (%llu MiB of SPIR-V in %llu MiB)%s", pack_.size(),
             static_cast<unsigned long long>(bytes >> 20), static_cast<unsigned long long>(h.index_offset >> 20),
@@ -1249,10 +1250,10 @@ bool ShaderCache::read_spv(const std::string& hash, std::string& out, int* sourc
 void ShaderCache::pack_prefetch() {
     log_set_thread_name("nvn-pack-read");
     const uint64_t t0 = now_ms();
+    std::vector<char> buf(pack_mem_ ? 0 : (8u << 20));
     os::File* f = os::file_open_read(pack_path(dir_, ""));   // its own handle (no FILE_FLAG_SEQUENTIAL_SCAN hint through os::file)
     if (!f) return;
     // pack_mem_ (start_preload, [nvn] shader_pack_resident): the frames are read into memory that stays
-    std::vector<char> buf(pack_mem_ ? 0 : (8u << 20));
     uint64_t off = 0;
     while (off < pack_data_end_ && !pack_stop_.load(std::memory_order_relaxed)) {
         const size_t want = static_cast<size_t>(std::min<uint64_t>(8u << 20, pack_data_end_ - off));
@@ -1302,6 +1303,7 @@ void ShaderCache::pack_build(size_t missing) {
         NXLOG_W("nvn", "shader pack: cannot create %s", tmp_path.c_str());
         return;
     }
+    std::unique_ptr<os::File, decltype(&os::file_close)> file(f, os::file_close);
     uint64_t woff = 0;   // the frames are written one after the other
     auto put = [f, &woff](const void* p, size_t n) {
         const bool done = os::file_write_at(f, woff, p, n) == n;
@@ -1319,7 +1321,7 @@ void ShaderCache::pack_build(size_t missing) {
     std::string raw, comp;
     size_t reused = 0, compressed = 0, skipped = 0;
     std::string unreadable;                          // -> <pack>.skip: not counted as missing again (no rebuild at every start)
-    ZSTD_CCtx* cc = ZSTD_createCCtx();
+    std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> cc(ZSTD_createCCtx(), ZSTD_freeCCtx);
     for (const std::string& hash : pack_list_) {
         if (!ok || !cc) break;
         if (pack_stop_.load(std::memory_order_relaxed)) {
@@ -1356,7 +1358,7 @@ void ShaderCache::pack_build(size_t missing) {
                 continue;
             }
             comp.resize(ZSTD_compressBound(raw.size()));
-            const size_t n = ZSTD_compressCCtx(cc, comp.data(), comp.size(), raw.data(), raw.size(), kPackLevel);
+            const size_t n = ZSTD_compressCCtx(cc.get(), comp.data(), comp.size(), raw.data(), raw.size(), kPackLevel);
             if (ZSTD_isError(n)) {
                 skipped++;
                 continue;
@@ -1372,7 +1374,6 @@ void ShaderCache::pack_build(size_t missing) {
         raw_total += e.usize;
         idx.push_back(e);
     }
-    if (cc) ZSTD_freeCCtx(cc);
     ok = ok && cc && !idx.empty();
     if (ok) {
         h.count = static_cast<uint32_t>(idx.size());
@@ -1382,7 +1383,7 @@ void ShaderCache::pack_build(size_t missing) {
         ok = ok && put(&h, sizeof h);     // the header at the start, now that count and index_offset are known
     }
     ok = ok && os::file_sync(f);   // on the card before the rename: a card pulled early leaves the old pack, never half a new one
-    os::file_close(f);
+    file.reset();
     std::error_code mec;
     if (ok) std::filesystem::rename(fs_path(tmp_path), fs_path(out), mec);   // replaces an existing .new
     if (!ok || mec) {
@@ -1471,9 +1472,23 @@ bool ShaderCache::open(const std::string& dir) {
         made_from += '\n' + hash + ' ' + sha1_hex(module.data(), module.size());
     }
     fingerprint_ = sha1_hex(made_from.data(), made_from.size()).substr(0, 16);
-    pack_open();
-    start_preload();
+    try {
+        pack_open();
+    } catch (const std::exception&) {
+        if (!pack_file_) pack_.clear();
+    }
+    try {
+        start_preload();
+    } catch (const std::exception&) {
+        // Opening the ordinary cache succeeded. Any workers already started still belong to this cache.
+    }
     return true;
+}
+
+// Optional cache work must not propagate a failure through a thread entry or destructor.
+template<class Work>
+static void shader_background(Work work) noexcept {
+    try { work(); } catch (...) {}
 }
 
 // Called from open() with lock_ held: reads the order file and starts the workers (they take lock_ only to read results_).
@@ -1496,7 +1511,7 @@ void ShaderCache::start_preload() {
     pre_budget_ = static_cast<size_t>(std::max<int64_t>(64, nxrt::config_get_int("nvn", "shader_preload_mb", 1024))) << 20;
     // New lines of the order file are appended every few seconds by their own thread: a batch held until it was full (77 shaders) or until a
     // shutdown that a closed window never runs was lost, and the next start preloaded none of those shaders.
-    order_thread_ = std::thread([this] { order_writer(); });
+    order_thread_ = std::thread([this] { shader_background([this] { order_writer(); }); });
     // [nvn] shader_pack_all (default on): the pack also holds every other shader of results.tsv that has SPIR-V, after the order file's.
     static const bool pack_all = nxrt::config_get_bool("nvn", "shader_pack_all", true);
     pack_list_ = pre_list_;
@@ -1533,18 +1548,24 @@ void ShaderCache::start_preload() {
     if (!pre_list_.empty() && threads > 0) {
         NXLOG_I("nvn", "shader preload: %zu shaders from %s on %lld threads", pre_list_.size(), order_path_.c_str(),
                 static_cast<long long>(threads));
-        pre_live_.store(static_cast<int>(threads));
     }
-    if (prefetch) pack_prefetch_thread_ = std::thread([this] { pack_prefetch(); });
+    const int count = pre_list_.empty() ? 0 : static_cast<int>(threads);
+    pre_threads_.reserve(count);
+    pre_live_.store(count);
+    try {
+        for (int i = 0; i < count; ++i) pre_threads_.emplace_back([this] { preload_worker(); });
+    } catch (...) {
+        pre_live_.fetch_sub(count - static_cast<int>(pre_threads_.size()));
+        throw;
+    }
+    if (prefetch) pack_prefetch_thread_ = std::thread([this] { shader_background([&] { pack_prefetch(); }); });
     if (pack_enabled()) {
         size_t missing = 0;
         for (const std::string& h : pack_list_)
             if (!pack_.count(h)) missing++;
         // A handful of new shaders is not worth rewriting a few hundred MB on the card: they are read from their files until more come.
-        if (missing >= 32 || (missing && missing * 50 >= pack_list_.size())) pack_build_thread_ = std::thread([this, missing] { pack_build(missing); });
+        if (missing >= 32 || (missing && missing * 50 >= pack_list_.size())) pack_build_thread_ = std::thread([this, missing] { shader_background([&] { pack_build(missing); }); });
     }
-    if (pre_list_.empty() || threads == 0) return;
-    for (int64_t i = 0; i < threads; ++i) pre_threads_.emplace_back([this] { preload_worker(); });
 }
 
 // Appends the order file's new lines (note_order_locked) every 2 s, and the rest when the cache is destroyed. No file I/O on the game thread.
@@ -1563,33 +1584,51 @@ void ShaderCache::order_writer() {
     }
 }
 
+static std::atomic<bool> refuse_preload{false};
+bool shader_refuse_preload_for_test(bool refuse) { if (refuse) refuse_preload.store(true); return refuse_preload.load(); }
+
 void ShaderCache::preload_worker() {
     struct LastOut {
         ShaderCache* c;
         ~LastOut() {
-            if (c->pre_live_.fetch_sub(1) == 1) c->preload_done();
+            if (c->pre_live_.fetch_sub(1) == 1) shader_background([&] { c->preload_done(); });
         }
     } last_out{this};
-    for (;;) {
-        std::string hash;
+    const std::string* pending = nullptr;   // pre_list_ is immutable while workers run
+    for (;;) try {
         {
             std::unique_lock lk(pre_mu_);
             // Stay inside the memory budget: the entries the game has not taken yet are all in memory.
             pre_cv_.wait(lk, [this] { return pre_stop_ || pre_bytes_ < pre_budget_ || pre_next_ >= pre_list_.size(); });
             if (pre_stop_ || pre_next_ >= pre_list_.size()) return;
-            hash = pre_list_[pre_next_++];
-            pre_inflight_.insert(hash);
+            pending = &pre_list_[pre_next_++];
+            pre_inflight_.insert(*pending);
         }
-        std::unique_ptr<Preloaded> p = preload_one(hash);
+        if (refuse_preload.load(std::memory_order_relaxed) && refuse_preload.exchange(false)) throw std::bad_alloc();
+        std::unique_ptr<Preloaded> p = preload_one(*pending);
         {
             std::lock_guard lk(pre_mu_);
-            pre_inflight_.erase(hash);
             if (p) {
-                pre_bytes_ += p->words.size() * 4;
-                pre_.emplace(hash, std::move(p));
+                const size_t bytes = p->words.size() * 4;
+                if (pre_.emplace(*pending, std::move(p)).second) pre_bytes_ += bytes;
             }
+            pre_inflight_.erase(*pending);
+            pending = nullptr;
         }
         pre_cv_.notify_all();   // find() may be waiting for this very hash
+    } catch (...) {
+        size_t at = 0;
+        {
+            std::lock_guard lk(pre_mu_);
+            if (pending) pre_inflight_.erase(*pending);
+            at = pre_next_;
+        }
+        pre_cv_.notify_all();
+        static std::atomic<bool> warned{false};
+        if (!warned.exchange(true)) gfx::log_if_possible([&] {
+            NXLOG_W("nvn", "Shader preload worker stopped at %zu of %zu. Draws will read missing shaders.", at, pre_list_.size());
+        });
+        return;
     }
 }
 
@@ -1672,10 +1711,7 @@ ShaderCache::~ShaderCache() {
     if (pack_prefetch_thread_.joinable()) pack_prefetch_thread_.join();
     if (pack_build_thread_.joinable()) pack_build_thread_.join();
     if (pack_file_) os::file_close(static_cast<os::File*>(pack_file_));
-    if (!order_pending_.empty() && !order_path_.empty()) {
-        std::ofstream f(fs_path(order_path_), std::ios::binary | std::ios::app);
-        if (f) f << order_pending_;
-    }
+    if (!order_pending_.empty() && !order_path_.empty()) shader_background([&] { flush_order(order_pending_); });
 }
 
 namespace {

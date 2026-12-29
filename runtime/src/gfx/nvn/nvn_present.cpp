@@ -203,6 +203,7 @@ void present_on_render_thread(Window* w, int index, bool again, uint32_t frame) 
     VkImageView src = VK_NULL_HANDLE;
     {
         NXFT("present.transition");
+        tex_settle_layouts(false);      // what the submissions before it changed stays, whatever becomes of the present's
         tex_transition(t, f, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         src = tex_present_view(t);
     }
@@ -264,6 +265,7 @@ void present_on_render_thread(Window* w, int index, bool again, uint32_t frame) 
         }
     };
     draw_picture(src, VkExtent2D{e.width, e.height}, crop, fi.view);
+    submit_before_present();
     fg_hudless_present(w, t, f, fi.extent, rend->format(), again, crop, draw_picture);
     // the frame's own submissions go first: in the present's submission ([nvn] submit_batch = frame), or on their own before it
     static thread_local std::vector<VkCommandBuffer> cmds;
@@ -275,10 +277,16 @@ void present_on_render_thread(Window* w, int index, bool again, uint32_t frame) 
     else if (const char* problem = own::start_problem()) scene.why = problem;
     render_status::set_screen(static_cast<int>(fi.extent.width), static_cast<int>(fi.extent.height), again, scene);
     const uint64_t call_start = FrameLimiter::now_ns();
-    { NXFT("present.end"); nxrt::HitchTimer ht(nxrt::kHpRenderPresentEnd); rend->end_frame(merged || pre.wait ? &pre : nullptr); }
+    bool taken = false;
+    { NXFT("present.end"); nxrt::HitchTimer ht(nxrt::kHpRenderPresentEnd); taken = rend->end_frame(merged || pre.wait ? &pre : nullptr); }
     const uint64_t call_ns = FrameLimiter::now_ns() - call_start;
-    extras::framegen_present_end({current_serial, proven_completed});
+    if (taken) extras::framegen_present_end({current_serial, proven_completed});
     if (merged) present_batch_done(pre);
+    if (!taken) {   // it never showed what it was to show: for frame generation as a frame that was not shown
+        if (!merged) tex_settle_layouts(true);     // else the drawing before it never ran either, and its half alone would leave a layout that never was
+        fg_work_lost();
+        extras::framegen_present_skipped({current_serial, proven_completed}, true);
+    }
     if (!again) frame_csv_line(static_cast<int64_t>(counters().presents.load()), frame_start, FrameLimiter::now_ns(), frame_wait, frame_rate, call_ns, extras::framegen_take_sleep_ns());
 }
 

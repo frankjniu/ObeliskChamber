@@ -19,6 +19,24 @@
 #include "nxrt/config.h"
 NXTEST_GROUP(gfx_nvn_prewarm)
 
+namespace nxrt::nvn::be::gpu {
+bool pipeline_save_retry_for_test();
+bool prewarm_refusal_for_test();
+bool compute_refusal_for_test();
+}
+
+NXTEST(a_failed_save_restores_the_count_and_waits_before_retrying) {
+    CHECK(nxrt::nvn::be::gpu::pipeline_save_retry_for_test());
+}
+
+NXTEST(a_draw_wakes_after_a_failed_prewarm_build) {
+    CHECK(nxrt::nvn::be::gpu::prewarm_refusal_for_test());
+}
+
+NXTEST(a_dispatch_wakes_after_a_failed_compute_build) {
+    CHECK(nxrt::nvn::be::gpu::compute_refusal_for_test());
+}
+
 using namespace nvnapp;
 namespace fs = std::filesystem;
 namespace gpu = nxrt::nvn::be::gpu;

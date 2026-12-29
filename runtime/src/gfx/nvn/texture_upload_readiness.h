@@ -14,6 +14,9 @@ constexpr bool pool_preparation_required(bool cpu_dirty, bool depth_image, bool 
     return !sampled_layout_matches || (cpu_dirty && !depth_image);
 }
 
+// A usable small image can stay in the current pass while an upload retry is paused.
+bool tex_sample_retry_paused(Texture* t);
+
 // One clock for the game's draws and the textures requested by our scene. Only work that can wait spends time on it.
 struct UploadBudget {
     int64_t pool_ms, burst_ms, backlog_n, firsts_n, loadin_frames;

@@ -24,6 +24,10 @@ std::vector<Case>& cases();
 std::vector<Child>& children();
 void fail(const char* file, int line, const char* expr, const std::string& detail);
 void skip(const char* why);  // mark the running case as skipped (counts as pass, printed as SKIP)
+// For a case that needs a process of its own, as some settings are read once: it calls in_child(name), and the NXTEST_CHILD of that name, which has the
+// checks, ends with `return child_result();`. The case then fails or is skipped as the child was.
+void in_child(const char* name);
+int child_result();
 // The C++ exceptions thrown since the case began, caught ones too: the stack of each of the last few as module+offset, innermost first. A case that
 // fails prints them, as whoever catches an exception can no longer say where it came from. `llvm-symbolizer --relative-address --obj=MODULE OFFSET` names a line.
 std::string throws();

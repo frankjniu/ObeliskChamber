@@ -49,6 +49,7 @@ bool ffx_fg_files() { return false; }
 uint32_t ffx_fg_extra_queues(uint32_t) { return 0; }
 void ffx_fg_install(gfx::Device&, uint32_t) {}
 bool ffx_fg_frame(VkCommandBuffer, const FfxFgFrame&) { return false; }
+void ffx_fg_off() {}
 uint64_t ffx_fg_present_count() { return 0; }
 bool ffx_fg_owns_swapchain() { return false; }
 

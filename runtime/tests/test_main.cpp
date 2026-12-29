@@ -19,6 +19,7 @@
 #include <cstdlib>
 #ifndef _WIN32
 #include <malloc.h>
+#include <sys/wait.h>
 #endif
 #include <cstring>
 #include <iterator>
@@ -49,6 +50,24 @@ void fail(const char* file, int line, const char* expr, const std::string& detai
 void skip(const char* why) {
     std::printf("    SKIP: %s\n", why);
     g_skipped = true;
+}
+constexpr int kChildFailed = 1, kChildSkipped = 77;
+int child_result() {
+    if (g_failures) std::printf("%s", throws().c_str());
+    return g_failures ? kChildFailed : g_skipped ? kChildSkipped : 0;
+}
+void in_child(const char* name) {
+    const std::string exe = nxrt::os::exe_path();
+    const std::string command = "\"" + exe + "\" --child " + name;
+#ifdef _WIN32
+    // cmd /c strips the outer pair of quotes, so the whole command is wrapped in one more pair.
+    const int r = std::system(("\"" + command + "\"").c_str());
+#else
+    const int status = std::system(command.c_str());
+    const int r = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#endif
+    if (r == kChildSkipped) g_skipped = true;
+    else if (r) fail(__FILE__, __LINE__, name, "returned " + std::to_string(r));
 }
 
 #ifdef _WIN32
@@ -141,6 +160,9 @@ static int run_tests(int argc, char** argv) {
         for (auto& g : groups) std::printf("%s\n", g.c_str());
         return 0;
     }
+#ifdef _WIN32
+    AddVectoredExceptionHandler(0, note_throw);
+#endif
     if (argc >= 3 && !std::strcmp(argv[1], "--child")) {
         for (auto& c : children())
             if (!std::strcmp(c.name, argv[2])) return c.fn(argc - 3, argv + 3);
@@ -150,9 +172,6 @@ static int run_tests(int argc, char** argv) {
     const char* want = argc >= 2 ? argv[1] : "--all";
     bool all = !std::strcmp(want, "--all");
     int passed = 0, failed = 0, skipped = 0, ran = 0;
-#ifdef _WIN32
-    AddVectoredExceptionHandler(0, note_throw);
-#endif
     for (auto& c : cases()) {
         std::string full = std::string(c.group) + "." + c.name;
         if (!all && full != want && std::strcmp(c.group, want) != 0) continue;

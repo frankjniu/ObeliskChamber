@@ -91,10 +91,16 @@ void forget_most() {
 }
 
 VkDescriptorSetLayout make_set_layout(VkDevice d, const std::vector<VkDescriptorSetLayoutBinding>& bindings, const void* next,
-                                      VkDescriptorSetLayoutCreateFlags flags, VkResult* why) {
+                                      VkDescriptorSetLayoutCreateFlags flags, VkResult* why, bool* supported) {
     VkDescriptorSetLayoutCreateInfo i = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, next, flags};
     i.bindingCount = static_cast<uint32_t>(bindings.size());
     i.pBindings = bindings.data();
+    if (supported) {
+        VkDescriptorSetLayoutSupport support = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT};
+        vkGetDescriptorSetLayoutSupport(d, &i, &support);
+        *supported = support.supported;
+        if (!*supported) return VK_NULL_HANDLE;
+    }
     VkDescriptorSetLayout l = VK_NULL_HANDLE;
     const VkResult r = vkCreateDescriptorSetLayout(d, &i, nullptr, &l);
     if (why) *why = r;

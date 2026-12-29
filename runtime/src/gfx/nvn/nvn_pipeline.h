@@ -140,7 +140,7 @@ void note_pipeline_created(double ms, const char* what);   // counters and the d
 
 // Pipeline cache on disk ([nvn] pipeline_cache): written by a background thread while new pipelines appear and at shutdown.
 bool pipeline_cache_dirty();
-bool pipeline_cache_save();      // true when the file was written
+bool pipeline_cache_save(bool last = false);      // true when the file was written
 void pipeline_cache_flush();
 // What the file held at start (0.3.2): the header names the driver build and GPU (vendor, device, pipelineCacheUUID). A file from another
 // driver build is useless to the driver, which drops it without a word; it is now not handed over, and the log says so.
@@ -315,7 +315,6 @@ bool pipeline_cache_locked();
 inline VkResult create_graphics_pipeline_tracked(VkDevice dev, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo* gi, VkPipeline* out) {
     std::shared_lock<std::shared_mutex> cache_lk;
     if (cache != VK_NULL_HANDLE && pipeline_cache_locked()) cache_lk = std::shared_lock<std::shared_mutex>(pipeline_cache_mutex());
-    compiles_in_flight().fetch_add(1, std::memory_order_relaxed);
     const uint64_t t0 = nxrt::hitch_ticks();
     // Centralised here so whole pipelines, GPL parts and prewarm workers agree.
     auto info = *gi;
@@ -324,6 +323,7 @@ inline VkResult create_graphics_pipeline_tracked(VkDevice dev, VkPipelineCache c
     if (gi->stageCount) stages.assign(gi->pStages, gi->pStages + gi->stageCount);
     for (size_t i = 0; i < stages.size(); ++i) configure_guest_subgroup(stages[i], sizes[i]);
     info.pStages = stages.data();
+    compiles_in_flight().fetch_add(1, std::memory_order_relaxed);
     const VkResult r = vkCreateGraphicsPipelines(dev, cache, 1, &info, nullptr, out);
     if (nxrt::hitch_on_render_thread()) nxrt::hitch_phase_add(nxrt::kHpRenderPipeline, nxrt::hitch_ticks() - t0);
     compiles_in_flight().fetch_sub(1, std::memory_order_relaxed);
