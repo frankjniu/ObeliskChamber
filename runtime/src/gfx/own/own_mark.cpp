@@ -152,7 +152,7 @@ std::string facts() {
     s += "\nplace, by the lists in use of what stands there\n" + (m.places.empty() ? "  not known\n" : m.places) + "\nsettings\n";
     constexpr const char* kKeys[][2] = {{"fefw", "save_slot"}, {"fefw", "quality"}, {"fefw", "render"}, {"fefw", "render_ratio"}, {"am", "operation_mode"},
                                         {"am", "graphics_scale"}, {"dlss", "upscaler"}, {"dlss", "frame_gen"}, {"hdr", "mode"}, {"gfx", "own_renderer_only"},
-                                        {"gfx", "own_renderer_uncalled"}, {"gfx", "own_renderer_parts"}};
+                                        {"gfx", "own_renderer_uncalled"}, {"gfx", "own_renderer_parts"}, {"gfx", "own_cover_frames"}};
     for (const auto& k : kKeys) s += setting(k[0], k[1]);
 #ifdef NXRT_BUILD_COMMIT
     s += "our program " NXRT_BUILD_COMMIT "\n";

@@ -3901,6 +3901,26 @@ NXTEST(hidden_ground_pattern) {
         REQUIRE(covered());
         CHECK_EQ(r.did.passes, i < 2 ? 0u : 1u);
     }
+    // The menu first softens a covered picture with both scenes drawn, then holds it.
+    how.cover_frames = 0;
+    REQUIRE(covered());
+    CHECK_EQ(r.did.passes, 0u);
+    CHECK(r.px == both);
+    const auto held = std::make_shared<own::FrameScene>();
+    held->held = true;
+    for (int i = 0; i < 3; ++i) {
+        const uint32_t frame = own::frame_number();
+        REQUIRE(r.frame(held, how));
+        CHECK(own::shown_in(frame) == own::Shown::Kept);
+        CHECK(r.px == both);
+    }
+    // Neither the blur nor the held pictures count towards the next omission.
+    how.cover_frames = 2;
+    for (int i = 0; i < 3; ++i) {
+        REQUIRE(covered());
+        CHECK_EQ(r.did.passes, i < 2 ? 0u : 1u);
+        CHECK(r.px == both);
+    }
     // The map was open last frame. It closes just when ours loses its slot, after the game scene has gone.
     view->covered.fill(0);
     REQUIRE(covered());
