@@ -54,7 +54,9 @@ struct Ffx {
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkExtent2D extent = {}, fg_display = {}, fg_max = {};
     bool fg_inverted = true;
+    bool fg_stale = false;                    // ffx_fg_off
     uint64_t frame_id = 1;
+    uint64_t fg_retry_at = 0;                 // no context could be made: none is asked for before this frame
     bool logged = false;
     std::atomic<bool> reset_pending{false};   // the frame's inputs had the game's reset (camera cut): the next interpolation resets
     // [dlss] frame_gen_dump_every: a real frame, the generated one after it and the next real one, read back from the present callback
@@ -112,7 +114,7 @@ ffxReturnCode_t fg_dispatch(ffxDispatchDescFrameGeneration* params, void* ctx); 
 // Teardown order (AMD's samples): frame generation switched off on the swapchain first (it stops calling into the context and drops the
 // HUD-less image it holds), then the FFX swapchain, then the frame generation context. A context destroyed while the swapchain still
 // generates with it leaves the swapchain's present thread calling into freed state.
-void disable_fg(Ffx& f) {
+void disable_fg(Ffx& f, uint64_t frame) {
     if (!f.fg_ctx || !f.sc) return;
     ffxConfigureDescFrameGeneration c = {};
     c.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;
@@ -123,10 +125,11 @@ void disable_fg(Ffx& f) {
     c.frameGenerationEnabled = false;
     c.allowAsyncWorkloads = false;
     c.HUDLessColor = FfxApiResource{};
-    c.frameID = f.frame_id;
+    c.frameID = frame;
     const ffxReturnCode_t r = f.configure(&f.fg_ctx, &c.header);
-    if (r != FFX_API_RETURN_OK) NXLOG_W(kTag, "FSR 3 frame generation: switching it off before the teardown failed (%u)", r);
+    if (r != FFX_API_RETURN_OK) NXLOG_W(kTag, "FSR 3 frame generation: switching it off failed (%u)", r);
 }
+void disable_fg(Ffx& f) { disable_fg(f, f.frame_id); }
 
 void destroy_fg_context(Ffx& f) {
     if (f.fg_ctx) f.destroy(&f.fg_ctx, nullptr);
@@ -180,6 +183,7 @@ VKAPI_ATTR VkResult VKAPI_CALL hook_create(VkDevice d, const VkSwapchainCreateIn
         disable_fg(f);
         if (f.sc) f.fns.pOutDestroySwapchainFFXAPI(d, f.sc, a, f.sc_ctx);
         destroy_fg_context(f);      // after the swapchain that used it (ensure_fg_context makes a new one for the new size)
+        f.fg_retry_at = 0;
         f.dead = f.sc;
         f.sc = VK_NULL_HANDLE;
         VkSwapchainCreateInfoKHR c2 = *ci;
@@ -441,11 +445,14 @@ FfxApiResource res(VkImage img, uint32_t fmt, VkExtent2D e, uint32_t usage) {
     return r;
 }
 
+constexpr uint64_t kFgRetryFrames = 300;     // each try can be felt
+
 bool ensure_fg_context(const FfxFgFrame& fr) {
     Ffx& f = g();
-    const bool fits = f.fg_ctx && f.fg_display.width == fr.bb.width && f.fg_display.height == fr.bb.height && fr.render.width <= f.fg_max.width &&
+    const bool fits = f.fg_ctx && !f.fg_stale && f.fg_display.width == fr.bb.width && f.fg_display.height == fr.bb.height && fr.render.width <= f.fg_max.width &&
                       fr.render.height <= f.fg_max.height && f.fg_inverted == fr.depth_inverted;
     if (fits) return true;
+    if (f.frame_id < f.fg_retry_at) return false;
     disable_fg(f);              // the swapchain stays: it must stop generating with the context before it goes
     destroy_fg_context(f);
     ffxCreateBackendVKDesc be = {};
@@ -475,10 +482,13 @@ bool ensure_fg_context(const FfxFgFrame& fr) {
         f.configure(&f.fg_ctx, &dbg.header);
     }
     if (r != FFX_API_RETURN_OK) {
-        NXLOG_E(kTag, "FSR 3 frame generation context %ux%u was not made (%u)", fr.bb.width, fr.bb.height, r);
+        NXLOG_E(kTag, "FSR 3 frame generation context %ux%u was not made (%u): tried again in %llu frames", fr.bb.width, fr.bb.height, r,
+                static_cast<unsigned long long>(kFgRetryFrames));
         f.fg_ctx = nullptr;
+        f.fg_retry_at = f.frame_id + kFgRetryFrames;
         return false;
     }
+    f.fg_stale = false;
     f.fg_display = fr.bb;
     f.fg_max = mx;
     f.fg_inverted = fr.depth_inverted;
@@ -605,6 +615,12 @@ bool ffx_fg_frame(VkCommandBuffer cb, const FfxFgFrame& fr) {
     dump_tick(f, fr.bb, f.format);
     ++f.frame_id;
     return true;
+}
+
+void ffx_fg_off() {
+    Ffx& f = g();
+    f.fg_stale = true;
+    disable_fg(f, f.frame_id - 1);   // ffx_fg_frame has counted on
 }
 
 bool ffx_fg_owns_swapchain() {

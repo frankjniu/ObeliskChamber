@@ -33,6 +33,8 @@ struct Driver {
     int refused = 0, waits = 0, fence_waits = 0, host_signals = 0;   // waits: only those between a refusal and the second try
     bool queue_was_free = true, same = true;     // while it waited; the second try names what the first did
     bool in_time = true;                         // no wait was asked to last longer than the limit
+    int early_signals = 0;                       // signals of our own while the queue may still have had work
+    int no_idle = 0;                             // so many waits for an idle queue fail for want of memory
     bool fake = false;                           // only submissions without a queue are refused, and none of them goes to the real driver
 
     Driver() {
@@ -65,7 +67,17 @@ struct Driver {
         });
         signal = std::exchange(vkSignalSemaphore, [](VkDevice d, const VkSemaphoreSignalInfo* i) -> VkResult {
             ++me->host_signals;
+            me->early_signals += me->busy.load();
             return me->signal(d, i);
+        });
+        idle = std::exchange(vkQueueWaitIdle, [](VkQueue q) -> VkResult {
+            if (me->no_idle > 0) {
+                --me->no_idle;
+                return VK_ERROR_OUT_OF_HOST_MEMORY;
+            }
+            const VkResult r = me->idle(q);
+            if (r == VK_SUCCESS) me->busy = false;
+            return r;
         });
         copy = std::exchange(vkCmdCopyImageToBuffer, [](VkCommandBuffer cb, VkImage i, VkImageLayout l, VkBuffer b, uint32_t n, const VkBufferImageCopy* r) {
             me->copies = cb;
@@ -77,12 +89,13 @@ struct Driver {
         vkWaitSemaphores = wait;
         vkWaitForFences = fences;
         vkSignalSemaphore = signal;
+        vkQueueWaitIdle = idle;
         vkCmdCopyImageToBuffer = copy;
     }
     void refuse(int n, VkResult with = VK_ERROR_OUT_OF_DEVICE_MEMORY) {
         answer = with;
         times = n;
-        refused = waits = fence_waits = host_signals = 0;
+        refused = waits = fence_waits = host_signals = early_signals = 0;
         queue_was_free = same = in_time = true;
         last.clear();
         waiting = std::thread::id();
@@ -118,6 +131,7 @@ private:
                 return answer;
             }
         }
+        busy = true;
         return submit(q, n, s, f);
     }
     static inline Driver* me = nullptr;
@@ -128,6 +142,8 @@ private:
     PFN_vkWaitSemaphores wait;
     PFN_vkWaitForFences fences;
     PFN_vkSignalSemaphore signal;
+    PFN_vkQueueWaitIdle idle;
+    std::atomic<bool> busy{true};                // the queue got something since it was last seen idle
     PFN_vkCmdCopyImageToBuffer copy;
 };
 
@@ -224,6 +240,7 @@ NXTEST(one_second_try_and_only_for_want_of_memory) {
 
 // A submission of the game: it brings a texture in from memory, clears another one and copies the first out. What it shows, and what the ones after it find.
 NXTEST(a_submission_of_the_game) {
+    const nvnapp::EachOnItsOwn each_on_its_own;      // textures are only brought in again after a submission that went alone (batch_never_ran)
     nvnapp::App app;
     nvnapp::App::Opts o;
     o.width = o.height = 64;
@@ -268,8 +285,11 @@ NXTEST(a_submission_of_the_game) {
             CHECK_EQ(submit(tex->obj.get(), false), 0x11);
             write(0x22);
             driver.refuse(t.refusals, t.with);
+            driver.no_idle = t.taken ? 0 : 2;
             const int at_once = submit(tex->obj.get(), true);
             const int refused = driver.refused, waits = driver.waits, host_signals = driver.host_signals;
+            CHECK_EQ(driver.early_signals, 0);           // what is older is released with that signal: the GPU must be done with it
+            CHECK_EQ(driver.no_idle, 0);
             const bool free_and_in_time = driver.queue_was_free && driver.in_time;
             CHECK_EQ(NoLines::thrown > 0, no_lines && t.refusals > 0);
             driver.refuse(0);
@@ -285,12 +305,12 @@ NXTEST(a_submission_of_the_game) {
                 CHECK_EQ(cleared, 0xff);
             } else {
                 CHECK_EQ(at_once, 0xee);                 // nothing of it ran
+                CHECK_EQ(later, 0x22);                   // and what it was to bring in is brought in by the next one
             }
             write(0x33);                                 // whatever was lost: the next write is there, and more submissions than there are slots
             for (int i = 0; i < 6; ++i) CHECK_EQ(submit(tex->obj.get(), true), 0x33);
             CHECK_EQ(submit(target->obj.get(), false), 0xff);
-            // After one that never ran the runtime still takes the layouts for the ones that it asked for, which the layers report. It has always been so.
-            if (t.taken) CHECK_EQ(app.validation().errors, before);
+            CHECK_EQ(app.validation().errors, before);   // no layout is taken for one that only the refused commands would have made
         }
         // The wait before the second try ends without what it waited for, or finds the device lost.
         auto tex = app.make_texture_2d(NVN_FORMAT_RGBA8, kSide, kSide);
@@ -361,7 +381,10 @@ NXTEST(a_frame_that_goes_with_the_present) {
             if (t.with == VK_ERROR_DEVICE_LOST) continue;   // ends the program there
             const NoLines none(no_lines);
             driver.refuse(t.refusals, t.with);
+            driver.no_idle = t.taken ? 0 : 2;
             CHECK(frame(rgb));
+            CHECK_EQ(driver.early_signals, 0);
+            CHECK_EQ(driver.no_idle, 0);
             const bool shown = right(rgb);
             std::printf("    %s: %d refusals, %d signals of our own, the picture %s\n", t.name, driver.refused, driver.host_signals, shown ? "is right" : "is not there");
             CHECK_EQ(driver.refused, t.refusals);

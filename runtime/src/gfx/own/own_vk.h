@@ -25,7 +25,7 @@ void image_barrier(VkCommandBuffer cb, VkImage image, VkImageAspectFlags aspect,
 
 VkShaderModule make_module(VkDevice d, const uint32_t* code, size_t bytes);   // null on failure
 VkDescriptorSetLayout make_set_layout(VkDevice d, const std::vector<VkDescriptorSetLayoutBinding>& bindings, const void* next = nullptr,
-                                      VkDescriptorSetLayoutCreateFlags flags = 0, VkResult* why = nullptr);   // why: what the driver said
+                                      VkDescriptorSetLayoutCreateFlags flags = 0, VkResult* why = nullptr, bool* supported = nullptr);   // supported: ask before creation
 // The most samplers, textures (one with its sampler counts as both), storage buffers and so on that a pipeline layout of ours has for one stage, and the most sets
 // it has. Of a set with the larger limits of those written after binding only the buffers count. The graphics card allows few of them (own_card.h, own_textures.h), and the test's own has no such limit.
 struct StageUse { uint32_t samplers = 0, textures = 0, buffers = 0, images = 0, uniforms = 0, sets = 0; };

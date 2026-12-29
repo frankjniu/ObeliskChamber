@@ -46,6 +46,7 @@
 #include "own/own_place.h"
 #include "own/own_textures.h"
 #include "vk_gauges.h"
+#include "video_alloc_stats.h"
 #ifdef NXRT_TEST_GAME_REGISTER   // the game module is in this program (CMakeLists.txt NXRT_TEST_GAME)
 #include "../../games/ObeliskChamber/tests/marked_view.h"
 #endif
@@ -1312,6 +1313,106 @@ NXTEST(a_scene_belongs_to_its_graph) {
     CHECK(f->world->draws.size() == 2 && f->effects);
     CHECK(own::collect() == nullptr);
     CHECK(own::scene_of_graph(nullptr) == &outer);
+}
+
+namespace {
+PFN_vkCreateImageView real_image_view;
+bool fail_view;
+VkResult VKAPI_CALL refuse_image_view(VkDevice device, const VkImageViewCreateInfo* info, const VkAllocationCallbacks* alloc, VkImageView* view) {
+    if (fail_view) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    const VkResult r = real_image_view(device, info, alloc, view);
+    if (r == VK_SUCCESS) test::t_until_no_memory = 0;   // the live map's next node
+    return r;
+}
+}  // namespace
+
+NXTEST(an_image_that_cannot_be_handed_over) {
+    gfx::DeviceDesc dd;
+    dd.validation = dd.headless = 1;
+    std::string err;
+    auto dev = gfx::Device::create(dd, &err);
+    REQUIRE(dev != nullptr);
+    gfx::ImageDesc desc;
+    desc.name = "own test image";
+    const auto gauges = [&] {
+        return std::array<int64_t, 4>{vk_gauge_images().get(), vk_gauge_image_bytes().get(), vk_gauge_image_views().get(),
+                                      static_cast<int64_t>(dev->memory_stats().allocations)};
+    };
+    const auto before = gauges();
+    gfx::VideoBlockStats blocks;
+    dev->block_stats(&blocks);
+    const auto live = blocks.allocs;
+    for (bool view : {true, false}) {
+        gfx::Image img;
+        const auto refusals = dev->memory_refusals();
+        fail_view = view;
+        real_image_view = std::exchange(vkCreateImageView, refuse_image_view);
+        const VkResult r = dev->create_image(desc, &img, &err);
+        test::t_until_no_memory = -1;
+        vkCreateImageView = real_image_view;
+        CHECK_EQ(r, view ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_ERROR_OUT_OF_HOST_MEMORY);
+        CHECK(!img && !img.view && !img.allocation);
+        CHECK_EQ(dev->memory_refusals(), refusals + 1);
+        CHECK(gauges() == before);
+        dev->block_stats(&blocks);
+        CHECK_EQ(blocks.allocs, live);
+    }
+    gfx::Image img;
+    REQUIRE(dev->create_image(desc, &img, &err) == VK_SUCCESS);
+    dev->destroy_image(img);
+    CHECK(gauges() == before);
+}
+
+NXTEST(a_texture_slot_after_a_failed_write_list) {
+    gfx::DeviceDesc dd;
+    dd.validation = dd.headless = 1;
+    auto dev = gfx::Device::create(dd);
+    REQUIRE(dev != nullptr);
+    own::Retired retired;
+    own::Shared shared;
+    shared.dev = dev.get();
+    shared.retired = &retired;
+    own::Textures table;
+    REQUIRE(table.init(shared));
+    own::Context c;
+    static VkDescriptorImageInfo gap;
+    gap = table.gap();
+    c.texture = [](uint64_t) { return own::Picture{gap.imageView, gap.sampler}; };
+    c.number = 1;
+    table.prepare(c);
+    CHECK(table.finish(c));   // one write, for the buffer
+    const auto ask = [&] {
+        ++c.number;
+        table.prepare(c);
+        CHECK(table.texture(c, 1));
+        CHECK(table.texture(c, 2));
+    };
+    ask();
+    bool threw = false;
+    test::t_until_no_memory = 1;   // room for the images, then none for the writes
+    try {
+        (void)table.finish(c);
+    } catch (const std::bad_alloc&) {
+        threw = true;
+    }
+    test::t_until_no_memory = -1;
+    CHECK(threw);
+    static PFN_vkUpdateDescriptorSets update;
+    static uint32_t written;
+    update = std::exchange(vkUpdateDescriptorSets, +[](VkDevice d, uint32_t n, const VkWriteDescriptorSet* w, uint32_t m, const VkCopyDescriptorSet* copies) {
+        written += n;
+        update(d, n, w, m, copies);
+    });
+    for (uint32_t expected : {2u, 0u}) {
+        ask();
+        written = 0;
+        CHECK(table.finish(c));
+        CHECK_EQ(written, expected);
+    }
+    vkUpdateDescriptorSets = update;
+    table.shutdown(shared);
+    retired.all(*dev);
+    CHECK_EQ(dev->validation_stats().errors, 0u);
 }
 
 // The values that go into a linear target, and into the HDR one.
@@ -3709,6 +3810,29 @@ NXTEST(a_spent_upload_budget_in_our_scene) {
     CHECK(r.did.textures_waiting > 0 && !r.did.textures);
     REQUIRE(r.frame(first, {}));
     CHECK(!r.did.textures_waiting && r.did.textures > 0);
+}
+
+NXTEST(a_retained_handle_cannot_recreate_a_released_image) {
+    Only r;
+    REQUIRE(r.begin());
+    for (bool cached : {false, true}) {
+        auto tex = r.app.make_texture_2d(NVN_FORMAT_RGBA8, 16, 16);
+        REQUIRE(tex);
+        auto t = nvn::be::Ref<nvn::be::Texture>::share(nvn::be::host_of<nvn::be::Texture>(tex->obj.get()));
+        REQUIRE(t);
+        const auto handle = (r.app.texture_handle(tex->id, r.app.make_nearest_sampler()) & 0xffffffffu) |
+                            uint64_t{own::texture_tag(reinterpret_cast<uint64_t>(t.get()))} << 32;
+        const auto scene = r.scene(2 * kW, 2 * kH, handle);
+        if (cached) {
+            REQUIRE(r.frame(scene, {}));
+            REQUIRE(r.frame(scene, {}));
+            CHECK(r.did.textures_known > 0);
+        }
+        r.app.api.nvnTextureFinalize(tex->obj.get());
+        REQUIRE(r.frame(scene, {}));
+        CHECK(r.did.textures_asked > 0);
+        nvn::be::gpu::run_on_render_thread([&] { CHECK(t->released && !t->gpu); });
+    }
 }
 
 NXTEST(a_coherent_texture_rewritten_every_picture) {

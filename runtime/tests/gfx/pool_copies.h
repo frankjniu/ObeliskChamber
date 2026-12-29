@@ -29,38 +29,52 @@ inline VKAPI_ATTR VkResult VKAPI_CALL refusing_end(VkCommandBuffer cb) {
     return g_refuse.compare_exchange_strong(refuse, VK_NULL_HANDLE) ? VK_ERROR_OUT_OF_HOST_MEMORY : r;
 }
 
-enum class How { Kept, Thrown, NotEnded };
+// The queue refuses a submission with the last command buffer that a test names here, or with at least so many of them. Not for want of memory, which would get
+// it a second try.
+inline PFN_vkQueueSubmit2 g_submit;
+inline std::atomic<uint32_t> g_refuse_from{0};
+inline VKAPI_ATTR VkResult VKAPI_CALL refusing_submit(VkQueue q, uint32_t n, const VkSubmitInfo2* s, VkFence f) {
+    const uint32_t count = n ? s->commandBufferInfoCount : 0;
+    VkCommandBuffer refuse = count ? s->pCommandBufferInfos[count - 1].commandBuffer : VK_NULL_HANDLE;
+    if (refuse && g_refuse.compare_exchange_strong(refuse, VK_NULL_HANDLE)) return VK_ERROR_UNKNOWN;
+    uint32_t from = g_refuse_from;
+    if (from && count >= from && g_refuse_from.compare_exchange_strong(from, 0)) return VK_ERROR_UNKNOWN;
+    return g_submit(q, n, s, f);
+}
+
+enum class How { Kept, Thrown, NotEnded, Refused };
 
 struct Memory {
     nvnapp::App app;
     NVNmemoryPool pool{};
     gfx::Buffer out;
     uint8_t* base = nullptr;
-    bool make() {
-        config_set("nvn", "pool_mirror_mb", "64");      // on a card with little memory as well
+    bool make(uint64_t size = 1ull << 20, const char* mirror_mb = "64") {
+        config_set("nvn", "pool_mirror_mb", mirror_mb);      // on a card with little memory as well
         config_set("nvn", "mirror_new_per_present", "0");       // and on a PC with little: nothing is shown here, so there is no next picture
         config_set("nvn", "mirror_chunks_per_present", "0");
         // The writes to it are only seen in the game's own heap. That has a fixed address: before the device, whose driver could put something there.
         mem::shutdown();
-        constexpr uint64_t size = 1ull << 20;
-        if (!mem::init() || !mem::heap_create(64ull << 20) || !mem::heap_commit(0, size)) return false;
+        if (!mem::init() || !mem::heap_create(std::max<uint64_t>(64ull << 20, size)) || !mem::heap_commit(0, size)) return false;
         nvnapp::App::Opts o;
         o.width = o.height = 64;
         if (!app.init(o)) return false;
         base = reinterpret_cast<uint8_t*>(mem::kHeapBase);
         std::memset(base, 0, size);
+        return make_pool(size) && app.dev->create_buffer(kBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, gfx::MemoryUse::Readback, &out, "test") == VK_SUCCESS;
+    }
+    bool make_pool(uint64_t size) {
         NVNmemoryPoolBuilder b;
         app.api.nvnMemoryPoolBuilderSetDevice(&b, app.device.get());
         app.api.nvnMemoryPoolBuilderSetDefaults(&b);
         app.api.nvnMemoryPoolBuilderSetStorage(&b, base, size);
         app.api.nvnMemoryPoolBuilderSetFlags(&b, NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED);
-        return app.api.nvnMemoryPoolInitialize(&pool, &b) &&
-               app.dev->create_buffer(kBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, gfx::MemoryUse::Readback, &out, "test") == VK_SUCCESS;
+        return app.api.nvnMemoryPoolInitialize(&pool, &b);
     }
-    void close() {
+    void close(bool finalized = false) {
         app.finish();
         if (out) app.dev->destroy_buffer(out);
-        app.api.nvnMemoryPoolFinalize(&pool);
+        if (!finalized) app.api.nvnMemoryPoolFinalize(&pool);
         const auto v = app.validation();
         if (!v.first_error.empty()) std::printf("      first error: %s\n", v.first_error.c_str());
         CHECK_EQ(v.errors, 0ull);
@@ -68,7 +82,7 @@ struct Memory {
         app.shutdown();
         mem::shutdown();
     }
-    // One submission as the replay makes it. Thrown: before the end of its recording, NotEnded: after it.
+    // One submission as the replay makes it. Thrown: before the end of its recording, NotEnded: after it, Refused: by the queue.
     void submit(How how, const std::function<void(Frame&)>& record) {
         gpu::run_frame_sync([&](Frame& f) {
             gpu::mirror_begin_submit(f, true);
@@ -80,7 +94,16 @@ struct Memory {
                 g_end = vkEndCommandBuffer;             // before the exchange: another thread may call it at once
                 vkEndCommandBuffer = refusing_end;
             }
+            if (how == How::Refused) {
+                g_refuse = f.cb;
+                g_submit = vkQueueSubmit2;
+                vkQueueSubmit2 = refusing_submit;
+            }
         });
+        if (how == How::Refused) {
+            CHECK(!g_refuse.load());
+            vkQueueSubmit2 = g_submit;
+        }
         if (how == How::NotEnded) {
             CHECK(!g_refuse.load());
             vkEndCommandBuffer = g_end;

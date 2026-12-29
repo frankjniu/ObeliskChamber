@@ -61,7 +61,7 @@ struct PoolChunk {
     bool tried = false;               // import attempted
     bool failed = false;
     PoolGpu* owner = nullptr;         // copy fallback: the pool, for the retried import (pool_copy_begin)
-    uint32_t retry_at = 0;            // copy fallback: present count at which the real import is tried again
+    uint32_t retry_at = 0;            // copy fallback: present count at which the real import is tried again. Neither worked: both are, when it is next asked for
     uint32_t retry_wait = 0;          // ... and the presents to wait after that one fails (doubles)
 };
 
@@ -168,6 +168,7 @@ std::atomic<bool> g_copy_touched{false};   // the submission being recorded uses
 // import failed under memory pressure, which may be gone a minute later).
 constexpr uint32_t kImportRetryPresents = 600;
 constexpr uint32_t kImportRetryMax = kImportRetryPresents * 16;
+constexpr uint32_t kUnusableRetryPresents = 60;   // with no copy buffer either, what is drawn from it is missing: sooner, also up to kImportRetryMax
 // The memory of a pool at its own address may be taken away by the game: copied so that a page without access is an answer, not a crash.
 bool copy_guarded(void* to, const void* from, size_t n) {
     struct Job { void* to; const void* from; size_t n; } j{to, from, n};
@@ -324,7 +325,13 @@ bool import_range(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size, const c
     VkMemoryRequirements req{};
     vkGetBufferMemoryRequirements(dev.device(), c.buffer, &req);
     hp.memoryTypeBits &= req.memoryTypeBits;
-    if (!hp.memoryTypeBits || req.size > size) { c.failed = true; destroy_chunk(c); c.tried = c.failed = true; return false; }
+    if (!hp.memoryTypeBits || req.size > size) {
+        const uint32_t wait = c.retry_wait;                  // retry_unusable: the next pause is longer than this one
+        destroy_chunk(c);
+        c.tried = c.failed = true;
+        c.retry_wait = wait;
+        return false;
+    }
     uint32_t ty = 0;
     while (!(hp.memoryTypeBits & (1u << ty))) ++ty;
     VkImportMemoryHostPointerInfoEXT imp = {VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT};
@@ -463,27 +470,18 @@ PoolGpu* import_pool(MemoryPool* p) {
 
 bool copy_fallback(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size) {
     if (c.failed && !c.copy_tried) {
-        // The snapshot is allocated before the chunk is touched: out of memory leaves it as it was (failed, and not tried again).
-        std::vector<uint8_t> snap;
-        try {
-            snap.resize(static_cast<size_t>(size));
-        } catch (const std::bad_alloc&) {
+        const uint32_t wait = c.retry_wait ? std::min<uint32_t>(c.retry_wait * 2, kImportRetryMax) : kUnusableRetryPresents;
+        const auto later = [&] {
             c.copy_tried = true;
-            if (log_rate(g_log_fallback))
-                NXLOG_E(kTag, "pool import fallback: no memory for a %llu KiB snapshot: pool %p offset 0x%llx is not usable on the GPU",
-                        static_cast<unsigned long long>(size >> 10), static_cast<void*>(g->base), static_cast<unsigned long long>(off));
-            return false;
-        }
-        const bool own_address = !g->viewed && g_mirror_unviewed;
-        if (own_address && !copy_guarded(snap.data(), g->base + off, static_cast<size_t>(size))) {
+            c.retry_wait = wait;
+            c.retry_at = presents_now() + wait;
+        };
+        if (const uint64_t most = device().limits_ext().max_buffer_size; most && size > most) {   // that never works
             c.copy_tried = true;
-            if (log_rate(g_log_no_access))
-                NXLOG_W(kTag, "pool import fallback: the game took pages of pool %p away (offset 0x%llx, %llu KiB): it is not usable on the GPU",
-                        static_cast<void*>(g->base), static_cast<unsigned long long>(off), static_cast<unsigned long long>(size >> 10));
             return false;
         }
         destroy_chunk(c);
-        c.tried = c.copy_tried = true;
+        c.tried = c.copy_tried = c.failed = true;
         c.off = off;
         c.size = size;
         const VkBufferUsageFlags usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
@@ -491,10 +489,32 @@ bool copy_fallback(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size) {
             VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
             VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT |
             (device().features().transform_feedback ? VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT : 0u);
-        if (device().create_buffer(size, usage, gfx::MemoryUse::Readback, &c.copy, "pool import fallback") != VK_SUCCESS) {
-            c.failed = true;
+        gfx::Buffer copy;
+        if (device().create_buffer(size, usage, gfx::MemoryUse::Readback, &copy, "pool import fallback") != VK_SUCCESS) {
+            later();
             return false;
         }
+        std::vector<uint8_t> snap;       // after the buffer: it is filled with zeros, tens of MiB that a buffer refused again and again would waste
+        try {
+            snap.resize(static_cast<size_t>(size));
+        } catch (const std::bad_alloc&) {
+            device().destroy_buffer(copy);
+            later();
+            if (log_rate(g_log_fallback))
+                NXLOG_E(kTag, "pool import fallback: no memory for a %llu KiB snapshot: pool %p offset 0x%llx is not usable on the GPU, tried again in %u presents",
+                        static_cast<unsigned long long>(size >> 10), static_cast<void*>(g->base), static_cast<unsigned long long>(off), wait);
+            return false;
+        }
+        const bool own_address = !g->viewed && g_mirror_unviewed;
+        if (own_address && !copy_guarded(snap.data(), g->base + off, static_cast<size_t>(size))) {
+            device().destroy_buffer(copy);
+            if (log_rate(g_log_no_access))
+                NXLOG_W(kTag, "pool import fallback: the game took pages of pool %p away (offset 0x%llx, %llu KiB): it is not usable on the GPU",
+                        static_cast<void*>(g->base), static_cast<unsigned long long>(off), static_cast<unsigned long long>(size >> 10));
+            return false;
+        }
+        c.failed = false;
+        c.copy = copy;
         c.copy_used = true;
         g_copy_touched.store(true, std::memory_order_relaxed);
         c.buffer = c.copy.buffer;
@@ -536,10 +556,19 @@ void copy_touch(PoolChunk& c) {
     g_copy_touched.store(true, std::memory_order_relaxed);
 }
 
+// Neither the import nor a copy buffer worked, and the pause since then is over: as if it had not been tried. No submission uses it. Render thread.
+void retry_unusable(PoolChunk& c) {
+    if (!c.failed || !c.copy_tried || !c.retry_at || static_cast<int32_t>(presents_now() - c.retry_at) < 0) return;
+    const uint32_t wait = c.retry_wait;
+    destroy_chunk(c);
+    c.retry_wait = wait;
+}
+
 // Chunk k of g, imported now if it was not tried yet (render thread). Null when it cannot be imported.
 PoolChunk* pool_chunk(PoolGpu* g, uint64_t k) {
     if (k >= g->chunks.size()) return nullptr;
     PoolChunk& c = g->chunks[static_cast<size_t>(k)];
+    if (c.failed) retry_unusable(c);
     if (!c.tried) {
         const uint64_t off = k * g->stride;
         import_range(g, c, off, std::min<uint64_t>(g->clen, g->size - off), "chunk", static_cast<size_t>(k), g->chunks.size());
@@ -553,9 +582,14 @@ PoolChunk* pool_chunk(PoolGpu* g, uint64_t k) {
 PoolChunk* pool_span(PoolGpu* g, uint64_t off, uint64_t size) {
     for (PoolChunk& s : g->spans)
         if (off >= s.off && off + size <= s.off + s.size) {
+            if (s.failed) {
+                const uint64_t at = s.off, bytes = s.size;
+                retry_unusable(s);
+                if (!s.tried && !import_range(g, s, at, bytes, "span", 0, 1)) copy_fallback(g, s, at, bytes);
+            }
             copy_touch(s);
             return s.failed || !s.buffer ? nullptr : &s;
-        }   // a failed span is not tried again
+        }
     const uint64_t s0 = off / g->stride * g->stride;
     const uint64_t s1 = std::min<uint64_t>((off + size + g->stride - 1) / g->stride * g->stride, g->size);
     const uint64_t maxb = device().limits_ext().max_buffer_size;
@@ -773,6 +807,7 @@ void retry_imports() {
     for (PoolChunk* c : due) {
         // a compute result waiting to be copied back into this buffer (out_add) keeps it until the entry is gone
         if (out_uses_buffer(c->copy.buffer)) { c->retry_at = now + 60; continue; }
+        auto old = std::make_unique<PoolChunk>();     // before anything is changed: there may be no memory for it
         PoolChunk fresh;
         if (!import_range(c->owner, fresh, c->off, c->size, "retry", 0, 1)) {
             destroy_chunk(fresh);
@@ -787,9 +822,9 @@ void retry_imports() {
         }
         NXLOG_I(kTag, "pool %p: offset 0x%llx, %llu KiB imported on a retry: its copy buffer is dropped", static_cast<void*>(c->owner->base),
                 static_cast<unsigned long long>(c->off), static_cast<unsigned long long>(c->size >> 10));
-        auto* old = new PoolChunk(std::move(*c));
+        *old = std::move(*c);
         *c = std::move(fresh);
-        defer_destroy([old] { destroy_chunk(*old); delete old; });
+        defer_destroy([o = old.release()] { destroy_chunk(*o); delete o; });
     }
 }
 }  // namespace
@@ -801,7 +836,10 @@ void pool_copy_begin() {
         std::lock_guard<std::mutex> lock(g_copies_mu);
         for (PoolChunk* c : g_copies) c->copy_used = false;
     }
-    retry_imports();
+    try {
+        retry_imports();
+    } catch (const std::bad_alloc&) {   // they stay on their copy buffers. The submission that begins here must still be made: threads may wait for it
+    }
 }
 void pool_copy_end() {
     if (!pool_copy_pending()) return;
@@ -914,6 +952,8 @@ void pool_shutdown() {
 
 uint64_t pool_imports() { return counters().pools_imported.load(); }
 
+void mirror_detach(Mirror* m);
+
 void pool_gpu_destroy(PoolGpu* p) {
     if (!p) return;
     bool was_live = false;
@@ -932,6 +972,18 @@ void pool_gpu_destroy(PoolGpu* p) {
         changing_done(reinterpret_cast<uint64_t>(p->base), p->size);
     }
     delete p;
+}
+
+// The submissions made before the pool was given up are done. True: later ones may have copies for its device-local copy (pages that draws still wanted, results
+// that went back). It gets no more from here on, so the pool can go after the ones recorded so far. Render thread.
+bool pool_gpu_retire(PoolGpu* p) {
+    {
+        std::lock_guard<std::mutex> lk(g_live_mu);
+        if (!p || !g_live.count(p)) return false;
+    }
+    if (!p->mirror) return false;
+    mirror_detach(p->mirror);
+    return true;
 }
 
 // ---- pages the game takes away under a pool -----------------------------------------------------------------------------
@@ -1048,6 +1100,8 @@ struct Mirror {
     // compute out (below): pages where a compute result in the copy is newer than the pool, and pages the CPU has read compute results
     // from (any thread sets them; atomics)
     std::unique_ptr<std::atomic<uint64_t>[]> gpu_new, cpu_read;
+    std::vector<uint64_t> sent;         // bitmap: a held result had its copy-back recorded, and may still be in the list (render thread, note_gpu_write)
+    bool off = false;                   // not used in this submission: a part of the pool is on a copy buffer (mirror_begin_submit decides, for all who ask)
     std::atomic<uint32_t> cpu_faults{0};   // guard faults on held results of this pool (compute_out_fault_eager)
 };
 
@@ -1242,12 +1296,18 @@ bool mirror_for_fast() {
     return on;
 }
 
+bool on_copy_buffer(const PoolGpu& pg) {
+    const auto has = [](const PoolChunk& c) { return c.copy.buffer != VK_NULL_HANDLE; };
+    return std::any_of(pg.chunks.begin(), pg.chunks.end(), has) || std::any_of(pg.spans.begin(), pg.spans.end(), has);
+}
+
+// The pool's copy, if it may be used now. One answer for a whole submission: a part of the pool that ends up on a copy buffer in the middle of it must not
+// send a draw to the pool for a result that was left in the copy because the draw reads it there.
+Mirror* mirror_in_use(const PoolGpu* pg) { return pg->mirror && !pg->mirror->off ? pg->mirror : nullptr; }
+
 Mirror* mirror_for(PoolGpu* pg, MemoryPool* mp) {
-    if (!mirror_for_fast() || g_have_copies.load(std::memory_order_relaxed)) {
-        for (const PoolChunk& c : pg->chunks) if (c.copy.buffer) return nullptr;
-        for (const PoolChunk& c : pg->spans) if (c.copy.buffer) return nullptr;
-    }
-    if (pg->mirror || pg->mirror_tried) return pg->mirror;
+    if (pg->mirror || pg->mirror_tried) return mirror_in_use(pg);
+    if ((!mirror_for_fast() || g_have_copies.load(std::memory_order_relaxed)) && on_copy_buffer(*pg)) return nullptr;
     if (!mp || mp->is_virtual || mp->is_shader_code || mp->dead.load() || pg->failed) { pg->mirror_tried = true; return nullptr; }
     // Tracked copies change the protection of the CPU's view of the pages. With [nvn] pool_view = false the GPU import is that same view;
     // that combination is not tried: no copy, unless [nvn] mirror_unviewed is in use (not on Windows).
@@ -1274,6 +1334,7 @@ Mirror* mirror_for(PoolGpu* pg, MemoryPool* mp) {
     const size_t words = static_cast<size_t>((m->npages + 63) / 64);
     m->want.assign(words, 0);
     m->gpu_inv.assign(words, 0);
+    m->sent.assign(words, 0);
     m->tv.assign(words, 0);
     m->sig.assign(static_cast<size_t>(m->npages), 0);
     m->copied_at.assign(static_cast<size_t>(m->npages), 0);
@@ -1826,7 +1887,7 @@ void mirror_span_written(uint64_t gpu_address, uint64_t size) {
     PoolGpu* pg = nullptr;
     uint64_t poff = 0;
     const BufRef out = resolve_in_pool(gpu_address, size, &mp, &pg, &poff);
-    if (!out.ok || !pg || !pg->mirror) return;
+    if (!out.ok || !pg || !mirror_in_use(pg)) return;
     Mirror& m = *pg->mirror;
     const uint64_t first = (poff + kPageBytes - 1) / kPageBytes, end = (poff + size) / kPageBytes;   // pages wholly inside
     if (first >= end || end > m.npages) return;
@@ -1846,7 +1907,7 @@ bool mirror_range_hot(uint64_t gpu_address, uint64_t size) {
     PoolGpu* pg = nullptr;
     uint64_t poff = 0;
     const BufRef out = resolve_in_pool(gpu_address, size, &mp, &pg, &poff);
-    if (!out.ok || !pg || !pg->mirror) return false;
+    if (!out.ok || !pg || !mirror_in_use(pg)) return false;
     Mirror& m = *pg->mirror;
     const uint64_t first = poff / kPageBytes, last = (poff + size - 1) / kPageBytes;
     if (last >= m.npages) return false;
@@ -1866,7 +1927,7 @@ bool mirror_fill(VkCommandBuffer cb, uint64_t gpu_address, uint64_t size, uint64
     PoolGpu* pg = nullptr;
     uint64_t poff = 0;
     const BufRef out = resolve_in_pool(gpu_address, size, &mp, &pg, &poff);
-    if (!out.ok || !pg || !pg->mirror) { w = kFillNoMirror; return false; }
+    if (!out.ok || !pg || !mirror_in_use(pg)) { w = kFillNoMirror; return false; }
     Mirror& m = *pg->mirror;
     const uint64_t first = poff / kPageBytes, last = (poff + size - 1) / kPageBytes;
     const uint64_t chunk_pages = kChunkBytes / kPageBytes;
@@ -1918,7 +1979,9 @@ bool mirror_fill(VkCommandBuffer cb, uint64_t gpu_address, uint64_t size, uint64
     return done;
 }
 
-bool note_gpu_write(uint64_t gpu_address, uint64_t size, int use) {
+void out_overwritten(Mirror& m, uint64_t first, uint64_t last);
+
+bool note_gpu_write(uint64_t gpu_address, uint64_t size, int use, bool in_copy) {
     if (g_mirrors.empty() || !size) return false;
     const PoolHit hit = pool_lookup(gpu_address);
     if (!hit.pool || !hit.pool->gpu || !hit.pool->gpu->mirror) return false;
@@ -1934,15 +1997,19 @@ bool note_gpu_write(uint64_t gpu_address, uint64_t size, int use) {
     mem::ww::invalidate(m.ww, first, last - first + 1);
     const bool lean = mirror_lean_on();
     if (!lean) for (uint64_t p = first; p <= last; ++p) bit_put(m.gpu_inv, p, true);
+    uint64_t sent = 0;
     for (uint64_t p = first; p <= last;) {
         const uint64_t lo = p & 63, hi = std::min<uint64_t>(64, lo + (last + 1 - p));
         const uint64_t mask = (hi - lo == 64) ? ~uint64_t{0} : (((uint64_t{1} << (hi - lo)) - 1) << lo);
         if (lean) m.gpu_inv[static_cast<size_t>(p >> 6)] |= mask;
         m.want[static_cast<size_t>(p >> 6)] &= ~mask;
         m.tv[static_cast<size_t>(p >> 6)] &= ~mask;
+        sent |= m.sent[static_cast<size_t>(p >> 6)] & mask;
         p += hi - lo;
     }
-    return stale;
+    if (!sent || in_copy) return stale;
+    out_overwritten(m, first, last);
+    return true;                      // a draw may have bound the copy for the result
 }
 
 void mirror_begin_submit(Frame& f, bool on) {
@@ -1965,6 +2032,16 @@ void mirror_begin_submit(Frame& f, bool on) {
             for (uint32_t p : mp0->tv_list) bit_put(mp0->tv, p, false);
             mp0->tv_list.clear();
         }
+    static bool some_off = false;
+    if (some_off || g_have_copies.load(std::memory_order_relaxed)) {
+        some_off = false;
+        for (Mirror* m : g_mirrors) {
+            const bool was = m->off;
+            m->off = on_copy_buffer(*m->pg);
+            some_off |= m->off;
+            if (m->off && !was) out_flush(f.cb, reinterpret_cast<uint64_t>(m->pg->base), m->pool_bytes, kOutMirrorOff);   // everyone reads the pool from here on
+        }
+    }
     uint64_t budget = kCopyBudget;
     bool barrier_done = false;
     if (g_mirror_unviewed || g_stretch_max) {
@@ -1979,6 +2056,7 @@ void mirror_begin_submit(Frame& f, bool on) {
             m.tv_list.clear();
         }
         absorb_writes(m, now);
+        if (m.off) continue;
         if (hot_copy_on() && !m.sig_pages.empty()) {
             // hot pages that earlier submissions at this position of the frame read from host memory: a snapshot copy for this submission
             const uint8_t sb = static_cast<uint8_t>(1u << std::min<uint32_t>(g_sub_idx, 7));
@@ -2103,13 +2181,19 @@ void mirror_begin_submit(Frame& f, bool on) {
     }
 }
 
+// No submission records anything for this copy any more. Once more changes nothing.
+void mirror_detach(Mirror* m) {
+    out_unregister(m);
+    g_mirrors.erase(std::remove(g_mirrors.begin(), g_mirrors.end(), m), g_mirrors.end());
+    if (m->ww) mem::ww::region_destroy(m->ww);
+    m->ww = nullptr;
+}
+
 void mirror_destroy(PoolGpu* p) {
     Mirror* m = p->mirror;
     if (!m) return;
     p->mirror = nullptr;
-    out_unregister(m);
-    g_mirrors.erase(std::remove(g_mirrors.begin(), g_mirrors.end(), m), g_mirrors.end());
-    if (m->ww) mem::ww::region_destroy(m->ww);
+    mirror_detach(m);
     for (gfx::Buffer& c : m->chunks)
         if (c.buffer) {
             forget_buffer_views(c.buffer);     // compute texel buffers bound to the copy
@@ -2144,11 +2228,14 @@ struct OutEntry {
     bool guarded = false;               // its pages are guarded
     uint64_t serial = 0;                // the submission whose result the copy holds (0: only the one being recorded)
     uint64_t flushed = 0;               // a copy-back is recorded in this submission: the guard goes when it completes
+    bool over = false;                  // ... and a later command writes some of its pages in the pool: the copy is behind there
     // What pool_settle needs when commands are dropped: the stretches of commands (g_part) that wrote the result last and that copy it back, and
     // for the one that wrote it whether an earlier result was in the copy then, and whose copy-back the guard waited for.
     uint32_t wrote_in = 0, flushed_in = 0;
     bool had = false;
     uint64_t was_flushed = 0;
+    // What pool_never_ran needs: the submission whose result was in the copy, and only there, before the ones not handed over yet wrote it (0: none).
+    uint64_t before = 0;
 };
 
 std::mutex g_out_mu;                    // g_out, g_out_mirrors; never held while touching guest memory
@@ -2268,6 +2355,8 @@ void mark_flushed(OutEntry& e, uint64_t serial) {
     e.pending = false;
     e.flushed = serial;
     e.flushed_in = g_part;
+    e.over = false;
+    if (e.m) native_buffer::mark_read<true>({e.first, e.last}, e.m->sent);
 }
 
 void recompute_bounds() {
@@ -2325,6 +2414,18 @@ uint64_t page_size_kb(uint64_t bytes) { return bytes >> 10; }
 
 }  // namespace
 
+// A command writes these pages in the pool, where results were copied back to: from here on the copy is behind there, and is filled again before it is read.
+// The guard stays for the CPU until the copy-back has run.
+void out_overwritten(Mirror& m, uint64_t first, uint64_t last) {
+    std::lock_guard<std::mutex> lk(g_out_mu);
+    for (OutEntry& e : g_out) {
+        if (e.m != &m || !e.flushed || e.pending || e.last < first || e.first > last) continue;
+        e.over = true;
+        bits_set(m.gpu_new.get(), std::max(e.first, first), std::min(e.last, last), false);
+    }
+    for (uint64_t p = first; p <= last; ++p) bit_put(m.sent, p, false);
+}
+
 bool out_lazy() {
     static const bool on = config_get_bool("nvn", "compute_out_lazy", true);
     return on;
@@ -2365,8 +2466,10 @@ bool out_add(uint64_t addr, VkDeviceSize size, VkBuffer mbuf, VkDeviceSize moff,
             e.had = !e.flushed || e.pending || e.flushed_in == g_part;
             e.was_flushed = e.flushed;
             e.wrote_in = g_part;
+            if (const uint64_t got = handed_over(); e.serial <= got) e.before = !e.flushed || e.flushed > got ? e.serial : 0;
         }
         e.pending = true;
+        e.over = false;
         e.mbuf = mbuf; e.moff = moff; e.hbuf = host.buffer; e.hoff = host.offset;
         if (m) bits_set(m->gpu_new.get(), e.first, e.last, true);        // a copy-back recorded earlier in this submission cleared them
         return true;
@@ -2405,6 +2508,7 @@ bool out_exact(uint64_t addr, VkDeviceSize size, VkBuffer* buf, VkDeviceSize* of
     std::lock_guard<std::mutex> lk(g_out_mu);
     for (const OutEntry& e : g_out)
         if (e.addr == addr && e.size == size && e.mbuf) {
+            if (e.over || (e.m && e.m->off)) return false;
             // a copy-back recorded in this submission (flushed) leaves the copy as current as the pool: still the right place
             *buf = e.mbuf;
             *off = e.moff;
@@ -2525,7 +2629,7 @@ bool out_servable(uint64_t addr, uint64_t size) {
     PoolGpu* pg = nullptr;
     uint64_t poff = 0;
     const BufRef r = resolve_in_pool(addr, size, &mp, &pg, &poff);
-    if (!r.ok || !pg || !pg->mirror) return false;
+    if (!r.ok || !pg || !mirror_in_use(pg)) return false;
     const Mirror& m = *pg->mirror;
     const uint64_t first = poff / kPageBytes, last = (poff + size - 1) / kPageBytes;
     const uint64_t chunk_pages = kChunkBytes / kPageBytes;
@@ -2586,11 +2690,14 @@ void out_end_submit(VkCommandBuffer cb, uint64_t serial) {
         std::lock_guard<std::mutex> lk(g_out_mu);
         const OutChanged changed;
         std::vector<size_t> eager, gone;
+        const uint64_t got = handed_over();
         for (size_t i = 0; i < g_out.size(); ++i) {
             OutEntry& e = g_out[i];
             if (!e.pending) continue;
+            if (e.had && e.serial && e.serial <= got) e.before = e.serial;   // the queue may have taken that one while this one was recorded
             // Never in a pool at its own address: its pages would have to be without access for the program.
-            bool hold = out_lazy() && e.m && e.m->ww && e.m->pg->viewed && g_out_hold;
+            // Nor in one of which a part got a buffer of its own in this submission: what goes to that part must be there by the submission's end.
+            bool hold = out_lazy() && e.m && e.m->ww && e.m->pg->viewed && g_out_hold && !(g_have_copies.load(std::memory_order_relaxed) && on_copy_buffer(*e.m->pg));
             if (hold && bits_any(e.m->cpu_read.get(), e.first, e.last)) { hold = false; g_on_eager_read.fetch_add(1, std::memory_order_relaxed); }
             else if (hold && out_fault_eager() && e.size <= kEagerSmall && e.m->cpu_faults.load(std::memory_order_relaxed) >= kEagerFaults) {
                 hold = false;
@@ -2641,6 +2748,7 @@ static void take_back() noexcept try {
         if (made ? e.had : e.flushed && !e.pending && e.flushed_in == g_part) {
             if (e.flushed && !e.pending) { ++g_out_gen; out_grew(e.addr, e.size); }
             e.flushed = 0;
+            e.over = false;
             e.pending = !e.guarded;                          // from a part that ran: held at the next submission's end
             if (e.m) bits_set(e.m->gpu_new.get(), e.first, e.last, true);
         } else if (made) {
@@ -2674,6 +2782,39 @@ void pool_settle(bool dropped) noexcept {
     ++g_part;
 }
 
+// All copied pages are taken: a batch may reach back over a present, and a page too many is only copied once more.
+void pool_never_ran(uint64_t first, uint64_t last) noexcept try {
+    for (Mirror* m : g_mirrors) {
+        mem::ww::invalidate(m->ww, 0, m->npages);
+        std::fill(m->copied_at.begin(), m->copied_at.end(), 0u);
+    }
+    const auto refused = [&](uint64_t serial) { return serial >= first && serial <= last; };
+    std::lock_guard<std::mutex> lk(g_out_mu);
+    const OutChanged changed;
+    std::vector<size_t> gone;
+    gone.reserve(g_out.size());
+    for (size_t i = 0; i < g_out.size(); ++i) {
+        OutEntry& e = g_out[i];
+        const bool lost = refused(e.serial), stays = refused(e.flushed) || refused(e.was_flushed);
+        if (refused(e.was_flushed)) e.was_flushed = 0;
+        if (refused(e.flushed)) {                            // it is still in the copy
+            e.flushed = 0;
+            e.over = false;
+            ++g_out_gen;
+            out_grew(e.addr, e.size);
+            if (e.m) bits_set(e.m->gpu_new.get(), e.first, e.last, true);
+        }
+        if (lost) e.serial = e.before;                       // the copy holds what it held before them
+        if (e.serial && stays) e.had = true;                 // and the commands being recorded, which wrote it anew, counted on the pool to get it
+        if (!lost || e.serial) continue;
+        e.had = false;
+        if (!e.pending) gone.push_back(i);                   // else the commands being recorded wrote it, which are dropped next
+    }
+    remove_entries(gone);
+} catch (const std::exception& e) {
+    NXLOG_E(kTag, "buffers of refused submissions may stay without their content: %s", e.what());
+}
+
 void out_retire() {
     if (!out_any()) return;
     const uint64_t done = poll_completed();
@@ -2686,13 +2827,15 @@ void out_retire() {
             OutEntry& e = g_out[i];
             if (!e.flushed || e.pending || e.flushed > done) continue;
             e.guarded = false;
-            rearm.emplace_back(e.addr, e.size);
+            if (!e.over) rearm.emplace_back(e.addr, e.size);
             gone.push_back(i);
         }
         remove_entries(gone);
     }
     for (const auto& r : rearm) mirror_span_written(r.first, r.second);
 }
+
+constexpr int kFetchTries = 4;
 
 void out_fetch(uint64_t addr, uint64_t size, bool by_fault) {
     if (!size || (!by_fault && !out_lazy())) return;
@@ -2752,7 +2895,15 @@ void out_fetch(uint64_t addr, uint64_t size, bool by_fault) {
             continue;
         }
         uint64_t bytes = 0;
-        if (!copy.empty()) device().submit_once([&](VkCommandBuffer cb) { bytes = record_copies(cb, copy); });
+        // Refused, mostly for want of memory: the copy alone has the results still. They stay out then, for the GPU to read them there. Not when the CPU
+        // is at the page already: it goes on without them, and what it writes there must not be replaced by them later.
+        for (int tries = 1; !copy.empty() && !device().submit_once([&](VkCommandBuffer cb) { bytes = record_copies(cb, copy); }); ++tries) {
+            if (tries == kFetchTries) {
+                if (by_fault) break;
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
         (by_fault ? g_ob_fault : g_ob_inval).fetch_add(bytes, std::memory_order_relaxed);
         (by_fault ? g_on_fault : g_on_inval).fetch_add(1, std::memory_order_relaxed);
         std::vector<size_t> gone;

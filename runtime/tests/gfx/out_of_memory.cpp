@@ -6,9 +6,15 @@
 #include <new>
 
 constinit thread_local int nxrt::test::t_until_no_memory = -1;
+constinit thread_local size_t nxrt::test::t_too_much = SIZE_MAX;
+constinit thread_local int nxrt::test::t_refused = 0;
 
 void* operator new(size_t bytes) {
     if (nxrt::test::t_until_no_memory >= 0 && !nxrt::test::t_until_no_memory--) throw std::bad_alloc();
+    if (bytes >= nxrt::test::t_too_much) {
+        ++nxrt::test::t_refused;
+        throw std::bad_alloc();
+    }
     if (void* p = std::malloc(bytes ? bytes : 1)) return p;
     throw std::bad_alloc();
 }

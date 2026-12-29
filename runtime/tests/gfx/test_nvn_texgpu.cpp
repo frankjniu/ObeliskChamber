@@ -29,6 +29,7 @@
 #include "nvn_format.h"
 #include "nvn_gpu.h"
 #include "nvn_gpu_internal.h"
+#include "nvn_residency.h"
 #include "nvn_texdata.h"
 #include "nvn_texprep.h"
 #include "nvn_texture_layout.h"
@@ -43,6 +44,14 @@ NXTEST_GROUP(gfx_nvn_texgpu)
 namespace nxrt::nvn::be::gpu {
 // Frees the samplers, dummy views and dummy images (defined in nvn_gpu_texture.cpp). Render thread, no texture alive.
 void tex_shutdown();
+void tex_refuse_move_lists_for_test(Texture* t, Frame& f);
+bool tex_defrag_refusal_for_test();
+void tex_refuse_restore_prep_for_test(Texture* t);
+void tex_refuse_staging_for_test(Texture* t);
+void pool_descriptor_view_for_test(void (*write)());
+bool pool_alias_check_for_test(TexturePool* pool);
+VkImageView pool_slot_for_test(TexturePool* pool, bool* pending);
+bool tex_queue_restore_for_test(Texture* t, Frame& f, uint32_t seen_after, bool over_budget = false);
 }  // namespace nxrt::nvn::be::gpu
 
 using namespace nxrt;
@@ -185,6 +194,8 @@ struct Rig {
 bool bring_up(Rig& r) {
     no_cache();
     config_set("gfx", "texture_detail", "full");   // the tests read every level back: "auto" leaves the largest out on a card under 9 GiB
+    // A driver without a card of its own (lavapipe) counts the whole PC's memory as used, so a busy PC would look like a full card.
+    config_set("gfx", "residency_pressure_pacing", "0");
     DeviceDesc dd;
     dd.validation = 1;
     dd.headless = 1;
@@ -1251,6 +1262,382 @@ NXTEST(shutdown_detaches_live_textures_from_freed_images) {
         teardown(r);
     }
     be::texture_registry_remove(a.t.get());
+}
+
+NXTEST(defrag_returns_every_pin_if_its_lists_cannot_be_prepared) {
+    CHECK(gpu::tex_defrag_refusal_for_test());
+}
+
+NXTEST(failed_move_lists_leave_the_sampled_image_untouched) {
+    Rig r;
+    REQUIRE(bring_up(r));
+    {
+        Tex a;
+        REQUIRE(make_tex(a, info(NVN_TEXTURE_TARGET_2D, 512, 512, 1, 3, NVN_FORMAT_RGBA8)));
+        Texture* t = a.t.get();
+        gpu::run_frame_sync([&](Frame& f) {
+            gpu::tex_ensure_current(t, f);
+            const auto view = gpu::tex_sampled_view(t, ViewRequest{});
+            const auto image = gpu::tex_image(t);
+            const auto layout = gpu::tex_layout(t);
+            try {
+                gpu::tex_refuse_move_lists_for_test(t, f);
+                CHECK(false);
+            } catch (const std::bad_alloc&) {}
+            CHECK(gpu::tex_layout(t) == layout && gpu::tex_image(t) == image);
+            CHECK(view && gpu::tex_sampled_view(t, ViewRequest{}) == view);
+            CHECK(gpu::tex_demote_for_test(t, f));
+        });
+    }
+    teardown(r);
+}
+
+NXTEST(failed_pool_descriptor_restores_use_stamps) {
+    for (bool nested : {false, true}) {
+        gpu::g_resid_pool_view = nested;
+        try {
+            gpu::pool_descriptor_view_for_test([] {
+                CHECK(gpu::g_resid_pool_view);
+                throw std::bad_alloc();
+            });
+            CHECK(false);
+        } catch (const std::bad_alloc&) {}
+        CHECK(gpu::g_resid_pool_view == nested);
+    }
+    gpu::g_resid_pool_view = false;
+}
+
+NXTEST(a_restore_throw_keeps_recording_and_pauses_the_next_attempt) {
+    Rig r;
+    REQUIRE(bring_up(r));
+    {
+        Tex a;
+        REQUIRE(make_tex(a, info(NVN_TEXTURE_TARGET_2D, 512, 512, 1, 3, NVN_FORMAT_RGBA8)));
+        Texture* t = a.t.get();
+        VkImage small = VK_NULL_HANDLE;
+        gpu::run_frame_sync([&](Frame& f) {
+            gpu::tex_ensure_current(t, f);
+            CHECK(gpu::tex_queue_restore_for_test(t, f, 1));
+            small = gpu::tex_image(t);
+            gpu::tex_refuse_restore_prep_for_test(t);
+        });
+        int recorded = 0;
+        for (int i = 0; i < 2; ++i) {
+            gpu::counters().presents.fetch_add(1);
+            gpu::run_frame_sync([&](Frame& f) {
+                // On a card with residency off the submission did not run its maintenance automatically.
+                if (!gpu::residency_on()) gpu::tex_residency_restore(f);
+                CHECK(small && gpu::tex_image(t) == small && gpu::tex_has_content(t));
+                ++recorded;
+            });
+        }
+        CHECK_EQ(recorded, 2);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1010));
+        gpu::run_frame_sync([&](Frame& f) {
+            gpu::tex_refuse_restore_prep_for_test(nullptr);
+            gpu::dynres_tick(0);
+            gpu::tex_residency_restore(f);
+            CHECK_EQ(gpu::tex_level_drop(t), 0u);
+        });
+    }
+    teardown(r);
+}
+
+NXTEST(a_staging_refusal_keeps_the_small_image_clean_and_its_aliases_wait) {
+    Rig r;
+    REQUIRE(bring_up(r));
+    {
+        Tex a, alias;
+        const auto b = info(NVN_TEXTURE_TARGET_2D, 512, 512, 1, 3, NVN_FORMAT_RGBA8);
+        REQUIRE(make_tex(a, b) && make_tex(alias, b));
+        Texture* t = a.t.get();
+        Texture* u = alias.t.get();
+        u->mem = t->mem;
+        be::texture_registry_add(t);
+        gpu::run_frame_sync([&](Frame& f) {
+            gpu::tex_ensure_current(t, f);
+            CHECK(gpu::tex_demote_for_test(t, f));
+            const auto image = gpu::tex_image(t);
+            gpu::tex_refuse_staging_for_test(t);
+            CHECK(!gpu::tex_promote_for_test(t, f));
+            CHECK(!t->cpu_dirty.load() && gpu::tex_image(t) == image);
+            t->cpu_dirty.store(true);
+            gpu::tex_refuse_staging_for_test(t);
+            gpu::tex_ensure_current(t, f);
+            CHECK(t->cpu_dirty.load() && gpu::tex_sample_retry_paused(t));
+            gpu::tex_transition(t, f, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            CHECK(!gpu::tex_sample_retry_paused(t));
+            gpu::tex_transition(t, f, gpu::tex_sampled_layout(t));
+            CHECK(gpu::tex_gpu(u) == t->gpu);
+            u->prep_gen.store(t->prep_gen.load() + 7);
+            u->cpu_dirty.store(true);
+            CHECK(gpu::tex_sample_retry_paused(u));
+            gpu::tex_ensure_current(u, f);
+            CHECK(u->cpu_dirty.load());
+            t->prep_gen.fetch_add(1);
+            CHECK(!gpu::tex_sample_retry_paused(t));
+            gpu::tex_ensure_current(t, f);
+            CHECK(!t->cpu_dirty.load());
+        });
+        be::texture_registry_remove(t);
+    }
+    teardown(r);
+}
+
+NXTEST(a_dropped_small_image_does_not_wait_for_an_upload_retry) {
+    Rig r;
+    REQUIRE(bring_up(r));
+    {
+        Tex a;
+        REQUIRE(make_tex(a, info(NVN_TEXTURE_TARGET_2D, 512, 512, 1, 3, NVN_FORMAT_RGBA8)));
+        Texture* t = a.t.get();
+        be::texture_registry_add(t);
+        gpu::run_frame_sync([&](Frame& f) {
+            gpu::tex_ensure_current(t, f);
+            CHECK(gpu::tex_demote_for_test(t, f));
+            t->cpu_dirty.store(true);
+            gpu::tex_refuse_staging_for_test(t);
+            gpu::tex_ensure_current(t, f);
+            CHECK(gpu::tex_sample_retry_paused(t));
+            throw std::runtime_error("drop the upload");
+        });
+        gpu::run_frame_sync([&](Frame& f) {
+            CHECK(!gpu::tex_has_content(t) && gpu::tex_wants_refill(t));
+            gpu::tex_ensure_current(t, f);
+            CHECK(gpu::tex_has_content(t) && !gpu::tex_wants_refill(t));
+        });
+        be::texture_registry_remove(t);
+    }
+    teardown(r);
+}
+
+NXTEST(failed_preparation_spends_the_restore_budget_for_this_present) {
+    Rig r;
+    REQUIRE(bring_up(r));
+    {
+        Tex a, other;
+        const auto b = info(NVN_TEXTURE_TARGET_2D, 512, 512, 1, 3, NVN_FORMAT_RGBA8);
+        REQUIRE(make_tex(a, b) && make_tex(other, b));
+        Texture* t = a.t.get();
+        gpu::run_frame_sync([&](Frame& f) {
+            gpu::tex_ensure_current(t, f);
+            gpu::tex_ensure_current(other.t.get(), f);
+            CHECK(gpu::tex_queue_restore_for_test(other.t.get(), f, 1));
+            CHECK(gpu::tex_queue_restore_for_test(t, f, 2, true));
+            t->storage_size = 0;
+            gpu::tex_residency_restore(f);
+            CHECK_EQ(gpu::tex_level_drop(t), 1u);
+            CHECK_EQ(gpu::tex_level_drop(other.t.get()), 1u);
+            t->storage_size = a.mem.size();
+        });
+        t->destroyed.store(true);
+        gpu::release_texture_gpu(t);
+        gpu::counters().presents.fetch_add(1);
+        gpu::run_frame_sync([&](Frame& f) {
+            gpu::tex_residency_restore(f);
+            CHECK_EQ(gpu::tex_level_drop(other.t.get()), 0u);
+        });
+    }
+    teardown(r);
+}
+
+NXTEST(failed_restore_keeps_the_small_image_until_a_retry_succeeds) {
+    Rig r;
+    REQUIRE(bring_up(r));
+    {
+        Tex a, other;
+        const auto b = info(NVN_TEXTURE_TARGET_2D, 512, 512, 1, 3, NVN_FORMAT_RGBA8);
+        REQUIRE(make_tex(a, b) && make_tex(other, b));
+        fill_random(a.lin, 33);
+        tile_into_storage(a);
+        Texture* t = a.t.get();
+        gpu::run_frame_sync([&](Frame& f) {
+            gpu::tex_ensure_current(t, f);
+            gpu::tex_ensure_current(other.t.get(), f);
+            CHECK(gpu::tex_queue_restore_for_test(other.t.get(), f, 1));
+            CHECK(gpu::tex_queue_restore_for_test(t, f, 2));
+            const auto image = gpu::tex_image(t);
+            const auto gen = gpu::tex_view_gen(t);
+            t->storage_size = 0;   // refuse preparation after the new image has been made
+            t->cpu_dirty.store(true);
+            gpu::tex_residency_restore(f);
+            CHECK(t->cpu_dirty.load());
+            gpu::tex_ensure_current(t, f);
+            CHECK(gpu::tex_image(t) == image && gpu::tex_view_gen(t) == gen);
+            CHECK(gpu::tex_has_content(t) && gpu::tex_level_drop(t) == 1);
+            CHECK_EQ(gpu::tex_level_drop(other.t.get()), 0u);
+            t->storage_size = a.mem.size();
+            gpu::tex_residency_restore(f);
+            gpu::tex_ensure_current(t, f);
+            CHECK(gpu::tex_image(t) == image && t->cpu_dirty.load());   // still in both retry intervals
+            t->prep_gen.fetch_add(1);
+            gpu::tex_ensure_current(t, f);
+            CHECK(!t->cpu_dirty.load() && gpu::tex_image(t) == image);
+        });
+        if (gpu::tex_level_drop(t) == 1) {
+            std::vector<uint8_t> got;
+            auto small = be::compute_texture_layout(info(NVN_TEXTURE_TARGET_2D, 256, 256, 1, 2, NVN_FORMAT_RGBA8));
+            CHECK(read_back(*r.dev, t, small, got));
+            CHECK(std::equal(got.begin(), got.end(), a.lin.begin() + a.L.layout.levels[1].linear_offset));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1010));   // restore backoff
+        gpu::run_frame_sync([&](Frame& f) {
+            gpu::dynres_tick(0);
+            gpu::tex_residency_restore(f);
+            CHECK_EQ(gpu::tex_level_drop(t), 0u);
+        });
+        if (!gpu::tex_level_drop(t)) {
+            std::vector<uint8_t> got;
+            CHECK(read_back(*r.dev, t, a.L, got));
+            CHECK(first_diff(got, a.lin) < 0);
+        }
+    }
+    teardown(r);
+}
+
+NXTEST(a_released_slot_picks_up_a_depth_image_after_its_first_draw) {
+    Rig r;
+    REQUIRE(bring_up(r));
+    {
+        const auto b = info(NVN_TEXTURE_TARGET_2D, 32, 32, 1, 1, NVN_FORMAT_DEPTH32F);
+        Tex stale, live;
+        REQUIRE(make_tex(stale, b) && make_tex(live, b));
+        be::TexturePool pool;
+        pool.entries.resize(1);
+        pool.entries[0].used = true;
+        pool.entries[0].tex = stale.t;
+        stale.t->destroyed.store(true);
+        gpu::release_texture_gpu(stale.t.get());
+        Texture* owner = live.t.get();
+        owner->mem = stale.mem.data();
+        be::texture_registry_add(owner);
+        gpu::run_frame_sync([&](Frame& f) {
+            gpu::tex_ensure_current(owner, f);
+            CHECK(owner->gpu && !gpu::tex_has_content(owner));
+            bool pending = false;
+            const auto dummy = gpu::pool_slot_for_test(&pool, &pending);
+            CHECK(dummy && pending && !stale.t->gpu);
+            CHECK(!gpu::pool_slot_for_test(&pool, &pending));
+            gpu::tex_transition(owner, f, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+            gpu::tex_mark_gpu_written(owner);
+            gpu::tex_transition(owner, f, gpu::tex_sampled_layout(owner));
+            CHECK(gpu::pool_alias_check_for_test(&pool));
+            const auto view = gpu::pool_slot_for_test(&pool, &pending);
+            CHECK(view && view != dummy && !pending && stale.t->gpu == owner->gpu);
+        });
+        owner->destroyed.store(true);
+        be::texture_registry_remove(owner);
+        gpu::release_texture_gpu(owner);
+        gpu::run_on_render_thread([&] { CHECK(!stale.t->gpu); });
+    }
+    teardown(r);
+}
+
+NXTEST(released_bindings_only_borrow_existing_content) {
+    Rig r;
+    REQUIRE(bring_up(r));
+    {
+        const auto b = info(NVN_TEXTURE_TARGET_2D, 64, 64, 1, 1, NVN_FORMAT_RGBA8);
+        Tex a, owner;
+        REQUIRE(make_tex(a, b) && make_tex(owner, b));
+        Texture* t = a.t.get();
+        t->destroyed.store(true);
+        gpu::run_frame_sync([&](Frame& f) {   // ahead of the queued release
+            gpu::tex_ensure_current(t, f);
+            CHECK(gpu::tex_has_content(t));
+        });
+        gpu::release_texture_gpu(t);
+        gpu::run_frame_sync([&](Frame& f) {
+            const auto before = gpu::tex_stats().uploads;
+            for (bool dirty : {false, true}) {
+                t->cpu_dirty.store(dirty);
+                CHECK(!gpu::tex_gpu(t));
+                gpu::tex_ensure_current(t, f);
+                CHECK(!t->gpu);
+            }
+            CHECK_EQ(gpu::tex_stats().uploads, before);
+        });
+        owner.t->mem = a.mem.data();
+        be::texture_registry_add(owner.t.get());
+        gpu::run_frame_sync([&](Frame& f) {
+            gpu::tex_ensure_current(owner.t.get(), f);
+            CHECK(gpu::tex_gpu(t) == owner.t->gpu);
+            t->cpu_dirty.store(true);   // only the stale slot is marked
+            const auto before = gpu::tex_stats().uploads;
+            gpu::tex_ensure_current(t, f);
+            CHECK_EQ(gpu::tex_stats().uploads, before);
+        });
+        owner.t->destroyed.store(true);
+        be::texture_registry_remove(owner.t.get());
+        gpu::release_texture_gpu(owner.t.get());
+        gpu::run_on_render_thread([&] { CHECK(!t->gpu && !gpu::tex_gpu(t)); });
+    }
+    teardown(r);
+}
+
+NXTEST(shared_small_texture_does_not_block_restores_and_either_owner_can_recover) {
+    Rig r;
+    REQUIRE(bring_up(r));
+    for (bool original_leaves : {true, false}) {
+        const auto b = info(NVN_TEXTURE_TARGET_2D, 512, 512, 1, 3, NVN_FORMAT_RGBA8);
+        Tex a, alias, other;
+        REQUIRE(make_tex(a, b) && make_tex(alias, b) && make_tex(other, b));
+        alias.t->mem = a.mem.data();
+        fill_random(a.lin, 17);
+        tile_into_storage(a);
+        for (Tex* x : {&a, &alias, &other}) be::texture_registry_add(x->t.get());
+        Texture* leaving = original_leaves ? a.t.get() : alias.t.get();
+        Texture* staying = original_leaves ? alias.t.get() : a.t.get();
+        be::TexturePool pool;
+        pool.entries.resize(1);
+        pool.entries[0].used = true;
+        pool.entries[0].tex = Ref<Texture>::share(leaving);
+        be::pool_note_change(pool, 0);
+        gpu::run_frame_sync([&](Frame& f) {
+            gpu::tex_ensure_current(other.t.get(), f);
+            gpu::tex_ensure_current(a.t.get(), f);
+            CHECK(gpu::tex_queue_restore_for_test(other.t.get(), f, 1));
+            CHECK(gpu::tex_queue_restore_for_test(a.t.get(), f, 2));
+            gpu::tex_ensure_current(alias.t.get(), f);
+            CHECK(alias.t->gpu == a.t->gpu);
+            gpu::tex_residency_restore(f);
+            CHECK_EQ(gpu::tex_level_drop(other.t.get()), 0u);
+            CHECK(gpu::tex_level_drop(staying) > 0);
+            leaving->destroyed.store(true);
+            gpu::tex_residency_restore(f);   // finalized, release has yet to run
+        });
+        be::texture_registry_remove(leaving);
+        gpu::release_texture_gpu(leaving);
+        gpu::finish();
+        gpu::run_frame_sync([&](Frame& f) {
+            bool pending = false;
+            CHECK(gpu::pool_slot_for_test(&pool, &pending) && !pending);
+            CHECK(leaving->gpu && leaving->gpu == staying->gpu);
+            const auto small = staying->gpu;
+            const auto size = staying->storage_size;
+            staying->storage_size = 0;
+            CHECK(!gpu::tex_promote_for_test(staying, f));
+            CHECK(staying->gpu == small && leaving->gpu == small);
+            staying->storage_size = size;
+            gpu::tex_residency_restore(f);
+            CHECK_EQ(gpu::tex_level_drop(staying), 0u);
+            CHECK(!leaving->gpu);
+            CHECK(gpu::pool_slot_for_test(&pool, &pending) && !pending);
+            CHECK(leaving->gpu == staying->gpu && leaving->gpu != small);
+        });
+        if (!gpu::tex_level_drop(staying)) {
+            std::vector<uint8_t> got;
+            CHECK(read_back(*r.dev, staying, a.L, got));
+            CHECK(first_diff(got, a.lin) < 0);
+        }
+        for (Texture* t : {staying, other.t.get()}) {
+            t->destroyed.store(true);
+            be::texture_registry_remove(t);
+            gpu::release_texture_gpu(t);
+        }
+        gpu::run_frame_sync([](Frame& f) { gpu::tex_residency_restore(f); });
+    }
+    teardown(r);
 }
 
 // Textures over the same memory share one image. One that joins when the CPU wrote the memory since brings that in, whichever of them it was that

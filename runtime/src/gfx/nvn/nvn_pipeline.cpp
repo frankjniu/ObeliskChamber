@@ -2,6 +2,7 @@
 // Pipeline layouts, shader modules and pipelines (see nvn_pipeline.h). Pipeline creation is synchronous on the render thread; a
 // VkPipelineCache persists between runs ([nvn] pipeline_cache, default "pipeline_cache.bin").
 #include "nvn_pipeline.h"
+#include "submit_again.h"
 #include "../native/pipeline_lifecycle.h"
 
 #include <algorithm>
@@ -20,6 +21,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include "nxrt/config.h"
 #include "nxrt/diag.h"
@@ -181,25 +183,14 @@ void ensure_cache() {
 // call can answer VK_INCOMPLETE when the cache grew meanwhile: then it asks again with room to spare (review item 5). The "dirty" flag and
 // the count of new pipelines are cleared only once the file is in place; a save that fails puts them back, so the next save comes as it
 // would have (before, a failed save cleared them and the new pipelines waited for the next new one, or were lost at the end).
-bool save_cache() {
-    if (!g_cache || g_cache_path.empty()) return false;
-    static std::mutex save_mu;                    // the cache-save thread and the rewarm thread both write it, and share the .tmp name
-    std::lock_guard<std::mutex> save_lk(save_mu);
-    NXFT("pipe.cache.save");
-    const bool was_dirty = g_cache_dirty.exchange(false);
-    const uint32_t was_new = g_new_since_save.exchange(0);
-    auto failed = [&] {
-        if (was_dirty) g_cache_dirty.store(true);
-        g_new_since_save.fetch_add(was_new);
-        return false;
-    };
+bool write_cache() {
     size_t n = 0;
     std::vector<char> data;
     {
         // no compile into the cache while the driver reads it out (Intel only by default: pipeline_cache_locked, #124)
         std::unique_lock<std::shared_mutex> lk;
         if (pipeline_cache_locked()) lk = std::unique_lock<std::shared_mutex>(pipeline_cache_mutex());
-        if (vkGetPipelineCacheData(vkdev(), g_cache, &n, nullptr) != VK_SUCCESS || !n) return failed();
+        if (vkGetPipelineCacheData(vkdev(), g_cache, &n, nullptr) != VK_SUCCESS || !n) return false;
         VkResult r = VK_INCOMPLETE;
         for (int attempt = 0; attempt < 4 && r == VK_INCOMPLETE; ++attempt) {
             n += n / 4 + 4096;                    // room for what compiles add meanwhile
@@ -208,11 +199,44 @@ bool save_cache() {
         }
         if (r != VK_SUCCESS) {
             NXLOG_W(kTag, "pipeline cache: reading it out for the save failed (%d); the next save tries again", static_cast<int>(r));
-            return failed();
+            return false;
         }
     }
     data.resize(n);
-    return pipeline_file_write(g_cache_path, data) || failed();
+    return pipeline_file_write(g_cache_path, data);
+}
+
+// The periodic saver and rewarm can both ask for a save. Give a failed save a quiet interval even
+// when the other thread asks next. A retry is due even below the usual large-cache threshold.
+std::atomic<bool> g_cache_retry{false};
+std::chrono::steady_clock::time_point g_retry_after;
+
+template<class Write>
+bool save_pending(Write write, std::chrono::steady_clock::time_point now, bool last = false) {
+    if (!last && g_cache_retry.load() && now < g_retry_after) return false;
+    const bool was_dirty = g_cache_dirty.exchange(false);
+    const uint32_t was_new = g_new_since_save.exchange(0);
+    try {
+        if (write()) {
+            g_cache_retry.store(false);
+            return true;
+        }
+    } catch (...) {
+        // Allocating the driver's cache blob can fail. Preserve compiles that arrived during the save too.
+    }
+    if (was_dirty) g_cache_dirty.store(true);
+    g_new_since_save.fetch_add(was_new);
+    g_retry_after = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    if (!g_cache_retry.exchange(true))
+        gfx::log_if_possible([] { NXLOG_W(kTag, "Pipeline cache save failed. Keeping new pipelines for the next try."); });
+    return false;
+}
+
+bool save_cache(bool last) {
+    if (!g_cache || g_cache_path.empty()) return false;
+    static std::mutex save_mu;
+    std::lock_guard<std::mutex> save_lk(save_mu);
+    return save_pending([] { NXFT("pipe.cache.save"); return write_cache(); }, std::chrono::steady_clock::now(), last);
 }
 
 // The temporary files of programs that ended in the middle of a write. A program that writes now had its file in hand a moment ago.
@@ -318,10 +342,33 @@ bool pipeline_cache_locked() {
 // A cache of hundreds of MB (the shader preparation's) is rewritten only after thousands of new pipelines: the new ones are few next to it and
 // the write takes seconds. The ordinary small cache is written whenever something new appeared, as before.
 bool pipeline_cache_dirty() {
+    if (g_cache_retry.load()) return true;
     if (!g_cache_dirty.load(std::memory_order_relaxed)) return false;
     return !g_cache_big || g_new_since_save.load(std::memory_order_relaxed) >= 3000;
 }
-bool pipeline_cache_save() { return save_cache(); }
+bool pipeline_cache_save(bool last) { return save_cache(last); }
+
+// No device needed: refuse the blob after the counters have been taken, with another compile during the save.
+bool pipeline_save_retry_for_test() {
+    const auto now = std::chrono::steady_clock::now();
+    g_cache_dirty.store(true);
+    g_new_since_save.store(9);
+    const bool saved = save_pending([]() -> bool {
+        g_new_since_save.fetch_add(1);
+        throw std::bad_alloc();
+    }, now);
+    const bool pending = !saved && g_cache_dirty.load() && g_new_since_save.load() == 10;
+    int tries = 0;
+    const auto write = [&] { ++tries; return true; };
+    const bool paused = !save_pending(write, now);
+    const bool retried = save_pending(write, now + std::chrono::minutes(1));
+    // A blocked rename near exit still gets one last attempt, even inside the pause.
+    g_cache_dirty.store(true);
+    g_new_since_save.store(1);
+    const bool refused = !save_pending([] { return false; }, now);
+    const bool last = save_pending(write, now, true);
+    return pending && paused && retried && refused && last && tries == 2 && !pipeline_cache_dirty() && !g_new_since_save.load();
+}
 PipelineCacheOrigin pipeline_cache_open() {
     ensure_cache();
     return g_cache_origin;
@@ -343,7 +390,7 @@ PipelineCacheOrigin pipeline_cache_peek() {
 }
 // The write at the end of a session: skipped when the cache is the big one of a preparation and little was added.
 void pipeline_cache_flush() {
-    if (g_cache_dirty.load(std::memory_order_relaxed) && (!g_cache_big || g_new_since_save.load(std::memory_order_relaxed) >= 300)) save_cache();
+    if (g_cache_dirty.load(std::memory_order_relaxed) && (!g_cache_big || g_new_since_save.load(std::memory_order_relaxed) >= 300)) save_cache(true);
 }
 
 bool GraphicsKey::operator==(const GraphicsKey& o) const { return std::memcmp(this, &o, sizeof *this) == 0; }
@@ -1314,10 +1361,10 @@ static VkPipeline create_compute(const ShaderInfo* cs, VkPipelineLayout layout, 
     const bool stats = pipeline_stats_wanted(&stats_stage, 1);
     if (stats) ci.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
     VkPipeline pipe = VK_NULL_HANDLE;
-    compiles_in_flight().fetch_add(1, std::memory_order_relaxed);
     const uint64_t tp0 = nxrt::hitch_ticks();
     std::shared_lock<std::shared_mutex> cache_lk;   // pipeline_cache_locked (#124)
     if (g_cache && pipeline_cache_locked()) cache_lk = std::shared_lock<std::shared_mutex>(pipeline_cache_mutex());
+    compiles_in_flight().fetch_add(1, std::memory_order_relaxed);
     const VkResult cr = vkCreateComputePipelines(vkdev(), g_cache, 1, &ci, nullptr, &pipe);
     t_build_result = cr;
     if (cache_lk.owns_lock()) cache_lk.unlock();
@@ -1361,6 +1408,43 @@ int compute_async_mode() {                       // 0 off, 1 prebuild (wait for 
 }
 }  // namespace
 
+template<class Build>
+static void compute_job(const std::shared_ptr<CompJob>& job, Build build) {
+    try {
+        NXFT("pipe.compute.ahead");
+        const auto t0 = std::chrono::steady_clock::now();
+        const ProgLayout* pl = nullptr;
+        const VkPipeline p = build(pl);
+        {
+            std::lock_guard<std::mutex> lk(g_comp_mu);
+            job->pipe = p;
+            job->layout = pl ? pl->layout : VK_NULL_HANDLE;
+            job->state = 2;
+            ++g_comp_stats.built;
+            g_comp_stats.build_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        }
+    } catch (...) {
+        std::lock_guard<std::mutex> lk(g_comp_mu);
+        job->state = 2;   // no layout: compute_pipeline builds it at the dispatch
+    }
+    g_comp_cv.notify_all();
+}
+
+// Hold the publication lock until the dispatch is waiting. A missed notification fails in bounded time.
+bool compute_refusal_for_test() {
+    auto job = std::make_shared<CompJob>();
+    job->state = 1;
+    std::unique_lock lk(g_comp_mu);
+    std::jthread worker([&] {
+        compute_job(job, [](const ProgLayout*&) -> VkPipeline { throw std::bad_alloc(); });
+    });
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (job->state != 2 && g_comp_cv.wait_until(lk, until) != std::cv_status::timeout) {}
+    const bool ready = job->state == 2 && !job->pipe && !job->layout && std::chrono::steady_clock::now() < until;
+    lk.unlock();
+    return ready;
+}
+
 void compute_prebuild(const ShaderInfo* cs) {
     if (!cs || !compute_async_mode()) return;
     auto job = std::make_shared<CompJob>();
@@ -1375,21 +1459,12 @@ void compute_prebuild(const ShaderInfo* cs) {
             if (job->state != 0) return;         // the dispatch came first and builds it itself
             job->state = 1;
         }
-        NXFT("pipe.compute.ahead");
-        const auto t0 = std::chrono::steady_clock::now();
-        const ShaderInfo* st[6] = {nullptr, nullptr, nullptr, nullptr, nullptr, cs};
-        const ProgLayout* pl = prog_layout(st);
-        const VkShaderModule m = pl ? shader_module(cs) : VK_NULL_HANDLE;
-        const VkPipeline p = m ? create_compute(cs, pl->layout, m) : VK_NULL_HANDLE;
-        {
-            std::lock_guard<std::mutex> lk(g_comp_mu);
-            job->pipe = p;
-            job->layout = pl ? pl->layout : VK_NULL_HANDLE;
-            job->state = 2;
-            ++g_comp_stats.built;
-            g_comp_stats.build_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        }
-        g_comp_cv.notify_all();
+        compute_job(job, [cs](const ProgLayout*& pl) {
+            const ShaderInfo* st[6] = {nullptr, nullptr, nullptr, nullptr, nullptr, cs};
+            pl = prog_layout(st);
+            const VkShaderModule m = pl ? shader_module(cs) : VK_NULL_HANDLE;
+            return m ? create_compute(cs, pl->layout, m) : VK_NULL_HANDLE;
+        });
     });
     if (!queued) {                               // no pipeline-library threads: built at the dispatch as before
         std::lock_guard<std::mutex> lk(g_comp_mu);
@@ -1591,6 +1666,17 @@ uint64_t version_of(Pool* p) {
     return p->version;
 }
 
+// A descriptor write is not a use. Even a failed view allocation must leave subsequent bindings free to stamp use.
+template<class Write>
+auto pool_descriptor_view(Write write) {
+    struct Restore {
+        bool previous = g_resid_pool_view;
+        ~Restore() { g_resid_pool_view = previous; }
+    } restore;
+    g_resid_pool_view = true;
+    return write();
+}
+
 // Texture id `id` as an element of the 2D or cube array: a view of that shape when the texture (or its view) has it and it is in its
 // sampled layout, else the dummy (*not_ready: it may become usable, write it again later).
 VkDescriptorImageInfo pool_image(const TexturePool::Entry& e, VkImageViewType type, bool* not_ready) {
@@ -1614,7 +1700,11 @@ VkDescriptorImageInfo pool_image(const TexturePool::Entry& e, VkImageViewType ty
         *not_ready = true;
         return ii;
     }
-    if (!tex_gpu(t)) return ii;
+    if (!tex_gpu(t)) {
+        // A live alias can already have an image before its first draw supplies any content.
+        if (t->destroyed.load(std::memory_order_relaxed) && texture_registry_find_alias(t)) *not_ready = true;
+        return ii;
+    }
     if (tex_layout(t) != tex_sampled_layout(t)) {
         *not_ready = true;
         return ii;
@@ -1643,10 +1733,7 @@ VkDescriptorImageInfo pool_image(const TexturePool::Entry& e, VkImageViewType ty
             NXLOG_I(kTag, "pool arrays: integer textures (texture %u, %s, first) stay the dummy in the float arrays", t->id, t->fmt->name);
         return ii;
     }
-    g_resid_pool_view = true;   // writing the descriptor is not a use ([gfx] residency: the shaders' marks are)
-    const VkImageView pv = tex_sampled_view(t, q);
-    g_resid_pool_view = false;
-    if (VkImageView v = pv) {
+    if (VkImageView v = pool_descriptor_view([&] { return tex_sampled_view(t, q); })) {
         ii.imageView = v;
         ii.imageLayout = tex_sampled_layout(t);
     }
@@ -1802,13 +1889,23 @@ bool release_held() {
 }
 
 // True when some pending element of the set has become writable.
-bool pending_ready(const PoolCopy& c, TexturePool* tp) {
+bool pending_ready(const PoolCopy& c, TexturePool* tp, bool lookup_aliases) {
     if (c.pending.empty() || !tp) return false;
     std::shared_lock<std::shared_mutex> lk(tp->lock);
     for (uint32_t id : c.pending) {
         if (id >= tp->entries.size()) continue;
         Texture* t = tp->entries[id].used ? tp->entries[id].tex.get() : nullptr;
         if (!t || (t->gpu && tex_layout(t) == tex_sampled_layout(t))) return true;
+        if (!t->gpu && t->released) {
+            // The first binding each submission checks aliases. Between bindings a completed
+            // attachment pass or upload already forces a fresh pool_set, without polling the registry.
+            if (!lookup_aliases) {
+                if (c.used != current_serial()) return true;
+                continue;
+            }
+            const auto alias = texture_registry_find_alias(t);
+            if (!alias || (tex_has_content(alias.get()) && tex_layout(alias.get()) == tex_sampled_layout(alias.get()))) return true;
+        }
     }
     return false;
 }
@@ -1857,10 +1954,12 @@ PoolPair* pool_pair(TexturePool* tp, SamplerPool* sp) {
     ci.poolSizeCount = residency_on() ? 3 : 2;
     ci.pPoolSizes = sizes;
     const VkResult r = vkCreateDescriptorPool(vkdev(), &ci, nullptr, &p->dpool);
+    static bool refused = false;   // each draw tries again, but only the first refusal needs a line
     if (r != VK_SUCCESS) {
-        NXLOG_E(kTag, "pool arrays: descriptor pool for %u sets failed (%d)", g_pool_copies, static_cast<int>(r));
+        if (!std::exchange(refused, true)) NXLOG_E(kTag, "pool arrays: descriptor pool for %u sets failed (%d)", g_pool_copies, static_cast<int>(r));
         return nullptr;
     }
+    refused = false;
     vk_gauge_descriptor_pools().add(1);
     if (residency_on()) p->fb = feedback_create();
     g_pool_pairs.push_back(std::move(p));
@@ -1894,6 +1993,27 @@ void pool_prune(uint64_t serial) {
 }
 
 }  // namespace
+
+void pool_descriptor_view_for_test(void (*write)()) { pool_descriptor_view(write); }
+
+bool pool_alias_check_for_test(TexturePool* pool) {
+    PoolCopy copy;
+    copy.pending.push_back(0);
+    copy.used = current_serial();
+    if (pending_ready(copy, pool, false)) return false;
+    --copy.used;
+    return pending_ready(copy, pool, false);
+}
+
+VkImageView pool_slot_for_test(TexturePool* pool, bool* pending) {
+    if (*pending) {
+        PoolCopy copy;
+        copy.pending.push_back(0);
+        if (!pending_ready(copy, pool, true)) return VK_NULL_HANDLE;
+    }
+    *pending = false;
+    return pool_image(pool->entries[0], VK_IMAGE_VIEW_TYPE_2D, pending).imageView;
+}
 
 // [gfx] residency (nvn_residency.h): the finished readbacks stamp the textures their ids hold now, then every pair's marks are copied
 // and cleared again.
@@ -1954,6 +2074,12 @@ VkDescriptorSetLayout pool_set_layout() {
     ci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
     ci.bindingCount = nb;
     ci.pBindings = b;
+    VkDescriptorSetLayoutSupport support = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT};
+    vkGetDescriptorSetLayoutSupport(vkdev(), &ci, &support);
+    if (!support.supported) {
+        NXLOG_E(kTag, "pool arrays: the graphics driver cannot fit the texture and sampler pools in one descriptor set");
+        return VK_NULL_HANDLE;
+    }
     if (vkCreateDescriptorSetLayout(vkdev(), &ci, nullptr, &g_pool_layout) != VK_SUCCESS) {
         NXLOG_E(kTag, "pool arrays: descriptor set layout failed");
         g_pool_layout = VK_NULL_HANDLE;
@@ -1976,7 +2102,7 @@ VkDescriptorSet pool_set(TexturePool* tp, SamplerPool* sp, Frame& f) {
     const uint64_t tv = version_of(tp), sv = version_of(sp);
     if (pp->cur >= 0) {
         const PoolCopy& c = pp->copies[static_cast<size_t>(pp->cur)];
-        if (c.written && c.tex_version == tv && c.smp_version == sv && !pending_ready(c, tp)) return bind(pp->cur);
+        if (c.written && c.tex_version == tv && c.smp_version == sv && !pending_ready(c, tp, true)) return bind(pp->cur);
     }
     // a set no submission in flight reads: the current one when only this submission has bound it, else the most up to date idle one
     const uint64_t done = poll_completed();
@@ -1990,7 +2116,8 @@ VkDescriptorSet pool_set(TexturePool* tp, SamplerPool* sp, Frame& f) {
         ai.descriptorPool = pp->dpool;
         ai.descriptorSetCount = 1;
         ai.pSetLayouts = &g_pool_layout;
-        if (vkAllocateDescriptorSets(vkdev(), &ai, &c.set) == VK_SUCCESS) {
+        const VkResult result = vkAllocateDescriptorSets(vkdev(), &ai, &c.set);
+        if (result == VK_SUCCESS) {
             device().set_name(VK_OBJECT_TYPE_DESCRIPTOR_SET, reinterpret_cast<uint64_t>(c.set), "nvn pool arrays");
             if (residency_on()) {   // the marks' buffer (a pair without one borrows another's: its marks then stay unread)
                 VkBuffer fbuf = feedback_buffer(pp->fb);
@@ -2009,6 +2136,10 @@ VkDescriptorSet pool_set(TexturePool* tp, SamplerPool* sp, Frame& f) {
             pp->copies.push_back(std::move(c));
             g_pool_sets.add(1);
             pick = static_cast<int>(pp->copies.size() - 1);
+        } else if (pp->copies.empty()) {
+            static bool logged = false;
+            if (!std::exchange(logged, true)) NXLOG_W(kTag, "pool arrays: the first descriptor set could not be allocated (%d), skipping work until it succeeds", result);
+            return VK_NULL_HANDLE;
         }
     }
     if (pick < 0) {
@@ -2274,7 +2405,7 @@ bool pool_state_moved(TexturePool* tp, SamplerPool* sp) {
         if (p->tp.get() != tp || p->sp.get() != sp) continue;
         if (p->cur < 0) return true;
         const PoolCopy& c = p->copies[static_cast<size_t>(p->cur)];
-        return c.tex_version != version_of(tp) || c.smp_version != version_of(sp) || pending_ready(c, tp);
+        return c.tex_version != version_of(tp) || c.smp_version != version_of(sp) || pending_ready(c, tp, false);
     }
     return true;
 }
@@ -2350,7 +2481,7 @@ void pipeline_shutdown() {
         g_comp_stats = CompStats{};
     }
     // nothing new since the last save (the saver thread, a pipeline build): the file on disk is the cache already
-    if (g_cache_dirty.load() && (!g_cache_big || g_new_since_save.load() >= 300)) save_cache();
+    if (g_cache_dirty.load() && (!g_cache_big || g_new_since_save.load() >= 300)) save_cache(true);
     for (auto& [h, bucket] : g_gfx)
         for (auto& e : bucket) {
             if (e.second) vkDestroyPipeline(d, e.second, nullptr);
@@ -2387,6 +2518,7 @@ void pipeline_shutdown() {
     g_cache = VK_NULL_HANDLE;
     g_cache_tried = false;
     g_cache_ready.store(false);
+    g_cache_retry.store(false);
     g_cache_dirty.store(false);
     g_pipeline_count.sub(g_pipeline_count.get());
 }

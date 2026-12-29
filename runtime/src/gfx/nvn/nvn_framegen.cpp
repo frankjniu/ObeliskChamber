@@ -222,6 +222,14 @@ void fg_hudless_skipped() {
     s.written.clear();
 }
 
+void fg_work_lost() {
+    if (!extras::framegen_requested()) return;
+    extras::framegen_leave_out();
+    fg_hudless_skipped();
+    State& s = st();
+    for (Img* i : {&s.copy[0], &s.copy[1], &s.bb[0], &s.bb[1]}) i->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+}
+
 void fg_hudless_present(Window* w, Texture* presented, Frame& f, VkExtent2D bb, VkFormat bb_format, bool again, const int32_t crop[4],
                         const FgPictureDraw& draw) {
     if (!fg_hudless_on()) return;

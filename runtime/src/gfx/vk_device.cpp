@@ -1880,14 +1880,48 @@ VkResult Device::create_image_impl(const ImageDesc& d, Image* out, std::string* 
         if (why) *why = "vmaCreateImage failed (" + std::to_string(r) + ")";
         return r;
     }
-    vk_gauge_images().add(1);
-    {
+    img.image = handle;
+    img.allocation = alloc;
+    img.format = d.format;
+    img.extent = ci.extent;
+    img.mip_levels = d.mip_levels;
+    img.array_layers = d.array_layers;
+    if (d.create_view) {
+        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = handle;
+        vi.format = d.format;
+        if (d.type == VK_IMAGE_TYPE_3D) vi.viewType = VK_IMAGE_VIEW_TYPE_3D;
+        else if (d.type == VK_IMAGE_TYPE_1D) vi.viewType = d.array_layers > 1 ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D;
+        else if (d.flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) vi.viewType = d.array_layers > 6 ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY : VK_IMAGE_VIEW_TYPE_CUBE;
+        else vi.viewType = d.array_layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+        vi.subresourceRange = {aspect_of(d.format), 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+        r = vkCreateImageView(device_, &vi, nullptr, &img.view);
+        if (r != VK_SUCCESS) {
+            vmaDestroyImage(vma_, handle, alloc);
+            if (why) *why = "view failed";
+            return r;
+        }
+    }
+    // The census can read a registration immediately, even on another thread. Publish only a complete image.
+    const auto discard = [&] {
+        if (img.view) vkDestroyImageView(device_, img.view, nullptr);
+        vmaDestroyImage(vma_, handle, alloc);
+    };
+    try {
         const bool rt_kind = (d.usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) != 0;
         const VideoAllocKind k = rt_kind ? VideoAllocKind::RenderTarget
                                          : (d.usage & VK_IMAGE_USAGE_STORAGE_BIT) ? VideoAllocKind::Storage : VideoAllocKind::Texture;
         std::lock_guard<std::mutex> lk(impl_->live_mu);
         impl_->live[alloc] = static_cast<uint8_t>(k);
+    } catch (const std::bad_alloc&) {
+        discard();
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    } catch (...) {
+        discard();
+        throw;
     }
+    vk_gauge_images().add(1);
+    if (img.view) vk_gauge_image_views().add(1);
     {   // #155: did the driver want this image in memory of its own, and did it get it (alloc_stats' "images made")
         VkMemoryDedicatedRequirements dr = {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
         VkMemoryRequirements2 mr = {VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, &dr};
@@ -1908,33 +1942,6 @@ VkResult Device::create_image_impl(const ImageDesc& d, Image* out, std::string* 
         if (inf.size >= (256ull << 20))
             NXLOG_I(kTag, "large image '%s': %ux%ux%u, %u levels, %u layers, format %d, %llu MB", d.name ? d.name : "?", d.width, d.height, d.depth,
                     d.mip_levels, d.array_layers, static_cast<int>(d.format), static_cast<unsigned long long>(inf.size >> 20));
-    }
-    img.image = handle;
-    img.allocation = alloc;
-    img.format = d.format;
-    img.extent = ci.extent;
-    img.mip_levels = d.mip_levels;
-    img.array_layers = d.array_layers;
-    if (d.create_view) {
-        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-        vi.image = handle;
-        vi.format = d.format;
-        if (d.type == VK_IMAGE_TYPE_3D) vi.viewType = VK_IMAGE_VIEW_TYPE_3D;
-        else if (d.type == VK_IMAGE_TYPE_1D) vi.viewType = d.array_layers > 1 ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D;
-        else if (d.flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) vi.viewType = d.array_layers > 6 ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY : VK_IMAGE_VIEW_TYPE_CUBE;
-        else vi.viewType = d.array_layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
-        vi.subresourceRange = {aspect_of(d.format), 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
-        r = vkCreateImageView(device_, &vi, nullptr, &img.view);
-        if (r != VK_SUCCESS) {
-            VmaAllocationInfo inf{};
-            vmaGetAllocationInfo(vma_, alloc, &inf);
-            vk_gauge_image_bytes().sub(static_cast<int64_t>(inf.size));
-            vmaDestroyImage(vma_, handle, alloc);
-            vk_gauge_images().sub(1);
-            if (why) *why = "vkCreateImageView failed (" + std::to_string(r) + ")";
-            return r;
-        }
-        vk_gauge_image_views().add(1);
     }
     set_name(VK_OBJECT_TYPE_IMAGE, reinterpret_cast<uint64_t>(handle), d.name);
     *out = img;
@@ -2027,17 +2034,26 @@ bool Device::defrag_next_pass(uint64_t max_bytes, uint32_t max_moves, std::vecto
             defrag_end_context(vma_, impl_);
             continue;
         }
-        for (uint32_t i = 0; i < impl_->defrag_pass.moveCount; ++i) {
-            const VmaDefragmentationMove& m = impl_->defrag_pass.pMoves[i];
-            VmaAllocationInfo inf{};
-            vmaGetAllocationInfo(vma_, m.srcAllocation, &inf);
-            DefragMove dm;
-            dm.src = m.srcAllocation;
-            dm.dst_tmp = m.dstTmpAllocation;
-            dm.owner = inf.pUserData;
-            dm.size = inf.size;
-            moves->push_back(dm);
-            impl_->pinned.insert(m.srcAllocation);
+        try {
+            for (uint32_t i = 0; i < impl_->defrag_pass.moveCount; ++i) {
+                const VmaDefragmentationMove& m = impl_->defrag_pass.pMoves[i];
+                VmaAllocationInfo inf{};
+                vmaGetAllocationInfo(vma_, m.srcAllocation, &inf);
+                DefragMove dm;
+                dm.src = m.srcAllocation;
+                dm.dst_tmp = m.dstTmpAllocation;
+                dm.owner = inf.pUserData;
+                dm.size = inf.size;
+                moves->push_back(dm);
+                impl_->pinned.insert(m.srcAllocation);
+            }
+        } catch (...) {   // no memory for the lists: the caller learns of no pass, so it ends here with nothing moved and nothing pinned
+            for (uint32_t i = 0; i < impl_->defrag_pass.moveCount; ++i) impl_->defrag_pass.pMoves[i].operation = VMA_DEFRAGMENTATION_MOVE_OPERATION_IGNORE;
+            moves->clear();
+            vmaEndDefragmentationPass(vma_, impl_->defrag_ctx, &impl_->defrag_pass);   // before others may free what is in it: not all of that is pinned
+            lk.unlock();
+            defrag_end_pass({});     // the rest: no moves are left in it
+            throw;
         }
         ++impl_->defrag_stats.passes;
         return true;
@@ -2161,6 +2177,8 @@ VkResult Device::create_buffer_impl(VkDeviceSize size, VkBufferUsageFlags usage,
         ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
         ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
     }
+    // Not all who write into these flush them. The memory of every driver we know is coherent there, and Vulkan always has one that is.
+    if (use == MemoryUse::Upload || use == MemoryUse::Staging) ai.requiredFlags |= VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     if (use == MemoryUse::Readback) ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
     if (use == MemoryUse::GpuOnly && impl_->kind_pools) {   // [gfx] kind_pools: GPU-only buffers out of the textures' blocks
         VkDeviceBufferMemoryRequirements dbr = {VK_STRUCTURE_TYPE_DEVICE_BUFFER_MEMORY_REQUIREMENTS};

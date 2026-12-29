@@ -368,11 +368,11 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `submit_timeline.cpp` (223) [prof] submit_timeline: see submit_timeline.h.
 - `submit_timeline.h` (67) [prof] submit_timeline (measurement only, off by default): a per-submission timeline of a window of presents, written to a CSV file, to find where the GPU is idle at 4K (between...
 - `video_alloc_stats.h` (157) What the video memory allocator (VMA) holds against what it has handed out.
-- `vk_device.cpp` (2307) Vulkan device layer (declarations in include/nxrt/gfx.h): instance + validation, GPU choice, logical device, VMA, image-format checks, buffers, one-shot submits.
+- `vk_device.cpp` (2325) Vulkan device layer (declarations in include/nxrt/gfx.h): instance + validation, GPU choice, logical device, VMA, image-format checks, buffers, one-shot submits.
 - `vk_gauges.h` (47) Live-object gauges of the Vulkan layer (leak monitor, see nxrt/gauge.h).
 - `vk_layer_filter.cpp` (281) Overwolf installs Vulkan layers (VK_LAYER_OW_*, ow-graphics-vulkan.dll, ow-graphics-hook64.dll) in the registry.
 - `vk_layer_filter.h` (24) Process-local exclusion of Overwolf's Vulkan layers (see vk_layer_filter.cpp).
-- `vk_renderer.cpp` (1428) Renderer (declarations in include/nxrt/gfx.h): swapchain or offscreen image ring, present modes, frames in flight, GPU timestamps, resize and minimise handling, screenshots, ove...
+- `vk_renderer.cpp` (1435) Renderer (declarations in include/nxrt/gfx.h): swapchain or offscreen image ring, present modes, frames in flight, GPU timestamps, resize and minimise handling, screenshots, ove...
 - `vma_impl.cpp` (9) The one translation unit that holds the VulkanMemoryAllocator implementation (MIT, pinned in cmake/gfx_deps.cmake).
 
 ## runtime/src/gfx/extras
@@ -381,11 +381,11 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `extras_state.cpp` (424) Settings and runtime state of the display extras (include/nxrt/extras.h).
 - `ffx_files.cpp` (272) The FidelityFX DLL search (ffx_files.h). Windows: the DLLs of AMD's SDK;
 - `ffx_files.h` (39) Where the AMD FidelityFX DLLs are (FSR 3 upscaling and FSR 3 frame generation), and which one is missing when they are not.
-- `framegen.cpp` (815) Frame generation (framegen.h, notes/framegen.md): DLSS-G through Streamline, or FSR 3 (framegen_ffx.cpp).
-- `framegen.h` (101) DLSS Frame Generation through Streamline ([dlss] frame_gen = 1, notes/framegen.md): the game renders and paces as before;
+- `framegen.cpp` (834) Frame generation (framegen.h, notes/framegen.md): DLSS-G through Streamline, or FSR 3 (framegen_ffx.cpp).
+- `framegen.h` (105) DLSS Frame Generation through Streamline ([dlss] frame_gen = 1, notes/framegen.md): the game renders and paces as before;
 - `framegen_choice.h` (81) Whose depth and motion frame generation gets for a frame.
-- `framegen_ffx.cpp` (620) FSR 3 frame generation through the FidelityFX API 1.1.4 (framegen_ffx.h).
-- `framegen_ffx.h` (44) FSR 3 frame generation ([dlss] frame_gen = fsr3, notes/framegen.md): the FidelityFX API 1.1.4 (amd_fidelityfx_vk.dll;
+- `framegen_ffx.cpp` (636) FSR 3 frame generation through the FidelityFX API 1.1.4 (framegen_ffx.h).
+- `framegen_ffx.h` (47) FSR 3 frame generation ([dlss] frame_gen = fsr3, notes/framegen.md): the FidelityFX API 1.1.4 (amd_fidelityfx_vk.dll;
 - `fsr1_consts.cpp` (76) Port of the FidelityFX SDK v1.1.4 (MIT) CPU constant code in third_party/ffx_fsr1/fsr1/ffx_fsr1.h.
 - `fsr1_consts.h` (20) CPU-side constant setup for AMD FidelityFX FSR 1 (EASU upscale and RCAS sharpen), ported from the FidelityFX SDK v1.1.4 headers in third_party/ffx_fsr1 (MIT licence, see third_p...
 - `fsr1_spatial.cpp` (235) FSR 1 spatial upscaler (fsr1_spatial.h).
@@ -414,7 +414,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `temporal_dlss.cpp` (649) NVIDIA DLSS Super Resolution / DLAA through Streamline (temporal.h).
 - `temporal_ffx.cpp` (428) AMD FSR 3.1 through the FidelityFX API (temporal.h).
 - `temporal_xess.cpp` (595) Intel XeSS Super Resolution (temporal.h).
-- `vendor_stubs.cpp` (70) The vendor upscalers and frame generation, compiled out (cmake option NXRT_VENDOR_UPSCALERS=OFF, the Linux default): AMD FSR 3 / FSR 4 (temporal_ffx.cpp, framegen_ffx.cpp, ffx_f...
+- `vendor_stubs.cpp` (71) The vendor upscalers and frame generation, compiled out (cmake option NXRT_VENDOR_UPSCALERS=OFF, the Linux default): AMD FSR 3 / FSR 4 (temporal_ffx.cpp, framegen_ffx.cpp, ffx_f...
 - `win_display.cpp` (204) Windows display HDR query (win_display.cpp), see win_display.h.
 - `win_display.h` (29) Display HDR query (win_display.h): whether the monitor under a window has HDR (Windows advanced colour) on, and its luminance numbers.
 - `win_display_sdl.cpp` (57) Display HDR query on Linux (win_display.h), the SDL3 twin of win_display.cpp (DXGI + CCD, Windows only).
@@ -461,16 +461,16 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_enums.h` (54) NVN enum values -> Vulkan enum values (S4d).
 - `nvn_format.cpp` (414) NVNformat -> FormatInfo table and the vertex-attribute format map (S4d).
 - `nvn_format.h` (43) NVNformat -> storage facts and Vulkan formats (S4d).
-- `nvn_framegen.cpp` (294) HUD-less colour for frame generation (nvn_framegen.h).
-- `nvn_framegen.h` (39) The HUD-less colour of frame generation (FSR 3 and DLSS-G;
+- `nvn_framegen.cpp` (302) HUD-less colour for frame generation (nvn_framegen.h).
+- `nvn_framegen.h` (42) The HUD-less colour of frame generation (FSR 3 and DLSS-G;
 - `nvn_framegen_select.h` (123) The rule that picks the HUD-less capture target of frame generation (nvn_framegen.cpp): what makes a colour target a candidate, and which of the frame's candidates the capture k...
-- `nvn_gpl.cpp` (1418) Pipelines linked from separately compiled parts (S24, VK_EXT_graphics_pipeline_library).
-- `nvn_gpu.cpp` (2271) The Vulkan side of the NVN back end: the render thread, submission slots (command buffer, descriptor pools, upload memory), the timeline semaphore, deferred destruction, barrier...
+- `nvn_gpl.cpp` (1484) Pipelines linked from separately compiled parts (S24, VK_EXT_graphics_pipeline_library).
+- `nvn_gpu.cpp` (2320) The Vulkan side of the NVN back end: the render thread, submission slots (command buffer, descriptor pools, upload memory), the timeline semaphore, deferred destruction, barrier...
 - `nvn_gpu.h` (74) The boundary between the NVN entry points (host side, api_*.cpp) and the GPU back end (render thread, nvn_gpu*.cpp, nvn_replay.cpp).
-- `nvn_gpu_internal.h` (573) Internal interfaces of the Vulkan side of the NVN back end (render thread only).
-- `nvn_gpu_pool.cpp` (2877) Memory pools as Vulkan memory. A pool's storage is the game's own memory (a view of the runtime's pagefile-backed heap);
+- `nvn_gpu_internal.h` (581) Internal interfaces of the Vulkan side of the NVN back end (render thread only).
+- `nvn_gpu_pool.cpp` (3028) Memory pools as Vulkan memory. A pool's storage is the game's own memory (a view of the runtime's pagefile-backed heap);
 - `nvn_gpu_stub.cpp` (51) GPU boundary without a GPU: for unit tests of the api files (scripts\nvn_unit.ps1 links this file instead of the real back end).
-- `nvn_gpu_texture.cpp` (5508) Texture images of the NVN back end (render thread only).
+- `nvn_gpu_texture.cpp` (5735) Texture images of the NVN back end (render thread only).
 - `nvn_graph_recording.h` (15)
 - `nvn_impl.h` (34) Registration of the NVN implementations (S4d).
 - `nvn_last_settings.h` (92) What stays of a recorded pass whose draws are left out: every record that is no setting, and of several settings of the same thing the last one, in the order they were recorded.
@@ -483,20 +483,20 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_own.cpp` (1297) [gfx] own_renderer: our picture of the scene goes into the image that holds the game's finished 3D picture, right before the game draws its menus on that image (nxrt/own_takeove...
 - `nvn_own.h` (159) [gfx] own_renderer in the NVN back end: the marks of nxrt/own_takeover.h as a command list holds them, and our picture in the game's.
 - `nvn_paths.h` (18) File names of the NVN back end. Paths from the ini, the shader cache and the texture folders are UTF-8 std::strings;
-- `nvn_pipeline.cpp` (2437) Pipeline layouts, shader modules and pipelines (see nvn_pipeline.h).
+- `nvn_pipeline.cpp` (2569) Pipeline layouts, shader modules and pipelines (see nvn_pipeline.h).
 - `nvn_pipeline.h` (333) Pipeline layouts and pipelines of the NVN back end (render thread only).
 - `nvn_pipeline_stats.cpp` (154) [nvn] pipeline_stats: the driver's statistics of chosen pipelines next to the console's register counts (nvn_pipeline_stats.h).
 - `nvn_pipeline_stats.h` (34) [nvn] pipeline_stats (measurement, default empty): what the driver's compiler made of chosen shaders.
-- `nvn_present.cpp` (285) nvnQueuePresentTexture: the window texture is drawn into the Renderer's frame (swapchain or headless image) and presented.
+- `nvn_present.cpp` (293) nvnQueuePresentTexture: the window texture is drawn into the Renderer's frame (swapchain or headless image) and presented.
 - `nvn_present_pass.cpp` (263) Present pass (declarations in nvn_present_pass.h): one graphics pipeline with dynamic rendering, a linear and a nearest sampler, and a ring of descriptor sets.
 - `nvn_present_pass.h` (65) Present pass of the NVN-on-Vulkan back end: draws a game's window texture (a VkImageView in SHADER_READ_ONLY_OPTIMAL) onto a destination image (the swapchain image or the headle...
-- `nvn_prewarm.cpp` (1300) Pipeline prewarm (S10). A graphics pipeline is created the first time a draw needs its combination of shaders and baked state, and on the real GPU that costs from a few to a few...
+- `nvn_prewarm.cpp` (1357) Pipeline prewarm (S10). A graphics pipeline is created the first time a draw needs its combination of shaders and baked state, and on the real GPU that costs from a few to a few...
 - `nvn_proven.h` (23) How far the graphics card really is. After a failed submission the render thread signals the timeline itself, so that nobody waits for ever: the value then says nothing about ea...
 - `nvn_register.cpp` (32)
-- `nvn_replay.cpp` (8517) The command list interpreter of the NVN back end (render thread).
+- `nvn_replay.cpp` (8539) The command list interpreter of the NVN back end (render thread).
 - `nvn_residency.cpp` (302) Texture residency: the pool feedback marks (nvn_residency.h).
 - `nvn_residency.h` (79) Texture residency ([gfx] residency, #133, #116, #123, #137): which textures the shaders still sample, and the video memory of the ones they stopped sampling given back while thi...
-- `nvn_shaders.cpp` (1976) Also: the reflection of Wonder's runtime/src/nvn/nvn_spirv_reflect.cpp is in this file too (one source file builds it).
+- `nvn_shaders.cpp` (2012) Also: the reflection of Wonder's runtime/src/nvn/nvn_spirv_reflect.cpp is in this file too (one source file builds it).
 - `nvn_shaders.h` (430) NVN shader stages -> the SPIR-V translated offline (SuperMarioWonderRecomp docs/nvn/TRANSLATOR.md, "Runtime side").
 - `nvn_spirv_patch.cpp` (1737) SPIR-V rewrites (declarations in nvn_spirv_patch.h).
 - `nvn_spirv_patch.h` (145) SPIR-V rewrites the back end applies to the translated shaders when it builds a pipeline (render thread).
@@ -517,7 +517,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_texup.h` (46) Background upgrade of the ASTC -> BC7 disk cache ([gfx] astc_quality = high;
 - `nvn_verify_key.h` (35) What a shader binding is, independent of the translator's numbering: the key the shader verifier (runtime/apps/shader_verify.cpp) matches two translations' bindings by, and the ...
 - `nvn_watch_selftest.cpp` (303) [nvn] mirror_unviewed: does this driver work with pages that the program watches? Those pages are read-only for the program while the GPU uses them, and they become so right aft...
-- `texture_upload_readiness.h` (56)
+- `texture_upload_readiness.h` (59)
 
 ## runtime/src/gfx/own
 
@@ -595,10 +595,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_surfaces.h` (64) Two pictures of the solid scene and the light lost from it before the sky and see-through things go on.
 - `own_targets.cpp` (68) The pictures that the steps after the scene share (own_targets.h).
 - `own_targets.h` (59) Whole pictures for the steps between the scene and the last one (own_blurs.h, own_focus.h).
-- `own_textures.cpp` (324) Set 1 of our own renderer: the game's textures and the materials (own_textures.h).
+- `own_textures.cpp` (336) Set 1 of our own renderer: the game's textures and the materials (own_textures.h).
 - `own_textures.h` (127) Set 1 of our own renderer, for every part (shaders/material.glsl): one table with the game's textures and one list with the materials that use them.
 - `own_trace.cpp` (65) The rows of [gfx] own_effects_trace (nxrt/own_trace.h).
-- `own_vk.cpp` (361) Small Vulkan helpers for our own renderer's parts (own_vk.h).
+- `own_vk.cpp` (367) Small Vulkan helpers for our own renderer's parts (own_vk.h).
 - `own_vk.h` (146) Small Vulkan helpers for our own renderer's parts.
 - `own_water_history.cpp` (360) The nearest water sheet, its filtered reflection and the preceding forward picture.
 - `own_water_history.h` (57) The water layer supplies coverage and normals.

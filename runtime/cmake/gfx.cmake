@@ -169,6 +169,9 @@ if(NXRT_BUILD_TESTS)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/games/mpr")   # the prompt icon test reads Metroid's paks through games/mpr's pak reader
         list(FILTER NXRT_GFX_TEST_SOURCES EXCLUDE REGEX "test_prompts[.]cpp$")
     endif()
+    if(NOT (WIN32 AND NXRT_VENDOR_UPSCALERS))   # frame generation with a stand-in for AMD's Windows library
+        list(FILTER NXRT_GFX_TEST_SOURCES EXCLUDE REGEX "test_framegen_refused[.]cpp$")
+    endif()
     # The tests of the registered test game's own code (games/<id>/tests) run in the same executable (docs/GAME_BOUNDARY.md).
     if(NXRT_TEST_GAME)
         file(GLOB NXRT_GAME_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/games/${NXRT_TEST_GAME}/tests/*.cpp")
@@ -185,6 +188,14 @@ if(NXRT_BUILD_TESTS)
         target_sources(nxrt_gfx_tests PRIVATE "${NXRT_BC7_REF_DIR}/bc7decomp_ref.cpp")
         target_include_directories(nxrt_gfx_tests PRIVATE "${NXRT_BC7_REF_DIR}")
         target_compile_definitions(nxrt_gfx_tests PRIVATE NXRT_HAVE_BC7_REF=1)
+    endif()
+    if(WIN32 AND NXRT_VENDOR_UPSCALERS)
+        # AMD's frame generation library as the tests see it (tests/gfx/test_framegen_refused.cpp), in a folder of its own.
+        add_library(nxrt_fake_ffx MODULE tests/fake_ffx/fake_ffx.cpp)
+        target_link_libraries(nxrt_fake_ffx PRIVATE nxrt_volk)
+        set_target_properties(nxrt_fake_ffx PROPERTIES PREFIX "" OUTPUT_NAME amd_fidelityfx_vk LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fake_ffx")
+        add_dependencies(nxrt_gfx_tests nxrt_fake_ffx)
+        target_compile_definitions(nxrt_gfx_tests PRIVATE NXRT_FAKE_FFX_DIR="${CMAKE_CURRENT_BINARY_DIR}/fake_ffx")
     endif()
     if(WIN32)
         # HIGHENTROPYVA:NO as in the game and nxrt_tests: Windows then puts nothing where the guest ranges go, which some of these tests reserve

@@ -35,5 +35,8 @@ void fg_hudless_present(Window* w, Texture* presented, Frame& f, VkExtent2D bb, 
                         const FgPictureDraw& draw);
 
 void fg_hudless_skipped();   // instead of fg_hudless_present: the frame is not shown
+// Commands of the frame being built, or its present's, were dropped or refused by the queue for good. Its depth, its motion and its picture before the UI may
+// be among them: frame generation gets nothing of this frame, and the copies' images are not in the layout those commands were to leave them in. Render thread.
+void fg_work_lost();
 
 }  // namespace nxrt::nvn::be::gpu

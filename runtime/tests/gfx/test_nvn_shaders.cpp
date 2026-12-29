@@ -20,6 +20,10 @@
 #include "project_root.h"
 NXTEST_GROUP(gfx_nvn_shaders)
 
+namespace nxrt::nvn::be {
+bool shader_refuse_preload_for_test(bool refuse);
+}
+
 using namespace nxrt::nvn::be;
 namespace fs = std::filesystem;
 
@@ -155,6 +159,34 @@ NXTEST(read_control_on_first_corpus_block) {
     CHECK_EQ(uint64_t(c.const_offset), std::stoull(col("const_off"), nullptr, 16));
     CHECK_EQ(uint64_t(c.const_size), std::stoull(col("const_size"), nullptr, 16));
     CHECK_EQ(uint64_t(c.program_start), std::stoull(col("program_start"), nullptr, 16));
+}
+
+NXTEST(a_failed_preload_leaves_the_shader_for_the_draw) {
+    const auto root = fs::temp_directory_path() / "nxrt_test_refused_preload";
+    const auto dir = root / "spirv";
+    fs::create_directories(dir);
+    uint8_t code[256] = {}, ctrl[0x880];
+    make_control(ctrl, sizeof code, 0, 0);
+    const auto hash = shader_hash(code, sizeof code);
+    const uint32_t words[] = {0x07230203, 0x10000, 0, 2, 0, (5u << 16) | 15, 0, 1, 0x6e69616d, 0};   // vertex entry for reflection
+    std::ofstream(dir / (hash + ".spv"), std::ios::binary).write(reinterpret_cast<const char*>(words), sizeof words);
+    std::ofstream(dir / "results.tsv") << "hash\tresources\n" << hash << "\t\n";
+    std::ofstream(root / "order") << hash << "\n";
+    nxrt::config_set("nvn", "shader_order", (root / "order").string().c_str());
+    {
+        ShaderCache c;
+        shader_refuse_preload_for_test(true);
+        CHECK(c.open(dir.generic_string()));
+        for (int i = 0; i < 200 && shader_refuse_preload_for_test(false); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK(!shader_refuse_preload_for_test(false));
+        CHECK(c.find(code, ctrl) != nullptr);
+        CHECK_EQ(c.loaded(), size_t(1));
+    }
+    nxrt::config_set("nvn", "shader_order", "shader_order.txt");
+    std::error_code ec;
+    fs::remove_all(root, ec);
 }
 
 NXTEST(cache_missing_directory_fails_quietly) {

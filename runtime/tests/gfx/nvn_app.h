@@ -12,6 +12,7 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "nxrt/config.h"
@@ -20,6 +21,7 @@
 #include "nxrt/nvn.h"
 #include "nxrt/nvn_backend.h"
 #include "nxrt/os/os.h"
+#include "nxrt/platform.h"
 #include "nvn_abi.h"
 #include "nvn_gpu.h"
 #include "project_root.h"
@@ -125,6 +127,7 @@ struct AppOpts {
     bool depth_zero = true;     // nvnDeviceSetDepthMode NEAR_IS_ZERO
     int window_textures = 2;
     bool register_entry_points = true;
+    bool shown = false;         // a renderer with a window (hidden with NXRT_GFX_HIDDEN) and its swapchain
 };
 
 class App {
@@ -146,7 +149,7 @@ public:
     std::vector<uint8_t> control_mem;
     uint32_t width = 0, height = 0;
     int next_tex_id = 0, next_smp_id = 0;
-    bool ok = false;
+    bool ok = false, has_window = false;
     std::string error;
 
     using Opts = AppOpts;
@@ -157,7 +160,14 @@ public:
         height = o.height;
         nxrt::gfx::DeviceDesc dd;
         dd.validation = 1;
-        dd.headless = 1;
+        dd.headless = o.shown ? 0 : 1;
+        if (o.shown) {
+            nxrt::platform::WindowDesc wd;
+            wd.width = static_cast<int>(o.width);
+            wd.height = static_cast<int>(o.height);
+            has_window = nxrt::platform::init() && nxrt::platform::create_window(wd);
+            if (!has_window) { error = "window"; return false; }
+        }
         std::string err;
         dev = nxrt::gfx::Device::create(dd, &err);
         if (!dev) { error = "device: " + err; return false; }
@@ -410,6 +420,10 @@ public:
         window_textures.clear();
         for (auto* p : {pool_main.get(), pool_cmd.get(), pool_desc.get()})
             if (p) p->mem.release();
+        if (std::exchange(has_window, false)) {
+            nxrt::platform::destroy_window();
+            nxrt::platform::shutdown();
+        }
         ok = false;
     }
     ~App() { shutdown(); }

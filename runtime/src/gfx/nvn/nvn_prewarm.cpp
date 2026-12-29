@@ -58,6 +58,7 @@
 #include "nxrt/memory.h"
 #include "nvn_gpu_internal.h"
 #include "nvn_pipeline.h"
+#include "submit_again.h"
 #include "../own/own_pipelines.h"
 
 #if defined(_WIN32)
@@ -189,7 +190,8 @@ void save_rewarm_locked() {
 void rewarm_note_saved_locked(std::vector<uint64_t>& taken, bool saved) {
     if (taken.empty()) return;
     if (!saved || !g_rewarm_on || g_rw_identity.empty()) {
-        g_rw_pending.insert(g_rw_pending.begin(), taken.begin(), taken.end());
+        if (g_rw_pending.empty()) g_rw_pending.swap(taken);
+        else g_rw_pending.insert(g_rw_pending.begin(), taken.begin(), taken.end());
         taken.clear();
         return;
     }
@@ -407,6 +409,56 @@ void append_record(const Rec& r) {
     f.write(reinterpret_cast<const char*>(&r), sizeof r);
 }
 
+// A cache miss is recoverable at the draw. Never let an optional build or its bookkeeping
+// escape a worker thread, including a helper that starts while memory is already tight.
+template<class Work>
+void background(Work work) noexcept {
+    try { work(); } catch (...) {}
+}
+
+template<class Build>
+bool prewarm_job(const std::shared_ptr<Job>& j, Build build) {
+    VkPipeline p = VK_NULL_HANDLE;
+    const auto t0 = std::chrono::steady_clock::now();
+    background([&] {
+        NXFT("prewarm.build");
+        p = build();
+    });
+    const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    bool next_urgent = false;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        j->state = 2;
+        for (const auto& n : g_queue) {    // the next job this thread would take: no sleep before one a draw is near
+            if (n->state != 0) continue;
+            next_urgent = n->promoted;
+            break;
+        }
+        if (p) ++g_stats.built; else ++g_stats.failed;
+        if (j->up) {                       // a draw linked it meanwhile: this one replaces the linked one (gpl_take_upgrade)
+            j->up->pipe = p;
+            j->up->state.store(1, std::memory_order_release);
+            j->up.reset();
+        } else {
+            j->pipe = p;
+        }
+        background([&] {
+            if (p && g_rewarm_on) g_rw_pending.push_back(j->digest);   // in the cache now, whoever built it
+            if (p && g_boot_ms.size() < 64) {
+                g_boot_ms.push_back(ms);
+                if (g_boot_ms.size() == 64 && !g_boot_ms_logged) {
+                    g_boot_ms_logged = true;
+                    const float med = median_of(g_boot_ms);
+                    NXLOG_I(kTag, "prewarm: the first 64 builds took %.1f ms each (median): the driver's cache %s", med,
+                            med < 2.5f ? "has them (warm)" : med < 5.0f ? "has some of them" : "is cold (a new driver, a new GPU or a cleared cache)");
+                }
+            }
+        });
+    }
+    g_cv.notify_all();
+    return next_urgent;
+}
+
 void worker_main() {
     log_set_thread_name("nvn-prewarm");
     set_compile_thread_priority();
@@ -423,45 +475,12 @@ void worker_main() {
             j->state = 1;
             urgent = j->promoted;
         }
-        VkPipeline p = VK_NULL_HANDLE;
-        const auto t0 = std::chrono::steady_clock::now();
-        {
-            NXFT("prewarm.build");
+        const bool next_urgent = prewarm_job(j, [&] {
             GraphicsKey k;
             const ProgLayout* pl = nullptr;
-            if (stub_key(j->rec, k, pl)) p = build_graphics_pipeline(k, *pl);
-        }
-        const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        bool next_urgent = false;
-        {
-            std::lock_guard<std::mutex> lk(g_mu);
-            j->state = 2;
-            if (p && g_rewarm_on) g_rw_pending.push_back(j->digest);   // in the cache now, whoever built it
-            if (p && g_boot_ms.size() < 64) {
-                g_boot_ms.push_back(ms);
-                if (g_boot_ms.size() == 64 && !g_boot_ms_logged) {
-                    g_boot_ms_logged = true;
-                    const float med = median_of(g_boot_ms);
-                    NXLOG_I(kTag, "prewarm: the first 64 builds took %.1f ms each (median): the driver's cache %s", med,
-                            med < 2.5f ? "has them (warm)" : med < 5.0f ? "has some of them" : "is cold (a new driver, a new GPU or a cleared cache)");
-                }
-            }
-            for (const auto& n : g_queue) {    // the next job this thread would take: no sleep before one a draw is near
-                if (n->state != 0) continue;
-                next_urgent = n->promoted;
-                break;
-            }
-            if (p) ++g_stats.built; else ++g_stats.failed;
-            if (j->up) {                       // a draw linked it meanwhile: this one replaces the linked one (gpl_take_upgrade)
-                j->up->pipe = p;
-                j->up->state.store(1, std::memory_order_release);
-                j->up.reset();
-            } else {
-                j->pipe = p;
-            }
-        }
-        g_cv.notify_all();
-        if (!urgent && !next_urgent) pace_shader_work();   // a key-file pipeline built ahead: nothing waits for it yet
+            return stub_key(j->rec, k, pl) ? build_graphics_pipeline(k, *pl) : VK_NULL_HANDLE;
+        });
+        if (!urgent && !next_urgent) background([] { pace_shader_work(); });   // a key-file pipeline built ahead: nothing waits for it yet
     }
 }
 
@@ -535,7 +554,7 @@ void rewarm_main() {
     const size_t nthreads = std::min<size_t>(rewarm_threads_from_config(), std::max<size_t>(1, todo.size()));
     std::atomic<size_t> next{0};
     auto work = [&todo, &next] {
-        for (;;) {
+        for (;;) try {
             const size_t i = next.fetch_add(1);
             if (i >= todo.size()) return;
             const auto& j = todo[i];
@@ -569,17 +588,22 @@ void rewarm_main() {
             }
             pace_shader_work();
             if (save_now) save_rewarm_progress();
+        } catch (...) {
+            std::lock_guard<std::mutex> lk(g_mu);
+            ++g_rw.failed;   // no job was claimed: the game can still ask for it
         }
     };
-    std::vector<std::thread> helpers;
+    std::vector<std::jthread> helpers;   // join earlier helpers if starting another throws
     for (size_t t = 1; t < nthreads; ++t)
         helpers.emplace_back([&work] {
-            log_set_thread_name("nvn-rewarm");
-            set_compile_thread_priority();
+            background([&] {
+                log_set_thread_name("nvn-rewarm");
+                set_compile_thread_priority();
 #if defined(_WIN32)
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
 #endif
-            work();
+                work();
+            });
         });
     work();
     for (auto& t : helpers) t.join();
@@ -628,7 +652,7 @@ void saver_main() {
     std::unique_lock<std::mutex> lk(g_mu);
     uint64_t logged = 0;
     auto next_summary = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-    while (!g_stop) {
+    while (!g_stop) try {
         g_cv.wait_for(lk, std::chrono::seconds(2), [] { return g_stop; });
         if (g_stop) break;
         const uint64_t sig = g_stats.recorded + g_stats.queued * 3 + g_stats.built * 5 + g_stats.taken * 7 + g_stats.waited * 11 + g_stats.claimed * 13 +
@@ -666,12 +690,30 @@ void saver_main() {
         } else if (g_rw_dirty && !g_rw_identity.empty()) {
             save_rewarm_locked();
         }
+    } catch (...) {
+        if (!lk.owns_lock()) lk.lock();   // the next iteration waits before trying again
     }
 }
 
 }  // namespace
 
-void prewarm_init() {
+bool prewarm_refusal_for_test() {
+    auto job = std::make_shared<Job>();
+    job->state = 1;
+    std::unique_lock lk(g_mu);
+    const auto before = g_stats;
+    std::jthread worker([&] {
+        prewarm_job(job, []() -> VkPipeline { throw std::bad_alloc(); });
+    });
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (job->state != 2 && g_cv.wait_until(lk, until) != std::cv_status::timeout) {}
+    const bool ready = job->state == 2 && !job->pipe && g_stats.failed == before.failed + 1 && std::chrono::steady_clock::now() < until;
+    g_stats = before;
+    lk.unlock();
+    return ready;
+}
+
+void prewarm_init() try {
     std::vector<Rec> parts;
     {
         std::lock_guard<std::mutex> lk(g_mu);
@@ -724,10 +766,10 @@ void prewarm_init() {
         save_seen_locked();                                     // the session number moves on even if nothing is drawn
         const unsigned hw = std::max(1u, nxrt::host_threads());
         const int64_t want = config_get_int("nvn", "prewarm_threads", std::clamp<int64_t>(hw / 4, 1, 6));   // was hw / 6, 1 to 4 (2 on 16 threads)
-        for (int64_t i = 0; i < want; ++i) g_workers.emplace_back(worker_main);
-        g_saver = std::thread(saver_main);
+        for (int64_t i = 0; i < want; ++i) g_workers.emplace_back([] { background(worker_main); });
+        g_saver = std::thread([] { background(saver_main); });
         g_rewarm_on = boot && rewarm_from_config(g_deferred);
-        if (g_rewarm_on) g_rewarm = std::thread(rewarm_main);
+        if (g_rewarm_on) g_rewarm = std::thread([] { background(rewarm_main); });
         if (!boot)
             NXLOG_I(kTag, "prewarm: %zu recorded pipelines from %s, %zu worker threads; each queued when the game sets one of its shaders ([nvn] prewarm_boot is false)",
                     g_recs.size(), g_path.c_str(), g_workers.size());
@@ -740,7 +782,19 @@ void prewarm_init() {
                           "until the game sets their programs (session %u: %zu used last session, %zu with no use on record)",
                     g_recs.size(), g_path.c_str(), g_workers.size(), n, g_deferred, g_session, newest, never);
     }
-    for (const Rec& r : parts) queue_parts(r, false);           // outside g_mu: the pipeline-library side takes its own lock
+    try {
+        for (const Rec& r : parts) queue_parts(r, false);   // outside g_mu: the pipeline-library side takes its own lock
+    } catch (...) {
+        gfx::log_if_possible([] { NXLOG_W(kTag, "Could not queue every pipeline part. Whole pipelines are still being built."); });
+    }
+} catch (...) {
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        g_enabled = false;   // a partial index cannot serve draws. Shutdown still joins any workers started.
+        g_queue.clear();
+        g_rewarm_on = false;
+    }
+    gfx::log_if_possible([] { NXLOG_W(kTag, "Pipeline prewarm failed to start. Draws will build missing pipelines."); });
 }
 
 void prewarm_record(const GraphicsKey& key) {
@@ -877,21 +931,22 @@ bool prewarm_take(const GraphicsKey& key, VkPipeline* out, const std::function<b
 
 void prewarm_shutdown() {
     std::vector<std::thread> workers;
-    std::thread saver;
+    std::thread saver, rewarm;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         if (!g_inited) return;
         g_stop = true;
         workers.swap(g_workers);
         saver = std::move(g_saver);
-        if (g_rewarm.joinable()) workers.push_back(std::move(g_rewarm));
+        rewarm = std::move(g_rewarm);
         g_queue.clear();
     }
     g_cv.notify_all();
     for (auto& t : workers) t.join();
+    if (rewarm.joinable()) rewarm.join();
     if (saver.joinable()) saver.join();
     std::lock_guard<std::mutex> lk(g_mu);
-    if (g_seen_dirty) save_seen_locked();
+    if (g_seen_dirty) background(save_seen_locked);
     for (auto& [h, vec] : g_jobs)
         for (auto& j : vec)
             if (j->state == 2 && j->pipe) vkDestroyPipeline(vkdev(), j->pipe, nullptr);     // built and never used
@@ -1179,7 +1234,7 @@ bool prewarm_build_all(const nxrt::nvn::PipelineBuildOptions& o, nxrt::nvn::Pipe
     };
     // What finished before a save is in the file it wrote: those keys join the list, which is written after the cache file.
     size_t committed = 0, unbuildable_listed = 0;
-    auto checkpoint = [&] {
+    auto checkpoint = [&](bool last) {
         size_t n, m;
         {
             std::lock_guard<std::mutex> lk(mu);
@@ -1189,7 +1244,7 @@ bool prewarm_build_all(const nxrt::nvn::PipelineBuildOptions& o, nxrt::nvn::Pipe
         if (n <= committed && m <= unbuildable_listed) return;
         bool saved = false;
         if (n > committed) {
-            saved = pipeline_cache_save();
+            saved = pipeline_cache_save(last);
             if (!saved) NXLOG_W(kTag, "pipeline build: writing the pipeline cache file failed; the keys built since the last save are not listed as built");
         }
         std::lock_guard<std::mutex> lk(mu);
@@ -1217,14 +1272,14 @@ bool prewarm_build_all(const nxrt::nvn::PipelineBuildOptions& o, nxrt::nvn::Pipe
         if (finished) break;
         // a run that is ended from outside (the launcher's Skip after its grace time, a closed console) keeps most of its work
         if (std::chrono::steady_clock::now() - last_save >= std::chrono::seconds(60)) {
-            checkpoint();
+            checkpoint(false);
             last_save = std::chrono::steady_clock::now();
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     for (auto& t : pool) t.join();
     r.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
-    checkpoint();
+    checkpoint(true);
     r.built = built.load();
     r.failed = failed.load();
     r.missing_shaders = missing.load();
@@ -1254,9 +1309,11 @@ bool prewarm_build_all(const nxrt::nvn::PipelineBuildOptions& o, nxrt::nvn::Pipe
 
 // The game set a program's shaders: its recorded pipelines go first in line. Programs with both a vertex and a fragment shader also get
 // their shader parts queued by the pipeline-library side when the key file has nothing for them.
-void prewarm_program_shaders(const ShaderInfo* const stages[6]) {
+void prewarm_program_shaders(const ShaderInfo* const stages[6]) try {
     if (stages && stages[5]) compute_prebuild(stages[5]);       // a compute program: its pipeline on a background thread ([nvn] compute_async)
     gpl_program(stages, prewarm_program(stages) != 0);
+} catch (...) {
+    g_cv.notify_all();   // earlier keys can already be in the queue
 }
 
 void flush_caches() {

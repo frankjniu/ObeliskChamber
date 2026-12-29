@@ -36,6 +36,9 @@ struct FfxFgFrame {
 // Render thread, before the present (cb: the present's command buffer, recording): configure and, with inputs, the prepare dispatch.
 // False: FSR 3 frame generation is not running (no FFX swapchain).
 bool ffx_fg_frame(VkCommandBuffer cb, const FfxFgFrame& f);
+// After ffx_fg_frame, before the present: its commands never run. Nothing is generated at this present, and the context, which counts on what the prepare
+// dispatch would have done, is made again before the next one.
+void ffx_fg_off();
 uint64_t ffx_fg_present_count();   // presents of the FFX swapchain so far (generated ones included)
 // The window's swapchain is FFX's: the renderer hands its images to the present in SHADER_READ_ONLY_OPTIMAL, the layout FFX reads them in
 // (VUID-vkCmdDraw-None-09600 with PRESENT_SRC_KHR).
