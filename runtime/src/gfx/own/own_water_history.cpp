@@ -221,8 +221,12 @@ bool WaterHistory::prepare(const Shared& shared, Context& c, const WaterReflecti
     const ViewRays rays = view_rays(*c.uniforms);
     if (!rays.ok || !(rays.depth_scale > 0)) return false;
     auto& buf = settings_[c.slot];
-    if (!buf && shared.dev->create_buffer(sizeof(Parameters), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gfx::MemoryUse::Upload,
-                                         &buf, "own water ray settings") != VK_SUCCESS) return false;
+    if (!buf) {
+        if (no_settings_.waits(c.number)) return false;
+        const bool made = shared.dev->create_buffer(sizeof(Parameters), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gfx::MemoryUse::Upload,
+                                                     &buf, "own water ray settings") == VK_SUCCESS;
+        if (!no_settings_.note(made, c.number)) return false;
+    }
     const VkExtent2D size = {water_dimension(area.width, w.resolution), water_dimension(area.height, w.resolution)};
     if (!buf.mapped || !images(shared, c, size)) return false;
     used_ = c.number;   // another part can still prevent the draw

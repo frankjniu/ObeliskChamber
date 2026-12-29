@@ -75,7 +75,7 @@ void work() {
                 if (!waits(**i) && (next == o.queue.end() || (*i)->urgency > (*next)->urgency)) next = i;
             return o.ends || next != o.queue.end();
         });
-        if (o.ends) return;
+        if (o.ends || pipelines_stopped()) return;
         if (pipelines_pause()) {          // the file is about to be written
             lk.unlock();
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -209,6 +209,7 @@ VkPipeline order(VkDevice d, std::string key, std::function<VkPipeline()> make, 
     }
     const bool fresh = it == o.all.end();
     if (fresh) {
+        if (pipelines_stopped()) return VK_NULL_HANDLE;
         auto made = std::make_unique<Order>();
         made->make = std::move(make);
         made->device = d;

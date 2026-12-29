@@ -14,6 +14,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -41,6 +42,7 @@
 #include "vk_layer_filter.h"
 #include "video_alloc_stats.h"
 #include "submit_timeline.h"
+#include "submit_again.h"
 #include "extras/framegen.h"
 #include "extras/framegen_ffx.h"
 #include "extras/temporal.h"
@@ -1513,13 +1515,6 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
                     q.budget_detail, q.pressure_detail);
     }
 
-    VkCommandPoolCreateInfo cpi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-    cpi.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-    cpi.queueFamilyIndex = queue_family_;
-    if (vkCreateCommandPool(device_, &cpi, nullptr, &impl_->once_pool) == VK_SUCCESS) vk_gauge_command_pools().add(1);
-    VkFenceCreateInfo fci = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    if (vkCreateFence(device_, &fci, nullptr, &impl_->once_fence) == VK_SUCCESS) vk_gauge_fences().add(1);
-
     {   // the run record (runlog.h): which GPU and driver this run used, as the driver names them ("NVIDIA" / "621.47")
         VkPhysicalDeviceDriverProperties drv = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
         VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &drv};
@@ -2271,38 +2266,79 @@ void Device::invalidate_buffer(const Buffer& b) {
 
 // ---- one-shot submit, idle, stats -------------------------------------------------------------------------------------
 bool Device::submit_once(const std::function<void(VkCommandBuffer)>& fn) {
+    const char* operation;
+    return submit_once_checked(fn, operation) == VK_SUCCESS;
+}
+
+VkResult Device::submit_once_checked(const std::function<void(VkCommandBuffer)>& fn, const char*& operation) {
     std::lock_guard<std::mutex> lk(impl_->once_mu);
+    const auto failed = [&](const char* what, VkResult r) {
+        operation = what;
+        log_if_possible([&] { diag_vk_note(static_cast<int>(r), what, __FILE__, __LINE__); });
+        if (r == VK_ERROR_DEVICE_LOST) device_lost(what, r, diag_frame_count());
+        return r;
+    };
+    operation = nullptr;
+    // A shortage making the pool or fence must leave the next upload able to try again.
+    if (!impl_->once_pool) {
+        VkCommandPoolCreateInfo ci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        ci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        ci.queueFamilyIndex = queue_family_;
+        VkCommandPool pool;
+        if (const auto r = vkCreateCommandPool(device_, &ci, nullptr, &pool); r != VK_SUCCESS) return failed("vkCreateCommandPool (submit_once)", r);
+        impl_->once_pool = pool;
+        vk_gauge_command_pools().add(1);
+    }
+    if (!impl_->once_fence) {
+        VkFenceCreateInfo ci = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        VkFence fence;
+        if (const auto r = vkCreateFence(device_, &ci, nullptr, &fence); r != VK_SUCCESS) return failed("vkCreateFence (submit_once)", r);
+        impl_->once_fence = fence;
+        vk_gauge_fences().add(1);
+    }
     VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     ai.commandPool = impl_->once_pool;
     ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     ai.commandBufferCount = 1;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
-    if (vkAllocateCommandBuffers(device_, &ai, &cmd) != VK_SUCCESS) return false;
+    VkResult r = vkAllocateCommandBuffers(device_, &ai, &cmd);
+    if (r != VK_SUCCESS) return failed("vkAllocateCommandBuffers (submit_once)", r);
     vk_gauge_command_buffers().add(1);
+    struct Release {
+        VkDevice device;
+        VkCommandPool pool;
+        VkCommandBuffer cmd;
+        ~Release() {
+            vkFreeCommandBuffers(device, pool, 1, &cmd);
+            vk_gauge_command_buffers().sub(1);
+        }
+    } const release{device_, impl_->once_pool, cmd};
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmd, &bi);
+    if ((r = vkBeginCommandBuffer(cmd, &bi)) != VK_SUCCESS) return failed("vkBeginCommandBuffer (submit_once)", r);
     fn(cmd);
-    vkEndCommandBuffer(cmd);
+    if ((r = vkEndCommandBuffer(cmd)) != VK_SUCCESS) return failed("vkEndCommandBuffer (submit_once)", r);
+    if ((r = vkResetFences(device_, 1, &impl_->once_fence)) != VK_SUCCESS) return failed("vkResetFences (submit_once)", r);
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd;
-    bool ok;
     {
         std::lock_guard<std::mutex> ql(queue_mutex_);
-        const VkResult sr = vkQueueSubmit(queue_, 1, &si, impl_->once_fence);
-        if (sr != VK_SUCCESS) diag_vk_note(static_cast<int>(sr), "vkQueueSubmit (submit_once)", __FILE__, __LINE__);
-        ok = sr == VK_SUCCESS;
+        r = vkQueueSubmit(queue_, 1, &si, impl_->once_fence);
     }
-    if (ok) {
-        const VkResult wr = vkWaitForFences(device_, 1, &impl_->once_fence, VK_TRUE, UINT64_MAX);
-        if (wr != VK_SUCCESS) diag_vk_note(static_cast<int>(wr), "vkWaitForFences (submit_once)", __FILE__, __LINE__);
-        ok = wr == VK_SUCCESS;
+    if (r != VK_SUCCESS) return failed("vkQueueSubmit (submit_once)", r);
+    r = vkWaitForFences(device_, 1, &impl_->once_fence, VK_TRUE, UINT64_MAX);
+    if (r != VK_SUCCESS) {
+        failed("vkWaitForFences (submit_once)", r);
+        // Even the caller's images can go away as soon as we return. A failed wait proves nothing about completion.
+        while (true) {
+            const VkResult status = vkGetFenceStatus(device_, impl_->once_fence);
+            if (status == VK_SUCCESS) break;
+            if (status == VK_ERROR_DEVICE_LOST) failed("vkGetFenceStatus (submit_once)", status);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
     }
-    vkResetFences(device_, 1, &impl_->once_fence);
-    vkFreeCommandBuffers(device_, impl_->once_pool, 1, &cmd);
-    vk_gauge_command_buffers().sub(1);
-    return ok;
+    return r;
 }
 
 VkResult Device::wait_idle() {

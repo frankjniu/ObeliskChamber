@@ -1600,8 +1600,8 @@ NXTEST(others_are_stopped) {
     }
 }
 
-// The process ends while one is being made: what is kept is not waited for. Later it is written after all.
-NXTEST(leaving_does_not_wait) {
+// A compile that outlasts the exit budget leaves the cache dirty for the next save.
+NXTEST(leaving_does_not_wait_forever) {
     std::error_code ec;
     std::filesystem::remove(place(), ec);
     Rig r;

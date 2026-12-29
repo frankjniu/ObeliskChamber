@@ -587,15 +587,35 @@ void Final::shutdown(const Shared& shared) {
             i = {};
         }
     cleared_ = grid_failed_ = false;
-    no_picture_ = no_unsharp_ = no_bloom_ = no_soft_ = no_fogged_ = {};
+    no_picture_ = {};
+    refused_format_ = VK_FORMAT_UNDEFINED;
+    no_unsharp_ = no_bloom_ = no_soft_ = no_fogged_ = {};
     d_ = VK_NULL_HANDLE;
 }
 
-bool Final::sizes(const Context& c, const Shared& shared, gfx::Image& i, NotMade& none, VkFormat format, const char* name) {
+bool Final::sizes(const Context& c, const Shared& shared, gfx::Image& i, VkFormat format, const char* name) {
     if (i && i.format == format && i.extent.width == c.extent.width && i.extent.height == c.extent.height) return true;
-    shared.retired->push(i, c.number);
-    i = {};
-    return !none.waits(c.number, c.extent) && none.note(make_image(*shared.dev, c.extent, format, name, &i), c.number, c.extent);
+    if (&i == &unsharp_) {
+        shared.retired->push(i, c.number);
+        return !no_unsharp_.waits(c.number, c.extent) && no_unsharp_.note(make_image(*shared.dev, c.extent, format, name, &i), c.number, c.extent);
+    }
+    if (no_picture_.waits(c.number, c.extent, *shared.retired)) return false;
+    // The last picture may still have to stand in for a scene that was already left out.
+    gfx::Image next;
+    if (!make_image(*shared.dev, c.extent, format, name, &next)) {
+        refused_format_ = format;
+        return no_picture_.failed(c.number, c.extent, *shared.retired, bool(i));
+    }
+    no_picture_ = {};
+    refused_format_ = VK_FORMAT_UNDEFINED;
+    try {
+        shared.retired->push(i, c.number);
+    } catch (...) {
+        shared.dev->destroy_image(next);
+        throw;
+    }
+    i = next;
+    return true;
 }
 
 bool Final::bloom_sizes(const Context& c, const Shared& shared) {
@@ -608,6 +628,9 @@ bool Final::bloom_sizes(const Context& c, const Shared& shared) {
     bool ok = true;
     for (uint32_t l = 0; l < kLevels; ++l)
         for (gfx::Image& i : bloom_[l]) ok = ok && make_image(*shared.dev, bloom_extent(c.extent, l, as_drawn), bloom_format_, "own bloom", &i);
+    if (!ok)   // none of the new levels was recorded
+        for (auto& level : bloom_)
+            for (gfx::Image& i : level) if (i) shared.dev->destroy_image(i);
     return no_bloom_.note(ok, c.number, c.extent);
 }
 
@@ -787,7 +810,7 @@ bool Final::contrast_ready(const Shared& shared) {
         const VkResult made = shared.dev->create_image(id, &grid_[i]);
         no_memory(made);                  // then try_again comes
         ok = made == VK_SUCCESS;
-        if (!ok) grid_[i] = {};
+        if (!ok && grid_[0]) shared.dev->destroy_image(grid_[0]);
     }
     for (uint32_t i = 0; i < kGridSteps && ok; ++i) {
         if (grid_pipes_[i]) continue;
@@ -867,7 +890,10 @@ void Final::soft_glow(const Context& c, const Shared& shared, const gfx::Image& 
         for (gfx::Image& i : soft_) shared.retired->push(i, c.number);
         bool ok = true;
         for (gfx::Image& i : soft_) ok = ok && make_image(*shared.dev, small, bloom_format_, "own soft glow", &i);
-        if (!no_soft_.note(ok, c.number, small)) return;
+        if (!no_soft_.note(ok, c.number, small)) {
+            if (soft_[0]) shared.dev->destroy_image(soft_[0]);
+            return;
+        }
     }
     const auto part = [](uint32_t of, uint32_t area, uint32_t whole) { return std::min(static_cast<uint32_t>((uint64_t{of} * area + whole - 1) / whole), of); };
     const VkExtent2D area = {part(small.width, c.area.extent.width, c.extent.width), part(small.height, c.area.extent.height, c.extent.height)};
@@ -1345,7 +1371,7 @@ VkImageView Final::record(Context& c, const Shared& shared, VkImageView scene, V
     if (!size.width) size = c.extent, area = c.area.extent;
     const uint32_t encoding = static_cast<uint32_t>(out.encoding);
     if (!pipes_[encoding]) return VK_NULL_HANDLE;
-    if (!sizes(c, shared, picture_, no_picture_, kFormats[encoding], "own picture")) return VK_NULL_HANDLE;
+    if (!sizes(c, shared, picture_, kFormats[encoding], "own picture")) return VK_NULL_HANDLE;
     if (!prepared_) prepare(c, shared);
     open_ = false;
     const float known = known_;
@@ -1355,7 +1381,7 @@ VkImageView Final::record(Context& c, const Shared& shared, VkImageView scene, V
     // The picture to sharpen has the finer steps of the PQ one: differences between its points are enlarged. For sRGB it holds square roots.
     const uint32_t drawn_as = out.encoding == Output::Encoding::Srgb ? static_cast<uint32_t>(kShowPq) : encoding;
     const float sharpness = e && shown && enlarged ? e->sharpness : 0.0f;
-    const bool sharpen = sharpness > 0.0f && pipes_[drawn_as] && sharpen_[encoding] && sizes(c, shared, unsharp_, no_unsharp_, kFormats[drawn_as], "own picture, not sharpened");
+    const bool sharpen = sharpness > 0.0f && pipes_[drawn_as] && sharpen_[encoding] && sizes(c, shared, unsharp_, kFormats[drawn_as], "own picture, not sharpened");
     if (measure) this->measure(c, shared, scene);
     prepared_ = false;
     if (e && shown && (c.number == 1 || c.number % 300 == 0)) {

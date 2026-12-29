@@ -34,6 +34,7 @@
 #include "own/own_sky.h"
 #include "own/own_vk.h"
 #include "one_pipeline_store.h"
+#include "out_of_memory.h"
 #include "sdr_output.h"
 #include "test_framework.h"
 #include "own/shaders/spv/fog_test.comp.inc"
@@ -5148,6 +5149,39 @@ NXTEST(pictures_come_back) {
     }
 }
 
+NXTEST(no_memory_for_the_last_glow_image) {
+    static std::string_view none;
+    static int until;
+    struct Planted {
+        Planted() {
+            allocation_result_for_test = [](const char* name) {
+                return none == name && !--until ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS;
+            };
+        }
+        ~Planted() { allocation_result_for_test = nullptr; }
+    } const planted;
+    for (bool bloom : {false, true}) {
+        own::Effects e = even_sky();
+        if (bloom) e.bloom.strength = 1;
+        else e.soft_glow.amount = 0.5f;
+        uint64_t kept[2] = {};
+        for (bool last : {false, true}) {
+            Rig r;
+            REQUIRE(r.make());
+            World w(r);
+            REQUIRE(w.ok);
+            none = bloom ? "own bloom" : "own soft glow";
+            until = last ? (bloom ? 8 : 2) : 1;
+            w.frames = 12;
+            REQUIRE(!w.show(e, 10, 0.2f).empty());
+            CHECK_EQ(until, 0);
+            r.dev->wait_idle();
+            kept[last] = r.dev->memory_stats().bytes;
+        }
+        CHECK_EQ(kept[1], kept[0]);
+    }
+}
+
 // The last of the three pictures of the late effects finds no memory: the other two do not stay without it.
 NXTEST(late_effects_without_their_last_picture) {
     static std::string_view none;
@@ -5228,6 +5262,95 @@ NXTEST(local_contrast_in_two_pieces) {
         for (int i = 0; i < 200 && px != right; ++i) px = shown();
         CHECK(px == right);
     }
+}
+
+namespace {
+// The texture lookup just before the list grows plants a single failed allocation.
+template<class Show> void fail_list_growth(Rig& r, const char* name, Show show) {
+    static const char* buffer;
+    static bool asked;
+    buffer = name;
+    asked = false;
+    allocation_result_for_test = [](const char* n) {
+        if (std::string_view(n) == buffer) {
+            asked = true;
+            test::t_until_no_memory = -1;
+        }
+        return VK_SUCCESS;
+    };
+    bool threw = false;
+    try {
+        show();
+    } catch (const std::bad_alloc&) {
+        threw = true;
+        r.rend->end_frame();
+    }
+    test::t_until_no_memory = -1;
+    allocation_result_for_test = nullptr;
+    CHECK(threw && !asked);
+}
+}  // namespace
+
+NXTEST(no_room_in_the_particle_mesh_list) {
+    Rig r;
+    REQUIRE(r.make());
+    World w(r);
+    REQUIRE(w.ok);
+    static VkImageView white;
+    static VkSampler sampler;
+    VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    sampler = own::make_sampler(r.dev->device(), si);
+    white = r.paint([](uint32_t, uint32_t) { return Rgb{1, 1, 1}; }, 8, 8).view;
+    static bool plant;
+    plant = false;
+    w.texture = [](uint64_t) {
+        if (std::exchange(plant, false)) test::t_until_no_memory = 2;   // one look and the square, then the list of old buffers
+        return own::Picture{white, sampler, 1};
+    };
+    const auto e = even_sky();
+    auto light = std::make_shared<own::Light>();
+    light->land.mask = 7;
+    w.light = light;
+    (void)w.show(e, 10, 0.2f);   // the texture already has a place
+    w.light = nullptr;
+    const auto none = w.show(e, 10, 0.2f);
+    Effect f = Effect(-1.5f, 2, -5, 1).color(0, 0, 0);
+    f.kind.look.pictures = 1;
+    f.kind.map[0] = 7;
+    const auto scene = with(e, {f});
+    plant = true;
+    fail_list_growth(r, "own particle meshes", [&] { w.show(scene, 10, 0.2f); });
+    const auto drawn = w.show(scene, 10, 0.2f);
+    CHECK(!drawn.empty() && drawn != none);
+    r.dev->wait_idle();
+    vkDestroySampler(r.dev->device(), sampler, nullptr);
+}
+
+NXTEST(particles_stay_when_a_smaller_buffer_is_refused) {
+    Rig r;
+    REQUIRE(r.make());
+    World w(r);
+    REQUIRE(w.ok);
+    const auto e = even_sky();
+    Effect f = Effect(-1.5f, 2, -5, 1).color(0, 0, 0);
+    const auto small = with(e, {f});
+    const auto right = w.show(small, 10, 0.2f);
+    REQUIRE(!right.empty() && right != w.show(e, 10, 0.2f));
+    for (int i = 0; i < 4096; ++i) f.add(0, 2, -5, 0.01f);
+    REQUIRE(!w.show(with(e, {f}), 10, 0.2f).empty());
+    static int asked;
+    asked = 0;
+    struct Refuse {
+        Refuse() {
+            allocation_result_for_test = [](const char* name) {
+                return std::string_view(name) == "own particles" && ++asked == 1 ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS;
+            };
+        }
+        ~Refuse() { allocation_result_for_test = nullptr; }
+    } const refuse;
+    w.frames = 1;
+    for (int i = 0; i < 620; ++i) REQUIRE(w.show(small, 10, 0.2f) == right);
+    CHECK(asked > 1);   // refused once, then the slots shrink
 }
 
 // New meshes behind those that a frame in flight reads: no atom of the memory that is flushed holds both, and as little as possible is left out.
@@ -8441,7 +8564,10 @@ NXTEST(crowds) {
     REQUIRE(sampler != VK_NULL_HANDLE && std::ranges::all_of(views, [](VkImageView v) { return v != VK_NULL_HANDLE; }));
     color = views[0];
     bump = views[1];
+    static bool fail_list;
+    fail_list = true;
     w.texture = [](uint64_t handle) {
+        if (handle == 8 && std::exchange(fail_list, false)) test::t_until_no_memory = 0;
         return handle == 7 ? own::Picture{VK_NULL_HANDLE, sampler, 1, 0, VK_NULL_HANDLE, color} : handle == 8 ? own::Picture{VK_NULL_HANDLE, sampler, 1, 0, VK_NULL_HANDLE, bump}
              : handle == 6 ? own::Picture{bump, sampler, 1} : own::Picture{};
     };
@@ -8477,6 +8603,8 @@ NXTEST(crowds) {
         const uint8_t* p = at(px, x, y);
         return std::string(p[0] > 75 ? "r" : "") + (p[1] > 75 ? "g" : "") + (p[2] > 75 ? "b" : "");
     };
+    fail_list_growth(r, "own crowd", [&] { show(0, 2, -5); });
+    CHECK(seen(show(0, 2, -5)).starts_with("r"));
     // Its pipeline for the surface images was refused: a view that has them is drawn without, and nobody is missing.
     w.surfaces.corners = {0.5f, 0.05f, 1, 1, 0, 1};
     CHECK(seen(show(0, 2, -5)).starts_with("r"));

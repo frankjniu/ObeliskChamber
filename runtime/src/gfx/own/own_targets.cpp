@@ -9,7 +9,35 @@
 
 namespace nxrt::own {
 
-bool Shortage::note(bool made, const char* name, uint64_t bytes) {
+bool PictureRetry::paused(uint64_t frame, const Retired& retired) const {
+    return frame < again_ && (!early_ || returned_ == retired.returned());
+}
+
+bool PictureRetry::waits(uint64_t frame, VkExtent2D size, const Retired& retired) const {
+    return paused(frame, retired) && uint64_t{size.width} * size.height >= smallest_;
+}
+
+bool PictureRetry::failed(uint64_t frame, VkExtent2D size, const Retired& retired, bool resizing) {
+    const uint64_t pixels = uint64_t{size.width} * size.height;
+    const bool smaller = failures_ && pixels < smallest_;
+    if (!smaller || !paused(frame, retired)) {   // a smaller try during a pause leaves its end alone
+        again_ = frame + (kPipelineRetry << failures_);
+        failures_ = std::min(failures_ + 1, 5u);
+    }
+    smallest_ = std::min(smallest_, pixels);
+    early_ = (smaller || (failures_ == 1 && resizing)) && !retired.empty();
+    returned_ = retired.returned();
+    return false;
+}
+
+bool AllocationRetry::note(bool made, uint64_t frame) {
+    delay_ = made ? 0 : delay_ ? std::min(120u, 2 * delay_) : 8;
+    again_ = made ? 0 : frame + delay_;
+    return made;
+}
+
+bool Shortage::note(bool made, const char* name, uint64_t bytes, uint64_t frame) {
+    if (frame) AllocationRetry::note(made, frame);
     if (made) told_ = false;
     else if (!std::exchange(told_, true))
         NXLOG_W("own", "%s: no memory for %llu bytes. Where ours needs it the game's picture is shown until there is", name, static_cast<unsigned long long>(bytes));

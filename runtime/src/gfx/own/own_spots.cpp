@@ -75,15 +75,18 @@ bool Spots::prepare(Context& c) {
     auto& b = rows_[c.slot];
     const auto bytes = list.size() * sizeof(Box);
     if (!b || b.size < bytes) {
+        if (no_buffer_.waits(c.number)) return false;
         gfx::Buffer next;
         shared.retired->room();
         // A turn of the camera can make several more boxes visible in the same room.
         const auto capacity = std::max<size_t>(64 * sizeof(Box), bytes * 2);
         if (shared.dev->create_buffer(capacity, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gfx::MemoryUse::Upload, &next, "own ground spots") != VK_SUCCESS) {
+            no_buffer_.note(false, c.number);
             if (++misses_ == 1 || misses_ % 300 == 0) NXLOG_W("own", "no room for %zu ground spots", list.size());
             return false;
         }
         shared.retired->push(b, c.number);
+        no_buffer_ = {};
         b = next;
     }
     if (!b.mapped) return false;

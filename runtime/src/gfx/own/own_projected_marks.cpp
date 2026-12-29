@@ -68,13 +68,16 @@ void ProjectedMarks::prepare(const Shared& shared, Context& c) {
     layout = MarkBins(area.width, area.height, static_cast<uint32_t>(boxes_.visible.size()));
     const auto bytes = boxes_.bytes(layout);
     if (!b || b.size < bytes) {
+        if (no_buffer_.waits(c.number)) return;
         gfx::Buffer next;
         shared.retired->room();
         if (shared.dev->create_buffer(std::bit_ceil(bytes), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gfx::MemoryUse::Upload, &next, "own marks on surfaces") != VK_SUCCESS) {
+            no_buffer_.note(false, c.number);
             NXLOG_W("own", "could not upload %u effect marks", layout.count);
             return;
         }
         shared.retired->push(b, c.number);
+        no_buffer_ = {};
         b = next;
     }
     // The tile lists need read-modify-write. Read back from cached memory only,

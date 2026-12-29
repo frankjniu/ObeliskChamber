@@ -2237,11 +2237,52 @@ NXTEST(ours_moves_them) {
     own::move_particles(*p);
     CHECK(moved->particles[1].place[2] == 6);
     CHECK(moved->tints.empty());
+    moved->failed = true;
+    p = g->read();
+    REQUIRE(only_move(p));
+    REQUIRE(only_move(p)->particles != moved && only_move(p)->count == 8);
+    own::move_particles(*p);
+    const auto& rebuilt = only_move(p)->particles->particles;
+    REQUIRE(rebuilt.size() == 8);
+    CHECK(rebuilt[1].place[2] == 6 && rebuilt[3].place[2] == 5 && rebuilt[7].place[2] == 4);
     // It has more places than were counted when it was looked at: not now.
     own::Particles out;
     uint32_t move = 0;
-    CHECK(!own_read::own_move(r.e.emitter.at(), 7, 0, own::ParticleAxes{}, out, move) && out.moves.empty() && out.births.empty() && move == own::kNoMove);
-    CHECK(own_read::own_move(r.e.emitter.at(), 8, 0, own::ParticleAxes{}, out, move) && out.moves.size() == 1);
+    CHECK(!own_read::own_move(r.e.emitter.at(), {r.e.block.at(), 77, 1}, 7, 0, own::ParticleAxes{}, out, move) && out.moves.empty() && out.births.empty() && move == own::kNoMove);
+    CHECK(own_read::own_move(r.e.emitter.at(), {r.e.block.at(), 77, 1}, 8, 0, own::ParticleAxes{}, out, move) && out.moves.size() == 1);
+}
+
+NXTEST(a_reused_emitter_or_a_missing_birth_list) {
+    auto g = std::make_unique<Game>();
+    REQUIRE(g->ok);
+    Ring r(*g, 4);
+    const Forced forced;
+    r.step(2);
+    g->drawn(2);
+    const own_read::MoveSource source{r.e.block.at(), 77, 1};
+    const auto refused = [&] {
+        own::Particles out;
+        uint32_t move = 0;
+        return !own_read::own_move(r.e.emitter.at(), source, 4, 0, {}, out, move) && move == own::kNoMove && out.moves.empty() && out.births.empty();
+    };
+    r.e.emitter.put(20, uint32_t{2});
+    CHECK(refused());
+    r.e.emitter.put(20, uint32_t{1});
+    g->set.put(44, uint32_t{78});
+    CHECK(refused());
+    g->set.put(44, uint32_t{77});
+    r.e.emitter.put(160, uint64_t{0});
+    CHECK(refused());
+    r.e.emitter.put(160, r.e.block.at());
+    for (uint32_t offset : {176u, 200u, 208u, 224u, 232u, 240u}) {
+        const auto original = r.e.emitter;
+        r.e.emitter.put(offset, uint64_t{0});
+        CHECK(refused());
+        r.e.emitter.put(offset, reinterpret_cast<Addr>(r.record.data()) + 1);
+        CHECK(refused());
+        r.e.emitter = original;
+    }
+    CHECK(only_move(g->read()));
 }
 
 NXTEST(ours_keep_what_they_were_born_with) {

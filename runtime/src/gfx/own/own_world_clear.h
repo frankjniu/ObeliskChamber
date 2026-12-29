@@ -83,7 +83,7 @@ private:
     bool traced_ = false;
     size_t first_ray_ = 0;
     SlotSets sets_;                                       // one of each Pass for each slot
-    Shortage no_instances_, no_looks_;
+    Shortage no_instances_, no_rays_, no_looks_;
     gfx::Buffer instances_[kSlots], looks_[kSlots], no_fog_;   // no_fog_: all 0, for an exposure too
     std::map<Key, VkPipeline> pipelines_;
     Movers still_;                                        // for draw_motion

@@ -233,12 +233,12 @@ void part_failed(std::string_view name);  // it could not start: part_enabled is
 void set_view(View v);                    // no effect while the renderer is off
 void cycle_view();                        // game, split, own, game ...
 // Our renderer could not start: the view is the game's and nobody reads a scene for ours. false: it may start anew, and the chosen view is back. Any thread
-enum class StartProblem { None, Version, Hooks, Device, Memory, Feature, Shader };   // Feature: own_card.h. Shader: the driver refused one. Device: anything else
+enum class StartProblem { None, Version, Hooks, Device, Memory, Feature, Shader, Submit };   // Feature: own_card.h. Shader: the driver refused one. Device: anything else
 void cannot_start(bool cannot, StartProblem problem = StartProblem::Device);
 const char* start_problem();              // static text for the menus, null while there is no fallback
 inline bool running() { return enabled() && !start_problem(); }
 bool installation_failed();              // version or hook refusal, independent of a device retry
-bool refused_for_good();                 // it is off until the program or the back end starts anew: there is a problem, and it is not the memory
+bool refused_for_good();                 // it is off until the program or the back end starts anew: there is a problem, and it is not temporary
 void report_start_problem(StartProblem problem);   // memory shortages can clear on retry
 
 // The render graph that the calling thread records from now on has a scene of its own: what this thread publishes goes there, and collect,

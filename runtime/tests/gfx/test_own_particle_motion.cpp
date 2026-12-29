@@ -13,6 +13,7 @@
 
 #include "own/own_particle_motion.h"
 #include "test_framework.h"
+#include "out_of_memory.h"
 NXTEST_GROUP(gfx_own_motion)
 
 using namespace nxrt;
@@ -346,6 +347,35 @@ NXTEST(what_is_not_right) {
     CHECK(is(o.at(1).place, {3, 1, 1}));
     o.frame(3, 1);                                     // the next good one does what all of these did not
     CHECK(is(o.at(1).place, {5, 1, 1}));
+}
+
+NXTEST(no_memory_for_one_mover) {
+    for (int fail = 0; fail < 4; ++fail) {
+        One first, next;
+        first.forces->follow = Forces::Follow::Nothing;
+        first.born({0, 0, 0});
+        first.frame(0, 1);
+        first.born({0, 0, 0});
+        first.births.back().at = 20;   // all four lists need room
+        auto p = first.read(1, 1);
+        p.moves[0].tinted = true;
+        for (int i = 0; i < 4096; ++i) next.born({0, 0, 0}, {1, 0, 0});
+        const auto other = next.read(0, 1);
+        p.moves.push_back(other.moves.front());
+        p.moves.back().kind = 1;
+        p.moves.back().first = static_cast<uint32_t>(p.births.size());
+        p.kinds.push_back(other.kinds.front());
+        p.births.insert(p.births.end(), other.births.begin(), other.births.end());
+        test::t_until_no_memory = fail;
+        own::move_particles(p);
+        test::t_until_no_memory = -1;
+        const auto& m = *first.particles;
+        CHECK(m.failed && m.time == 1 && m.taken == 1);
+        CHECK(m.particles.size() == 1 && m.ways.size() == 1 && m.axes.size() == 1 && m.tints.empty());
+        CHECK(!next.particles->failed && next.particles->taken == 4096 && next.at(4095).place[0] == 1);
+        own::move_particles(p);    // another queued request for the same failed mover
+        CHECK(m.taken == 1 && m.time == 1);
+    }
 }
 
 // As many as the game's files allow for in the worst case, in one emitter or in many, by several threads. Each ends where a single one does.

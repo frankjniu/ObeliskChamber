@@ -144,6 +144,8 @@ const char* window_mode_name() {
     }
 }
 
+}  // namespace
+
 // VK_ERROR_DEVICE_LOST: nothing on the device works any more (every wait on it would hang or fail). Logged once, a report goes to the
 // crash report file, and the process ends instead of sitting frozen on a black window.
 [[noreturn]] void device_lost(const char* where, VkResult r, uint64_t frames) {
@@ -196,6 +198,7 @@ const char* window_mode_name() {
     std::_Exit(5);
 }
 
+namespace {
 struct ImageState {   // a barrier helper description
     VkImageLayout layout;
     VkPipelineStageFlags2 stage;

@@ -132,7 +132,9 @@ public:
     }
     void room();                          // the next push throws nothing. For who makes something first that is to be given up at once
     void collect(gfx::Device& dev, uint64_t frame, uint32_t slots);
-    void all(gfx::Device& dev);           // the device is idle
+    void all(gfx::Device& dev);           // all users are finished
+    bool empty() const { return items_.empty(); }
+    uint64_t returned() const { return returned_; }   // images freed
 
 private:
     struct Item {
@@ -141,6 +143,7 @@ private:
         uint64_t at = 0;
     };
     std::vector<Item> items_;
+    uint64_t returned_ = 0;
 };
 
 }  // namespace nxrt::own

@@ -210,6 +210,7 @@ const char* explanation(StartProblem problem) {
         case StartProblem::Device: return "Using Game. {renderer} could not start. Check the log for details.";
         case StartProblem::Feature: return "Using Game. This graphics card lacks a feature that {renderer} needs. The log names it.";
         case StartProblem::Shader: return "Using Game. The graphics driver refused a {renderer} shader. Update the driver. The log names it.";
+        case StartProblem::Submit: return "Using Game. The graphics driver refused a startup command. {renderer} will retry.";
         case StartProblem::Memory: return "Using Game. {renderer} ran out of memory and will retry.";
         case StartProblem::None: return nullptr;
     }
@@ -231,7 +232,7 @@ bool installation_failed() {
 
 bool refused_for_good() {
     const auto problem = g_problem.load();
-    return problem != StartProblem::None && problem != StartProblem::Memory;
+    return problem != StartProblem::None && problem != StartProblem::Memory && problem != StartProblem::Submit;
 }
 
 void report_start_problem(StartProblem problem) {

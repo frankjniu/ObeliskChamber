@@ -29,6 +29,7 @@ private:
         float middle[4], right[4], up[4], size[4], shape[4], history[4], shift[4];
         uint32_t steps[4], search[4];
     };
+    AllocationRetry no_settings_;
     gfx::Buffer settings_[kSlots];
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout reduce_set_ = VK_NULL_HANDLE;

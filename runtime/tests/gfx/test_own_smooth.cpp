@@ -1747,6 +1747,69 @@ NXTEST(an_empty_mask_is_not_lost) {
     }
 }
 
+NXTEST(incomplete_history_goes_back) {
+    static int until;
+    struct Refuse {
+        Refuse() {
+            allocation_result_for_test = [](const char* name) {
+                return std::string_view(name) == "own history" && !--until ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS;
+            };
+        }
+        ~Refuse() { allocation_result_for_test = nullptr; }
+    } const refuse;
+    uint64_t kept[2] = {};
+    for (bool last : {false, true}) {
+        Rig r;
+        REQUIRE(r.make());
+        Game g;
+        g.things = {{0, 0, -10, 1, 1, 0, 1}};
+        until = last ? 2 : 1;
+        for (int i = 0; i < 10; ++i) REQUIRE(r.frame(g.at(i), taau()));
+        CHECK_EQ(until, 0);
+        r.dev->wait_idle();
+        kept[last] = r.dev->memory_stats().bytes;
+    }
+    CHECK_EQ(kept[1], kept[0]);
+}
+
+NXTEST(inactive_smoothing_gives_back_its_images_but_keeps_guides) {
+    static int history, sdk_images, guides;
+    history = sdk_images = guides = 0;
+    struct Count {
+        Count() {
+            allocation_result_for_test = [](const char* name) {
+                const std::string_view n = name;
+                history += n == "own history";
+                sdk_images += n == "own upscaled" || n == "own upscaler colour";
+                guides += n == "own upscaler depth" || n == "own upscaler motion";
+                return VK_SUCCESS;
+            };
+        }
+        ~Count() { allocation_result_for_test = nullptr; }
+    } const count;
+    Rig r;
+    REQUIRE(r.make());
+    StandIn sdk(*r.dev);
+    Game g;
+    g.things = {{0, 0, -10, 1, 1, 0, 1}};
+    int i = 0;
+    const auto run = [&](Backend b, int frames) {
+        auto how = taau(2);
+        how.upscaler = b;
+        how.guides = true;
+        how.stand_in = &sdk;
+        for (const int end = i + frames; i < end; ++i)
+            if (!r.frame(g.at(i), how) || !r.own.guides() || r.own.upscaler() != b) return false;
+        return true;
+    };
+    REQUIRE(run(Backend::Taau, 1) && run(Backend::Dlss, 3) && run(Backend::Taau, 1));
+    CHECK(history == 2 && sdk_images == 2);
+    REQUIRE(run(Backend::Dlss, 610) && run(Backend::Taau, 610));
+    CHECK(history == 4 && sdk_images == 2);
+    REQUIRE(run(Backend::Dlss, 1));
+    CHECK(sdk_images == 4 && guides == 2 && sdk.f.reset);
+}
+
 // Copies for frame generation go back when it has been off for a while, and are made again when it comes back. The mask that XeSS gets in each frame stays.
 NXTEST(unused_copies_go_back) {
     static int copies, masks;
@@ -1784,6 +1847,131 @@ NXTEST(unused_copies_go_back) {
     REQUIRE(run(false, 610) && run(true, 2));
     CHECK_EQ(copies, 4);
     CHECK_EQ(masks, 2);
+}
+
+NXTEST(resizing_under_pressure) {
+    Rig r;
+    REQUIRE(r.make());
+    Game g;
+    g.things = {{0, 0, -10, 1, 1, 0, 1}};
+    REQUIRE(r.frame(g.at(0), taau()));
+    static bool done;
+    done = false;
+    r.own.completion_check([](uint32_t) { return done; });
+    static int asked;
+    asked = 0;
+    struct Refuse {
+        Refuse() {
+            allocation_result_for_test = [](const char* name) {
+                if (std::string_view(name) != "own scene depth") return VK_SUCCESS;
+                ++asked;
+                return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            };
+        }
+        ~Refuse() { allocation_result_for_test = nullptr; }
+    } const refuse;
+    const auto before = r.dev->memory_stats().allocations;
+    CHECK(!r.frame(g.at(1), taau(2)));
+    CHECK_EQ(r.dev->memory_stats().allocations, before);   // the new colour never went to the card
+    r.own.collect_finished();
+    CHECK_EQ(r.dev->memory_stats().allocations, before);
+    CHECK(!r.frame(g.at(2), taau()));
+    CHECK_EQ(asked, 1);
+    r.dev->wait_idle();
+    done = true;
+    r.own.collect_finished();   // the game is showing, no renderer tick
+    CHECK_EQ(r.dev->memory_stats().allocations, before - 2);
+    CHECK(!r.frame(g.at(3), taau(2)));
+    CHECK_EQ(asked, 2);
+    for (int n = 4; n < 12; ++n) CHECK(!r.frame(g.at(n), taau(n % 2 + 1)));
+    CHECK_EQ(asked, 2);
+
+    own::Retired retired;
+    own::PictureRetry retry;
+    constexpr VkExtent2D full{kW, kH}, half{kW / 2, kH / 2};
+    retry.failed(1, full, retired, false);
+    CHECK(retry.waits(own::kPipelineRetry, full, retired));
+    CHECK(!retry.waits(1 + own::kPipelineRetry, full, retired));
+    retry.failed(1 + own::kPipelineRetry, full, retired, true);
+    CHECK(!retry.waits(2 + own::kPipelineRetry, half, retired));
+    retry.failed(2 + own::kPipelineRetry, half, retired, false);
+    CHECK(retry.waits(3 * own::kPipelineRetry, full, retired));
+    CHECK(retry.waits(3 * own::kPipelineRetry, half, retired));
+    CHECK(!retry.waits(1 + 3 * own::kPipelineRetry, half, retired));
+    retry.failed(1 + 3 * own::kPipelineRetry, full, retired, false);
+    CHECK(!retry.waits(1 + 7 * own::kPipelineRetry, full, retired));
+}
+
+NXTEST(lowering_render_scale_after_a_shortage) {
+    Rig r;
+    REQUIRE(r.make());
+    Game g;
+    g.things = {{0, 0, -10, 1, 1, 0, 1}};
+    static int asked;
+    asked = 0;
+    struct Refuse {
+        Refuse() {
+            allocation_result_for_test = [](const char* name) {
+                if (std::string_view(name) != "own scene depth") return VK_SUCCESS;
+                return ++asked <= 2 ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS;
+            };
+        }
+        ~Refuse() { allocation_result_for_test = nullptr; }
+    } const refuse;
+    for (int i = 0; i <= int(own::kPipelineRetry); ++i) CHECK(!r.frame(g.at(i), taau()));
+    CHECK_EQ(asked, 2);
+    CHECK(r.frame(g.at(1 + own::kPipelineRetry), taau(2)));
+    CHECK_EQ(asked, 3);
+}
+
+NXTEST(a_failed_format_change_does_not_redraw_the_scene) {
+    Rig r;
+    REQUIRE(r.make());
+    Game g;
+    g.things = {{0, 0, -10, 1, 1, 0, 1}};
+    r.calls = Rig::Calls::Two;
+    REQUIRE(r.frame(g.at(0), taau()));
+    struct Refuse {
+        Refuse() {
+            allocation_result_for_test = [](const char* name) {
+                return std::string_view(name) == "own picture" ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS;
+            };
+        }
+        ~Refuse() { allocation_result_for_test = nullptr; }
+    } const refuse;
+    int drawn = 0;
+    r.between = [&](VkCommandBuffer, const own::Between&) { ++drawn; };
+    own::Output out;
+    out.encoding = own::Output::Encoding::Linear;
+    for (int i = 1; i <= 2; ++i) {
+        CHECK(!r.frame(g.at(i), taau(), nullptr, {}, true, out));
+        CHECK(r.own.kept() && r.own.short_of_memory());
+    }
+    CHECK_EQ(drawn, 1);
+}
+
+NXTEST(a_failed_replacement_keeps_the_finished_picture) {
+    Rig r;
+    REQUIRE(r.make());
+    Game g;
+    g.things = {{0, 0, -10, 1, 1, 0, 1}};
+    REQUIRE(r.frame(g.at(0), taau()));
+    static int asked;
+    asked = 0;
+    struct Refuse {
+        Refuse() {
+            allocation_result_for_test = [](const char* name) {
+                if (std::string_view(name) != "own picture") return VK_SUCCESS;
+                ++asked;
+                return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            };
+        }
+        ~Refuse() { allocation_result_for_test = nullptr; }
+    } const refuse;
+    CHECK(!r.frame(g.at(1), taau(), nullptr, {kW / 2, kH / 2}));
+    CHECK(r.own.kept());
+    CHECK(r.frame(g.at(2), taau()));
+    CHECK_EQ(asked, 1);
 }
 
 // There is no memory for one of the pictures that the smoothing needs. Without the one that an SDK writes the built-in one takes over at once. Without that one's own

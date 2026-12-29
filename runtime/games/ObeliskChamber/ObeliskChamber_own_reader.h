@@ -290,9 +290,15 @@ bool own_moves_begin();
 // What moves an emitter's particles, from its resource, and with the table that some need. Null: ours cannot do it.
 std::shared_ptr<const own::ParticleForces> own_forces(Reader& r, Addr resource, uint8_t follow, bool world_pull);
 std::shared_ptr<const own::ParticleForces> own_forces_with_table(std::shared_ptr<const own::ParticleForces> forces);
+inline constexpr uint32_t kParticleBlockBytes = 2700;
+struct MoveSource {
+    Addr block;   // settings and generation seen while counting the emitter's particles
+    uint32_t set, number;
+    bool operator==(const MoveSource&) const = default;
+};
 // Adds an emitter to Particles::moves. The game leaves its own step out from then on. move: its number there, or kNoMove: it has no particles.
 // capacity: as many places as the caller has counted for it. False: it could not be read, or has more of them by now.
-bool own_move(Addr emitter, uint32_t capacity, uint32_t kind, const own::ParticleAxes& axes, own::Particles& out, uint32_t& move, bool* dark = nullptr);
+bool own_move(Addr emitter, MoveSource source, uint32_t capacity, uint32_t kind, const own::ParticleAxes& axes, own::Particles& out, uint32_t& move, bool* dark = nullptr);
 bool own_by_way(const uint8_t* block);   // whether an emitter's settings stretch its particles or face them along their way (_own_particles.cpp)
 // Whether its particles took some of the colour or the alpha of what set them free.
 bool own_tinted(const uint8_t* emitter, const uint8_t* block);

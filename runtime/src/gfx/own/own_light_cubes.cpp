@@ -206,7 +206,8 @@ void LightCubeMaker::shutdown() {
     sets_.shutdown(d);
     drop(d, set_layout_);
     discard();
-    refused_ = false;
+    told_room_ = false;
+    no_room_ = no_glow_ = no_carrier_ = no_texels_ = {};
     shared_ = nullptr;
 }
 
@@ -234,16 +235,20 @@ LightCubeMaker::Room* LightCubeMaker::room_for(const CubeRoom& from, uint64_t fr
         if (r->used != frame && (!oldest || r->used < oldest->used)) oldest = r.get();
     }
     // One that was not seen for a while goes before a new one is made.
-    if (rooms_.size() < kRooms && !refused_ && (!oldest || oldest->used + 600 > frame)) {
+    if (rooms_.size() < kRooms && !no_room_.waits(frame) && (!oldest || oldest->used + 600 > frame)) {
+        rooms_.reserve(kRooms);
         auto r = std::make_unique<Room>();
         if (cube(kSoft, 1, "own room light", r->soft) && cube(RoomPictures::kEdge, kLevels, "own room light, mirrored", r->mirror)) {
+            told_room_ = false;
+            no_room_ = {};
             rooms_.push_back(std::move(r));
             oldest = rooms_.back().get();
         } else {
             drop_cube(r->soft);
             drop_cube(r->mirror);
-            refused_ = true;
-            NXLOG_W(kTag, "no memory for the light cubes of more than %zu rooms", rooms_.size());
+            no_room_.note(false, frame);
+            if (!told_room_) NXLOG_W(kTag, "no memory for the light cubes of more than %zu rooms", rooms_.size());
+            told_room_ = true;
         }
     }
     if (oldest) {
@@ -308,7 +313,7 @@ bool LightCubeMaker::make_sky(Context& c, const LightCubes& from, const SkyNumbe
             id.array_layers = 6;
             id.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
             id.name = "own sky light, glow";
-            if (shared_->dev->create_image(id, &glow_[i]) != VK_SUCCESS) return false;
+            if (no_glow_.waits(c.number) || !no_glow_.note(shared_->dev->create_image(id, &glow_[i]) == VK_SUCCESS, c.number)) return false;
         }
         const VkDeviceSize bytes = from.glow[i]->texels.size() * 4;
         const gfx::Buffer b = carrier(from.glow[i]->texels.data(), bytes, c.number);
@@ -347,19 +352,24 @@ bool LightCubeMaker::make_sky(Context& c, const LightCubes& from, const SkyNumbe
 // A buffer with these bytes to copy from in this frame. It goes by itself.
 gfx::Buffer LightCubeMaker::carrier(const void* data, VkDeviceSize bytes, uint64_t frame) {
     gfx::Buffer b;
+    if (no_carrier_.waits(frame)) return {};
     shared_->retired->room();
     const bool ok = shared_->dev->create_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, gfx::MemoryUse::Upload, &b, "own light cubes, on the way") == VK_SUCCESS && b.mapped;
     gfx::Buffer goes = b;
     shared_->retired->push(goes, frame);
-    if (!ok) return {};
+    if (!no_carrier_.note(ok, frame)) return {};
     std::memcpy(b.mapped, data, bytes);
     shared_->dev->flush_buffer(b);
     return b;
 }
 
 bool LightCubeMaker::upload(Context& c, Room& room, const CubeRoom& from) {
-    if (!room.texels && shared_->dev->create_buffer(kTexelBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, gfx::MemoryUse::GpuOnly, &room.texels, "own room pictures") != VK_SUCCESS)
-        return false;
+    if (!room.texels) {
+        if (no_texels_.waits(c.number)) return false;
+        const bool made = shared_->dev->create_buffer(kTexelBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                                       gfx::MemoryUse::GpuOnly, &room.texels, "own room pictures") == VK_SUCCESS;
+        if (!no_texels_.note(made, c.number)) return false;
+    }
     if (!from.pictures || room.pictures == from.pictures) return true;
     if (from.pictures->texels.size() * 4 != kTexelBytes) return false;
     const gfx::Buffer b = carrier(from.pictures->texels.data(), kTexelBytes, c.number);

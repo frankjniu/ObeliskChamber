@@ -15,6 +15,7 @@
 #include "nxrt/own_scene.h"
 #include "own/own_light_cubes.h"
 #include "test_framework.h"
+#include "out_of_memory.h"
 NXTEST_GROUP(gfx_own_light_cubes)
 
 using namespace nxrt;
@@ -164,6 +165,72 @@ bool near_to(float a, float b, float by) {
     return false;
 }
 }  // namespace
+
+NXTEST(no_room_in_the_list) {
+    Rig t;
+    REQUIRE(t.ready);
+    t.add(nullptr);
+    t.light->cubes = t.from;
+    t.scene.light = t.light;
+    own::Context c;
+    c.scene = &t.scene;
+    c.number = 1;
+    static bool asked;
+    asked = false;
+    allocation_result_for_test = [](const char*) {
+        asked = true;
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    };
+    // Enough for just one of the list and the room. Both must be in hand before the first image.
+    bool threw = false;
+    test::t_until_no_memory = 1;
+    try {
+        t.cubes.prepare(c, own::kNoChange, t.dome.view);
+    } catch (const std::bad_alloc&) {
+        threw = true;
+    }
+    test::t_until_no_memory = -1;
+    allocation_result_for_test = nullptr;
+    CHECK(threw && !asked);
+    CHECK_EQ(t.frame(), 1u);
+}
+
+NXTEST(light_cubes_retry_after_a_shortage) {
+    static const char* refused;
+    static int asked;
+    struct Watch {
+        Watch() {
+            allocation_result_for_test = [](const char* name) {
+                if (!refused || std::strcmp(name, refused)) return VK_SUCCESS;
+                ++asked;
+                return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            };
+        }
+        ~Watch() { allocation_result_for_test = nullptr; }
+    } const watch;
+    for (const char* name : {"own room light, mirrored", "own room pictures", "own light cubes, on the way", "own sky light, glow"}) {
+        Rig t;
+        REQUIRE(t.ready);
+        const auto room = t.add(room_with(0)).diffuse;
+        t.add(room_with(1));
+        if (!std::strcmp(name, "own sky light, glow")) {
+            auto glow = std::make_shared<own::SkyGlow>();
+            glow->texels.resize(6 * glow->kSize * glow->kSize);
+            t.from->glow[0] = glow;
+            t.from->glow_gain[0] = 1;
+        }
+        refused = name;
+        asked = 0;
+        for (int i = 0; i < 8; ++i) CHECK_EQ(t.frame(), 0u);
+        CHECK_MSG(asked == 1, name);
+        CHECK_EQ(t.frame(), 0u);
+        CHECK_MSG(asked == 2, name);
+        refused = nullptr;
+        for (int i = 0; i < 15; ++i) CHECK_EQ(t.frame(), 0u);
+        CHECK_EQ(t.frame(), 2u);
+        CHECK(t.cubes.view(room) != VK_NULL_HANDLE);
+    }
+}
 
 NXTEST(open_sky) {
     Rig t;

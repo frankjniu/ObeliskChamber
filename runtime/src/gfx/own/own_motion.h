@@ -102,6 +102,7 @@ private:
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkShaderModule vs_ = VK_NULL_HANDLE, fs_ = VK_NULL_HANDLE;
     SlotSets sets_;
+    AllocationRetry no_memory_;
     gfx::Buffer memory_[kSlots], zero_;
     std::vector<VkFormat> absent_;
     std::map<Key, VkPipeline> pipelines_;

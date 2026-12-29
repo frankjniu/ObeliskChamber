@@ -203,7 +203,7 @@ void Smooth::shutdown() {
     guides_failed_ = false;
     drop(d, mask_pipe_layout_);
     water_ready_ = false;
-    for (SlotSets* s : {&water_sets_, &motion_sets_, &taau_sets_, &prep_sets_, &color_sets_, &mask_sets_}) s->shutdown(d);
+    for (SlotSets* s : {&water_sets_, &motion_sets_, &taau_sets_, &prep_sets_, &color_sets_, &guides_sets_, &mask_sets_}) s->shutdown(d);
     drop(d, motion_layout_);
     drop(d, mask_layout_);
     for (gfx::Image* i : {&mask_[0], &mask_[1], &motion_, &history_[0], &history_[1], &inputs_[0], &inputs_[1], &inputs_[2], &output_}) {
@@ -215,6 +215,7 @@ void Smooth::shutdown() {
     no_motion_ = no_inputs_ = no_output_ = no_history_ = no_mask_ = {};
     prep_ready_ = taau_ready_ = false;
     ran_ = told_ = Backend::Unknown;
+    history_at_ = sdk_at_ = color_at_ = 0;
     ran_at_ = prepared_at_ = marked_at_ = mask_used_ = 0;
     mask_ready_ = mask_empty_ = false;
     last_ = {};
@@ -357,7 +358,17 @@ void Smooth::idle(uint64_t frame) {
         shared_->retired->push(i, frame);
     };
     if (frame - prepared_at_ > kUnused) give_back(inputs_[1]), give_back(inputs_[2]);   // the copies for frame generation
-    if (frame - mask_used_ > kUnused) give_back(mask_[0]), give_back(mask_[1]);
+    if (frame - mask_used_ > kUnused && (mask_[0] || mask_[1])) {
+        give_back(mask_[0]);
+        give_back(mask_[1]);
+        mask_ready_ = false;
+    }
+    if (frame - history_at_ > kUnused && (history_[0] || history_[1])) {
+        give_back(history_[1]);
+        give_back(history_[0]);
+    }
+    if (frame - sdk_at_ > kUnused && output_) give_back(output_);
+    if (frame - color_at_ > kUnused && inputs_[0]) give_back(inputs_[0]);
 }
 
 bool Smooth::prepare(Context& c, VkImageView color, VkImageView depth, bool alone) {
@@ -366,7 +377,11 @@ bool Smooth::prepare(Context& c, VkImageView color, VkImageView depth, bool alon
     constexpr const char* kNames[3] = {"own upscaler colour", "own upscaler depth", "own upscaler motion"};
     const int count = alone ? 1 : 3;
     for (int i = 0; i < count; ++i)
-        if (!image(c, inputs_[i], no_inputs_, c.extent, kFormats[i], kWorkUsage, kNames[i])) return false;
+        if (!image(c, inputs_[i], no_inputs_, c.extent, kFormats[i], kWorkUsage, kNames[i])) {
+            for (int j = 0; j < count; ++j) shared_->retired->push(inputs_[j], c.number);
+            return false;
+        }
+    color_at_ = c.number;
     for (int i = 0; i < count; ++i) layout(c.cb, inputs_[i], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
     extras::TaauPrepFrame p;
     p.color = color;
@@ -390,19 +405,32 @@ bool Smooth::give_guides(Context& c, VkImageView depth) {
     if (prepared_at_ == c.number) return true;
     if (!guides_pipe_ && !guides_failed_) {     // only with frame generation
         const VkDevice d = shared_->dev->device();
-        guides_layout_ = make_pipeline_layout(d, {extras::Taau::get(*shared_->dev)->prep_set_layout()});
+        // The full prep set can still name the SDK colour long after only the guides are in use.
+        const auto layout = extras::Taau::get(*shared_->dev)->prep_set_layout();
+        guides_sets_.shutdown(d);
+        if (!guides_sets_.init(d, layout, {{kImage, 3}, {kStorage, 3}}, kSlots)) {
+            guides_failed_ = true;
+            return false;
+        }
+        guides_layout_ = make_pipeline_layout(d, {layout});
         VkShaderModule cs = guides_layout_ ? make_module(d, kSmoothGuidesComp, sizeof kSmoothGuidesComp) : VK_NULL_HANDLE;
         if (cs) guides_pipe_ = create_pipeline(d, guides_layout_, cs, "depth and motion for frame generation");
         drop(d, cs);
-        if (!guides_pipe_) drop(d, guides_layout_);
+        if (!guides_pipe_) {
+            drop(d, guides_layout_);
+            guides_sets_.shutdown(d);
+        }
         guides_failed_ = !guides_pipe_;
     }
     if (!guides_pipe_) return false;
     if (!image(c, inputs_[1], no_inputs_, c.extent, VK_FORMAT_R32_SFLOAT, kWorkUsage, "own upscaler depth") ||
-        !image(c, inputs_[2], no_inputs_, c.extent, VK_FORMAT_R16G16_SFLOAT, kWorkUsage, "own upscaler motion"))
+        !image(c, inputs_[2], no_inputs_, c.extent, VK_FORMAT_R16G16_SFLOAT, kWorkUsage, "own upscaler motion")) {
+        shared_->retired->push(inputs_[1], c.number);
+        shared_->retired->push(inputs_[2], c.number);
         return false;
+    }
     for (int i = 1; i < 3; ++i) layout(c.cb, inputs_[i], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
-    const VkDescriptorSet set = prep_sets_[c.slot];
+    const VkDescriptorSet set = guides_sets_[c.slot];
     const VkDescriptorImageInfo images[4] = {{sampler_, depth, kRead}, {sampler_, motion_.view, kRead}, {VK_NULL_HANDLE, inputs_[1].view, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, inputs_[2].view, VK_IMAGE_LAYOUT_GENERAL}};
     VkWriteDescriptorSet w[4];
     for (uint32_t i = 0; i < 4; ++i)
@@ -422,7 +450,11 @@ const gfx::Image* Smooth::mask(Context& c, VkImageView color, const float (&jitt
     if (!any && !always) return nullptr;
     for (gfx::Image& i : mask_) {
         const VkImage was = i.image;
-        if (!image(c, i, no_mask_, c.extent, VK_FORMAT_R16G16_SFLOAT, kWorkUsage, "own upscaler mask")) return nullptr;   // Streamline does not know two channels of 8 bits: DLSS went on without the mask
+        if (!image(c, i, no_mask_, c.extent, VK_FORMAT_R16G16_SFLOAT, kWorkUsage, "own upscaler mask")) {
+            mask_ready_ = false;
+            for (auto& part : mask_) shared_->retired->push(part, c.number);
+            return nullptr;
+        }
         if (i.image == was && mask_ready_) continue;
         goes_on = mask_empty_ = false;
         layout(c.cb, i, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
@@ -483,13 +515,17 @@ bool Smooth::sdk(Context& c, VkImageView color, const gfx::Image& depth, const f
                                    : s.upscaler == Backend::Fsr3 ? extras::temporal_ffx(&dev, kOurs)
                                    : s.upscaler == Backend::Xess ? extras::temporal_xess(&dev, kOurs)
                                                                  : extras::temporal_dlss(&dev, c.extent.width == out.width && c.extent.height == out.height, kOurs);
-    if (!sdk) return false;
+    if (!sdk || no_inputs_.waits(c.number, c.extent)) return false;
     if (!image(c, output_, no_output_, out, VK_FORMAT_R16G16B16A16_SFLOAT, kWorkUsage, "own upscaled")) return false;
     layout(c.cb, output_, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
 
     const float width = static_cast<float>(c.extent.width), height = static_cast<float>(c.extent.height);
     const bool copies = s.guides || !extras::Taau::get(dev)->make_prep_color();
-    if (copies ? !prepare(c, color, depth.view) : !image(c, inputs_[0], no_inputs_, c.extent, VK_FORMAT_R16G16B16A16_SFLOAT, kWorkUsage, "own upscaler colour")) return false;   // before the mask, which they can do without
+    if (copies ? !prepare(c, color, depth.view) : !image(c, inputs_[0], no_inputs_, c.extent, VK_FORMAT_R16G16B16A16_SFLOAT, kWorkUsage, "own upscaler colour")) {
+        shared_->retired->push(output_, c.number);
+        return false;
+    }
+    sdk_at_ = color_at_ = c.number;
     bool colored = copies;
     const gfx::Image* const masked = mask(c, color, jitter, fresh, s.upscaler == Backend::Xess, colored);
     if (!colored && !prepare(c, color, depth.view, true)) return false;
@@ -541,9 +577,13 @@ bool Smooth::built_in(Context& c, VkImageView color, VkImageView depth, VkExtent
     }
     for (gfx::Image& i : history_) {
         const VkImage was = i.image;
-        if (!image(c, i, no_history_, out, VK_FORMAT_R16G16B16A16_SFLOAT, kWorkUsage, "own history")) return false;
+        if (!image(c, i, no_history_, out, VK_FORMAT_R16G16B16A16_SFLOAT, kWorkUsage, "own history")) {
+            for (auto& part : history_) shared_->retired->push(part, c.number);
+            return false;
+        }
         fresh = fresh || i.image != was;
     }
+    history_at_ = c.number;
     const gfx::Image &last = history_[next_ ^ 1], &next = history_[next_];
     layout(c.cb, last, fresh ? VK_IMAGE_LAYOUT_UNDEFINED : kRead, VK_IMAGE_LAYOUT_GENERAL);
     layout(c.cb, next, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);

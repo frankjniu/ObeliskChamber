@@ -611,15 +611,10 @@ void apply_step(Res& r, float scale) {
         NXLOG_W(kTag, "[dynres] the game's settings-changed byte is not mapped: the render size stays");
         return;
     }
+    if (own::view() == own::View::Own && own::only() && (cur[0] != want[2] || cur[1] != want[3])) own::size_changes();
     *reinterpret_cast<volatile uint8_t*>(r.base + kSettingsChanged) = 1;
     NXLOG_I(kTag, "[dynres] asked the game for %dx%d (x%.2f) of output %dx%d; it rendered %dx%d", want[2], want[3], static_cast<double>(scale), want[0], want[1],
             cur[0], cur[1]);
-}
-
-bool ask_rebuild(Res& r) {
-    if (!mem::is_mapped(r.base + kSettingsChanged, 1)) return false;
-    *reinterpret_cast<volatile uint8_t*>(r.base + kSettingsChanged) = 1;
-    return true;
 }
 
 // nn::oe::GetCurrentGraphicsScale(): the SDK's own answer, after the configs are rewritten.
@@ -709,6 +704,14 @@ bool res_dynres_live(bool on) {
     return true;
 }
 
+bool render_size_landed(Res& r);
+static bool ask_rebuild(Res& r) {
+    if (!mem::is_mapped(r.base + kSettingsChanged, 1)) return false;
+    if (own::view() == own::View::Own && own::only() && !render_size_landed(r)) own::size_changes();
+    *reinterpret_cast<volatile uint8_t*>(r.base + kSettingsChanged) = 1;
+    return true;
+}
+
 // The menu changed [fefw] render_ratio, shadow_size or quality (main thread): the configs are rewritten and the game is asked to pick its
 // config again, as dynres does. The game only rebuilds when the render size changed, so for shadows and quality (`force`) the height goes two
 // rows short now and back a few frames later (res_frame): two rebuilds, each a short hitch.
@@ -733,7 +736,6 @@ static void apply_menu(Res& r, bool force) {
             asked ? "" : ": the game's render configs are not there yet, nothing changed");
 }
 
-bool render_size_landed(Res& r);
 static void apply_toggle(Res& r, bool on);
 
 // Our renderer's start can be refused after the game has begun (no such feature, the driver refuses a shader). From then on nothing of what was set for it

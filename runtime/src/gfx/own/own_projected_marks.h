@@ -16,6 +16,7 @@ private:
     std::vector<uint32_t> upload_;
     gfx::Buffer slots_[kSlots];
     uint64_t used_[kSlots] = {};
+    AllocationRetry no_buffer_;
     uint32_t warned_ = 0;
     void collect(const Shared& shared, Context& c, const Particles& particles, const MarkBins& layout);
 };

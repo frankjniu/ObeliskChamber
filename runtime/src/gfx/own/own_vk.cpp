@@ -350,7 +350,7 @@ void Retired::room() {
 void Retired::collect(gfx::Device& dev, uint64_t frame, uint32_t slots) {
     std::erase_if(items_, [&](Item& r) {
         if (frame - r.at <= slots) return false;
-        if (r.image) dev.destroy_image(r.image);
+        if (r.image) { dev.destroy_image(r.image); ++returned_; }
         if (r.buffer) dev.destroy_buffer(r.buffer);
         return true;
     });
@@ -358,7 +358,7 @@ void Retired::collect(gfx::Device& dev, uint64_t frame, uint32_t slots) {
 
 void Retired::all(gfx::Device& dev) {
     for (Item& r : items_) {
-        if (r.image) dev.destroy_image(r.image);
+        if (r.image) { dev.destroy_image(r.image); ++returned_; }
         if (r.buffer) dev.destroy_buffer(r.buffer);
     }
     items_.clear();

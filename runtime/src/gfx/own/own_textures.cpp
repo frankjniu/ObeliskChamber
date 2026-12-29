@@ -9,6 +9,7 @@
 #include "nxrt/config.h"
 #include "nxrt/log.h"
 #include "own_card.h"
+#include "own_pipelines.h"
 
 namespace nxrt::own {
 namespace {
@@ -97,7 +98,8 @@ bool Textures::make_gaps() {
     id.type = VK_IMAGE_TYPE_3D;
     if (dev_->create_image(id, &gaps_[1]) != VK_SUCCESS) return false;
     const VkClearColorValue color = {{1, config_get_bool("gfx", "own_loud_gaps", false) ? 0.0f : 1.0f, 1, 1}};
-    return dev_->submit_once([&](VkCommandBuffer cb) {
+    const char* operation;
+    const VkResult r = dev_->submit_once_checked([&](VkCommandBuffer cb) {
         const VkImageSubresourceRange whole = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         for (const gfx::Image& i : gaps_) {
             image_barrier(cb, i.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, 0, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
@@ -107,7 +109,9 @@ bool Textures::make_gaps() {
                           VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                           VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
         }
-    });
+    }, operation);
+    if (r != VK_SUCCESS) name_not_made(operation, r, !no_memory(r));
+    return r == VK_SUCCESS;
 }
 
 void Textures::shutdown(const Shared& shared) {
@@ -125,6 +129,7 @@ void Textures::shutdown(const Shared& shared) {
     entries_.clear();
     by_handle_.clear();
     capacity_ = 0;
+    no_list_ = {};
     told_full_ = false;
 }
 
@@ -298,11 +303,12 @@ bool Textures::finish(Context& c) {
     const VkDeviceSize bytes = std::max<size_t>(list_.size(), 1) * sizeof(GpuMaterial);
     VkDescriptorBufferInfo bi = {};
     if (!b || !b.mapped || b.size < bytes) {
+        if (no_list_.waits(c.number)) { c.no_memory = true; return false; }
         retired_->push(b, c.number);
         b = {};
         const VkDeviceSize size = std::max<VkDeviceSize>(bytes + bytes / 2, 64 * 1024);
         const bool made = dev_->create_buffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gfx::MemoryUse::Upload, &b, "own materials") == VK_SUCCESS && b.mapped;
-        if (!no_list_.note(made, "own materials", size)) {
+        if (!no_list_.note(made, "own materials", size, c.number)) {
             c.no_memory = true;
             return false;
         }
