@@ -192,7 +192,7 @@ struct Characters {
     uint64_t cloth_grain = 0;    // one picture for all woven cloth
     std::vector<uint64_t> unknown_types;   // unhandled callbacks, once per vtable
     uint32_t objects = 0, unsupported = 0, invalid = 0;   // character pass only, world rows are counted by Scene
-    uint32_t in_shadow_lists = 0;         // of the last two: from what is read for the sun's and the lamps' shadows. It need not be in the view
+    uint32_t in_shadow_lists = 0;         // of the last two: only needed for sun, lamp or personal shadows
 };
 
 }  // namespace nxrt::own

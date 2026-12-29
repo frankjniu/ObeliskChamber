@@ -277,6 +277,7 @@ NXTEST(chinese_live_state) {
     for (int i = 0; i < static_cast<int>(own::Shown::Count); ++i)
         check(nvn::be::gpu::scene_status(static_cast<own::Shown>(i), own::View::Own, nullptr, true).why);
     check(nvn::be::gpu::scene_status(own::Shown::Nothing, own::View::Game, nullptr, true).why);
+    check(nvn::be::gpu::scene_status(own::Shown::Ours, own::View::Own, nullptr, true, true).why);
     for (int i = 0; i <= static_cast<int>(render_status::Backend::Xess); ++i)
         check(render_status::backend_name(static_cast<render_status::Backend>(i)));
     for (int i = 0; i <= static_cast<int>(render_status::FrameGen::Missing); ++i)

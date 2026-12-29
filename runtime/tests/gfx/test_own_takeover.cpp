@@ -214,6 +214,10 @@ NXTEST(scene_explanation) {
     CHECK(scene_status(Shown::Ours, View::Game, nullptr, true).picture == Picture::Native);
     CHECK(scene_status(Shown::Kept, View::Split, nullptr, false).picture == Picture::Split);
     CHECK(scene_status(Shown::Ours, View::Split, nullptr, false).picture == Picture::Split);
+    CHECK(!*scene_status(Shown::Ours, View::Own, nullptr, true).why);
+    for (bool whole : {true, false})
+        CHECK(std::strstr(scene_status(Shown::Ours, View::Own, nullptr, whole, true).why, "Some objects"));
+    CHECK(!std::strstr(scene_status(Shown::Kept, View::Own, nullptr, true, true).why, "Some objects"));
     CHECK(std::strstr(scene_status(Shown::Nothing, View::Game, nullptr, false).why, "comparison view"));
     CHECK(!std::strcmp(scene_status(Shown::Nothing, View::Game, "No hooks", false).why, "No hooks"));
 }

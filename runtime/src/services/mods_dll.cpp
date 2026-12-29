@@ -86,6 +86,7 @@ struct Mod {
     std::vector<uint32_t> hooks; // added during nxmod_init, removed if the mod declines
     bool declined = false;       // nxmod_early returned nonzero: nxmod_init is not called
     size_t status = 0;           // its entry in State::status
+    std::set<uint64_t> shared_hooks; // Tessera sites already reported for this DLL
     uint32_t bad_hooks = 0;      // hooks it added at a site this build was not lifted with (check_hook)
 };
 
@@ -149,6 +150,7 @@ struct State {
     Mod* in_init = nullptr;      // the mod whose nxmod_init is running (main thread)
     uint32_t frame_hook = 0;
     uint64_t main_base = 0;
+    bool (*renderer_running)() = nullptr;
     std::vector<std::string> notices;   // shown on screen at start (notice())
     bool loaded = false;
     bool started = false;        // nxmod_init has run (first frame boundary)
@@ -197,6 +199,7 @@ uint32_t track(uint32_t id) {
 struct SiteList {
     bool known = false;
     std::string bid;                                 // upper-case hex, "" when the file has no @nsobid line
+    std::set<std::pair<std::string, uint64_t>> tessera;
     std::set<std::pair<std::string, uint64_t>> sites;   // (kind, guest address)
 };
 
@@ -211,11 +214,16 @@ bool read_site_list(const std::filesystem::path& file, SiteList* out) {
     if (!f) return false;
     std::string line;
     while (std::getline(f, line)) {
-        if (const size_t h = line.find('#'); h != std::string::npos) line.resize(h);
+        const auto h = line.find('#');
+        const bool tessera = h != std::string::npos && line.substr(h) == "# tessera-only";
+        if (h != std::string::npos) line.resize(h);
         char kind[32] = {}, arg[80] = {};
         if (std::sscanf(line.c_str(), "%31s %79s", kind, arg) != 2) continue;
         if (iequals_ascii(kind, "@nsobid")) out->bid = upper(arg);
-        else out->sites.insert({kind, std::strtoull(arg, nullptr, 16)});
+        else {
+            const auto site = out->sites.emplace(kind, std::strtoull(arg, nullptr, 16));
+            if (tessera) out->tessera.insert(*site.first);
+        }
     }
     out->known = true;
     return true;
@@ -256,8 +264,14 @@ bool site_ok(const char* kind, uint64_t addr) {
 }
 
 void check_hook(const char* api_fn, const char* kind, uint64_t addr) {
-    if (site_ok(kind, addr)) return;
     Mod* m = st().in_init;
+    if (site_ok(kind, addr)) {
+        if (m && st().renderer_running && st().renderer_running() && lifted_sites().tessera.count({kind, addr}) &&
+            m->shared_hooks.insert(addr).second)
+            NXLOG_I(kTag, "%s shares the %s at 0x%llx with Tessera. Changes may come after Tessera reads the scene.",
+                    m->name.c_str(), kind, static_cast<unsigned long long>(addr));
+        return;
+    }
     if (m) ++m->bad_hooks;
     NXLOG_W(kTag, "%s: %s(0x%llx): this build has no %s site there, the hook will never run (a mod lists its sites in "
                   "exefs/*.sites; Set up builds them in)", m ? m->name.c_str() : "a code mod", api_fn,
@@ -265,16 +279,19 @@ void check_hook(const char* api_fn, const char* kind, uint64_t addr) {
 }
 
 uint32_t api_hook_inline(uint64_t addr, NxModInlineFn fn, void* user) {
-    check_hook("hook_inline", "inline", addr);
-    return track(hook_add_inline(addr, fn, user));
+    const auto id = hook_add_inline(addr, fn, user);
+    if (id) check_hook("hook_inline", "inline", addr);
+    return track(id);
 }
 uint32_t api_hook_mid(uint64_t addr, NxModSiteFn fn, void* user) {
-    check_hook("hook_mid", "midhook", addr);
-    return track(hook_add_mid(addr, fn, user));
+    const auto id = hook_add_mid(addr, fn, user);
+    if (id) check_hook("hook_mid", "midhook", addr);
+    return track(id);
 }
 uint32_t api_hook_entry(uint64_t addr, NxModSiteFn fn, void* user) {
-    check_hook("hook_entry", "entryhook", addr);
-    return track(hook_add_entry(addr, fn, user));
+    const auto id = hook_add_entry(addr, fn, user);
+    if (id) check_hook("hook_entry", "entryhook", addr);
+    return track(id);
 }
 int api_hook_remove(uint32_t id) { return hook_remove(id) ? 1 : 0; }
 
@@ -817,11 +834,12 @@ void register_interfaces() {
     (void)added;
 }
 
-void load_dll_mods(uint64_t base, uint64_t frame_update) {
+void load_dll_mods(uint64_t base, uint64_t frame_update, bool (*renderer_running)()) {
     if (st().loaded) return;
     st().loaded = true;
     register_interfaces();   // before any mod can ask (nxmod_early)
     st().main_base = base;
+    st().renderer_running = renderer_running;
     // a mod whose hook sites this build was not lifted with: say so on screen as well as in the log, since its hooks would never run
     for (const RomfsMod& mod : installed_mods()) {
         if (mod.exefs.empty()) continue;

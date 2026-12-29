@@ -33,6 +33,7 @@
 #include <imgui_impl_vulkan.h>
 
 #include "own/own_mark.h"
+#include "play/play_types.h"
 #include "nxrt/audio_post.h"
 #include "nxrt/audio_sink.h"
 #include "nxrt/config.h"
@@ -299,8 +300,18 @@ struct Overlay::Impl {
     int toggle_sc = SDL_SCANCODE_F1;
     int capture_sc = SDL_SCANCODE_UNKNOWN; // [gfx] renderdoc_key: a RenderDoc capture of the next frame, only while [gfx] renderdoc is active
     bool comparison_hint_shown = false;
-    int own_sc = SDL_SCANCODE_UNKNOWN;    // [gfx] own_renderer_key: game picture, split, ours. Unknown while our renderer is off
-    int mark_sc = SDL_SCANCODE_UNKNOWN;   // [gfx] own_mark_key: keeps our picture and the game's of this moment. Unknown unless it is set and our renderer is on
+    struct RendererKey {
+        int sc = SDL_SCANCODE_UNKNOWN;
+        std::atomic<bool> blocked{false};   // also read by F1 on the presenting thread
+        bool passed = false;
+
+        bool takes(const input::Event& e) {
+            if (!sc || (e.type != input::EventType::KeyDown && e.type != input::EventType::KeyUp) || e.u.key.scancode != sc) return false;
+            // Keep the release with the player if the binding changed while the key was down.
+            if (e.type == input::EventType::KeyDown && !(e.flags & input::kFlagRepeat)) passed = blocked;
+            return !passed && !blocked;
+        }
+    } compare, mark;
     int mods_sc = SDL_SCANCODE_F8;        // [gfx] mods_key: shows the Mods window (the code mods' panels) instead of the menu
     std::atomic<bool> mods_mode{false};   // the overlay shows the Mods window, not the menu
     bool restore_relative = false;
@@ -624,10 +635,10 @@ std::unique_ptr<Overlay> Overlay::create(const Context& ctx, std::string* error)
     }
     if (config_get_bool("gfx", "own_renderer", false)) {   // [gfx] own_renderer_key: read only when the renderer is on, so the game keeps the key otherwise
         const std::string ok = config_get_str("gfx", "own_renderer_key", "F7");
-        if (const SDL_Scancode sc = SDL_GetScancodeFromName(ok.c_str()); renderer_key_available(sc, s.toggle_sc, s.mods_sc, s.capture_sc)) s.own_sc = sc;
+        if (const SDL_Scancode sc = SDL_GetScancodeFromName(ok.c_str()); renderer_key_available(sc, s.toggle_sc, s.mods_sc, s.capture_sc)) s.compare.sc = sc;
         else NXLOG_W(kTag, "[gfx] own_renderer_key '%s' is unknown or taken: no key for it", ok.c_str());
         const std::string mk = config_get_str("gfx", "own_mark_key", "");
-        if (const SDL_Scancode sc = SDL_GetScancodeFromName(mk.c_str()); renderer_key_available(sc, s.toggle_sc, s.mods_sc, s.capture_sc) && sc != s.own_sc) s.mark_sc = sc;
+        if (const SDL_Scancode sc = SDL_GetScancodeFromName(mk.c_str()); renderer_key_available(sc, s.toggle_sc, s.mods_sc, s.capture_sc) && sc != s.compare.sc) s.mark.sc = sc;
         else if (!mk.empty()) NXLOG_W(kTag, "[gfx] own_mark_key '%s' is unknown or taken: no key for it", mk.c_str());
     }
     {   // [gfx] overlay_pad: Switch buttons joined by '+' (after the player's mapping), "none" = no chord
@@ -799,6 +810,22 @@ void Overlay::toggle() { set_visible(!impl_->visible); }
 int Overlay::toggle_scancode() const { return impl_->toggle_sc; }
 int Overlay::mods_scancode() const { return impl_->mods_sc; }
 int Overlay::capture_scancode() const { return impl_->capture_sc; }
+void Overlay::set_player_keys(const play::Settings& settings) {
+    auto check = [&](Impl::RendererKey& key, const char* name) {
+        if (!key.sc) return;
+        const play::InputId id{play::InKind::Key, key.sc};
+        const bool used = id == settings.fps.key || id == settings.shot.key ||
+                          std::any_of(settings.bindings.begin(), settings.bindings.end(), [&](const play::Binding& b) {
+                              return b.in == id && b.act != play::Act::None;
+                          });
+        if (!key.blocked.exchange(used) && used)
+            NXLOG_W(kTag, "[gfx] %s disabled: %s is already used in controls.ini", name, SDL_GetScancodeName(static_cast<SDL_Scancode>(key.sc)));
+    };
+    check(impl_->compare, "own_renderer_key");
+    check(impl_->mark, "own_mark_key");
+}
+int Overlay::blocked_comparison_key() const { return impl_->compare.blocked && (own::enabled() || own::start_problem()) ? impl_->compare.sc : 0; }
+int Overlay::blocked_mark_key() const { return impl_->mark.blocked && own::enabled() ? impl_->mark.sc : 0; }
 void Overlay::set_toggle_scancode(int sc) { impl_->toggle_sc = sc; }
 uint64_t Overlay::frames_drawn() const { return impl_->drawn; }
 
@@ -1196,6 +1223,8 @@ uint64_t Overlay::set_menu_pad(uint64_t b, int lx, int ly, int rx, int ry) {
 bool Overlay::handle_event(const input::Event& e) {
     Impl& s = *impl_;
     using input::EventType;
+    const bool kb = s.kb_poll();
+    if (kb && (e.type == EventType::KeyDown || e.type == EventType::KeyUp || e.type == EventType::Text)) return s.kb_key_event(e);
     if (s.capture_sc != SDL_SCANCODE_UNKNOWN && (e.type == EventType::KeyDown || e.type == EventType::KeyUp) && e.u.key.scancode == s.capture_sc) {
         if (e.type == EventType::KeyDown && !(e.flags & input::kFlagRepeat)) {
             std::string why;
@@ -1203,8 +1232,7 @@ bool Overlay::handle_event(const input::Event& e) {
         }
         return true;   // like the menu's key, the capture key never reaches the game
     }
-    if (s.own_sc != SDL_SCANCODE_UNKNOWN && (e.type == EventType::KeyDown || e.type == EventType::KeyUp) &&
-        e.u.key.scancode == s.own_sc && (own::enabled() || own::start_problem())) {
+    if (s.compare.takes(e) && (own::enabled() || own::start_problem())) {
         if (e.type == EventType::KeyDown && !(e.flags & input::kFlagRepeat)) {
             own::cycle_view();
             std::string note = std::string(tr("3D Renderer")) + ": ";
@@ -1215,7 +1243,7 @@ bool Overlay::handle_event(const input::Event& e) {
                 if (!s.comparison_hint_shown && view != own::View::Own) {
                     char hint[192];
                     std::snprintf(hint, sizeof hint, view == own::View::Game ? tr("Press %s twice to return to {renderer}.") : tr("Press %s again for {renderer}."),
-                                  SDL_GetScancodeName(static_cast<SDL_Scancode>(s.own_sc)));
+                                  SDL_GetScancodeName(static_cast<SDL_Scancode>(s.compare.sc)));
                     note += "  ";
                     note += hint;
                 }
@@ -1225,7 +1253,7 @@ bool Overlay::handle_event(const input::Event& e) {
         }
         return true;
     }
-    if (s.mark_sc != SDL_SCANCODE_UNKNOWN && own::enabled() && (e.type == EventType::KeyDown || e.type == EventType::KeyUp) && e.u.key.scancode == s.mark_sc) {
+    if (s.mark.takes(e) && own::enabled()) {
         if (e.type == EventType::KeyDown && !(e.flags & input::kFlagRepeat)) own::mark_pressed();
         return true;
     }
@@ -1251,8 +1279,6 @@ bool Overlay::handle_event(const input::Event& e) {
         }
         return true;   // like the menu's key, the Mods key never reaches the game
     }
-    const bool kb = s.kb_poll();
-    if (kb && (e.type == EventType::KeyDown || e.type == EventType::KeyUp || e.type == EventType::Text)) return s.kb_key_event(e);
     if (!s.visible && !kb) return false;
     std::lock_guard<std::mutex> lk(s.mu);
     ImGuiContext* prev = ImGui::GetCurrentContext();

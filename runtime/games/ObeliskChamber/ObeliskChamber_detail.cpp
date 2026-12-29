@@ -294,6 +294,7 @@ Detail read_detail() {
 void detail_install() {
     g_detail = read_detail();
     detail_corners = g_detail.ao;
+    detail_water_limit = g_detail.reflections == 2 ? 0 : g_detail.reflections == 1 ? 8 : 128;
     static const char* const kRefl[] = {"full", "reduced (8 steps per ray)", "off"};
     if (!g_detail.any()) return;
     static const char* const kBlur[] = {"full", "reduced", "off"};

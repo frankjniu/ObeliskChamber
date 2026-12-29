@@ -256,6 +256,7 @@ void publish_lost(std::shared_ptr<const Scene> marks);
 // talk among stars, and all of it and what lies behind was read: a scene like any other. Unsure: not all of that is known.
 // Unknown: something is in it, and not even the sky behind is known.
 enum class OpenView : uint8_t { Empty, Unknown, Unsure, Whole };
+bool missing_objects(const Scene& scene, const Characters* people);  // visible objects only, excluding shadow casters and unread layers
 OpenView open_view(const Scene& scene, const Characters* people, const Effects* effects);
 // Sets Scene::open by it. Ours begins only with a view that is Whole, or has solid things. Then it stays, without what is not known, until the game cuts, begins
 // another view or shows nothing: the two pictures do not take turns because of one thing that could not be read for a moment. Only while the sky is Unknown the

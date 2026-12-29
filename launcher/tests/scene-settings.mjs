@@ -121,15 +121,26 @@ test('a Native preset leaves environment-controlled reflections alone', async ()
   assert.equal((await save())['fefw.reflections'], undefined);
 });
 
-test('switching back to Game leaves a pending glow edit out of the save', async () => {
+test('switching to Game keeps a pending glow edit in the save', async () => {
   const { controls, save } = await picture({ 'gfx.own_renderer': 'yes' });
   await controls.own_glow_width.change('picture');
   await controls.own_renderer.change('0');
   await controls.preset.change('low');
   const edits = await save();
   assert.equal(edits['gfx.own_renderer'], '0');
-  assert.equal(edits['gfx.own_glow_width'], undefined);
+  assert.equal(edits['gfx.own_glow_width'], 'picture');
   assert.equal(edits['fefw.reflections'], 'reduced');
+});
+
+test('glow can be the only pending edit on Game, unless the environment sets it', async () => {
+  for (const locked of [false, true]) {
+    const { controls, save } = await picture({}, '131072', locked ? { own_glow_width: 'console' } : {});
+    await controls.own_renderer.change('1');
+    await controls.own_glow_width.change('picture');
+    await controls.own_renderer.change('0');
+    assert.equal(controls.own_glow_width.disabled, true);
+    assert.deepEqual(await save(), locked ? {} : { 'gfx.own_glow_width': 'picture' });
+  }
 });
 
 test('handwritten renderer and glow settings ignore case', async () => {
@@ -137,6 +148,21 @@ test('handwritten renderer and glow settings ignore case', async () => {
     const { controls } = await picture({ 'gfx.own_renderer': value, 'gfx.own_glow_width': 'Picture' });
     assert.ok(controls.own_renderer.html.includes('value="' + expected + '" selected'));
     assert.match(controls.own_glow_width.html, /value="picture" selected/);
+  }
+});
+
+test('the preset explains a fixed render size without changing it', async () => {
+  assert.doesNotMatch((await picture()).el.innerHTML, /data-status="note-preset"/);
+  for (const env of [false, true]) {
+    const { el, controls, save } = await picture(env ? {} : { 'fefw.render': '1920x1080' }, '131072', env ? { render: '1920x1080' } : {});
+    await controls.preset.change('ultra');
+    assert.match(el.innerHTML, /data-status="note-preset">settings.preset.fixed/);
+    assert.match(controls.preset.html, /value="ultra" selected/);
+    assert.equal((await save())['fefw.render'], undefined);
+  }
+  for (const pack of [en, zh]) {
+    assert.match(pack.strings['settings.preset.fixed'], /F1/);
+    assert.match(pack.strings['settings.preset.fixed'], /Game/);
   }
 });
 
@@ -193,9 +219,9 @@ test('environment overrides are shown without saving them', async () => {
 const hookMessages = {
   noRecord: 'Using Game. This program has no record of {renderer} scene hooks. Run Set up again.',
   wrongRecordSize: 'Using Game. The {renderer} hook record has the wrong size. Run Set up again.',
-  changedCode: 'Using Game. Modified game code prevents verification of {renderer} scene hooks.',
+  changedCode: 'Using Game. Modified code blocks {renderer} scene hooks. Check the Set up log, disable the conflicting patch and run Set up again.',
   modHook: 'Using Game. A mod conflicts with a {renderer} scene hook. Check the setup log, move that mod out temporarily and run Set up again.',
-  unverified: 'Using Game. This build could not verify {renderer} scene hooks.',
+  unverified: 'Using Game. This build could not verify {renderer} scene hooks. Check the Set up log and run Set up again.',
 };
 
 test('a verified hook problem explains Game in both languages', async () => {
@@ -328,6 +354,30 @@ function menuStrings() {
   return { keys, zh };
 }
 
+test('F1 distinguishes when the two highlight curves follow live HDR levels', () => {
+  const { keys, zh } = menuStrings();
+  for (const start of ['Nits of the brightest', 'Nits of ordinary white', '0 keeps the SDR look']) {
+    const help = [...keys].find(key => key.startsWith(start));
+    assert.match(help, /Highlights to peak on.*Game.*restart.*\{renderer\} at once/);
+    assert.match(zh.get(help), /Game.*重启.*\{renderer\}.*立即/);
+  }
+});
+
+test('F1 explains separate UI brightness with either renderer in extended HDR', () => {
+  const { keys, zh } = menuStrings();
+  const help = [...keys].find(key => key.includes('Highlights to peak') && key.includes('HUD'));
+  assert.match(help, /in its scenes and in menus after them/);
+  assert.match(zh.get(help), /场景及之后的菜单/);
+  const guide = readFileSync(new URL('../../docs/SETTINGS_GUIDE.md', import.meta.url), 'utf8');
+  assert.match(guide, /\[hdr\] ui_nits.*Game needs `gt_tonemap = 1`/);
+  assert.match(guide, /\[hdr\] gt_tonemap.*next start/);
+  for (const text of [help, zh.get(help)]) {
+    assert.match(text, /\{renderer\}/);
+    assert.match(text, /Game/);
+    assert.match(text, /HDR/);
+  }
+});
+
 test('F1 preset help leaves the version restriction to the reflections row in both languages', () => {
   const { keys, zh } = menuStrings();
   const help = [...keys].find(key => key.startsWith('Sets render scale, shadows and quality now.'));
@@ -373,6 +423,8 @@ test('the launcher uses the shared 3D renderer name in both languages', async ()
       assert.equal(t('settings.renderer.native'), names[pack.code]);
       assert.ok(t('settings.renderer.hint').includes(names[pack.code]));
       assert.match(t('settings.renderer.hint'), /experimental|实验性/);
+      assert.match(t('settings.renderer.hint'), /3D shaders|3D 着色器/);
+      assert.match(t('settings.renderer.hint'), /mods.*may have no effect|模组可能不会生效/i);
       for (const [key, text] of Object.entries(pack.strings)) {
         assert.ok(!text.includes(names[pack.code]), key);
         assert.doesNotMatch(t(key), /\{renderer\}/, key);
@@ -383,6 +435,14 @@ test('the launcher uses the shared 3D renderer name in both languages', async ()
     tauri.deregister();
     delete globalThis.document;
   }
+});
+
+test('the lighting shader tip identifies Game and the comparison shortcut', () => {
+  const guide = readFileSync(new URL('../../docs/SETTINGS_GUIDE.md', import.meta.url), 'utf8');
+  const tip = guide.split('**Lighting shader edit')[1].split('Linux:')[0];
+  assert.match(tip, /edited_shaders = false/);
+  assert.match(tip, /\bGame\b/);
+  assert.match(tip, /\bF7\b/);
 });
 
 test('the game menus and notices keep renderer names out of translated text', () => {

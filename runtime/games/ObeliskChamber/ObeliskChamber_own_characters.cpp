@@ -668,7 +668,7 @@ bool read_characters(Addr task, Addr inputs, own::Characters& out, bool self_sha
             if ((item.get<uint8_t>(node, 84) & 1) && item.ptr(node, 368) == node + 336 &&
                 item.ptr(node, 336) == kMain + own_addresses().kSelfShadowClosure && item.ptr(item.ptr(node, 344), 40) == item.ptr(task, 8) && item.ok)
                 module = item.ptr(node, 352);
-            if (!item.ok) ++out.invalid;
+            if (!item.ok) SelfShadows::invalid_shadow(out);
             continue;
         }
         if (table != kMain + own_addresses().kCharaDepthTable && table != kMain + own_addresses().kColorTable && table != kMain + own_addresses().kTransparentTable && table != kMain + own_addresses().kOutlineTable) continue;

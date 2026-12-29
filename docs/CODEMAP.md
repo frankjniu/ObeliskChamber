@@ -98,15 +98,15 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## launcher/src/locales
 
-- `en.js` (798) English: the source text. Every key here is the fallback for the other packs.
-- `zh.js` (796) 简体中文。键与 en.js 一一对应；缺的键回退英文，不会显示原始 key。
+- `en.js` (799) English: the source text. Every key here is the fallback for the other packs.
+- `zh.js` (797) 简体中文。键与 en.js 一一对应；缺的键回退英文，不会显示原始 key。
 
 ## launcher/src/pages
 
 - `about.js` (163)
 - `mods.js` (826)
 - `play.js` (210)
-- `settings.js` (751)
+- `settings.js` (752)
 - `setup.js` (307)
 - `trinity.js` (92) The launcher's Trinity page (ours; see ../trinity/README.md).
 
@@ -221,7 +221,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn.h` (88) NVN front-end shell (S4b). The recompiled game finds NVN through `nvnBootstrapLoader(name)` and `nvnDeviceGetProcAddress(device, name)`;
 - `nvn_backend.h` (136) The NVN-on-Vulkan back end (S4d). install_backend() replaces the logging stubs of the NVN shell (nvn.h) with real implementations and starts the render thread that replays the g...
 - `nxmodule.h` (82) Registry of the lifter's module descriptors (NxModule, recomp/include/nxrecomp/ctx.h, ABI version 3).
-- `overlay.h` (122) Dear ImGui overlay on the Vulkan path (S4b): the settings / developer menu of the PC port.
+- `overlay.h` (127) Dear ImGui overlay on the Vulkan path (S4b): the settings / developer menu of the PC port.
 - `own_capsules.h` (30) Rounded occluders of one view, copied before the game updates the pose.
 - `own_characters.h` (198) Our own renderer's characters and other meshes that bend with their bones, as plain data (own_scene.h).
 - `own_color.h` (29) [gfx] own_renderer: the primaries our picture's light is reckoned in.
@@ -234,7 +234,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_particles.h` (372) Our own renderer's particles (fire, smoke, water, magic, weather, stars) as plain data (own_effects.h).
 - `own_projection.h` (26) Both a placed spot and a mark from an effect project a texture in a box.
 - `own_reading.h` (87) [gfx] own_reading_thread: a scene of the game is read by a thread of ours while the game goes on.
-- `own_scene.h` (277) Our own renderer's scene: what the game wants drawn, as plain data.
+- `own_scene.h` (278) Our own renderer's scene: what the game wants drawn, as plain data.
 - `own_sight.h` (74) Ground hidden from the player in a scouting battle.
 - `own_surfaces.h` (55) Light lost in corners and short shadows from the depth of this view.
 - `own_surroundings.h` (33) Our own renderer's surroundings: the light that comes from all around a place, as two cubes, one for what is rough and one for what mirrors.
@@ -248,7 +248,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `runtime.h` (32) One-call bring-up of the runtime skeleton: config, log, symbols, crash handler, memory map, SVC table, watchdog, memory guard.
 - `scene.h` (79) The graphics shell's test scene and the frame loop that drives it (S4b).
 - `services.h` (174) Horizon system services at IPC level (S3c): what the recompiled SDK's own service client code (nn::fs, nn::oe, nn::account, nn::time, nn::hid, nn::audio, nn::vi, ...) gets back ...
-- `services_api.h` (108) Cross-service and host-facing entry points of the service library (S3c): what one service asks of another, and what the PC layers (window focus, settings UI) call to change cons...
+- `services_api.h` (109) Cross-service and host-facing entry points of the service library (S3c): what one service asks of another, and what the PC layers (window focus, settings UI) call to change cons...
 - `svc.h` (62) SVC dispatch table. Calling convention of every handler (Switchbrew "SVC" page, AArch64 column): inputs in x0..x7, the result code in w0 (x0 upper half zero) and further outputs...
 - `symbols.h` (37) Host-code symbolisation from the MSVC-format linker map (link.exe /MAP) that sits next to the exe.
 - `sync.h` (49) Guest-address-keyed synchronisation objects (the smo "side table" model, used where nn::os is answered by the host instead of by recompiled SDK code): the guest's MutexType / Co...
@@ -355,7 +355,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `menu_i18n.cpp` (200) The F1 menu's translation table (declarations in include/nxrt/menu_i18n.h).
 - `nxp_capture_sink.cpp` (85) Binds nxp.capture (nxrt/mod_nxp.h) to the renderer's presented-frame PNG path.
 - `nxp_render_sink.cpp` (30) Binds the renderer to nxp.graphics (nxrt/mod_nxp.h): the output size and kind a plugin reads.
-- `overlay.cpp` (1703) Dear ImGui overlay (declarations in include/nxrt/overlay.h).
+- `overlay.cpp` (1729) Dear ImGui overlay (declarations in include/nxrt/overlay.h).
 - `pad_diag.cpp` (149) Controller diagnostics for the log (declarations in pad_diag.h).
 - `pad_diag.h` (17) What the log says about controllers beyond the pads that were opened, for "no controller connected" reports.
 - `platform.cpp` (765) SDL3 platform layer (declarations in include/nxrt/platform.h): window, fullscreen, raw relative mouse, gamepad hot-plug, Vulkan surface, and the translation of SDL events into n...
@@ -480,7 +480,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_memo_list.h` (48) What [nvn] compute_memo says: whose dispatches are skipped while their output holds what they would compute, and with which renderer.
 - `nvn_mirror_cap.h` (36) S38: how much video memory the device-local pool copies ([nvn] pool_mirror) may take.
 - `nvn_objects.cpp` (183) Guest/host object binding and the memory pool registry (GPU address -> pool).
-- `nvn_own.cpp` (1345) [gfx] own_renderer: our picture of the scene goes into the image that holds the game's finished 3D picture, right before the game draws its menus on that image (nxrt/own_takeove...
+- `nvn_own.cpp` (1347) [gfx] own_renderer: our picture of the scene goes into the image that holds the game's finished 3D picture, right before the game draws its menus on that image (nxrt/own_takeove...
 - `nvn_own.h` (171) [gfx] own_renderer in the NVN back end: the marks of nxrt/own_takeover.h as a command list holds them, and our picture in the game's.
 - `nvn_paths.h` (18) File names of the NVN back end. Paths from the ini, the shader cache and the texture folders are UTF-8 std::strings;
 - `nvn_pipeline.cpp` (2569) Pipeline layouts, shader modules and pipelines (see nvn_pipeline.h).
@@ -579,7 +579,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_reading.cpp` (425) The thread that reads the game's scene for our own renderer (nxrt/own_reading.h), and the comparison of two readings.
 - `own_renderer.cpp` (1256) Our own renderer (own_renderer.h): the frame's targets, the camera, and the order in which the parts run.
 - `own_renderer.h` (231) Our own renderer: draws an own::FrameScene (nxrt/own_scene.h) straight to Vulkan.
-- `own_scene.cpp` (391) Our own renderer's switch, its view and the hand-over of scenes from the game's threads to the renderer (nxrt/own_scene.h).
+- `own_scene.cpp` (395) Our own renderer's switch, its view and the hand-over of scenes from the game's threads to the renderer (nxrt/own_scene.h).
 - `own_seen_copy.cpp` (169)
 - `own_seen_copy.h` (73) The copy of the scene's colour for water that shows it bent (Context::behind_color), made only around where that water is seen.
 - `own_shown.cpp` (157) [gfx] own_renderer: whose picture of the 3D scene each frame shows, and why it is not ours (Shown in nxrt/own_takeover.h).
@@ -620,7 +620,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `pad_map.h` (45) Play mode: from a gamepad as SDL reports it to the Switch pad the game expects.
 - `pad_orient.cpp` (101) Play mode pad orientation, see pad_orient.h.
 - `pad_orient.h` (20) Play mode: the pad's orientation from its gyro and accelerometer.
-- `play.cpp` (1804) Play mode: the glue. See include/nxrt/play.h for the start-up order and docs/S8.md for the design.
+- `play.cpp` (1822) Play mode: the glue. See include/nxrt/play.h for the start-up order and docs/S8.md for the design.
 - `play_camlook.cpp` (73) Play mode camera look maths, see play_camlook.h.
 - `play_camlook.h` (39) Play mode: mouse look that moves a camera and not the player's body.
 - `play_config.cpp` (1318) Play mode: factory settings and the settings file (reader and writer).
@@ -767,7 +767,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `mod_nxp_host.cpp` (103) nxp.host version 1: this runtime's identity as a versioned interface (NxModApi get_interface).
 - `mod_nxp_input.cpp` (160) nxp.input v1: exclusive, idempotent, recoverable ownership of player input.
 - `mod_nxp_render.cpp` (162) nxp.render v1: host-owned frame effects. A plugin sets parameters;
-- `mods_dll.cpp` (880) Code mods as DLLs (nxrt/mod_api.h): every *.dll (Linux: *.so) in the exefs/ folder of an installed mod (installed_mods(), common.cpp) is loaded when play mode starts;
+- `mods_dll.cpp` (898) Code mods as DLLs (nxrt/mod_api.h): every *.dll (Linux: *.so) in the exefs/ folder of an installed mod (installed_mods(), common.cpp) is loaded when play mode starts;
 - `network.cpp` (1312) Offline network services (S3c): nifm, bsd, bsdcfg, ssl, nim:eca, friend, prepo, pctl, bcat, ldn, nsd, sfdnsres, ntc, ngct, ngc, notif.
 - `pl.cpp` (328) nn::pl:u and pl:s (S3c): the six shared system fonts in the 0x1100000-byte shared memory.
 - `power.cpp` (255) Power services (S3c): apm (IManager), apm:am (IManager, 8.0+), apm:p (IManagerPrivileged, 1.0-7.0.1), apm:sys (ISystemManager), psm (IPsmServer) with its IPsmSession, and the ap...

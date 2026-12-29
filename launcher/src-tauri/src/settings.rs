@@ -86,8 +86,8 @@ pub fn read(dir: &Path, game_version: Option<String>) -> SettingsDump {
         game_dir: crate::dump::fwd(dir),
         game_version,
         native_hooks: None,
-        scene_env: ["own_renderer", "own_glow_width", "reflections"].into_iter().filter_map(|key| {
-            let section = if key == "reflections" { "FEFW" } else { "GFX" };
+        scene_env: ["own_renderer", "own_glow_width", "reflections", "render"].into_iter().filter_map(|key| {
+            let section = if matches!(key, "reflections" | "render") { "FEFW" } else { "GFX" };
             let value = std::env::var(format!("NXRT_{section}_{}", key.to_ascii_uppercase())).ok()?;
             (!value.is_empty()).then(|| (key.to_string(), value))
         }).collect(),

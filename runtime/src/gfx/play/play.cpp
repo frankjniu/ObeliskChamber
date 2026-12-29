@@ -59,6 +59,7 @@
 #include "nxrt/log.h"
 #include "nxrt/mod_notice.h"
 #include "nxrt/mod_nxp.h"
+#include "nxrt/own_scene.h"
 #include "nxrt/nvn_backend.h"
 #include "nxrt/os/proc.h"
 #include "nxrt/os/thread.h"
@@ -549,6 +550,16 @@ void vib_sink(uint32_t slot, int hand, const hid::VibrationValue& v, void*) {
     terminate_process(code);
 }
 
+void apply_live_extras(extras::Settings s) {
+    // Save the edits in controls.ini, but keep the restart-only HDR choices in both renderers.
+    const auto running = extras::settings().hdr;
+    s.hdr.mode = running.mode;
+    s.hdr.format = running.format;
+    s.hdr.gt_tonemap = running.gt_tonemap;
+    extras::set_settings(s);
+    extras::hdr_refresh_levels();
+}
+
 namespace {
 
 [[noreturn]] void quit_now(const char* why) { exit_process(0, "pass", why); }
@@ -722,7 +733,12 @@ void handle_event(const input::Event& e, uint64_t now) {
     else if (e.type == EventType::KeyUp && e.u.key.scancode >= 0)
         nxrt::services::modapi::input_snapshot_key(static_cast<uint32_t>(e.u.key.scancode), false);
     st.events++;
-    // rebinding capture comes first: the page asked for the next input
+    // The game's text prompt owns the keyboard, including Enter and Escape on custom shortcuts.
+    if (st.overlay && (e.type == EventType::KeyDown || e.type == EventType::KeyUp || e.type == EventType::Text) && st.overlay->keyboard_open()) {
+        st.overlay->handle_event(e);
+        return;
+    }
+    // The binding page asked for the next input.
     if (st.capture_state.load() == 1) {
         InputId id;
         bool got = false, cancel = false;
@@ -1004,11 +1020,11 @@ int update_hook(::Ctx*, uint64_t, void*) {
             st.settings_epoch++;
             lk.unlock();
             st.engine->set_settings(s, now);
+            if (st.overlay) st.overlay->set_player_keys(s);
             apply_frame_cap(s);
             display_tuning(s.display);
             if (const GamePlay* gp = game_play(); gp && gp->settings_changed) gp->settings_changed(s);     // the game's display options, lock-on
-            extras::set_settings(s.extras);
-            extras::hdr_refresh_levels();
+            apply_live_extras(s.extras);
             apply_fps_counter(s.fps);
             st.want_present.store(static_cast<int>(present_mode_for(s.display)));
             apply_audio(s.audio);
@@ -1277,6 +1293,11 @@ void keyboard_service() {
 #endif
     if (!st.started || !st.overlay || !st.overlay->keyboard_open()) return;
     const uint64_t now = now_ns();
+    // The prompt can take the opening key's release and close before update_hook runs again.
+    if (!st.overlay_was_visible) {
+        st.engine->release_all(now);
+        st.overlay_was_visible = true;
+    }
     platform::pump_events();          // also headless (scripted runs): SDL's virtual pads update here
     if (st.window) {
         g_last_pump_ms.store(t, std::memory_order_relaxed);
@@ -1409,6 +1430,7 @@ Host g_host;
 
 }  // namespace
 UiHost* ui_host() { return &g_host; }
+void swap_overlay_for_tests(std::unique_ptr<gfx::Overlay>& overlay) { g().overlay.swap(overlay); }
 namespace {
 
 void toggle_fps_counter() {
@@ -1637,11 +1659,6 @@ void attach_graphics_now(G& st, bool overlay) {
                 }
         }
     }
-    if (const std::string mark = config_get_str("gfx", "own_mark_key", ""); !mark.empty()) {   // the overlay sees a key only after these two (handle_event)
-        for (const auto& [id, what] : {std::pair{st.settings.fps.key, "[fps]"}, std::pair{st.settings.shot.key, "[screenshot]"}})
-            if (id.kind == InKind::Key && id.code == SDL_GetScancodeFromName(mark.c_str()) && id.code != SDL_SCANCODE_UNKNOWN)
-                NXLOG_W(kTag, "[gfx] own_mark_key %s is also the %s key of controls.ini: it makes no mark", mark.c_str(), what);
-    }
     if (st.renderer) {
         st.limiter.set_pre_frame_hook(&pre_frame, nullptr);
         if (!st.renderer->headless()) st.renderer->set_present_mode(present_mode_for(st.settings.display));
@@ -1664,6 +1681,7 @@ void attach_graphics_now(G& st, bool overlay) {
                 } else {
                     st.overlay->add_panel("Settings", [] { draw_settings_page(g_host); });
                 }
+                st.overlay->set_player_keys(st.settings);
                 st.overlay->install_on_renderer();
                 apply_fps_counter(st.settings.fps);
             }
@@ -1729,7 +1747,7 @@ bool start(const StartOptions& opt) {
     if (gp && gp->install) gp->install(st.base, &g_game_host, st.settings);
     // code mods (mods/<name>/exefs/*.dll, nxrt/mod_api.h) after the game's own hooks, so theirs run after the game's at a shared site
     services::modapi::set_codec({&mod_zstd_decompress, &mod_zstd_compress});   // zstd lives in this half of the runtime
-    services::modapi::load_dll_mods(st.base, gp ? gp->frame_update : 0);
+    services::modapi::load_dll_mods(st.base, gp ? gp->frame_update : 0, &own::running);
     apply_frame_cap(st.settings);      // the game's hooks may have set a frame cap floor (frame_limiter.h)
     st.started = true;
     NXLOG_I(kTag, "play mode started (%s, overlay %s, base 0x%llx, game %s, frame hook %u)", st.window ? "window" : "no window", st.overlay ? "on" : "off",

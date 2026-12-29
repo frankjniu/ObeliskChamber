@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Synthetic slot registry, body and stand-in. No graphics device is needed.
 #include "ObeliskChamber_own_self.h"
+#include "nxrt/own_scene.h"
 #include "test_framework.h"
 
 NXTEST_GROUP(gfx_own_self_read)
@@ -139,4 +140,6 @@ NXTEST(independent_switches) {
     self.read(r.module.at(), out);
     CHECK(self.items.empty());
     CHECK_EQ(out.invalid, 1u);
+    CHECK_EQ(out.in_shadow_lists, 1u);
+    CHECK(!own::missing_objects(own::Scene{}, &out));
 }

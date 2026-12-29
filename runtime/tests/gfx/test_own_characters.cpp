@@ -574,6 +574,22 @@ NXTEST(what_an_open_view_is) {
     stars.sky.ramp = black.sky.ramp;
     auto particles = std::make_shared<own::Particles>();
     stars.particles = particles;
+    {
+        own::Scene scene;
+        own::Characters actors;
+        scene.invalid = scene.in_sun_lists = 1;
+        actors.unsupported = actors.in_shadow_lists = 1;
+        scene.unread = scene.partly = 1;
+        CHECK(!own::missing_objects(scene, &actors));
+        ++actors.invalid;
+        CHECK(own::missing_objects(scene, &actors));
+        CHECK(!own::missing_objects(scene, nullptr));
+        scene.clear_unsupported = 1;
+        CHECK(own::missing_objects(scene, nullptr));
+        scene.clear_unsupported = 0;
+        ++scene.unsupported;
+        CHECK(own::missing_objects(scene, nullptr));
+    }
     // While a place loads: black, and nobody.
     CHECK(own::open_view(none, &nobody, &black) == OpenView::Empty);
     CHECK(own::open_view(none, nullptr, nullptr) == OpenView::Empty);

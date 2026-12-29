@@ -24,7 +24,12 @@
 
 NXTEST_GROUP(fefw_settings)
 
+namespace nxrt::play {
+void apply_live_extras(extras::Settings s);
+}
+
 namespace nxrt::games::ObeliskChamber {
+std::string pending_hdr_for_tests(const extras::HdrSettings& boot, const extras::HdrSettings& edit, bool draw = false);
 void draw_upscaler_for_tests();
 void draw_footer_for_tests(const char* help, const char* notice);
 std::string option_for_tests(const char* label, int step = 0, const char** help = nullptr);
@@ -59,6 +64,73 @@ struct Override {
     }
     ~Override() { nxtest::set_env(key, previous.c_str()); }
 };
+
+NXTEST(hdr_edits_save_the_next_start_and_keep_live_levels) {
+    Files files("");
+    const auto before = extras::settings();
+    for (bool on : {false, true}) {
+        play::Settings edit;
+        auto& h = edit.extras.hdr;
+        h.gt_tonemap = on;
+        const auto boot = h;
+        extras::set_settings(edit.extras);
+        h.gt_tonemap = !on;
+        CHECK_EQ(pending_hdr_for_tests(boot, h), "Highlights to peak");
+        h.mode = extras::HdrMode::On;
+        h.format = extras::HdrFormat::ScRgb;
+        h.peak_nits = 1200;
+        h.paper_white_nits = 180;
+        h.highlight_boost = 0.5;
+        h.ui_nits = 140;
+        play::apply_live_extras(edit.extras);
+        const auto live = extras::settings().hdr;
+        CHECK(live.gt_tonemap == on && live.mode == boot.mode && live.format == boot.format);
+        CHECK(live.peak_nits == 1200 && live.paper_white_nits == 180 && live.highlight_boost == 0.5 && live.ui_nits == 140);
+        const auto path = (files.dir / "controls.ini").string();
+        std::string err;
+        play::Settings saved;
+        REQUIRE(play::save_settings(path, edit, &err));
+        REQUIRE(play::load_settings(path, &saved, &err));
+        CHECK(saved.extras.hdr.gt_tonemap == !on);
+        CHECK(pending_hdr_for_tests(saved.extras.hdr, saved.extras.hdr).empty());
+    }
+    extras::set_settings(before);
+}
+
+NXTEST(fixed_hdr_rows_show_the_running_value_and_source_without_promising_a_restart) {
+    Files files("[hdr]\nmode = on\nformat = scrgb\n");
+    Override gt("NXRT_HDR_GT_TONEMAP", "1");
+    extras::HdrSettings boot, edit;
+    boot.mode = extras::HdrMode::On;
+    boot.format = extras::HdrFormat::ScRgb;
+    boot.gt_tonemap = true;
+    edit.mode = extras::HdrMode::Off;
+    edit.format = extras::HdrFormat::Auto;
+    edit.gt_tonemap = false;
+    ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1280, 720);
+    unsigned char* pixels;
+    int w, h;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+    ImGui::NewFrame();
+    ImGui::SetNextWindowSize(io.DisplaySize);
+    ImGui::Begin("Graphics");
+    ImGui::LogToBuffer();
+    CHECK(pending_hdr_for_tests(boot, edit, true).empty());
+    const std::string log = GImGui->LogBuffer.c_str();
+    CHECK(log.find("On (set by ObeliskChamber.ini [hdr] mode)") != std::string::npos);
+    CHECK(log.find("scRGB (set by ObeliskChamber.ini [hdr] format)") != std::string::npos);
+    CHECK(log.find("On (set by NXRT_HDR_GT_TONEMAP)") != std::string::npos);
+    CHECK(log.find("restart") == std::string::npos);
+    ImGui::LogFinish();
+    ImGui::End();
+    ImGui::Render();
+    ImGui::DestroyContext();
+    config_clear();
+    CHECK_EQ(pending_hdr_for_tests(boot, edit), "HDR output, HDR signal");
+}
 
 NXTEST(drawing_the_dlss_row_keeps_the_inherited_model) {
     Files files("[dlss]\nupscaler = auto\n");
@@ -166,6 +238,31 @@ NXTEST(preset_stops_at_the_first_failed_field) {
         CHECK_EQ(saved, fail);
         CHECK_EQ(writes, fail == 7 ? 7 : fail + 1);
     }
+}
+
+NXTEST(water_reflections_use_the_startup_limit_even_before_the_first_scene) {
+    Files files("[fefw]\nreflections = full\n");
+    detail_install();
+    config_set("fefw", "reflections", "off");
+    CHECK_EQ(detail_water_limit, 128u);
+    detail_install();
+    config_set("fefw", "reflections", "reduced");
+    CHECK_EQ(detail_water_limit, 0u);
+    detail_install();
+    config_set("fefw", "reflections", "full");
+    CHECK_EQ(detail_water_limit, 8u);
+    detail_install();
+}
+
+NXTEST(preset_warns_about_a_fixed_render_size_without_changing_it) {
+    Files files("[fefw]\nrender = 1920x1080\noutput = 3440x1440\n");
+    const char* help = "";
+    CHECK_EQ(option_for_tests("Graphics Preset", 1, &help), "High");
+    CHECK(std::strstr(help, "F1") && std::strstr(help, "Fixed render size") && std::strstr(help, "Game"));
+    CHECK_EQ(config_get_str("fefw", "render"), "1920x1080");
+    config_set("fefw", "render", "");
+    option_for_tests("Graphics Preset", 0, &help);
+    CHECK(!std::strstr(help, "Fixed render size"));
 }
 
 NXTEST(preset_reports_restart_fields_and_failed_saves) {
