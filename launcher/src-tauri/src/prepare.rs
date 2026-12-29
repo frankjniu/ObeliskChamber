@@ -164,6 +164,13 @@ pub fn run(args: &[String]) -> i32 {
     }
     let mut cfg = Config { dump_dir: game.clone(), ..Default::default() };
     launcher_options(&mut cfg);
+    let _lease = match super::reserve_game(&cfg) {
+        Ok(lease) => lease,
+        Err(e) => return fail(&e),
+    };
+    if crate::saves::game_running_anywhere() {
+        return fail("Wait until the game has finished, then try again.");
+    }
     if let Err(e) = nup_dir(&cfg).and_then(|out| nup::recover(&cfg, &out)) {
         return fail(&e);
     }
@@ -192,7 +199,7 @@ pub fn run(args: &[String]) -> i32 {
 
     // A new release runs this step again: when the game in the folder is already built for it, there is nothing to do but the paths
     // (unless the lighting edit's tools failed last time: then Set up runs, and only that step has work).
-    if setup::complete(&p) && !setup::lighting_retry_pending(&p) {
+    if setup::ready_to_start(&p).unwrap_or(false) && !setup::lighting_retry_pending(&p) {
         if let Err(e) = play_paths(&p, &cfg) {
             return fail(&e);
         }
@@ -245,7 +252,7 @@ pub fn run(args: &[String]) -> i32 {
     if end.state != "done" {
         return fail(if end.message.trim().is_empty() { "Set up did not finish. See setup.log in the game's folder." } else { &end.message });
     }
-    if !setup::complete(&p) {
+    if !setup::ready_to_start(&p).unwrap_or(false) {
         return fail("Set up ended, but the game is not ready. See setup.log in the game's folder.");
     }
     if let Err(e) = play_paths(&p, &cfg) {
@@ -266,10 +273,14 @@ pub fn play_wanted(args: &[String]) -> bool {
 /// waits for it and exits with its code. No window, no save backup (RecompLauncher makes its own), no pipeline build. The arguments
 /// after --play go to the game. Returns the exit code.
 pub fn play(args: &[String]) -> i32 {
-    if package_tools().is_none() {
+    let Some(tools) = package_tools() else {
         return fail("--play runs from the release package (tools/build/fefw_build.py next to the launcher).");
-    }
+    };
     let dir = if crate::NATIVE { crate::native::data_dir() } else { exe_dir() };
+    let _lease = match super::reserve_play(&dir, crate::saves::game_running_anywhere()) {
+        Ok(lease) => lease,
+        Err(e) => return fail(&e),
+    };
     let exe = dir.join(crate::GAME);
     if !exe.is_file() {
         if crate::NATIVE { return fail("The Linux game has not been built. Run Set up first."); }
@@ -277,9 +288,18 @@ pub fn play(args: &[String]) -> i32 {
     }
     let mut cfg = Config::default();
     launcher_options(&mut cfg);
+    if crate::NATIVE {   // a mod that cannot work here is named first: it also makes the build look out of date
+        if let Err(e) = paths(&cfg).and_then(|p| crate::native::preflight(&p)) { return fail(&e); }
+    }
+    let Some((current, reason, _)) = setup::check_package(&tools, &dir, None) else {
+        return fail("Could not check the installed build. Try again.");
+    };
+    if !current {
+        return fail(&format!("{reason} Run Set up again before playing."));
+    }
+    if let Err(e) = crate::saves::recover(&dir) { return fail(&e); }
     if crate::NATIVE {
         let check = paths(&cfg).and_then(|p| {
-            crate::native::preflight(&p)?;
             if !setup::complete(&p) {
                 return Err("Run Set up again before playing this Linux build.".into());
             }
@@ -296,7 +316,7 @@ pub fn play(args: &[String]) -> i32 {
         Ok(r) => r,
         Err(e) => return fail(&e),
     };
-    let mut cmd = super::play::game_command(&exe, &dir, &exe_dir(), &runner);
+    let (mut cmd, run) = super::play::game_command(&exe, &dir, &exe_dir(), &runner);
     cmd.args(args.iter().filter(|a| *a != "--play"));
     // RecompLauncher's Stop ends the program it started, this one: the game goes with it, or it would play on unseen while
     // RecompLauncher backs the saves up
@@ -323,7 +343,7 @@ pub fn play(args: &[String]) -> i32 {
         return 0;
     }
     // RecompLauncher shows the last lines printed: why the game stopped, as the launcher's Play page says it
-    let (_, _, message) = super::play::how_it_ended(&dir, started, code, wait_err.as_deref());
+    let (_, _, message) = super::play::how_it_ended(&dir, &run, started, code, wait_err.as_deref());
     say(&message);
     code.unwrap_or(1)
 }

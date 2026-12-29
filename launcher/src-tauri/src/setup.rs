@@ -316,15 +316,6 @@ fn one_mods_sites(name: &str, exefs: &Path, header: Option<&(String, u64, u64)>)
     Ok(out)
 }
 
-/// For the Mods page: the mods in `mods` whose hooks Set up leaves out, judged against the main of the last Set up (<game>/exefs).
-/// Empty before the first one, and in a source checkout (its lift step says it: missing_sites_detail).
-pub fn hooks_left_out(game_dir: &Path, mods: &Path) -> LeftOut {
-    match header_of(&game_dir.join("exefs").join("main")) {
-        Some(h) => sites_below(mods, Some(&h)).1,
-        None => Vec::new(),
-    }
-}
-
 /// The mod folder of a site's `<mod>/exefs/<file>:<line>`.
 fn site_mod(where_: &str) -> &str {
     where_.split("/exefs/").next().unwrap_or(where_)
@@ -414,23 +405,11 @@ fn mods_exefs_stamp(p: &Paths) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let mut files: Vec<(PathBuf, u64, Option<std::time::SystemTime>)> = Vec::new();
-    let mut stack = vec![(p.mods(), 0usize)];
-    while let Some((dir, depth)) = stack.pop() {
-        let Ok(rd) = fs::read_dir(&dir) else { continue };
-        for d in rd.flatten() {
-            if !d.file_type().is_ok_and(|t| t.is_dir()) || d.file_name().to_string_lossy().starts_with('.') {
-                continue;
-            }
-            let dp = d.path();
-            if let Ok(m) = fs::metadata(dp.join("mod.ini")) {
-                files.push((dp.join("mod.ini"), m.len(), m.modified().ok()));
-            }
-            if ["romfs", "romfslite", "romfs_ext", "exefs"].iter().any(|k| dp.join(k).is_dir()) {
-                exefs_files_stamped(&dp.join("exefs"), &mut files);
-            } else if depth < 3 {
-                stack.push((dp, depth + 1));
-            }
+    for (_, dir) in crate::mods::code_mod_dirs(&p.mods()) {
+        if let Ok(m) = fs::metadata(dir.join("mod.ini")) {
+            files.push((dir.join("mod.ini"), m.len(), m.modified().ok()));
         }
+        exefs_files_stamped(&dir.join("exefs"), &mut files);
     }
     // the build options, and what the mods' code was built into with mod swap (fefw_build.py swap_in_place)
     for f in [p.in_game(&["build_options.json"]), p.in_game(&["ObeliskChamber.swap"]), p.in_game(&["exefs", "mod_swap.txt"])] {
@@ -447,15 +426,17 @@ fn mods_exefs_stamp(p: &Paths) -> u64 {
 /// The files in a mod's exefs/ and in the folders below it, skipping folders whose name starts with "." (as Set up finds patches:
 /// fefw_build.py exefs_files), with their sizes and times.
 fn exefs_files_stamped(exefs: &Path, files: &mut Vec<(PathBuf, u64, Option<std::time::SystemTime>)>) {
-    let mut stack = vec![(exefs.to_path_buf(), 0usize)];
-    while let Some((dir, depth)) = stack.pop() {
+    let mut stack = vec![exefs.to_path_buf()];
+    let mut visited = std::collections::HashSet::new();
+    while let Some(dir) = stack.pop() {
+        let Ok(canonical) = dir.canonicalize() else { continue };
+        if !visited.insert(canonical) { continue; }
         for f in fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let Ok(t) = f.file_type() else { continue };
-            if t.is_dir() {
-                if depth < 16 && !f.file_name().to_string_lossy().starts_with('.') {
-                    stack.push((f.path(), depth + 1));
+            if f.path().is_dir() {
+                if !f.path().is_symlink() && !f.file_name().to_string_lossy().starts_with('.') {
+                    stack.push(f.path());
                 }
-            } else if let Ok(m) = f.metadata() {
+            } else if let Ok(m) = fs::metadata(f.path()) {
                 files.push((f.path(), m.len(), m.modified().ok()));
             }
         }
@@ -464,10 +445,14 @@ fn exefs_files_stamped(exefs: &Path, files: &mut Vec<(PathBuf, u64, Option<std::
 
 /// The last `fefw_build.py --check`: (done.json mtime and size, ObeliskChamber.exe mtime, the mods' exefs files, the game's
 /// ObeliskChamber.ini mtime: Set up reads `[mods] exefs_order` there) -> current. The tools do not change while the launcher runs and a
-/// finished build rewrites done.json, so one Python run per finished build, mod set and ini is enough.
-type CheckKey = (Option<std::time::SystemTime>, u64, Option<std::time::SystemTime>, u64, Option<std::time::SystemTime>, String);
-/// (key, current, the check's reason: shown under the build step when it is not current)
-static BUILD_CHECK: Mutex<Option<(CheckKey, bool, String)>> = Mutex::new(None);
+/// finished build rewrites done.json, so one Python run per finished build, mod set and ini is enough. That holds for a yes only: a file
+/// another program held open during the check makes it a no, and nothing above changes when that program lets go (KEEP_NO).
+type CheckKey = (Option<std::time::SystemTime>, u64, Option<std::time::SystemTime>, u64, Option<std::time::SystemTime>, String, PathBuf);
+/// (key, current, the check's reason: shown under the build step when it is not current, when a page got this answer: None for a start's)
+static BUILD_CHECK: Mutex<Option<(CheckKey, bool, String, Option<crate::mods::BuildReport>, Option<std::time::Instant>)>> = Mutex::new(None);
+/// How long a page's no is used again: a page visit or a new step of a running Set up asks several times in a row, for one Python run.
+/// The no of a refused start is never used again, so the page that reports it asks anew.
+const KEEP_NO: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Drops the remembered build check. An update installed from inside the launcher (update.rs) changes the tools while it runs, and
 /// the key above does not see that: without this, Play would start the old ObeliskChamber.exe against the new fefw_rt.dll.
@@ -475,47 +460,76 @@ pub fn forget_build_check() {
     *BUILD_CHECK.lock().unwrap() = None;
 }
 
-fn package_build_ok(p: &Paths) -> bool {
-    let Some(tools) = &p.package else { return false };
+fn publishing(game: &Path) -> bool {
+    !fs::symlink_metadata(game.join("build/publishing")).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+const CHECK_FAILED: &str = "Could not check the installed build.";
+
+fn package_build_ok(p: &Paths, fresh: bool) -> Option<bool> {
+    if publishing(&p.game_dir) { return Some(false); }
+    let Some(tools) = &p.package else { return Some(false) };
     let done = p.in_game(&["build", "done.json"]);
-    let (Ok(dm), true) = (fs::metadata(&done), p.exe().is_file()) else { return false };
+    let (Ok(dm), true) = (fs::metadata(&done), p.exe().is_file()) else { return Some(false) };
     let key: CheckKey =
-        (dm.modified().ok(), dm.len(), mtime(&p.exe()), mods_exefs_stamp(p), mtime(&p.in_game(&["ObeliskChamber.ini"])), p.build.clone());
-    if let Some((k, b, _)) = BUILD_CHECK.lock().unwrap().as_ref() {
-        if *k == key {
-            return *b;
+        (dm.modified().ok(), dm.len(), mtime(&p.exe()), mods_exefs_stamp(p), mtime(&p.in_game(&["ObeliskChamber.ini"])), p.build.clone(), p.game_dir.clone());
+    if let Some((k, b, _, _, asked)) = BUILD_CHECK.lock().unwrap().as_ref() {
+        if !fresh && *k == key && (*b || asked.is_some_and(|t| t.elapsed() < KEEP_NO)) {
+            return Some(*b);
         }
     }
-    let mut cmd = python_cmd(&p.python());
+    let (ok, reason, report) = check_package(tools, &p.game_dir, Some(&p.exefs))?;
+    *BUILD_CHECK.lock().unwrap() = Some((key, ok, reason, report, (!fresh).then(std::time::Instant::now)));
+    Some(ok)
+}
+
+pub fn check_package(tools: &Path, game: &Path, exefs: Option<&Path>) -> Option<(bool, String, Option<crate::mods::BuildReport>)> {
+    if publishing(game) { return Some((false, "The previous build did not finish.".into(), None)); }
+    let mut cmd = python_cmd(&package_python(tools));
     crate::native::build_env(&mut cmd);
-    cmd.arg(tools.join("build").join("fefw_build.py")).arg("--check").arg("--game").arg(&p.game_dir);
-    cmd.arg("--exefs").arg(&p.exefs);   // the dump's version: an ObeliskChamber.exe built for the other one is not current
+    cmd.arg(tools.join("build").join("fefw_build.py")).arg("--check").arg("--game").arg(game);
+    if let Some(dir) = exefs { cmd.arg("--exefs").arg(dir); }
     // the build for this processor (cpu.rs): an ObeliskChamber.exe built for the other one is not current, so Set up rebuilds it
     if let Some(v) = crate::cpu::build_variant() {
         cmd.args(["--cpu", v]);
     }
     quiet(&mut cmd);
-    let out = cmd.stdin(Stdio::null()).stderr(Stdio::null()).output();
-    let ok = out.as_ref().map(|o| o.status.success()).unwrap_or(false);
-    // --check prints one JSON line {"current": ..., "reason": "..."}
-    let reason = out
-        .ok()
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().rev().find_map(|l| serde_json::from_str::<serde_json::Value>(l.trim()).ok()))
-        .and_then(|v| v["reason"].as_str().map(String::from))
-        .unwrap_or_default();
-    *BUILD_CHECK.lock().unwrap() = Some((key, ok, reason));
-    ok
+    let out = cmd.stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    // Only a complete answer with the documented exit code is cacheable. A blocked
+    // interpreter or interrupted check should leave Play available for a retry.
+    let answer = String::from_utf8_lossy(&out.stdout).lines().rev()
+        .find_map(|l| serde_json::from_str::<serde_json::Value>(l.trim()).ok())?;
+    let reason = answer["reason"].as_str()?.to_string();
+    let current = answer["current"].as_bool()?;
+    if out.status.code() != Some(if current { 0 } else { 3 }) || publishing(game) { return None; }
+    let report = if current {
+        let value = answer.get("mod_results").cloned().unwrap_or(answer);
+        if value.get("results").is_some() {
+            serde_json::from_value(value).ok()
+        } else {
+            fs::read(game.join("build/mod_results.json")).ok().and_then(|b| serde_json::from_slice(&b).ok())
+        }
+    } else { None };
+    Some((current, reason, report))
+}
+
+pub fn mod_results(p: &Paths) -> Vec<crate::mods::PartResult> {
+    let report = BUILD_CHECK.lock().unwrap().as_ref()
+        .filter(|(k, current, ..)| *current && k.5 == p.build && k.6 == p.game_dir)
+        .and_then(|(_, _, _, report, _)| report.clone());
+    report.map(|r| r.details(&p.game_dir, &p.build)).unwrap_or_default()
 }
 
 /// Why the package build is not current ("" when it is): the same first two reasons as fefw_build.py check(), else the last check's.
 fn build_reason(p: &Paths) -> String {
+    if publishing(&p.game_dir) { return "The previous build did not finish.".into(); }
     if !p.exe().is_file() {
         return format!("{} is not built yet", crate::GAME);
     }
     if !p.in_game(&["build", "done.json"]).is_file() {
         return format!("{} has no finished build record", crate::GAME);
     }
-    BUILD_CHECK.lock().unwrap().as_ref().filter(|(_, ok, _)| !ok).map(|(_, _, r)| r.clone()).unwrap_or_default()
+    BUILD_CHECK.lock().unwrap().as_ref().filter(|(_, ok, ..)| !ok).map(|(_, _, r, ..)| r.clone()).unwrap_or_default()
 }
 
 /// After a Set up that a Rebuild started (forget_build) ends without a new build record, or when the launcher starts after one was
@@ -524,7 +538,7 @@ fn build_reason(p: &Paths) -> String {
 pub fn settle_rebuild(p: &Paths) {
     let done = p.in_game(&["build", "done.json"]);
     let prev = p.in_game(&["build", "done.json.prev"]);
-    if !prev.is_file() {
+    if publishing(&p.game_dir) || !prev.is_file() {
         return;
     }
     if done.is_file() {
@@ -1007,12 +1021,17 @@ pub fn lighting_retry_pending(p: &Paths) -> bool {
 
 /// What is done already, step by step (the page's checklist).
 pub fn steps(p: &Paths, running: Option<&str>) -> Vec<StepState> {
+    checked_steps(p, running, false)
+}
+
+fn checked_steps(p: &Paths, running: Option<&str>, fresh: bool) -> Vec<StepState> {
+    let build = std::cell::OnceCell::new();
     let list: &[(&str, &str)] = if p.package.is_some() { &PACKAGE_STEPS } else { &STEPS };
     // one listing of the translated shaders for both of its steps
     let shaders = std::cell::OnceCell::new();
     let missing = || *shaders.get_or_init(|| shaders_missing(p));
     let done = |id: &str| match id {
-        "build" => package_build_ok(p),
+        "build" => build.get_or_init(|| package_build_ok(p, fresh)) == &Some(true),
         "python" => python_ok(p),
         "exefs" => exefs_ok(p),
         "lift" => libs_ok(p) && mods_missing_lift_sites(p).is_empty(),
@@ -1034,7 +1053,7 @@ pub fn steps(p: &Paths, running: Option<&str>) -> Vec<StepState> {
             } else if *id == "lift" && p.package.is_none() {
                 missing_sites_detail(p)
             } else if *id == "build" && p.package.is_some() && !done(id) {
-                build_reason(p)
+                if build.get() == Some(&None) { CHECK_FAILED.into() } else { build_reason(p) }
             } else {
                 String::new()
             },
@@ -1050,6 +1069,14 @@ fn missing_sites_detail(p: &Paths) -> String {
         notes.insert(0, format!("new hook sites from {}: Set up lifts the game with them", names.join(", ")));
     }
     notes.join("; ")
+}
+
+pub fn ready_to_start(p: &Paths) -> Result<bool, String> {
+    let steps = checked_steps(p, None, true);
+    if steps.iter().any(|s| s.id == "build" && s.detail == CHECK_FAILED) {
+        return Err(format!("{CHECK_FAILED} Try again."));
+    }
+    Ok(steps.iter().all(|s| s.state == "done"))
 }
 
 pub fn complete(p: &Paths) -> bool {
@@ -1373,7 +1400,7 @@ fn run_package_steps(r: &Runner, p: &Paths, tools: &Path, jobs: usize) -> Result
     if !p.python().is_file() {
         return Err(format!("The bundled Python is missing ({}). Extract the release zip again so tools/ is complete.", crate::dump::fwd(&p.python())));
     }
-    if !package_build_ok(p) {
+    if package_build_ok(p, true) != Some(true) {
         let mut c = python_cmd(&p.python());
         crate::native::build_env(&mut c);
         c.arg(tools.join("build").join("fefw_build.py")).arg("--exefs").arg(&p.exefs).arg("--game").arg(game);
@@ -1741,6 +1768,38 @@ mod tests {
     }
 
     #[test]
+    fn a_start_rechecks_even_a_matching_positive_page_cache() {
+        let g = std::env::temp_dir().join(format!("oc-recheck-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&g);
+        fs::create_dir_all(g.join("build")).unwrap();
+        let p = Paths { game_dir: g.clone(), package: Some(g.join("missing-tools")), build: "test".into(),
+            repo: g.clone(), exefs: g.join("exefs"), base_exefs: None, romfs: g.clone(), romfs_patch: None, lighting_edit: false, dlc: None };
+        fs::write(p.exe(), "").unwrap();
+        let done = g.join("build/done.json");
+        fs::write(&done, "{}").unwrap();
+        let key = (mtime(&done), 2, mtime(&p.exe()), mods_exefs_stamp(&p), None, p.build.clone(), g.clone());
+        *BUILD_CHECK.lock().unwrap() = Some((key.clone(), true, String::new(), None, None));
+        assert_eq!(package_build_ok(&p, false), Some(true));
+        assert_eq!(package_build_ok(&p, true), None); // no checker, so the remembered yes must not pass
+        assert_eq!(package_build_ok(&p, false), Some(true)); // but the player can try again
+        // a no: used again for the calls of one page visit, asked anew (None: no checker here) after a refused start and once it is old
+        let no = |asked| *BUILD_CHECK.lock().unwrap() = Some((key.clone(), false, "a mod changed".into(), None, asked));
+        no(Some(std::time::Instant::now()));
+        assert_eq!(package_build_ok(&p, false), Some(false));
+        assert_eq!(build_reason(&p), "a mod changed");
+        no(None);
+        assert_eq!(package_build_ok(&p, false), None);
+        no(std::time::Instant::now().checked_sub(KEEP_NO));
+        assert_eq!(package_build_ok(&p, false), None);
+        fs::rename(&done, g.join("build/done.json.prev")).unwrap();
+        fs::create_dir(g.join("build/publishing")).unwrap();
+        settle_rebuild(&p);
+        assert!(!done.exists());
+        assert_eq!(package_build_ok(&p, false), Some(false));
+        fs::remove_dir_all(g).unwrap();
+    }
+
+    #[test]
     fn exefs_stamp_sees_patches_in_nested_folders() {
         let d = std::env::temp_dir().join(format!("oc-exefs-stamp-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
@@ -1749,11 +1808,14 @@ mod tests {
         fs::write(d.join("exefs/top.ips"), b"1").unwrap();
         fs::write(d.join("exefs/1.1.0/sub/deep.pchtxt"), b"2").unwrap();
         fs::write(d.join("exefs/.git/x"), b"3").unwrap();
+        let deep = d.join("exefs").join("a/".repeat(20));
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("nested.ips"), "patch").unwrap();
         let mut files = Vec::new();
         exefs_files_stamped(&d.join("exefs"), &mut files);
         let mut names: Vec<String> = files.iter().map(|f| f.0.file_name().unwrap().to_string_lossy().into_owned()).collect();
         names.sort();
-        assert_eq!(names, vec!["deep.pchtxt", "top.ips"]);
+        assert_eq!(names, vec!["deep.pchtxt", "nested.ips", "top.ips"]);
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -2099,11 +2161,11 @@ mod tests {
         fs::write(p.plain_exefs().join("main"), &nso).unwrap();
         fs::remove_file(ex.join("some.sites")).unwrap();
         check(&format!("{us}midhook 0x7100002000\n"), "0x7100002000 is outside main's code");
-        // the Mods page judges by the main of the last Set up; without one it says nothing
-        assert!(hooks_left_out(&game, &p.mods()).is_empty());
+        // A chosen dump's header takes precedence over a different prepared game.
         fs::create_dir_all(game.join("exefs")).unwrap();
-        fs::write(game.join("exefs").join("main"), &nso).unwrap();
-        assert_eq!(hooks_left_out(&game, &p.mods()), mod_sites(&p).1);
+        fs::write(game.join("exefs/main"), [0; 0x60]).unwrap();
+        assert!(main_header(&p).unwrap().0.starts_with(FIRST_BUILD));
+        assert_eq!(mod_sites(&p).1.len(), 1);
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -73,8 +73,10 @@ async function picture(game = {}, game_version = '131072', scene_env = {}, nativ
           addEventListener(_, fn) { this.change = async value => { this.value = value; await fn(); }; } });
     },
   };
-  await render(el, { keys: k => keys = k, guard() {}, help() {}, go() {} });
-  return { controls, el, save: async () => { await keys[1].run(); return Object.fromEntries(edits.map(e => [e.section + '.' + e.key, e.value])); } };
+  let guard;
+  const navigation = [];
+  await render(el, { keys: k => keys = k, guard(fn) { guard = fn; }, help() {}, go(page) { navigation.push([page, guard]); } });
+  return { controls, el, navigation, save: async () => { await keys[1].run(); return Object.fromEntries(edits.map(e => [e.section + '.' + e.key, e.value])); } };
 }
 
 test('Game is the default and Native presets also save Game reflections', async () => {
@@ -472,4 +474,11 @@ test('the game menus and notices keep renderer names out of translated text', ()
     const doc = readFileSync(new URL(file, config), 'utf8');
     assert.doesNotMatch(doc, /Scene renderer|\bNative (?:renderer|scene|hooks|3D)\b|\b(?:Game (?:or|and|\/) |block )Native\b/, file);
   }
+});
+
+test('successful settings save reopens the page without asking to discard changes', async () => {
+  const page = await picture();
+  await page.controls.own_renderer.change('1');
+  await page.save();
+  assert.deepEqual(page.navigation, [['settings', null]]);
 });

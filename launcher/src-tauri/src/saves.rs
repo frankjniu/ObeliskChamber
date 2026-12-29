@@ -55,6 +55,7 @@ pub struct Backup {
 pub struct Info {
     /// The save folder, None when it cannot be known (an empty [fs] save_dir on Linux: it is inside the Wine prefix).
     pub root: Option<String>,
+    pub prepared: String,
     pub root_exists: bool,
     pub backups_dir: String,
     /// Newest first.
@@ -110,8 +111,7 @@ pub fn game_running_anywhere() -> bool {
 }
 
 /// Neither folder may hold the other: a restore would move the backups away with the saves.
-fn apart(root: &Path, game_dir: &Path) -> Result<(), String> {
-    let b = backups_dir(game_dir);
+fn apart(root: &Path, b: &Path) -> Result<(), String> {
     let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let (r, b) = (canon(root), canon(&b));
     if r.starts_with(&b) || b.starts_with(&r) {
@@ -127,14 +127,18 @@ fn now() -> u64 {
 /// The suffix of the save folder of the update the run folder is set up for: main's build ID in the ini's `[fs] exefs` (ini_path:
 /// relative to the run folder, or absolute; `Z:/...` on Linux). "-131072" for 131072; "" for the newest update and when it cannot be read (layout::suffix_of).
 pub fn version_suffix(game_dir: &Path) -> &'static str {
+    crate::layout::suffix_of(&prepared_id(game_dir))
+}
+
+pub fn prepared_id(game_dir: &Path) -> String {
     let ex = crate::mods::game_setting(game_dir, "fs", "exefs").unwrap_or_default();
     let ex = if ex.trim().is_empty() { "exefs" } else { ex.as_str() };
-    let Some(ex) = ini_path(game_dir, ex) else { return "" };
+    let Some(ex) = ini_path(game_dir, ex) else { return String::new() };
     let main = ex.join("main");
     let mut h = [0u8; 0x54];
     let ok = fs::File::open(&main).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut h)).is_ok() && &h[..4] == b"NSO0";
     let id: String = if ok { h[0x40..0x54].iter().map(|b| format!("{b:02X}")).collect() } else { String::new() };
-    crate::layout::suffix_of(&id)
+    id
 }
 
 /// The game's save folder for this run folder: [fs] save_dir, with the set-up update's suffix (version_suffix).
@@ -216,11 +220,8 @@ pub struct Misplaced {
 
 /// Launcher 0.5.0 on Linux could not read the ini's `Z:/...` exefs path (fixed in ini_path), so for a run folder set up for 131072
 /// its Saves and Mods pages used the newest update's plain folders: mods installed there, saves restored or imported there and the
-/// backups it made went to `mods`, `save` and `save-backups`, which 131072's game never reads. Those folders hold a player's real
-/// 1.2.0 files only if 1.2.0 was set up in this run folder, which shader_cache/setup.json records (only_131072_set_up; Kai chose the
-/// automatic move over asking the player, Dec 20 2026, knowing a record dropped by a later translator change can't be seen), or if
-/// the save folder is shared with another install (a save folder outside the run folder is never moved). Linux only, after the layout
-/// flip, while set up for 131072, once.
+/// backups it made went to `mods`, `save` and `save-backups`, which 131072's game never reads. Those same folders can also
+/// hold 1.2.0 data copied by hand. Only move them for a completed 0.5.0 shader record for 131072 alone, once, on Linux.
 fn misplaced_131072(game_dir: &Path) -> Option<Misplaced> {
     // a linked plain folder points outside the run folder (another install, a sync folder): never moved out of
     let count = |p: &Path| if is_link(p) { 0 } else { fs::read_dir(p).map(|rd| rd.flatten().count()).unwrap_or(0) };
@@ -347,19 +348,16 @@ fn linux_131072_fix(game_dir: &Path) -> Vec<String> {
     lines
 }
 
-/// Whether only update 131072 was ever set up in this run folder, by shader_cache/setup.json (its active build and the builds under
-/// "versions"); None when that cannot be told (no setup.json, or one naming no build: releases before the per-version records, PR
-/// 414's test builds, or a translation that stopped).
+/// 0.5.0 used shader translator 5. Newer launchers use 6 or later, so starting with 131072
+/// in a fresh install can never turn transferred 1.2.0 data into evidence of the old Linux bug.
 fn only_131072_set_up(game_dir: &Path) -> Option<bool> {
     let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(game_dir.join("shader_cache").join("setup.json")).ok()?).ok()?;
-    let mut builds: Vec<String> = v["versions"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
-    if let Some(b) = v["build"].as_str() {
-        builds.push(b.to_string());
-    }
-    if builds.is_empty() {
+    if v["complete"] != true || v["translator_version"] != 5 {
         return None;
     }
-    Some(builds.iter().all(|b| crate::layout::suffix_of(b) == "-131072"))
+    let build = v["build"].as_str()?;
+    let versions = v["versions"].as_object()?;
+    Some(crate::layout::suffix_of(build) == "-131072" && versions.keys().all(|b| crate::layout::suffix_of(b) == "-131072"))
 }
 
 /// Moves each entry of `from` into `to` (made when missing) unless its name is taken there by something holding a file or link; an
@@ -495,36 +493,45 @@ pub fn flip_folders_or_stop(game_dir: &Path) -> Result<Vec<String>, String> {
 
 /// Files and bytes under `dir` (links not followed), stopping past the limits.
 fn measure(dir: &Path) -> (u64, u64) {
+    checked_measure(dir).unwrap_or_default()
+}
+
+fn checked_measure(dir: &Path) -> std::io::Result<(u64, u64)> {
     let (mut files, mut bytes) = (0u64, 0u64);
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
-        let Ok(rd) = fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
-            let Ok(ft) = e.file_type() else { continue };
+        for entry in fs::read_dir(&d)? {
+            let e = entry?;
+            let ft = e.file_type()?;
             if ft.is_dir() {
                 stack.push(e.path());
             } else if ft.is_file() {
                 files += 1;
-                bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
+                bytes += e.metadata()?.len();
                 if files > MAX_FILES || bytes > MAX_BYTES {
-                    return (files, bytes);
+                    return Ok((files, bytes));
                 }
             }
         }
     }
-    (files, bytes)
+    Ok((files, bytes))
+}
+
+fn sync_copy(path: &Path) -> std::io::Result<()> {
+    fs::OpenOptions::new().write(true).open(path)?.sync_all()
 }
 
 /// Copies the folder `from` to `to` (which must not exist). Links are not copied.
 fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     fs::create_dir_all(to).map_err(|e| format!("Could not create {}: {e}", to.display()))?;
-    for e in fs::read_dir(from).map_err(|e| format!("Could not read {}: {e}", from.display()))?.flatten() {
+    for e in fs::read_dir(from).map_err(|e| format!("Could not read {}: {e}", from.display()))? {
+        let e = e.map_err(|e| e.to_string())?;
         let ft = e.file_type().map_err(|e| e.to_string())?;
         let dst = to.join(e.file_name());
         if ft.is_dir() {
             copy_tree(&e.path(), &dst)?;
         } else if ft.is_file() {
-            fs::copy(e.path(), &dst).map_err(|err| format!("Could not copy {}: {err}", e.path().display()))?;
+            fs::copy(e.path(), &dst).and_then(|_| sync_copy(&dst)).map_err(|err| format!("Could not copy {}: {err}", e.path().display()))?;
         }
     }
     Ok(())
@@ -549,7 +556,11 @@ fn stamp(secs: u64) -> String {
 
 /// The backups in save-backups/, newest first. Folders without a readable backup.json are not the launcher's and are left out.
 pub fn list(game_dir: &Path) -> Vec<Backup> {
-    let mut v: Vec<Backup> = fs::read_dir(backups_dir(game_dir))
+    list_in(&backups_dir(game_dir))
+}
+
+fn list_in(dir: &Path) -> Vec<Backup> {
+    let mut v: Vec<Backup> = fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
                 .filter(|e| e.path().is_dir())
@@ -565,7 +576,10 @@ pub fn list(game_dir: &Path) -> Vec<Backup> {
 }
 
 pub fn info(game_dir: &Path) -> Info {
-    let root = save_root(game_dir);
+    let prepared = prepared_id(game_dir);
+    let suffix = crate::layout::suffix_of(&prepared);
+    let root = save_base(game_dir).map(|p| crate::layout::with_suffix(&p, suffix));
+    let backups = crate::layout::with_suffix(&game_dir.join(DIR), suffix);
     let elsewhere = std::env::var_os("APPDATA")
         .filter(|_| cfg!(windows))
         .map(|a| PathBuf::from(a).join("FortunesWeaveRecompPC").join("save"))
@@ -576,8 +590,9 @@ pub fn info(game_dir: &Path) -> Info {
         elsewhere,
         root_exists: root.as_ref().is_some_and(|r| r.is_dir()),
         root: root.map(|r| r.to_string_lossy().into_owned()),
-        backups_dir: backups_dir(game_dir).to_string_lossy().into_owned(),
-        backups: list(game_dir),
+        prepared,
+        backups_dir: backups.to_string_lossy().into_owned(),
+        backups: list_in(&backups),
         auto_error: AUTO_ERROR.lock().unwrap().clone(),
     }
 }
@@ -590,10 +605,14 @@ pub fn backup(game_dir: &Path, reason: &str, version: &str) -> Result<Backup, St
 
 fn backup_locked(game_dir: &Path, reason: &str, version: &str) -> Result<Backup, String> {
     let root = save_root(game_dir).ok_or("The save folder is not known: set Save folder in Settings.")?;
+    backup_to(&root, &backups_dir(game_dir), reason, version)
+}
+
+fn backup_to(root: &Path, dir: &Path, reason: &str, version: &str) -> Result<Backup, String> {
     if !root.is_dir() {
         return Err(format!("There are no saves yet ({} does not exist).", root.display()));
     }
-    apart(&root, game_dir)?;
+    apart(root, dir)?;
     let (files, bytes) = measure(&root);
     if files == 0 {
         return Err("There are no saves yet: the save folder is empty.".into());
@@ -602,7 +621,6 @@ fn backup_locked(game_dir: &Path, reason: &str, version: &str) -> Result<Backup,
         return Err(format!("The save folder {} is too large to back up (over 2 GB or 100,000 files): check Save folder in Settings.", root.display()));
     }
     let made_at = now();
-    let dir = backups_dir(game_dir);
     fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
     let base = format!("{}_{reason}", stamp(made_at));
     let mut name = base.clone();
@@ -616,6 +634,7 @@ fn backup_locked(game_dir: &Path, reason: &str, version: &str) -> Result<Backup,
     let b = Backup { name: name.clone(), made_at, reason: reason.into(), version: version.into(), files, bytes };
     let r = copy_tree(&root, &tmp.join("save"))
         .and_then(|_| fs::write(tmp.join(META), serde_json::to_vec_pretty(&b).unwrap_or_default()).map_err(|e| e.to_string()))
+        .and_then(|_| sync_copy(&tmp.join(META)).map_err(|e| e.to_string()))
         .and_then(|_| fs::rename(&tmp, dir.join(&name)).map_err(|e| e.to_string()));
     if let Err(e) = r {
         let _ = fs::remove_dir_all(&tmp);
@@ -674,6 +693,35 @@ pub fn auto_backup(game_dir: &Path, exe: &Path, version: &str) -> Result<Option<
     Ok(Some(b))
 }
 
+// A power cut between the two renames can leave the only copy under
+// .<leaf>.oc-old-<time>. Never choose between multiple old copies.
+pub fn recover(game: &Path) -> Result<(), String> {
+    if prepared_id(game).is_empty() { return Ok(()); }
+    let Some(root) = save_root(game) else { return Ok(()) };
+    if root.try_exists().map_err(|e| e.to_string())? { return Ok(()); }
+    // (native Linux: another install may share the folder and be replacing it right now)
+    let _lock = lock_saves(game)?;
+    if root.try_exists().map_err(|e| e.to_string())? { return Ok(()); }
+    let (Some(parent), Some(leaf)) = (root.parent(), root.file_name()) else { return Ok(()) };
+    if !parent.is_dir() { return Ok(()); }
+    let prefix = format!(".{}.oc-old-", leaf.to_string_lossy());
+    let mut old = None;
+    for entry in fs::read_dir(parent).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if entry.file_name().to_string_lossy().strip_prefix(&prefix).is_some_and(|n| n.split('-').all(|v| v.parse::<u64>().is_ok()))
+            && entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+            if old.is_some() {
+                return Err(format!("Several previous save folders in {}. Check them before playing.", parent.display()));
+            }
+            old = Some(entry.path());
+        }
+    }
+    if let Some(old) = old {
+        crate::update::rename_retry(&old, &root).map_err(|e| format!("Cannot restore {}: {e}", old.display()))?;
+    }
+    Ok(())
+}
+
 /// Replaces the save folder with a copy of `from` (a folder holding account/ ...). The old one is moved aside first and put back if
 /// the copy fails.
 fn replace_root(root: &Path, from: &Path) -> Result<(), String> {
@@ -715,12 +763,33 @@ fn replace_root(root: &Path, from: &Path) -> Result<(), String> {
 }
 
 /// A safety copy of the current saves before they are replaced; nothing to copy is fine (no saves yet).
-fn safety(game_dir: &Path, reason: &str, version: &str) -> Result<Option<Backup>, String> {
-    let root = save_root(game_dir).ok_or("The save folder is not known: set Save folder in Settings.")?;
-    if !root.is_dir() || measure(&root).0 == 0 {
-        return Ok(None);
+#[derive(serde::Deserialize)]
+pub struct Destination {
+    root: PathBuf,
+    backups_dir: PathBuf,
+    prepared: String,
+}
+
+impl Destination {
+    pub fn check(&self, game: &Path) -> Result<(), String> {
+        if self.prepared.is_empty() {
+            return Err("Run Set up first, then change the saves.".into());
+        }
+        let suffix = crate::layout::suffix_of(&self.prepared);
+        if self.prepared != prepared_id(game)
+            || save_base(game).map(|p| crate::layout::with_suffix(&p, suffix)).as_ref() != Some(&self.root)
+            || self.backups_dir != crate::layout::with_suffix(&game.join(DIR), suffix) {
+            return Err("The save folder changed. Open Play again and check the destination.".into());
+        }
+        apart(&self.root, &self.backups_dir)
     }
-    backup_locked(game_dir, reason, version).map(Some)
+
+    fn safety(&self, reason: &str, version: &str) -> Result<Option<Backup>, String> {
+        if !self.root.try_exists().map_err(|e| e.to_string())? || checked_measure(&self.root).map_err(|e| e.to_string())?.0 == 0 {
+            return Ok(None);
+        }
+        backup_to(&self.root, &self.backups_dir, reason, version).map(Some)
+    }
 }
 
 /// Puts the backup `name` back as the save folder, after a safety copy of the current saves. Returns that copy.
@@ -732,21 +801,22 @@ fn may_replace() -> Result<Replacing, String> {
     Ok(g)
 }
 
-pub fn restore(game_dir: &Path, name: &str, version: &str) -> Result<Option<Backup>, String> {
+pub fn restore(game_dir: &Path, name: &str, version: &str, target: &Destination) -> Result<Option<Backup>, String> {
     if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\', ':']) {
         return Err("No such backup.".into());
     }
     let _g = may_replace()?;
     let _lock = lock_saves(game_dir)?;
-    let src = backups_dir(game_dir).join(name).join("save");
+    target.check(game_dir)?;
+    let src = target.backups_dir.join(name).join("save");
     // account saves are files below account/ (an empty account/ would replace the saves with nothing)
     if measure(&src.join("account")).0 == 0 {
         return Err("That backup holds no saves.".into());
     }
-    let root = save_root(game_dir).ok_or("The save folder is not known: set Save folder in Settings.")?;
-    apart(&root, game_dir)?;
-    let kept = safety(game_dir, "before-restore", version)?;
-    replace_root(&root, &src)?;
+    let root = &target.root;
+    let kept = target.safety("before-restore", version)?;
+    target.check(game_dir)?;
+    replace_root(root, &src)?;
     Ok(kept)
 }
 
@@ -782,22 +852,22 @@ fn users(root: &Path) -> Vec<String> {
 /// Imports the saves of another install as this one's save folder, after a safety copy of the current saves. The import's account
 /// save must be the game's own user (DEFAULT_USER, or the one this save folder already has): saves of another user id would not be
 /// found by the game, so they are refused with the reason rather than copied in.
-pub fn import(game_dir: &Path, picked: &Path, version: &str) -> Result<Option<Backup>, String> {
+pub fn import(game_dir: &Path, picked: &Path, version: &str, target: &Destination) -> Result<Option<Backup>, String> {
     let suffix = if crate::NATIVE { version_suffix(game_dir) } else { "" };
     let older = picked.join("save-131072");
     let picked = if !suffix.is_empty() && older.join("account").is_dir() { older.as_path() } else { picked };
     let src = find_import_root(picked).ok_or(
         "No saves found there. Pick the save folder of the other install (the folder that holds account), or that install's folder if its saves are in save inside it.",
     )?;
-    let root = save_root(game_dir).ok_or("The save folder is not known: set Save folder in Settings.")?;
-    apart(&root, game_dir)?;
+    let root = &target.root;
     let _g = may_replace()?;
     let _lock = lock_saves(game_dir)?;
+    target.check(game_dir)?;
     let same = |a: &Path, b: &Path| match (fs::canonicalize(a), fs::canonicalize(b)) {
         (Ok(x), Ok(y)) => x == y,
         _ => false,
     };
-    if same(&src, &root) || src.starts_with(&root) || same(&src, &backups_dir(game_dir)) {
+    if same(&src, &root) || src.starts_with(&root) || same(&src, &target.backups_dir) {
         return Err("That is this install's own save folder.".into());
     }
     let _source_lock = if crate::NATIVE {
@@ -827,14 +897,19 @@ pub fn import(game_dir: &Path, picked: &Path, version: &str) -> Result<Option<Ba
     if files > MAX_FILES || bytes > MAX_BYTES {
         return Err("That folder is too large to be a save folder (over 2 GB or 100,000 files).".into());
     }
-    let kept = safety(game_dir, "before-import", version)?;
-    replace_root(&root, &src)?;
+    let kept = target.safety("before-import", version)?;
+    target.check(game_dir)?;
+    replace_root(root, &src)?;
     Ok(kept)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn destination(g: &Path) -> Destination {
+        Destination { root: save_root(g).unwrap(), backups_dir: backups_dir(g), prepared: prepared_id(g) }
+    }
 
     fn tmp(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("oc-saves-{tag}-{}", std::process::id()));
@@ -872,7 +947,7 @@ mod tests {
         assert!(g.join("profile/save.lock").is_file());
         assert_eq!(flip_folders_or_stop(&g).unwrap_err(), crate::native::SAVE_BUSY);
         assert_eq!(backup(&g, "manual", "v").unwrap_err(), crate::native::SAVE_BUSY);
-        assert_eq!(restore(&g, "previous", "v").unwrap_err(), crate::native::SAVE_BUSY);
+        assert_eq!(restore(&g, "previous", "v", &destination(&g)).unwrap_err(), crate::native::SAVE_BUSY);
         // Model a concurrent child that has forked and not called exec yet.
         let inherited = lock.as_ref().unwrap().0.try_clone().unwrap();
         drop(lock);
@@ -911,6 +986,14 @@ mod tests {
         let _ = fs::remove_dir_all(&g);
     }
 
+    fn main_latest(g: &Path) {
+        let mut h = [0u8; 0x54];
+        h[..4].copy_from_slice(b"NSO0");
+        h[0x40..].copy_from_slice(&[0xBD, 0xE6, 0x7C, 0xF4, 0x0E, 0x0F, 0xE7, 0x71, 0x13, 0x18, 0x8F, 0x3A, 0xA9, 0xD0, 0x1D, 0xD5, 0x45, 0xC6, 0xB5, 0x36]);
+        fs::create_dir_all(g.join("exefs")).unwrap();
+        fs::write(g.join("exefs/main"), h).unwrap();
+    }
+
     fn main_131072(g: &Path) {
         let mut h = vec![0u8; 0x60];
         h[..4].copy_from_slice(b"NSO0");
@@ -928,8 +1011,25 @@ mod tests {
         for b in ["save", "save-backups", "mods"] {
             put(&g.join(format!("{b}.layout")), "flipped");
         }
-        put(&g.join("shader_cache/setup.json"), &format!(r#"{{"build":"{OLD}","versions":{{"{OLD}":{{}}}}}}"#));
+        put(&g.join("shader_cache/setup.json"), &format!(r#"{{"complete":true,"translator_version":5,"build":"{OLD}","versions":{{"{OLD}":{{}}}}}}"#));
         g
+    }
+
+    #[test]
+    fn fresh_131072_setup_does_not_claim_transferred_120_data() {
+        let g = linux_131072_folder("linuxtransfer");
+        assert_eq!(only_131072_set_up(&g), Some(true));
+        for base in ["mods", "save/account", "save-backups", "mods-131072", "save-backups-131072"] {
+            put(&g.join(base).join("item/x"), base);
+        }
+        put(&g.join("shader_cache/setup.json"), &format!(r#"{{"complete":true,"translator_version":6,"build":"{OLD}","versions":{{"{OLD}":{{}}}}}}"#));
+        assert_eq!(only_131072_set_up(&g), None);
+        assert!(flip_folders(&g).is_empty());
+        assert!(!g.join("save-131072/account/item/x").exists());
+        for base in ["mods", "save/account", "save-backups", "mods-131072", "save-backups-131072"] {
+            assert_eq!(fs::read_to_string(g.join(base).join("item/x")).unwrap(), base);
+        }
+        fs::remove_dir_all(g).unwrap();
     }
 
     #[test]
@@ -961,7 +1061,7 @@ mod tests {
         assert!(g.join("mods/C/romfs/c").is_file());
         // 1.2.0 was set up in this run folder too: the plain folders are 1.2.0's, nothing moves, and it is not looked at again
         let h = linux_131072_folder("linux120");
-        put(&h.join("shader_cache/setup.json"), &format!(r#"{{"build":"{OLD}","versions":{{"BDE67CF40E0FE77113188F3AA9D01DD545C6B536":{{}}}}}}"#));
+        put(&h.join("shader_cache/setup.json"), &format!(r#"{{"complete":true,"translator_version":5,"build":"{OLD}","versions":{{"BDE67CF40E0FE77113188F3AA9D01DD545C6B536":{{}}}}}}"#));
         put(&h.join("mods/A/romfs/a"), "a");
         assert!(flip_folders(&h).is_empty());
         assert!(h.join("mods/A/romfs/a").is_file() && !h.join("mods-131072").exists() && h.join(LINUX_FIX_MARKER).is_file());
@@ -1015,6 +1115,7 @@ mod tests {
         let g = tmp("version");
         put(&g.join("ObeliskChamber.ini"), "[fs]\nsave_dir = save\nexefs = exefs\n");
         assert_eq!(save_root(&g), Some(g.join("save")));          // no main yet: the newest update's folder
+        assert!(destination(&g).check(&g).unwrap_err().contains("Run Set up first"));
         let mut h = vec![0u8; 0x60];
         h[..4].copy_from_slice(b"NSO0");
         h[0x40..0x54].copy_from_slice(&[0xBD, 0xE6, 0x7C, 0xF4, 0x0E, 0x0F, 0xE7, 0x71, 0x13, 0x18, 0x8F, 0x3A, 0xA9, 0xD0, 0x1D, 0xD5, 0x45, 0xC6, 0xB5, 0x36]);
@@ -1033,8 +1134,11 @@ mod tests {
         assert_eq!(save_root(&g), Some(g.join("save-131072")));
         assert_eq!(backups_dir(&g), g.join("save-backups-131072"));
         assert_eq!(crate::mods::mods_root(&g), g.join("mods-131072"));
+        let shown = destination(&g);
+        shown.check(&g).unwrap();
         h[0x41] = 0;                                               // an unknown build: as the newest
         fs::write(g.join("exefs").join("main"), &h).unwrap();
+        assert!(shown.check(&g).is_err());
         assert_eq!(save_root(&g), Some(g.join("save")));
         let _ = fs::remove_dir_all(&g);
     }
@@ -1074,26 +1178,45 @@ mod tests {
     }
 
     #[test]
+    fn recover_only_a_single_displaced_save_tree() {
+        let g = tmp("recover");
+        main_latest(&g);
+        put(&g.join("ObeliskChamber.ini"), "[fs]\nsave_dir = custom\n");
+        put(&g.join(".custom.oc-old-1/account/x"), "mine");
+        fs::create_dir(g.join(".custom.oc-old-2")).unwrap();
+        assert!(recover(&g).is_err() && !g.join("custom").exists());
+        fs::remove_dir(g.join(".custom.oc-old-2")).unwrap();
+        recover(&g).unwrap();
+        assert_eq!(fs::read_to_string(g.join("custom/account/x")).unwrap(), "mine");
+        fs::remove_dir_all(g).unwrap();
+    }
+
+    #[test]
     fn restore_keeps_a_safety_copy_and_replaces_the_whole_folder() {
         let _one = one_replace_at_a_time();
         let g = tmp("restore");
+        main_latest(&g);
         put(&g.join("ObeliskChamber.ini"), "[fs]\nsave_dir = save\n");
         let user = g.join("save/account").join(DEFAULT_USER);
         put(&user.join("000/Auto"), "old");
         let b = backup(&g, "manual", "v").unwrap();
         put(&user.join("000/Auto"), "new");
         put(&user.join("001/Auto"), "later slot");
-        let kept = restore(&g, &b.name, "v").unwrap().unwrap();
+        let kept = restore(&g, &b.name, "v", &destination(&g)).unwrap().unwrap();
         assert_eq!(kept.reason, "before-restore");
         assert_eq!(fs::read_to_string(user.join("000/Auto")).unwrap(), "old");
         assert!(!user.join("001").exists(), "a restore is not a merge");
         assert_eq!(fs::read_to_string(backups_dir(&g).join(&kept.name).join("save/account").join(DEFAULT_USER).join("001/Auto")).unwrap(), "later slot");
-        assert!(restore(&g, "../x", "v").is_err());
+        fs::remove_dir_all(&user).unwrap();
+        fs::create_dir_all(&user).unwrap();
+        assert!(restore(&g, &b.name, "v", &destination(&g)).unwrap().is_none());
+        assert_eq!(fs::read_to_string(user.join("000/Auto")).unwrap(), "old");
+        assert!(restore(&g, "../x", "v", &destination(&g)).is_err());
         // a backup whose account/ is there but empty (other files beside it) holds no saves: refused, the saves stay
         let empty = backups_dir(&g).join("empty");
         fs::create_dir_all(empty.join("save/account")).unwrap();
         put(&empty.join("save/note.txt"), "x");
-        assert!(restore(&g, "empty", "v").is_err());
+        assert!(restore(&g, "empty", "v", &destination(&g)).is_err());
         assert_eq!(fs::read_to_string(user.join("000/Auto")).unwrap(), "old");
         let _ = fs::remove_dir_all(&g);
     }
@@ -1109,10 +1232,10 @@ mod tests {
         put(&other.join("save").join(&file), "newer");
         flip_folders_or_stop(&other).unwrap();
         let game = lock_saves(&other).unwrap();
-        assert_eq!(import(&g, &other, "v").unwrap_err(), crate::native::SAVE_BUSY);
+        assert_eq!(import(&g, &other, "v", &destination(&g)).unwrap_err(), crate::native::SAVE_BUSY);
         drop(game);
-        assert!(import(&g, &other.join("save"), "v").unwrap_err().contains("another game update"));
-        import(&g, &other, "v").unwrap();
+        assert!(import(&g, &other.join("save"), "v", &destination(&g)).unwrap_err().contains("another game update"));
+        import(&g, &other, "v", &destination(&g)).unwrap();
         assert_eq!(fs::read(g.join("save-131072").join(file)).unwrap(), b"older");
         fs::remove_dir_all(g).unwrap();
         fs::remove_dir_all(other).unwrap();
@@ -1122,6 +1245,7 @@ mod tests {
     fn import_finds_the_save_folder_and_checks_the_user() {
         let _one = one_replace_at_a_time();
         let g = tmp("import");
+        main_latest(&g);
         put(&g.join("ObeliskChamber.ini"), "[fs]\nsave_dir = save\n");
         let other = tmp("import-src");
         put(&other.join("save/account").join(DEFAULT_USER).join("000/Auto"), "theirs");
@@ -1130,16 +1254,16 @@ mod tests {
         assert_eq!(find_import_root(&other.join("save/account")), Some(other.join("save")));
         assert_eq!(find_import_root(&g), None);
         // no saves here yet: nothing to keep
-        assert_eq!(import(&g, &other, "v").unwrap(), None);
+        assert_eq!(import(&g, &other, "v", &destination(&g)).unwrap(), None);
         assert_eq!(fs::read_to_string(g.join("save/account").join(DEFAULT_USER).join("000/Auto")).unwrap(), "theirs");
         assert!(g.join(format!("save/account/{DEFAULT_USER}.meta")).is_file());
         assert!(other.join("save/account").join(DEFAULT_USER).join("000/Auto").is_file(), "the source is untouched");
         // another user id is refused
         let stranger = tmp("import-stranger");
         put(&stranger.join("account/0123456789abcdef0123456789abcdef/000/Auto"), "x");
-        assert!(import(&g, &stranger, "v").unwrap_err().contains("another user id"));
+        assert!(import(&g, &stranger, "v", &destination(&g)).unwrap_err().contains("another user id"));
         // its own save folder is refused
-        assert!(import(&g, &g.join("save"), "v").is_err());
+        assert!(import(&g, &g.join("save"), "v", &destination(&g)).is_err());
         for d in [&g, &other, &stranger] {
             let _ = fs::remove_dir_all(d);
         }

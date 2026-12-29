@@ -31,6 +31,8 @@ export function stepDetail(x) {
 
 /* Why ObeliskChamber.exe has to be built again: the reasons game-build/release/fefw_build.py check() gives. Others as they are. */
 const BUILD_REASONS = {
+  'The previous build did not finish.': 'setup.reason.unfinished',
+  'Could not check the installed build.': 'setup.reason.checkFailed',
   'ObeliskChamber.exe is not built yet': 'setup.reason.notBuilt',
   'ObeliskChamber.exe does not match the last completed build': 'setup.reason.changedExe',
   'ObeliskChamber.exe has no finished build record': 'setup.reason.noRecord',
@@ -59,6 +61,30 @@ export function checkText(label) {
 
 /** A sentence the dump check or a finished setup run reports. */
 const DUMP_ERRORS = {
+  'That folder is for a different game.': 'mods.foreignGame',
+  'The mods folder changed. Check Trinity again.': 'trinity.folderChanged',
+  'That damaged copy is no longer there. Check Trinity Core again.': 'trinity.damagedGone',
+  'Cannot tell which version to repair.': 'trinity.noVersion',
+  'The installed version changed. Check Trinity Core again.': 'trinity.versionChanged',
+  'Trinity Core changed or the archive has the wrong version. Check again.': 'trinity.wrongVersion',
+  'Choose your game files first.': 'mods.chooseGame',
+  'This update needs a base game. Choose Base game files before unpacking again.': 'setup.chooseBase',
+  'Free space is unknown.': 'setup.freeUnknown',
+  'The game version or mods folder changed. Refresh Mods and check the folder again.': 'mods.refreshFolder',
+  'The save folder changed. Open Play again and check the destination.': 'saves.changedFolder',
+  'The switches changed. Refresh Mods first.': 'mods.changedSwitches',
+  'The destination changed or this preview expired. Choose the source again.': 'mods.previewExpired',
+  'The preview changed. Choose the source again.': 'mods.previewExpired',
+  'Could not check the installed build. Try again.': 'play.retryCheck',
+  'Checking the installed build…': 'play.checking',
+  'Wait until the other operation in this game folder has finished, then try again.': 'common.busyFolder',
+  'Wait until the game has finished, then try again.': 'common.waitGame',
+  'ObeliskChamber.exe is still running. Close it, or end it in Task Manager, then try again.': 'play.closeWin',
+  'ObeliskChamber.exe is still running. Close it, then try again.': 'play.closeGame',
+  'ObeliskChamber is still running. Close it, then try again.': 'play.closeGame',
+  'The game is running: close it first, then change the mods.': 'mods.closeGame',
+  'The game is running: close it first, then change the saves.': 'saves.closeGame',
+  'Run Set up first, then change the saves.': 'saves.needSetup',
   'No folder chosen yet.': 'setup.err.noFolder',
   'That folder does not exist or cannot be read.': 'setup.err.unreadable',
   'This folder has no exefs/ folder, and no base/ or updates/ folder holding one. Pick the folder of your dump that contains exefs/ and romfs/.': 'setup.err.noExefs',
@@ -72,6 +98,36 @@ const DUMP_ERRORS = {
   'Checking the download': 'about.step.verifying',
   Unpacking: 'about.step.unpacking',
 };
+export function actionError(s) {
+  const copy = /^This update needs a base game\. Copy (.+) elsewhere and choose the copy under Base game files before unpacking again\.$/.exec(s);
+  if (copy) return t('setup.copyBase', { path: copy[1] });
+  const space = /^(?:Free space is unknown|(\d+) bytes free)\. Unpacking needs (\d+) MiB free \(([\d.]+) GB\), including room to keep the previous copy\.(?: Check these copies\. Remove only ones you no longer need: (.+))?$/.exec(s);
+  if (space) return [
+    space[1] ? t('setup.freeBytes', { bytes: space[1] }) : t('setup.freeUnknown'),
+    t('setup.spaceNeeded', { mib: space[2], gb: space[3] }),
+    space[4] && t('setup.keptCopies', { paths: space[4] }),
+  ].filter(Boolean).join(' ');
+  const pack = /^(.+) is not a single mod\. Choose another folder name\.$/.exec(s);
+  if (pack) return t('mods.notSingle', { name: pack[1] });
+  const picked = /^(.+) was already picked or installed\. Check the remaining choices\.$/.exec(s);
+  if (picked) return t('mods.alreadyPicked', { name: picked[1] });
+  const clash = /^Two mods would both be named (.+)\.$/.exec(s);
+  if (clash) return t('mods.sameName', { name: clash[1] });
+  const changed = /^(.+) changed (?:after the preview|during the install)\. Check the folder and try again\.$/.exec(s);
+  if (changed) return t('mods.changedSince', { name: changed[1] });
+  const group = /^Could not change mod\.ini for: (.+)\. Check these folders and try again\.$/.exec(s);
+  if (group) return t('mods.switchFailed', { folders: group[1] });
+  const file = /^(Could not create|Could not remove|Cannot clear) (.*(?:mod\.ini\.tmp|\.launcher-mods-off)): (.+)$/.exec(s);
+  if (file) {
+    const key = file[1] === 'Could not create' ? 'mods.createFile' : file[1] === 'Could not remove' ? 'mods.removeFile' : 'mods.clearFile';
+    return t(key, { path: file[2], error: file[3] });
+  }
+  const read = /^Cannot read (.*mod\.ini): (.*)$/.exec(s);
+  if (read) return t('mods.readIni', { path: read[1], error: read[2] });
+  const write = /^Could not write mod\.ini: (.*)$/.exec(s);
+  if (write) return t('mods.writeIni', { error: write[1] });
+  return dumpText(s);
+}
 export function dumpText(s) {
   const key = DUMP_ERRORS[s];
   return key ? t(key) : s;
@@ -105,7 +161,9 @@ export function statusText(s) {
   if (m.startsWith('ObeliskChamber.exe could not start: it and fefw_rt.dll are from different versions')) return t('play.dllMismatch');
   x = /^ObeliskChamber(?:\.exe)? exited with code (-?\d+) \(0x([0-9A-Fa-f]+)\)\.$/.exec(m);
   if (x) return t('play.exitedCode', { code: x[1], hex: x[2].toUpperCase() });
-  x = /^The game stopped inside the code mod (.+) \((.+)\)\. Switch its exefs part off on the Mods page and play again; if the game then runs, the mod may not work with this version\.$/.exec(m);
+  x = /^The game stopped while starting (.+) \((.+)\)\. This mod may be the cause\./.exec(m);
+  if (x) return t('play.modStopped', { mod: x[1], dll: x[2] });
+  x = /^The game stopped inside the code mod (.+) \((.+)\)\. Switch it off/.exec(m);
   if (x) return t('play.crashedInMod', { mod: x[1], dll: x[2] });
   // the pipeline build before play (pipelines.rs)
   if (m === 'Building pipelines...') return t('play.buildStarting');

@@ -617,6 +617,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn another_launcher_leaves_a_live_update_alone() {
+        let dir = std::env::temp_dir().join(format!("oc-live-update-{}", std::process::id()));
+        let stage = dir.join(WORK).join("stage");
+        fs::create_dir_all(&stage).unwrap();
+        let worker = crate::reserve(&dir).unwrap();
+        crate::cleanup_when_idle(&dir).unwrap();
+        assert!(stage.exists());
+        drop(worker);
+        crate::cleanup_when_idle(&dir).unwrap();
+        assert!(!stage.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn unpacking_tolerates_only_time_errors() {
         // #129: tar could not set the file times (some Windows file systems); the files themselves were written
         assert!(only_time_errors("ObeliskChamber-0.1.7/ObeliskChamber.exe: Can't restore time: Invalid argument\nObeliskChamber-0.1.7/LEGAL.txt: Can't restore time: Invalid argument\n"));
