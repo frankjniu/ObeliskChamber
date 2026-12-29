@@ -416,6 +416,8 @@ export const zh = {
     'setup.valid': '有效',
     'setup.notNeeded': '不需要',
     'setup.notUsable': '不可用',
+    'setup.unpackAsk': '解压此软件包？如果替换游戏文件，原文件夹将保留为备份。',
+    'setup.unpackBackup': '原文件已备份至 {path}。仅在备份中的文件有 {files}',
     'setup.readingNup': '正在读取 .nup…',
     'setup.unpackingNup': '正在解包 .nup：{pct}%',
     'setup.unpackingNupFile': '正在解包 .nup：{pct}%（{file}）',

@@ -108,6 +108,7 @@ export async function render(el, ctx) {
   let status = null;
   let log = [];
   let nupBusy = false;
+  let backup = '', importError = '';
   let nupProgress = null;
   const refresh = async () => {
     report = path && ov.repo_ok ? await api('validate_dump', scanArgs()) : null;
@@ -179,6 +180,7 @@ export async function render(el, ctx) {
               <button class="btn" id="browse-nup" ${nupBusy ? 'disabled' : ''}>${icon('file-archive')}${esc(t('setup.nup'))}</button>
             </div>
             ${nupBusy ? `<p class="dim" id="nup-msg">${esc(nupMsg(nupProgress))}</p><progress max="100" value="${nupPct(nupProgress)}"></progress>` : ''}
+            ${backup ? `<p class="dim">${esc(backup)}</p>` : ''}
             <p class="faint">${esc(t('setup.nupHint'))}</p>
             <p class="faint">${esc(t('setup.dumpHint'))}</p>
             ${status.package ? `<p class="faint">${esc(t('setup.packageComplete'))}</p>` : ''}
@@ -190,7 +192,8 @@ export async function render(el, ctx) {
         ${report && report.versions && report.versions.length > 1 ? `<div class="card"><h2>${icon('layers')}${esc(t('setup.versionTitle'))}</h2>
           <div class="row"><select id="game-build">${report.versions.map(([id, v], i) => `<option value="${esc(id)}" ${report.chosen && report.chosen.build === id ? 'selected' : ''}>${esc(t(i === 0 ? 'setup.versionNewest' : 'setup.versionItem', { version: v }))}</option>`).join('')}</select></div>
           <p class="faint">${esc(t('setup.versionHint'))}</p></div>` : ''}
-        ${report && (report.candidates.some((c) => c.patch) || base) ? `<div class="card"><h2>${icon('folder')}${esc(t('setup.baseTitle'))}</h2>
+        ${importError ? `<div class="banner danger">${esc(importError)}</div>` : ''}
+        ${importError || report?.candidates.some((c) => c.patch) || base ? `<div class="card"><h2>${icon('folder')}${esc(t('setup.baseTitle'))}</h2>
           <div class="row"><input type="text" id="base" spellcheck="false" placeholder="${esc(t('setup.basePlaceholder'))}" value="${esc(base)}" />
           <button class="btn" id="browse-base">${icon('folder-open')}${esc(t('common.browse'))}</button></div>
           <p class="faint">${esc(t('setup.baseHint'))}</p></div>` : ''}
@@ -246,15 +249,19 @@ export async function render(el, ctx) {
     });
     el.querySelector('#browse-nup').addEventListener('click', async () => {
       const picked = await api('pick_nup', { start: null });
-      if (!picked) return;
+      if (!picked || !(await ctx.confirm(t('setup.unpackAsk'), t('setup.nup'), t('common.no')))) return;
+      backup = importError = '';
       nupBusy = true;
       nupProgress = null;
       draw();
       try {
-        path = await api('import_nup', { path: picked });
+        const unpacked = await api('import_nup', { path: picked, current: path, base, build });
+        if (unpacked.base) base = unpacked.base;
+        path = unpacked.path;
+        if (unpacked.backup) backup = t('setup.unpackBackup', { path: unpacked.backup, files: unpacked.extras.join(', ') || '—' });
         report = await api('validate_dump', scanArgs());
       } catch (e) {
-        toast(errText(e), 'error');
+        importError = errText(e);
       }
       nupBusy = false;
       draw();

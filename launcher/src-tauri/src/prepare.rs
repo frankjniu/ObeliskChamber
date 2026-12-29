@@ -143,7 +143,11 @@ fn unpack(cfg: &Config, nup_file: &Path, share: f64) -> Result<PathBuf, String> 
             progress(f, "Unpacking your .nup package");
         }
     };
-    nup::extract(nup_file, &out, &mut on_file, &|| false)
+    let unpacked = nup::extract(cfg, nup_file, &out, &mut on_file, &|| false)?;
+    if let Some(old) = unpacked.backup {
+        say(&format!("Previous unpack kept in {old}. Files only there: {}", unpacked.extras.join(", ")));
+    }
+    Ok(out)
 }
 
 /// The headless setup. Returns the exit code.
@@ -160,6 +164,9 @@ pub fn run(args: &[String]) -> i32 {
     }
     let mut cfg = Config { dump_dir: game.clone(), ..Default::default() };
     launcher_options(&mut cfg);
+    if let Err(e) = nup_dir(&cfg).and_then(|out| nup::recover(&cfg, &out)) {
+        return fail(&e);
+    }
     // a .nup takes the first tenth of the bar; setup the rest
     let mut start = 0.0f64;
     let given = PathBuf::from(&game);

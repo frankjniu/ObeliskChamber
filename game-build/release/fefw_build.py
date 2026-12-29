@@ -469,12 +469,14 @@ def pick_variant(want):
 
 def check(game, variant, want_bid=None, report=None):
     """Whether ObeliskChamber.exe and <game>/build/done.json were built with this package's tools for this processor: (current, reason)."""
+    if os.path.lexists(os.path.join(game, 'build', 'publishing')):
+        return False, 'Set up stopped while putting the game files in place'
     if not os.path.isfile(os.path.join(game, EXE)):
         return False, '%s is not built yet' % EXE
     done = read_json(os.path.join(game, 'build', 'done.json'))
     if not isinstance(done, dict):
         return False, '%s has no finished build record' % EXE
-    if done.get('format') != FORMAT or not isinstance(done.get('tools'), dict):
+    if done.get('format') != FORMAT or not isinstance(done.get('tools'), dict) or 'outputs' not in done:
         return False, 'The port was updated. Run Set up again.'
     try:
         load_tune(game, quiet=True)
@@ -527,8 +529,9 @@ def check(game, variant, want_bid=None, report=None):
                        else '%s is the compatible build; this processor runs the faster FMA3 build' % EXE)
     if changed:
         return False, 'this release changes ' + ', '.join(changed)
-    if checks_renderer() and sha256(os.path.join(game, EXE)) != done.get('exe_sha256'):
-        return False, '%s does not match the last completed build' % EXE
+    problem = check_outputs(game, done)
+    if problem:
+        return False, problem
     shaders = read_json(os.path.join(game, 'shader_cache', 'setup.json'))
     # an unfinished stamp (translate_shaders marks the shaders {"complete": false} while it works) has no translator_version: the
     # translation is only resumed, as when the stamp was deleted at that point before the per-version records, so the exe stays
@@ -3258,11 +3261,14 @@ def compile_all(runner, gen, cache, jobs, env, variant, kept=None):
 
 def replace_retry(src, dst):
     """os.replace, retried for a few seconds: an antivirus scanning a freshly written file holds it open (PermissionError)."""
+    retry_held(os.replace, src, dst)
+
+
+def retry_held(action, *args, **kwargs):
     delay = 0.1
     while True:
         try:
-            os.replace(src, dst)
-            return
+            return action(*args, **kwargs)
         except PermissionError:
             if delay > 3.2:
                 raise
@@ -3427,6 +3433,53 @@ def link(runner, objects, obj, game, env, variant, before_replace=None, before_r
 SHELVED = [EXE, 'ObeliskChamber.sites', 'ObeliskChamber.swap', 'exefs', 'mod_swap']   # in <game>; with build/done.json, the finished build of one version
 
 
+def published_outputs(game, report=False, swap=False):
+    # Unlike the dump hashes, these describe exactly what the runtime will load, after patching.
+    outputs = {name: sha256(os.path.join(game, name)) for name in
+               ['ObeliskChamber.sites'] + ['exefs/' + n for n in EXEFS_FILES]}
+    for name in (*SWAP_RECORDS, 'exefs/' + EXEFS_RECORD):
+        try:
+            outputs[name] = sha256(os.path.join(game, name))
+        except FileNotFoundError:
+            if (swap if name in SWAP_RECORDS else report):
+                raise
+            outputs[name] = None
+    return outputs
+
+
+def check_outputs(game, done):
+    try:
+        if sha256(os.path.join(game, EXE)) != done.get('exe_sha256'):
+            return '%s does not match the last completed build' % EXE
+        if published_outputs(game) != done.get('outputs'):
+            return 'The game files do not match the last completed build'
+    except OSError as e:
+        return 'Cannot read the finished game files: %s' % e
+
+
+def begin_publication(game):
+    # Rebuild can restore the previous done.json after a pause, even if some live files have already changed.
+    Path(game, 'build', 'publishing').touch()
+
+
+def end_publication(game):
+    retry_held(Path(game, 'build', 'publishing').unlink, missing_ok=True)
+
+
+def settle_publication(game):
+    """Release a refused publication only if the installed game still matches its finished record."""
+    build = Path(game, 'build')
+    if not (build / 'publishing').exists():
+        return
+    record = build / 'done.json'
+    done = read_json(record if os.path.lexists(record) else build / 'done.json.prev')
+    if isinstance(done, dict) and done.get('outputs') and not check_outputs(game, done) and swap_in_place(game, done.get('swap')):
+        try:
+            end_publication(game)
+        except OSError:  # Keep the original error. An outstanding marker still prevents Play.
+            pass
+
+
 def shelve_other(game, bid):
     """A build for another version than the finished one, about to put its files in place (link, unshelve): the finished build's
     ObeliskChamber.exe, exefs/, ObeliskChamber.sites and done.json move to build/versions/<its build ID>/ (replacing an older shelved
@@ -3463,8 +3516,9 @@ def unshelve(game, shelf, stamp):
     exe = os.path.join(shelf, EXE)
     if not isinstance(done, dict) or any(done.get(k) != v for k, v in stamp.items()) or not os.path.isfile(exe):
         return False
-    if sha256(exe) != done.get('exe_sha256') or not swap_in_place(shelf, done.get('swap')):
+    if check_outputs(shelf, done) or not swap_in_place(shelf, done.get('swap')):
         return False
+    begin_publication(game)
     shelve_other(game, stamp['main_build_id'])
     for d in ('exefs', 'mod_swap'):       # left by a build that never finished: made from the dump again any time
         if os.path.isdir(os.path.join(game, d)):
@@ -3474,6 +3528,7 @@ def unshelve(game, shelf, stamp):
         if os.path.exists(os.path.join(shelf, n)):
             replace_retry(os.path.join(shelf, n), os.path.join(game, n))
     replace_retry(os.path.join(shelf, 'done.json'), os.path.join(game, 'build', 'done.json'))
+    end_publication(game)
     shutil.rmtree(shelf, ignore_errors=True)
     return True
 
@@ -4003,6 +4058,7 @@ def main():
 
         def exe_linked(new):             # the DLL comes first: when it fails, the old ObeliskChamber.exe stays, with its files
             make_swap(new)
+            begin_publication(game)
             shelve_other(game, want['main_build_id'])
             place_swap(game, swap_dll, swap_new, hooks)
 
@@ -4013,6 +4069,7 @@ def main():
                 times['compile'], times['link'] = 0.0, 0.0
                 print('%s is unchanged since the last build' % EXE, flush=True)
                 make_swap(os.path.join(game, EXE))
+                begin_publication(game)
                 place_swap(game, swap_dll, swap_new, hooks)
                 return os.path.join(game, EXE)
             t = time.time()
@@ -4035,6 +4092,7 @@ def main():
         try:
             exe = make_exe()
         except SwapFailed as e:
+            settle_publication(game)
             print('What the mods change could not be built as a DLL: %s' % e, flush=True)
             into_exe('their DLL could not be built (if this happens each time, "mod_swap": false in build_options.json saves the first try)')
             exe = make_exe()
@@ -4052,7 +4110,8 @@ def main():
             progress('finish', 0, 1, 'Removing the build files')
             for d in ('lift', 'obj', 'zig-local', 'dump_exefs', 'exefs_base'):
                 shutil.rmtree(os.path.join(build, d), ignore_errors=True)
-        done = dict(stamp, exe_sha256=sha256(exe), seconds=times, finished=time.strftime('%Y-%m-%d %H:%M:%S'))
+        outputs = published_outputs(game, applied or left_out_all or unused, swap_dll)
+        done = dict(stamp, exe_sha256=sha256(exe), outputs=outputs, seconds=times, finished=time.strftime('%Y-%m-%d %H:%M:%S'))
         if renderer:
             done['renderer'] = renderer
         if TUNE['mod_swap']:             # base: None when the mods are in the exe
@@ -4063,16 +4122,20 @@ def main():
         if applied or left_out_all or patch_results['notes'] or hooks:
             done['patch_results'] = patch_results
         write_json(os.path.join(build, 'done.json'), done)
+        end_publication(game)
         mod_results(game, want['main_build_id'], inputs, patch_results, read_notes, unused, mod_sites, sites_left, announce=True)
         progress('finish', 1, 1, '%s ready (%d s)' % ('The mods are' if exe_done else EXE + ' is', time.time() - t0))
         return 0
     except Cancelled:
+        settle_publication(game)
         say('cancelled', 'Build paused. Set up again continues where it stopped.')
         return 2
     except Fail as e:
+        settle_publication(game)
         say('error', str(e).replace('\n', '\\n'))
         return 1
     except Exception as e:            # an unexpected failure: say what it was, plainly
+        settle_publication(game)
         say('error', '%s: %s' % (type(e).__name__, str(e).replace('\n', '\\n')))
         return 1
 

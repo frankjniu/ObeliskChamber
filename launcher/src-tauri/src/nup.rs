@@ -150,28 +150,39 @@ impl Extractor<'_> {
         }
         let dir = &self.nup.dirs[d as usize];
         let dc = self.nup.dirs.len() as u32;
-        (dir.first_child..dir.first_child + dir.child_count)
+        (dir.first_child..dir.first_child.saturating_add(dir.child_count))
             .filter_map(|s| self.nup.children.get(s as usize).copied())
             .map(|id| if id < dc { self.dir_total(id, depth + 1) } else { self.nup.files.get((id - dc) as usize).map_or(0, |f| f.size) })
-            .sum()
+            .fold(0, u64::saturating_add)
     }
 
-    fn dir(&mut self, d: u32, out: &Path, depth: u32) -> Result<(), String> {
+    fn dir(&mut self, d: u32, out: &Path, depth: u32, check: bool) -> Result<(), String> {
         if depth > 64 {
             return Err("The .nup folder tree is too deep.".into());
         }
         let nup = self.nup;
         let dir = nup.dirs.get(d as usize).ok_or("The .nup refers to a folder that does not exist.")?;
-        fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {}", out.display(), e))?;
+        if check {
+            if !out.is_dir() { return Err(format!("Missing {}", out.display())); }
+        } else {
+            fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {}", out.display(), e))?;
+        }
         let dc = nup.dirs.len() as u32;
         for slot in dir.first_child..dir.first_child.saturating_add(dir.child_count) {
             let id = *nup.children.get(slot as usize).ok_or("The .nup folder listing is out of bounds.")?;
             if id < dc {
                 let sub = &nup.dirs[id as usize];
-                self.dir(id, &out.join(safe_name(&sub.name)?), depth + 1)?;
+                self.dir(id, &out.join(safe_name(&sub.name)?), depth + 1, check)?;
             } else {
                 let f = nup.files.get((id - dc) as usize).ok_or("The .nup refers to a file that does not exist.")?;
-                self.file(f, &out.join(safe_name(&f.name)?))?;
+                let path = out.join(safe_name(&f.name)?);
+                if check {
+                    if !path.metadata().is_ok_and(|m| m.is_file() && m.len() == f.size) {
+                        return Err(format!("Missing or incomplete {}", path.display()));
+                    }
+                } else {
+                    self.file(f, &path)?;
+                }
             }
         }
         Ok(())
@@ -211,18 +222,71 @@ fn uuid_hex(u: &[u8; 16]) -> String {
     u.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
-/// Unpacks `nup_path` into `out`. A finished unpack of the same package is reused. `progress(done, total, current file)`
-/// is called per file; `cancel` is polled between files. Returns `out`.
-pub fn extract(nup_path: &Path, out: &Path, progress: &mut dyn FnMut(u64, u64, &str), cancel: &dyn Fn() -> bool) -> Result<PathBuf, String> {
+#[derive(serde::Serialize)]
+pub struct Imported {
+    pub path: String,
+    pub backup: Option<String>,
+    pub base: Option<String>,
+    pub extras: Vec<String>,
+}
+
+fn space(out: &Path, total: u64, available: Option<u64>) -> Result<(), String> {
+    let need = total.saturating_add(ROOM_MARGIN);
+    if available.is_some_and(|n| n >= need) { return Ok(()); }
+    let free = available.map_or_else(|| "Free space is unknown".into(), |n| format!("{n} bytes free"));
+    let mut msg = format!("{free}. Unpacking needs {} MiB free ({:.2} GB), including room to keep the previous copy.", need.div_ceil(1 << 20), need as f64 / 1e9);
+    let old = sibling(out, ".old");
+    let mut copies = Vec::new();
+    if let Some(parent) = out.parent() {
+        for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if !entry.file_type().is_ok_and(|t| t.is_dir()) { continue; }
+            if path == old || (path == out && !path.join(MARKER).is_file())
+                || path.to_string_lossy().strip_prefix(old.to_string_lossy().as_ref())
+                    .and_then(|s| s.strip_prefix('.')).is_some_and(|s| s.parse::<u64>().is_ok()) {
+                copies.push(path.display().to_string());
+            }
+        }
+    }
+    if !copies.is_empty() {
+        msg.push_str(&format!(" Check these copies. Remove only ones you no longer need: {}", copies.join(", ")));
+    }
+    Err(msg)
+}
+
+// Name missing subtrees as a unit (a removed DLC can contain thousands of files).
+fn extras(old: &Path, new: &Path, rel: &Path, names: &mut Vec<String>) -> std::io::Result<()> {
+    for entry in fs::read_dir(old.join(rel))? {
+        let entry = entry?;
+        let child = rel.join(entry.file_name());
+        let kind = entry.file_type()?;
+        let other = new.join(&child);
+        if kind.is_dir() && other.is_dir() {
+            extras(old, new, &child, names)?;
+        } else if !kind.is_file() || !other.is_file() {
+            names.push(crate::dump::fwd(&child));
+        }
+    }
+    Ok(())
+}
+
+// Only this process knows a stage reached the end of unpacking. After a
+// restart the marker still allows recovery of the old tree, never reuse.
+static RETRY: std::sync::Mutex<Option<(PathBuf, String)>> = std::sync::Mutex::new(None);
+
+fn retry_stage(partial: &Path, stamp: &str) -> bool {
+    RETRY.lock().unwrap().take().is_some_and(|(p, s)| p == partial && s == stamp)
+        && fs::read_to_string(partial.join(MARKER)).is_ok_and(|s| s.trim() == stamp)
+}
+
+pub fn extract(cfg: &crate::Config, nup_path: &Path, out: &Path, progress: &mut dyn FnMut(u64, u64, &str), cancel: &dyn Fn() -> bool) -> Result<Imported, String> {
     let mut file = File::open(nup_path).map_err(|e| format!("cannot open {}: {}", nup_path.display(), e))?;
     let nup = parse(&mut file)?;
     // ":dlc" marks unpacks that include the add-ons: a package with add-ons unpacked before they were extracted is unpacked again.
     let has_addons = nup.packages.iter().any(|p| p.kind == KIND_ADDON);
     let stamp = format!("{}:{}{}", uuid_hex(&nup.uuid), nup.file_size, if has_addons { ":dlc" } else { "" });
-    recover_swap(out, &sibling(out, ".old"));
-    if fs::read_to_string(out.join(MARKER)).map(|s| s.trim() == stamp).unwrap_or(false) {
-        return Ok(out.to_path_buf());
-    }
+    recover(cfg, out)?;
+    let mut result = Imported { path: crate::dump::fwd(out), backup: None, base: None, extras: Vec::new() };
     // (package, folder below the unpack) pairs for the base, the updates and the add-ons (the runtime serves dlc/ as [aoc] dir).
     let mut jobs: Vec<(&Package, PathBuf)> = Vec::new();
     for p in &nup.packages {
@@ -240,26 +304,13 @@ pub fn extract(nup_path: &Path, out: &Path, progress: &mut dyn FnMut(u64, u64, &
     for (p, _) in &jobs {
         for d in [p.exefs_dir, p.romfs_dir] {
             if d != NO_DIR && (d as usize) < nup.dirs.len() {
-                ex.total += ex.dir_total(d, 0);
+                ex.total = ex.total.saturating_add(ex.dir_total(d, 0));
             }
         }
     }
 
-    // A previous unpack stays until the new one is complete when the disk has room for both: the new one is written beside it
-    // (`<out>.partial`) and swapped in at the end, so a failed unpack (disk full, a bad package) leaves the old one usable. Without
-    // that room the old one is cleared first, as before.
-    let (partial, old) = (sibling(out, ".partial"), sibling(out, ".old"));
-    let _ = fs::remove_dir_all(&partial);
-    let _ = fs::remove_dir_all(&old);
-    let staged = out.exists()
-        && out.parent().and_then(crate::diskspace::free_bytes).is_some_and(|free| free >= ex.total.saturating_add(ROOM_MARGIN));
-    let dest_root = if staged { partial.clone() } else { out.to_path_buf() };
-    if !staged && out.exists() {
-        fs::remove_dir_all(out).map_err(|e| format!("cannot clear {}: {}", out.display(), e))?;
-    }
-    fs::create_dir_all(&dest_root).map_err(|e| format!("cannot create {}: {}", dest_root.display(), e))?;
-
-    let res = (|| {
+    let total = ex.total;
+    let mut walk = |dest_root: &Path, check: bool| -> Result<(), String> {
         for (p, rel) in &jobs {
             if p.root_dir as usize >= nup.dirs.len() {
                 return Err("The .nup package tree is invalid.".to_string());
@@ -269,23 +320,75 @@ pub fn extract(nup_path: &Path, out: &Path, progress: &mut dyn FnMut(u64, u64, &
                     if d as usize >= nup.dirs.len() {
                         return Err("The .nup package tree is invalid.".into());
                     }
-                    ex.dir(d, &dest_root.join(rel).join(name), 0)?;
+                    ex.dir(d, &dest_root.join(rel).join(name), 0, check)?;
                 }
             }
         }
-        fs::write(dest_root.join(MARKER), &stamp).map_err(|e| e.to_string())
-    })();
-    if staged {
-        if let Err(e) = res {
-            let _ = fs::remove_dir_all(&partial);
-            return Err(format!("{e} (the earlier unpack in {} was kept)", out.display()));
-        }
-        swap_in(&partial, out, &old)?;
-    } else {
-        res?;
+        Ok(())
+    };
+    let builds = crate::builds_of(&crate::need_repo(cfg)?);
+    let bases: Vec<PathBuf> = [&cfg.base_dump_dir, &cfg.dump_dir].into_iter()
+        .filter(|s| !s.trim().is_empty()).map(PathBuf::from).collect();
+    // A patch-only package cannot use the base it is about to replace.
+    let mut patch = false;
+    let mut complete = false;
+    for (p, _) in &jobs {
+        if p.kind == KIND_ADDON { continue; }
+        let Some(dir) = nup.dirs.get(p.exefs_dir as usize) else { continue };
+        let names: Vec<_> = (dir.first_child..dir.first_child.saturating_add(dir.child_count))
+            .filter_map(|i| nup.children.get(i as usize))
+            .filter_map(|&id| (id as usize).checked_sub(nup.dirs.len()).and_then(|i| nup.files.get(i)))
+            .map(|f| f.name.as_str()).collect();
+        patch |= names.contains(&"main") && crate::dump::EXEFS_FILES[1..].iter().all(|f| !names.contains(f));
+        complete |= crate::dump::EXEFS_FILES.iter().all(|f| names.contains(f));
     }
+    if patch && !complete { crate::dump::require_base(out, &builds, &bases)?; }
+    let validate = |dir: &Path| {
+        let report = crate::dump::scan_import(&crate::dump::fwd(dir), &builds, &bases, &cfg.game_build, Some(out));
+        report.chosen.map(|c| c.base.map(|b| b.path).filter(|path| !Path::new(path).starts_with(dir))).ok_or_else(|| report.errors.join(" "))
+    };
+    if fs::read_to_string(out.join(MARKER)).is_ok_and(|s| s.trim() == stamp) && walk(out, true).is_ok() {
+        result.base = validate(out)?;
+        return Ok(result);
+    }
+    let partial = sibling(out, ".partial");
+    let reuse = retry_stage(&partial, &stamp)
+        && walk(&partial, true).is_ok() && validate(&partial).is_ok();
+    if !reuse && partial.try_exists().map_err(|e| e.to_string())? {
+        fs::remove_dir_all(&partial).map_err(|e| format!("Cannot clear {}: {e}", partial.display()))?;
+    }
+    if !reuse { space(out, total, out.parent().and_then(crate::diskspace::free_bytes))?; }
+    fs::create_dir_all(&partial).map_err(|e| e.to_string())?;
+    let mut finished = false;
+    let res = (|| {
+        if !reuse {
+            walk(&partial, false)?;
+        }
+        result.base = validate(&partial)?;
+        if !reuse { fs::write(partial.join(MARKER), &stamp).map_err(|e| e.to_string())?; }
+        finished = true;
+        if out.try_exists().map_err(|e| e.to_string())? {
+            extras(out, &partial, Path::new(""), &mut result.extras).map_err(|e| e.to_string())?;
+            let (index, old) = free_backup(out)?;
+            fs::write(partial.join(PREVIOUS), index.to_string()).map_err(|e| e.to_string())?;
+            swap_in(&partial, out, &old)?;
+            let _ = fs::remove_file(out.join(PREVIOUS));
+            result.backup = Some(crate::dump::fwd(&old));
+        } else {
+            crate::update::rename_retry(&partial, out).map_err(|e| e.to_string())?;
+        }
+        Ok::<_, String>(())
+    })();
+    if res.is_err() {
+        if finished {
+            *RETRY.lock().unwrap() = Some((partial.clone(), stamp));
+        } else if !partial.join(MARKER).is_file() {
+            let _ = fs::remove_dir_all(&partial);
+        }
+    }
+    res?;
     (ex.progress)(ex.total, ex.total, "");
-    Ok(out.to_path_buf())
+    Ok(result)
 }
 
 /// Free space kept beyond the new unpack's size before it is written beside the old one.
@@ -298,29 +401,63 @@ fn sibling(out: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Puts the finished unpack `partial` in place of `out`: `out` moves to `old` first and back when the second move fails; `old` is
-/// deleted last.
+/// kept as a backup, including any files added by hand.
 fn swap_in(partial: &Path, out: &Path, old: &Path) -> Result<(), String> {
     crate::update::rename_retry(out, old).map_err(|e| {
-        let _ = fs::remove_dir_all(partial);
         format!("cannot replace {} (is the game running?): {e}; the earlier unpack was kept", out.display())
     })?;
     if let Err(e) = crate::update::rename_retry(partial, out) {
         let back = crate::update::rename_retry(old, out);
-        let _ = fs::remove_dir_all(partial);
         return Err(match back {
             Ok(()) => format!("cannot move the new unpack to {}: {e}; the earlier unpack was kept", out.display()),
             Err(b) => format!("cannot move the new unpack to {}: {e}; the earlier unpack is in {} ({b})", out.display(), old.display()),
         });
     }
-    let _ = fs::remove_dir_all(old);
     Ok(())
 }
 
-/// A swap that stopped between its two moves (the launcher closed): the earlier unpack goes back to `out`.
-fn recover_swap(out: &Path, old: &Path) {
-    if !out.exists() && old.is_dir() {
-        let _ = fs::rename(old, out);
+// Each backup keeps its name for good. The completed stage records which
+// sibling is being swapped, so startup never has to guess among backups.
+const PREVIOUS: &str = ".nup_previous";
+
+fn backup_path(out: &Path, index: u64) -> PathBuf {
+    if index == 0 { sibling(out, ".old") } else { sibling(out, &format!(".old.{index}")) }
+}
+
+fn free_backup(out: &Path) -> Result<(u64, PathBuf), String> {
+    for i in 0..=u64::MAX {
+        let p = backup_path(out, i);
+        match fs::symlink_metadata(&p) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((i, p)),
+            Err(e) => return Err(e.to_string()),
+            Ok(_) => {}
+        }
     }
+    Err("No backup name available.".into())
+}
+
+pub fn recover(cfg: &crate::Config, out: &Path) -> Result<(), String> {
+    let partial = sibling(out, ".partial");
+    if out.try_exists().map_err(|e| e.to_string())? || !partial.join(MARKER).is_file() { return Ok(()); }
+    let index = match fs::read_to_string(partial.join(PREVIOUS)) {
+        Ok(text) => text.parse().map_err(|_| "Cannot determine the previous unpack.")?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => return Err(e.to_string()),
+    };
+    let old = backup_path(out, index);
+    let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    if [&cfg.dump_dir, &cfg.base_dump_dir].iter().any(|s| canonical(Path::new(s.trim())).starts_with(canonical(&old))) {
+        return Ok(());
+    }
+    recover_swap(out, &old)
+}
+
+/// A swap that stopped between its two moves (the launcher closed): the earlier unpack goes back to `out`.
+fn recover_swap(out: &Path, old: &Path) -> Result<(), String> {
+    if !out.try_exists().map_err(|e| e.to_string())? && old.try_exists().map_err(|e| e.to_string())? {
+        crate::update::rename_retry(old, out).map_err(|e| format!("Cannot recover {} from {}: {e}", out.display(), old.display()))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -335,6 +472,87 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_file_requires_another_unpack() {
+        let dir = tmp("missing");
+        let path = dir.join("main");
+        fs::write(&path, b"test").unwrap();
+        let nup = Nup {
+            uuid: [0; 16], file_size: 4, packages: vec![], children: vec![1],
+            dirs: vec![Dir { name: "base".into(), first_child: 0, child_count: 1 }],
+            files: vec![FileNode { name: "main".into(), size: 4, extent_offset: 0, extent_size: 4, codec: 0 }],
+        };
+        let mut ex = Extractor { nup: &nup, src: BufReader::new(File::open(&path).unwrap()), done: 0, total: 4,
+            progress: &mut |_, _, _| {}, cancel: &|| false };
+        ex.dir(0, &dir, 0, true).unwrap();
+        fs::remove_file(path).unwrap();
+        assert!(ex.dir(0, &dir, 0, true).is_err());
+        drop(ex);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_last_move_keeps_the_finished_stage_for_retry() {
+        let d = tmp("retry");
+        let partial = d.join("partial");
+        fs::create_dir_all(&partial).unwrap();
+        fs::write(partial.join(MARKER), "ready").unwrap();
+        fs::create_dir(d.join("out")).unwrap();
+        assert!(swap_in(&partial, &d.join("out"), &d.join("missing/old")).is_err());
+        assert!(partial.join(MARKER).is_file());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_marker_alone_cannot_authorize_stage_reuse_after_restart() {
+        let d = tmp("marker");
+        let stage = d.join("nup_dump.partial");
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join(MARKER), "package").unwrap();
+        assert!(!retry_stage(&stage, "package"));
+        *RETRY.lock().unwrap() = Some((stage.clone(), "package".into()));
+        assert!(retry_stage(&stage, "package"));
+        assert!(!retry_stage(&stage, "package"));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn staging_requires_known_space_and_recovery() {
+        let d = tmp("recover");
+        let saved = d.join("nup_dump.old.1");
+        fs::create_dir_all(&saved).unwrap();
+        for free in [None, Some(ROOM_MARGIN)] {
+            let why = space(&d.join("nup_dump"), 1, free).unwrap_err();
+            assert!(why.contains("1025 MiB") && why.contains("GB") && why.contains(saved.to_str().unwrap()));
+        }
+        assert!(recover_swap(&d.join("missing/out"), &d).is_err());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn startup_only_recovers_an_interrupted_swap_and_leaves_selected_backups_alone() {
+        let d = tmp("startup");
+        let out = d.join("nup_dump");
+        let partial = sibling(&out, ".partial");
+        let old = sibling(&out, ".old");
+        fs::create_dir_all(old.join("base")).unwrap();
+        let cfg = crate::Config::default();
+        recover(&cfg, &out).unwrap();
+        assert!(!out.exists());
+        fs::create_dir_all(&partial).unwrap();
+        fs::write(partial.join(MARKER), "complete").unwrap();
+        let chosen = crate::Config { base_dump_dir: crate::dump::fwd(&old.join("base")), ..Default::default() };
+        recover(&chosen, &out).unwrap();
+        assert!(old.exists() && !out.exists());
+        let (n, next) = free_backup(&out).unwrap();
+        assert_eq!(n, 1);
+        fs::create_dir_all(next.join("updates")).unwrap();
+        fs::write(partial.join(PREVIOUS), "1").unwrap();
+        recover(&chosen, &out).unwrap();
+        assert!(old.join("base").is_dir() && out.join("updates").is_dir());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn swap_keeps_the_old_unpack_until_the_new_one_is_in_place() {
         let d = tmp("swap");
         let out = d.join("nup_dump");
@@ -346,15 +564,21 @@ mod tests {
         fs::write(partial.join("base/f"), "new").unwrap();
         swap_in(&partial, &out, &old).unwrap();
         assert_eq!(fs::read_to_string(out.join("base/f")).unwrap(), "new");
-        assert!(!partial.exists() && !old.exists());
+        assert!(!partial.exists());
+        assert_eq!(fs::read_to_string(old.join("base/f")).unwrap(), "old");
+        fs::write(old.join("dlc"), "mine").unwrap();
+        let mut names = Vec::new();
+        extras(&old, &out, Path::new(""), &mut names).unwrap();
+        assert_eq!(names, ["dlc"]);
+        fs::remove_dir_all(&old).unwrap();
         // a swap that stopped between its moves: the earlier unpack comes back
         fs::rename(&out, &old).unwrap();
-        recover_swap(&out, &old);
+        recover_swap(&out, &old).unwrap();
         assert_eq!(fs::read_to_string(out.join("base/f")).unwrap(), "new");
         assert!(!old.exists());
         // nothing to recover: out stays as it is
         fs::create_dir_all(&old).unwrap();
-        recover_swap(&out, &old);
+        recover_swap(&out, &old).unwrap();
         assert_eq!(fs::read_to_string(out.join("base/f")).unwrap(), "new");
         let _ = fs::remove_dir_all(&d);
     }

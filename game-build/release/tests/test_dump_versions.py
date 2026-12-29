@@ -155,6 +155,9 @@ class Versions(unittest.TestCase):
     def finished(self, game, bid, exe):
         os.makedirs(os.path.join(game, 'build'), exist_ok=True)
         os.makedirs(os.path.join(game, 'exefs'), exist_ok=True)
+        for name in fb.EXEFS_FILES[1:]:
+            with open(os.path.join(game, 'exefs', name), 'wb') as f:
+                f.write(exe)
         with open(os.path.join(game, 'exefs', 'main'), 'wb') as f:
             f.write(exe + b'-main')
         with open(os.path.join(game, 'ObeliskChamber.exe'), 'wb') as f:
@@ -163,8 +166,55 @@ class Versions(unittest.TestCase):
             f.write(bid)
         stamp = {'main_build_id': bid, 'tools': 't1'}
         with open(os.path.join(game, 'build', 'done.json'), 'w') as f:
-            json.dump(dict(stamp, exe_sha256=sha(exe)), f)
+            json.dump(dict(stamp, exe_sha256=sha(exe), outputs=fb.published_outputs(game)), f)
         return stamp
+
+    def test_incomplete_shelf_leaves_live_build_alone(self):
+        game = os.path.join(self.tmp, 'game')
+        stamp = self.finished(game, OLD, b'old')
+        fb.shelve_other(game, NEW)
+        shelf = fb.build_paths(game, OLD)[1]
+        self.finished(game, NEW, b'new')
+        os.remove(os.path.join(shelf, 'exefs', 'main'))
+        self.assertFalse(fb.unshelve(game, shelf, stamp))
+        self.assertEqual(read(os.path.join(game, 'ObeliskChamber.exe')), b'new')
+        self.assertEqual(read(os.path.join(game, 'exefs', 'main')), b'new-main')
+
+    def test_finished_game_without_a_file_ending(self):
+        from unittest.mock import patch
+        game = os.path.join(self.tmp, 'game')
+        self.finished(game, OLD, b'old')
+        exe, marker = os.path.join(game, 'ObeliskChamber'), os.path.join(game, 'build', 'publishing')
+        os.rename(exe + '.exe', exe)
+        done = fb.read_json(os.path.join(game, 'build', 'done.json'))
+        with patch.object(fb, 'EXE', 'ObeliskChamber'):
+            self.assertIsNone(fb.check_outputs(game, done))
+            fb.begin_publication(game)
+            fb.settle_publication(game)
+            self.assertFalse(os.path.exists(marker))
+            with open(exe, 'ab') as f:
+                f.write(b'!')
+            self.assertEqual(fb.check_outputs(game, done), 'ObeliskChamber does not match the last completed build')
+            fb.begin_publication(game)
+            fb.settle_publication(game)
+            self.assertTrue(os.path.exists(marker))
+
+    def test_interrupted_restore(self):
+        from unittest.mock import patch
+        game = os.path.join(self.tmp, 'game')
+        stamp = self.finished(game, OLD, b'old')
+        fb.shelve_other(game, NEW)
+        shelf = fb.build_paths(game, OLD)[1]
+        move = fb.replace_retry
+
+        def interrupt(src, dst):
+            move(src, dst)
+            if dst.endswith('.exe'):
+                raise PermissionError('held')
+
+        with patch.object(fb, 'replace_retry', interrupt), self.assertRaises(PermissionError):
+            fb.unshelve(game, shelf, stamp)
+        self.assertTrue(os.path.exists(os.path.join(game, 'build', 'publishing')))
 
     def test_shelve_and_unshelve(self):
         game = os.path.join(self.tmp, 'game')
@@ -204,7 +254,7 @@ class Versions(unittest.TestCase):
             os.replace(dll, os.path.join(game, 'mod_swap', name))
             for path in (swap, note):
                 fb.write_swap(path, name)
-            fb.write_json(done_p, dict(fb.read_json(done_p), swap={'dll': name, 'exe': [1, 2, 3]}))
+            fb.write_json(done_p, dict(fb.read_json(done_p), outputs=fb.published_outputs(game), swap={'dll': name, 'exe': [1, 2, 3]}))
             return stamp, name
         exe_header = fb.exe_header
         fb.exe_header = lambda exe: (1, 2, 3)
@@ -286,7 +336,7 @@ class ShaderStampCheck(unittest.TestCase):
         if stamp is not None:
             with open(os.path.join(game, 'shader_cache', 'setup.json'), 'w') as f:
                 json.dump(stamp, f)
-        with mock.patch.multiple(fb, load_tune=mock.DEFAULT, select_build=mock.DEFAULT, hash_build=mock.Mock(return_value={'version': 'x'}),
+        with mock.patch.multiple(fb, check_outputs=mock.Mock(return_value=None), load_tune=mock.DEFAULT, select_build=mock.DEFAULT, hash_build=mock.Mock(return_value={'version': 'x'}),
                                  collect_exefs_patches=mock.Mock(return_value=([], {}, None)), module_patches=mock.Mock(return_value=False),
                                  layered_exefs=mock.Mock(return_value=False), exefs_patch_stamp=mock.DEFAULT,
                                  mod_sites_stamp=mock.DEFAULT, collect_mod_sites=mock.DEFAULT, tool_stamp=mock.Mock(return_value={'k': 'v'})):
