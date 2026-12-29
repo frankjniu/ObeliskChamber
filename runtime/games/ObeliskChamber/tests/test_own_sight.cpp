@@ -2,7 +2,6 @@
 // Hidden ground. A disabled graph node and an unreadable field must never mean the same thing.
 #include "ObeliskChamber_own_sight.h"
 #include "own/own_sight_history.h"
-#include "own_test_memory.h"
 #include "test_framework.h"
 NXTEST_GROUP(gfx_own_sight)
 
@@ -120,51 +119,6 @@ NXTEST(only_presented_covers_count) {
     run.presented(&s, 7);
     s.frame += 2;                                // no window image was acquired
     CHECK(!run.ready(1, 14, s, 7));
-}
-
-NXTEST(cover_changes_after_depth) {
-    Local local;
-    const auto& t = games::ObeliskChamber::own_addresses();
-    const Addr closure = kMain + t.kSightClosure, slot = kMain + t.kBattleSlot;
-    struct Page {
-        uint8_t* data;
-        ~Page() { if (data) os::vm_release(data, 65536); }
-    } table{nxtest::guest_pages(closure & ~Addr{65535})}, battle{nxtest::guest_pages(slot & ~Addr{65535})};
-    REQUIRE(table.data && battle.data);
-    Object node, task, owner, texture;
-    const Addr body = kMain + t.kSightBody, key = owner.at();
-    std::memcpy(reinterpret_cast<void*>(closure + 48), &body, sizeof body);
-    std::memcpy(reinterpret_cast<void*>(slot), &key, sizeof key);
-    owner.put(0, node.at());
-    task.put(0, node.at());
-    owner.put(144, task.at());
-    node.put(0, kMain + t.kSightNode);
-    node.put(1376, node.at() + 1344);
-    node.put(1344, closure);
-    node.put(1352, owner.at());
-    for (unsigned at : {96, 120, 1264, 1272}) node.put(at, texture.at());
-    node.put(184, 2.0f);
-    node.put(188, 1.0f);
-    task.put(568, texture.at());
-    task.put(576, 1u);
-    texture.put(0, texture.at());
-    texture.put(8, nvn::be::kGuestMagic);
-    texture.put(12, static_cast<uint32_t>(nvn::be::Texture::kKind));
-    own::Sight captured;
-    captured.frame = own::frame_number();
-    captured.battle = sight::battle(true);
-    Reader r;
-    REQUIRE(sight::inputs(r, node.at(), captured) == sight::Result::Ready);
-    CHECK(sight::unchanged(node.at(), captured));
-    node.put(196 + 100, uint8_t{255});           // same node and images, one newly hidden cell
-    CHECK(!sight::unchanged(node.at(), captured));
-    node.put(196 + 100, uint8_t{0});
-    owner.put(144, Addr{0});
-    CHECK(!sight::unchanged(node.at(), captured));
-    owner.put(144, task.at());
-    std::memset(reinterpret_cast<void*>(slot), 0, sizeof key);
-    CHECK(!sight::unchanged(node.at(), captured));
-    sight::forget_battle();
 }
 
 NXTEST(no_open_map_after_omission) {

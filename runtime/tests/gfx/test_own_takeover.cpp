@@ -3884,6 +3884,12 @@ NXTEST(hidden_ground_pattern) {
         CHECK_EQ(r.did.passes, i < 2 ? 0u : 1u);
         CHECK(r.px == both);
     }
+    // A cut in this same view starts a new run with the cut frame itself.
+    for (int i = 0; i < 3; ++i) {
+        s->cut = i == 0;
+        REQUIRE(covered());
+        CHECK_EQ(r.did.passes, i < 2 ? 0u : 1u);
+    }
     own::set_view(own::View::Split);
     REQUIRE(covered());
     CHECK_EQ(r.did.passes, 0u);
