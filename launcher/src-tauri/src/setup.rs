@@ -445,10 +445,14 @@ fn exefs_files_stamped(exefs: &Path, files: &mut Vec<(PathBuf, u64, Option<std::
 
 /// The last `fefw_build.py --check`: (done.json mtime and size, ObeliskChamber.exe mtime, the mods' exefs files, the game's
 /// ObeliskChamber.ini mtime: Set up reads `[mods] exefs_order` there) -> current. The tools do not change while the launcher runs and a
-/// finished build rewrites done.json, so one Python run per finished build, mod set and ini is enough.
+/// finished build rewrites done.json, so one Python run per finished build, mod set and ini is enough. That holds for a yes only: a file
+/// another program held open during the check makes it a no, and nothing above changes when that program lets go (KEEP_NO).
 type CheckKey = (Option<std::time::SystemTime>, u64, Option<std::time::SystemTime>, u64, Option<std::time::SystemTime>, String, PathBuf);
-/// (key, current, the check's reason: shown under the build step when it is not current)
-static BUILD_CHECK: Mutex<Option<(CheckKey, bool, String, Option<crate::mods::BuildReport>)>> = Mutex::new(None);
+/// (key, current, the check's reason: shown under the build step when it is not current, when a page got this answer: None for a start's)
+static BUILD_CHECK: Mutex<Option<(CheckKey, bool, String, Option<crate::mods::BuildReport>, Option<std::time::Instant>)>> = Mutex::new(None);
+/// How long a page's no is used again: a page visit or a new step of a running Set up asks several times in a row, for one Python run.
+/// The no of a refused start is never used again, so the page that reports it asks anew.
+const KEEP_NO: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Drops the remembered build check. An update installed from inside the launcher (update.rs) changes the tools while it runs, and
 /// the key above does not see that: without this, Play would start the old ObeliskChamber.exe against the new fefw_rt.dll.
@@ -469,13 +473,13 @@ fn package_build_ok(p: &Paths, fresh: bool) -> Option<bool> {
     let (Ok(dm), true) = (fs::metadata(&done), p.exe().is_file()) else { return Some(false) };
     let key: CheckKey =
         (dm.modified().ok(), dm.len(), mtime(&p.exe()), mods_exefs_stamp(p), mtime(&p.in_game(&["ObeliskChamber.ini"])), p.build.clone(), p.game_dir.clone());
-    if let Some((k, b, _, _)) = BUILD_CHECK.lock().unwrap().as_ref() {
-        if !fresh && *k == key {
+    if let Some((k, b, _, _, asked)) = BUILD_CHECK.lock().unwrap().as_ref() {
+        if !fresh && *k == key && (*b || asked.is_some_and(|t| t.elapsed() < KEEP_NO)) {
             return Some(*b);
         }
     }
     let (ok, reason, report) = check_package(tools, &p.game_dir, Some(&p.exefs))?;
-    *BUILD_CHECK.lock().unwrap() = Some((key, ok, reason, report));
+    *BUILD_CHECK.lock().unwrap() = Some((key, ok, reason, report, (!fresh).then(std::time::Instant::now)));
     Some(ok)
 }
 
@@ -511,8 +515,8 @@ pub fn check_package(tools: &Path, game: &Path, exefs: Option<&Path>) -> Option<
 
 pub fn mod_results(p: &Paths) -> Vec<crate::mods::PartResult> {
     let report = BUILD_CHECK.lock().unwrap().as_ref()
-        .filter(|(k, current, _, _)| *current && k.5 == p.build && k.6 == p.game_dir)
-        .and_then(|(_, _, _, report)| report.clone());
+        .filter(|(k, current, ..)| *current && k.5 == p.build && k.6 == p.game_dir)
+        .and_then(|(_, _, _, report, _)| report.clone());
     report.map(|r| r.details(&p.game_dir, &p.build)).unwrap_or_default()
 }
 
@@ -525,7 +529,7 @@ fn build_reason(p: &Paths) -> String {
     if !p.in_game(&["build", "done.json"]).is_file() {
         return format!("{} has no finished build record", crate::GAME);
     }
-    BUILD_CHECK.lock().unwrap().as_ref().filter(|(_, ok, _, _)| !ok).map(|(_, _, r, _)| r.clone()).unwrap_or_default()
+    BUILD_CHECK.lock().unwrap().as_ref().filter(|(_, ok, ..)| !ok).map(|(_, _, r, ..)| r.clone()).unwrap_or_default()
 }
 
 /// After a Set up that a Rebuild started (forget_build) ends without a new build record, or when the launcher starts after one was
@@ -1774,10 +1778,19 @@ mod tests {
         let done = g.join("build/done.json");
         fs::write(&done, "{}").unwrap();
         let key = (mtime(&done), 2, mtime(&p.exe()), mods_exefs_stamp(&p), None, p.build.clone(), g.clone());
-        *BUILD_CHECK.lock().unwrap() = Some((key, true, String::new(), None));
+        *BUILD_CHECK.lock().unwrap() = Some((key.clone(), true, String::new(), None, None));
         assert_eq!(package_build_ok(&p, false), Some(true));
         assert_eq!(package_build_ok(&p, true), None); // no checker, so the remembered yes must not pass
         assert_eq!(package_build_ok(&p, false), Some(true)); // but the player can try again
+        // a no: used again for the calls of one page visit, asked anew (None: no checker here) after a refused start and once it is old
+        let no = |asked| *BUILD_CHECK.lock().unwrap() = Some((key.clone(), false, "a mod changed".into(), None, asked));
+        no(Some(std::time::Instant::now()));
+        assert_eq!(package_build_ok(&p, false), Some(false));
+        assert_eq!(build_reason(&p), "a mod changed");
+        no(None);
+        assert_eq!(package_build_ok(&p, false), None);
+        no(std::time::Instant::now().checked_sub(KEEP_NO));
+        assert_eq!(package_build_ok(&p, false), None);
         fs::rename(&done, g.join("build/done.json.prev")).unwrap();
         fs::create_dir(g.join("build/publishing")).unwrap();
         settle_rebuild(&p);
