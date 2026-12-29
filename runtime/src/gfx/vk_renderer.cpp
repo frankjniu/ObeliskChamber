@@ -1140,7 +1140,7 @@ bool Renderer::end_frame(SubmitPrefix* prefix) {
         slot.ts_pending = true;
         slot.tl_frame = timeline::recording() ? s.frame_number + 1 : 0;
     }
-    vkEndCommandBuffer(slot.cmd);
+    const VkResult ended = vkEndCommandBuffer(slot.cmd);
 
     VkSemaphoreSubmitInfo wait = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     wait.semaphore = slot.acquire;
@@ -1198,10 +1198,11 @@ bool Renderer::end_frame(SubmitPrefix* prefix) {
     {
         std::unique_lock<std::mutex> lk(s.dev->queue_mutex());
         if (timeline::recording()) tl_qsubmit = timeline::cpu_now();
-        VkResult r = submit_or_again(s.dev->queue(), si, slot.fence, lk, "the present's submission", [&](uint64_t ns) { return s.wait_earlier(slot, prefix, ns); });
+        VkResult r = ended != VK_SUCCESS ? ended : submit_or_again(s.dev->queue(), si, slot.fence, lk, "the present's submission", [&](uint64_t ns) { return s.wait_earlier(slot, prefix, ns); });
         if (r != VK_SUCCESS) {
-            log_if_possible([&] { NXLOG_E(kTag, "vkQueueSubmit2 failed (%d)", static_cast<int>(r)); });
-            log_if_possible([&] { diag_vk_note(static_cast<int>(r), "vkQueueSubmit2 (present)", __FILE__, __LINE__); });
+            const char* what = ended == VK_SUCCESS ? "vkQueueSubmit2 (present)" : "vkEndCommandBuffer (present)";
+            log_if_possible([&] { NXLOG_E(kTag, "%s failed (%d)", what, static_cast<int>(r)); });
+            log_if_possible([&] { diag_vk_note(static_cast<int>(r), what, __FILE__, __LINE__); });
             if (r == VK_ERROR_DEVICE_LOST) device_lost("vkQueueSubmit2 (present)", r, s.st.frames);
             // The fence was reset in begin_frame and the present below waits for render_done: an empty submission stands in (it waits
             // for the acquire and signals both), so neither the next begin_frame nor the present hangs on something never signalled.
@@ -1232,6 +1233,7 @@ bool Renderer::end_frame(SubmitPrefix* prefix) {
             log_if_possible([] { extras::framegen_present_refused(); });   // it logs too
             lk.lock();
         }
+        if (!taken && prefix && prefix->require_picture && !s.headless) present_ok = false;
         if (!present_ok) {
             s.dirty = true;     // the acquired image is never presented: a new swapchain gives it back
             s.st.skipped++;
@@ -1262,6 +1264,7 @@ bool Renderer::end_frame(SubmitPrefix* prefix) {
                 log_if_possible([&] { NXLOG_E(kTag, "vkQueuePresentKHR failed (%d)", static_cast<int>(r)); });
             }
         }
+        if (prefix) prefix->presented = taken && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR);
     }
     if (tl_qsubmit) timeline::present_end(s.frame_number, tl_qsubmit, timeline::cpu_now());
     if (!present_ok) s.reset_slot_sync(slot);   // outside the queue lock: it waits for the queue to go idle
@@ -1283,7 +1286,10 @@ bool Renderer::end_frame(SubmitPrefix* prefix) {
     }
     s.cur_slot = (s.cur_slot + 1) % static_cast<uint32_t>(s.slots.size());
 
-    if (cap) {
+    if (cap && !taken && prefix && prefix->require_picture) {
+        s.dev->destroy_buffer(cap);
+        abandon_capture("screenshot skipped: the picture was not submitted");
+    } else if (cap) {
         vkWaitForFences(s.vk(), 1, &slot.fence, VK_TRUE, UINT64_MAX);
         std::vector<uint8_t> raw(static_cast<size_t>(w) * h * bpp);
         s.dev->invalidate_buffer(cap);

@@ -407,6 +407,8 @@ public:
         VkSemaphore wait = VK_NULL_HANDLE;
         uint64_t wait_value = 0;
         uint64_t before = 0;              // with cmds: the timeline value of the work handed over before them, for the wait before a second try
+        bool require_picture = false;      // never present the old swapchain contents if the commands fail
+        bool presented = false;            // out: this picture was submitted and accepted for presentation
     };
     // Runs the overlay hook, finishes and submits the command buffer (GPU timestamp 1), saves a requested screenshot and
     // presents. False: the queue refused the commands, also at the second try, and the image was shown without them or not at all.
