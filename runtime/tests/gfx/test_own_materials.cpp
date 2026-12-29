@@ -2960,12 +2960,20 @@ NXTEST(hidden_ground_without_memory) {
     view->weight = 0.75f;
     view->mask = true;
     // Refusing a required pipeline for memory is temporary. A permanent driver refusal still retires this battle.
-    for (VkResult failure : {VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_UNKNOWN}) {
+    // The plain pipeline can succeed while the one writing surfaces fails. The veil still needs the people mask.
+    for (const auto [failure, mask] : {std::pair{VK_ERROR_OUT_OF_DEVICE_MEMORY, false}, {VK_ERROR_OUT_OF_DEVICE_MEMORY, true}, {VK_ERROR_UNKNOWN, false}}) {
         static VkResult result;
+        static bool surfaces_only;
         struct Pipelines {
-            Pipelines() { own::pipeline_result_for_test = [](const char* name) { return std::string_view(name).starts_with("the world") ? result : VK_SUCCESS; }; }
+            Pipelines() {
+                own::pipeline_result_for_test = [](const char* name) {
+                    const std::string_view p(name);
+                    return p.starts_with("the world") && (!surfaces_only || p.ends_with("with surfaces")) ? result : VK_SUCCESS;
+                };
+            }
             ~Pipelines() { own::pipeline_result_for_test = nullptr; }
         } const pipelines;
+        surfaces_only = mask;
         result = VK_SUCCESS;
         view->battle = std::make_shared<own::SightBattle>();
         none = "-";
@@ -2976,7 +2984,8 @@ NXTEST(hidden_ground_without_memory) {
         std::vector<uint8_t> px;
         result = failure;
         CHECK(!r.draw(s, &px, 1));
-        CHECK(r.own.refused());
+        if (mask) CHECK(r.own.short_of_memory() && !r.own.refused());
+        else CHECK(r.own.refused());
         CHECK(view->battle->refused.load() == (failure == VK_ERROR_UNKNOWN));
         result = VK_SUCCESS;
         if (failure == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
