@@ -90,7 +90,7 @@ DLSS, FSR 3 and XeSS need files from NVIDIA, AMD or Intel that we don't include.
 [player guide](https://github.com/xinthefreefallxai/ObeliskChamber/blob/master/docs/PLAYING.md#upscalers) shows where to get them
 and where they go.
 
-> **No game files are included or downloadable here:** this project contains only its own tools and runtime. You need your own legally dumped copy of the game; everything that reads it
+> **The game is not included, and you can't download it here.** You need your own legally dumped copy. Everything that reads it
 > happens on your PC. See [LEGAL.md](https://github.com/xinthefreefallxai/ObeliskChamber/blob/master/LEGAL.md). Not affiliated
 > with or endorsed by Nintendo or Intelligent Systems.
 
