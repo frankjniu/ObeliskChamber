@@ -186,6 +186,36 @@ NXTEST(journal_uncommitted_changes_are_dropped) {
     CHECK_EQ(s, std::string("one"));
 }
 
+NXTEST(journal_short_copy_never_replaces_the_save) {
+    for (const char* operation : {"open", "file", "tree"}) {
+        TempDir t(operation);
+        Volume v(t.root("save"), true, false, 0);
+        REQUIRE(v.ok());
+        REQUIRE(v.create_dir("/slot") == 0);
+        REQUIRE(put(v, "/slot/data", "complete save"));
+        REQUIRE(v.commit() == 0);
+
+        v.fail_next_copy_for_tests();
+        std::shared_ptr<VFile> f;
+        if (!std::strcmp(operation, "open")) {
+            CHECK_EQ(v.open_file("/slot/data", kModeWrite, &f), rc::kGenericFailure);
+        } else if (!std::strcmp(operation, "file")) {
+            CHECK_EQ(v.rename_file("/slot/data", "/other"), rc::kGenericFailure);
+        } else {
+            CHECK_EQ(v.rename_dir("/slot", "/other"), rc::kGenericFailure);
+        }
+        CHECK_EQ(read_all(v, "/slot/data"), std::string("complete save"));
+        CHECK(names_are(v, "/", {"slot"}));
+        REQUIRE(put(v, "/another", "new"));
+        REQUIRE(v.commit() == 0);
+        Volume disk(t.root("save"), false, true, 0);
+        CHECK_EQ(read_all(disk, "/slot/data"), std::string("complete save"));
+        CHECK_EQ(read_all(disk, "/another"), std::string("new"));
+        CHECK_EQ(v.open_file("/slot/data", kModeWrite, &f), 0u);
+        CHECK_EQ(read_all(v, "/slot/data"), std::string("complete save"));
+    }
+}
+
 NXTEST(journal_commit_applies_changes_and_deletions) {
     TempDir t("commit");
     Volume v(t.root("save"), true, false, 0);

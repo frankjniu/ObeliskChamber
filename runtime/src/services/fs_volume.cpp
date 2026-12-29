@@ -379,6 +379,7 @@ struct Volume::Impl {
     std::set<std::string> tomb;   // committed paths deleted since the last commit (journalled volumes)
     std::set<std::string> failed_tombs;   // the deletions of this mount's last commit whose apply failed (its marker stays)
     bool journal = false, ro = false, ok = false;
+    bool fail_next_copy = false;
 
     bool direct() const { return !journal; }
     stdfs::path cpath(const std::string& path) const { return root / u8(rel_of(path)); }
@@ -441,8 +442,21 @@ struct Volume::Impl {
         if (!journal || stdfs::exists(wpath(path), ec)) return 0;
         if (!committed_visible(path)) return rc::kPathNotFound;
         if (const uint32_t r = ensure_parents(path)) return r;
-        stdfs::copy_file(cpath(path), wpath(path), stdfs::copy_options::overwrite_existing, ec);
-        return ec ? rc::kGenericFailure : 0;
+        // Keep even a failed cleanup outside the tree that lookup and commit see. Like the journal, this
+        // scratch file is private to the writable mount and recover() discards it after a crash.
+        auto copy = journal_file;
+        copy += ".copy";
+        if (fail_next_copy) {
+            fail_next_copy = false;
+            std::ofstream(copy, std::ios::binary).put('x');
+            ec = std::make_error_code(std::errc::no_space_on_device);
+        } else {
+            stdfs::copy_file(cpath(path), copy, stdfs::copy_options::overwrite_existing, ec);
+        }
+        if (!ec) stdfs::rename(copy, wpath(path), ec);
+        if (!ec) return 0;
+        stdfs::remove(copy, ec);
+        return rc::kGenericFailure;
     }
 
     // Copies the visible committed subtree under `path` into the work layer (before a directory rename).
@@ -546,6 +560,7 @@ Volume::~Volume() {
 bool Volume::ok() const { return p_->ok; }
 
 void Volume::set_crash_point_for_tests(int point) { g_crash_point = point; }
+void Volume::fail_next_copy_for_tests() { p_->fail_next_copy = true; }
 
 void Volume::recover(const std::string& root_s) {
     const stdfs::path root = u8(root_s);

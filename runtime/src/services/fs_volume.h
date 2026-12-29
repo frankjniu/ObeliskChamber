@@ -92,6 +92,7 @@ public:
     // Test hook: when set to 1 commit() stops after phase 1 (the marker is written, nothing applied); 2 stops inside phase 2 after the
     // first applied change. The volume object is left as a crashed process would leave the folders.
     static void set_crash_point_for_tests(int point);
+    void fail_next_copy_for_tests();   // leave a short destination as on a full disk
 
 private:
     struct Impl;
