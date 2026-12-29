@@ -474,6 +474,19 @@ mod tests {
     }
 
     #[test]
+    fn startup_failure_shows_the_reason_instead_of_code_one() {
+        let dir = std::env::temp_dir().join(format!("oc_start_error_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let started = SystemTime::now();
+        let report = dir.join("ObeliskChamber_fatal.txt");
+        std::fs::write(&report, "ObeliskChamber\n\ngraphics device: no Vulkan 1.3 driver\n").unwrap();
+        let (_, _, message) = how_it_ended(&dir, "", started, Some(1), None);
+        std::fs::remove_file(report).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        assert_eq!(message, "graphics device: no Vulkan 1.3 driver");
+    }
+
+    #[test]
     fn a_fatal_file_gives_its_explanation() {
         let t = "fefw cannot find the game's files.\n\nThe game's files cannot be read:\n  /x/romfs\n\nRun Set up again.\n";
         assert_eq!(fatal_message(t), "The game's files cannot be read: /x/romfs Run Set up again.");
