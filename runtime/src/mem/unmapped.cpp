@@ -40,16 +40,23 @@
 // or changed. Faults outside the lifted code, RIP-relative and segment-prefixed operands, and operands whose base register can't be
 // moved crash as before. Each guest instruction answered this way is logged once.
 //
-// Linux: the handler above is Windows-only (it edits the faulting thread's CONTEXT and single-steps with the trap flag). Linux keeps
-// the earlier handler on nxrt::os (a SIGSEGV / SIGBUS fault handler): a free granule below 4 GiB is mapped as zeroed, writable memory
-// and the access runs again; there is no one-instruction redirect, no write dropping, no [memory] unmapped_reserve_mb and no
-// [memory] unmapped_eden. The handler runs inside a signal handler and uses only atomics, mmap and the guest map's own lock; an
+// Linux has a handler of its own on nxrt::os (a SIGSEGV / SIGBUS fault handler, in the second half of this file). The first 64 KiB, where
+// nothing can be mapped (vm.mmap_min_addr), are answered as on Windows: the same decoder, one instruction pointed at the thread's block of
+// zeros, the trap flag, and the register put back in the SIGTRAP after it (os::fault_step). The game itself needs that: it reads fields of
+// objects that are not there while some maps load. From 64 KiB to 4 GiB a free granule is mapped as zeroed, writable memory and the access
+// runs again: a write there stays, and one that hits memory of the host's own crashes. No [memory] unmapped_reserve_mb and no [memory]
+// unmapped_eden. The handler runs inside a signal handler and uses only atomics, mmap, sigaction and the guest map's own lock; an
 // instruction fetch from an unmapped address (pc == address) is left alone, as the Windows handler leaves execute faults alone.
 #include "nxrt/memory.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <elf.h>
+#include <link.h>
+#include <sys/mman.h>
+#include <ucontext.h>
 #endif
 
 #include <algorithm>
@@ -71,7 +78,7 @@
 namespace nxrt::mem {
 namespace {
 
-// ---- the redirect's instruction decoder (null page area and host reservations; the redirect itself is Windows-only) ----
+// ---- the redirect's instruction decoder (null page area and host reservations; shared by the Windows and the Linux redirect) ----
 
 // Only instructions on an allowlist are redirected: plain loads into a general register, compares and tests against memory, x87
 // loads and stores, SSE / AVX / AVX-512 instructions whose ModRM.reg names a vector register (loads and stores), and stores and
@@ -763,6 +770,7 @@ struct Entry {
     std::atomic<uint64_t> granule{0};   // 0: empty
     uint64_t addr = 0, rip = 0;
     bool write = false;
+    bool redirected = false;            // answered by pointing one instruction at the zero block (granule stays 0: nothing mapped)
     std::atomic<bool> ready{false};
 };
 Entry g_entries[kMaxGranules];
@@ -772,10 +780,169 @@ std::atomic<bool> g_on{false};
 std::atomic<int> g_placing{0};   // threads between reserving a granule and making it accessible (or giving it back)
 void* g_handler = nullptr;
 
+// ---- one-instruction base-register redirect for the first 64 KiB (the Windows half has the same; the decoder is above) ----
+
+greg_t* context_register(ucontext_t* c, int r) {
+    static constexpr int kIndex[16] = {REG_RAX, REG_RCX, REG_RDX, REG_RBX, -1 /* rsp: never */, REG_RBP, REG_RSI, REG_RDI,
+                                       REG_R8,  REG_R9,  REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15};
+    return r < 0 || r > 15 || kIndex[r] < 0 ? nullptr : &c->uc_mcontext.gregs[kIndex[r]];
+}
+
+// Lifted code only: the instruction must lie inside a registered lifted function. Where one ends is read from the unwind table of the program
+// or library it is in (.eh_frame_hdr, .eh_frame), once, by the log thread: a function without an entry there is not in the list, and its
+// accesses crash as before. The fault handler only searches the finished list.
+struct Range {
+    uint64_t begin, end;
+};
+std::atomic<const std::vector<Range>*> g_lifted{nullptr};
+std::atomic<int> g_lifted_readers{0};      // fault handlers in the middle of a search: a list that was replaced is freed after they are out
+
+bool in_lifted_code(uint64_t pc) {
+    g_lifted_readers.fetch_add(1, std::memory_order_seq_cst);
+    bool in = false;
+    if (const std::vector<Range>* v = g_lifted.load(std::memory_order_seq_cst)) {
+        const auto it = std::upper_bound(v->begin(), v->end(), pc, [](uint64_t a, const Range& r) { return a < r.begin; });
+        in = it != v->begin() && pc < (it - 1)->end;
+    }
+    g_lifted_readers.fetch_sub(1, std::memory_order_seq_cst);
+    return in;
+}
+
+// One program or library: adds the functions of `starts` (sorted) that its unwind table knows. Only the table form every linker writes is read
+// (32-bit offsets, sorted by address), and each entry is checked against the function it is said to be for.
+struct Lookup {
+    const std::vector<uint64_t>* starts;
+    std::vector<Range>* out;
+};
+int add_ranges(dl_phdr_info* info, size_t, void* user) {
+    const Lookup& l = *static_cast<const Lookup*>(user);
+    const uint8_t* h = nullptr;
+    uint64_t lo = ~uint64_t(0), hi = 0, size = 0;
+    for (int i = 0; i < info->dlpi_phnum; ++i) {
+        const ElfW(Phdr)& ph = info->dlpi_phdr[i];
+        const uint64_t at = info->dlpi_addr + ph.p_vaddr;
+        if (ph.p_type == PT_GNU_EH_FRAME) {
+            h = reinterpret_cast<const uint8_t*>(at);
+            size = ph.p_memsz;
+        } else if (ph.p_type == PT_LOAD && (ph.p_flags & PF_X)) {
+            lo = std::min(lo, at);
+            hi = std::max(hi, at + ph.p_memsz);
+        }
+    }
+    // version 1; the count as 4 bytes (0x03), the table as signed 4-byte offsets from its own start (0x3b), after a 4-byte pointer
+    if (!h || size < 12 || h[0] != 1 || (h[1] & 0x0f) != 0x0b || h[2] != 0x03 || h[3] != 0x3b) return 0;
+    const auto at32 = [](const uint8_t* p) {
+        int32_t v;
+        std::memcpy(&v, p, 4);
+        return v;
+    };
+    const uint8_t* const table = h + 12;
+    const uint64_t n = std::min<uint64_t>(static_cast<uint32_t>(at32(h + 8)), (size - 12) / 8), base = reinterpret_cast<uint64_t>(h);
+    uint64_t i = 0;
+    for (auto it = std::lower_bound(l.starts->begin(), l.starts->end(), lo); it != l.starts->end() && *it < hi; ++it) {   // both are sorted
+        while (i < n && base + at32(table + i * 8) < *it) ++i;
+        if (i == n) break;
+        if (base + at32(table + i * 8) != *it) continue;
+        // the entry: length, offset of its common part, the function's start (relative to that field), its length
+        const uint8_t* const e = h + at32(table + i * 8 + 4);
+        const uint32_t length = static_cast<uint32_t>(at32(e)), bytes = static_cast<uint32_t>(at32(e + 12));
+        if (length < 12 || length == 0xffffffff || at32(e + 4) == 0 || reinterpret_cast<uint64_t>(e + 8) + at32(e + 8) != *it) continue;
+        if (bytes && *it + bytes <= hi) l.out->push_back({*it, *it + bytes});
+    }
+    return 0;
+}
+
+const std::vector<Range>* lifted_ranges() {
+    const std::vector<uint64_t> starts = host_function_starts();
+    auto* v = new std::vector<Range>;
+    v->reserve(starts.size());
+    Lookup l{&starts, v};
+    dl_iterate_phdr(add_ranges, &l);
+    std::sort(v->begin(), v->end(), [](const Range& a, const Range& b) { return a.begin < b.begin; });
+    return v;
+}
+
+// Per guest thread, made at its first redirect: 128 KiB of zeros, accesses are pointed at its middle. After each redirected instruction the
+// bytes around the middle are zeroed again (a write is dropped), so every read through it sees 0; being the thread's own, no other thread's
+// write can show through. Kept for the thread's life (a thread that exits leaves it behind; only the touched pages take memory).
+// initial-exec: the first access from a signal handler must not allocate the block.
+struct Redirect {
+    uint8_t* sink = nullptr;
+    uint64_t orig = 0;
+    uint64_t pc = 0;
+    uint64_t refused = 0;   // an instruction that faulted at the zeros too: not answered again, it crashes as before
+    int reg = -1;
+    bool keep = false;      // the instruction loads into the base register: keep what it wrote
+};
+[[gnu::tls_model("initial-exec")]] constinit thread_local Redirect t_redirect;
+constexpr uint64_t kSinkHalf = 0x10000, kSinkWipe = 0x1000;   // wiped: kSinkWipe on each side of the middle
+
+// The instruction has run (or has faulted in its turn): the register gets its value back unless the instruction replaced it.
+void redirect_done(void* context, bool finished) {
+    Redirect& t = t_redirect;
+    greg_t* const r = context_register(static_cast<ucontext_t*>(context), t.reg);
+    if (r && !(finished && t.keep)) *r = static_cast<greg_t>(t.orig);
+    if (!finished) t.refused = t.pc;
+    std::memset(t.sink + kSinkHalf - kSinkWipe, 0, 2 * kSinkWipe);
+}
+
+// One logged line per guest instruction answered by a redirect (they can repeat every frame), in their own table.
+constexpr int kPcSet = 8192, kMaxRedirectLogs = 1024;
+std::atomic<uint64_t> g_pcs[kPcSet];
+bool first_time_pc(uint64_t pc) {
+    uint64_t h = (pc * 0x9e3779b97f4a7c15ull) >> 51;
+    for (int n = 0; n < 64; ++n, h = (h + 1) & (kPcSet - 1)) {
+        uint64_t cur = g_pcs[h].load(std::memory_order_relaxed);
+        if (cur == pc) return false;
+        if (cur == 0 && g_pcs[h].compare_exchange_strong(cur, pc)) return true;
+        if (cur == pc) return false;
+    }
+    return false;   // full: stop logging new ones
+}
+Entry g_redirect_logs[kMaxRedirectLogs];
+std::atomic<int> g_redirect_used{0};
+
+os::FaultAction redirect(const os::FaultInfo& fi) {
+    auto* const c = static_cast<ucontext_t*>(fi.context);
+    // A general protection fault (a pointer that is no address at all, a misaligned vector) reports address 0: only a page fault names one.
+    constexpr greg_t kPageFault = 14;
+    if (c->uc_mcontext.gregs[REG_TRAPNO] != kPageFault) return os::FaultAction::Continue;
+    Redirect& t = t_redirect;
+    if (fi.pc == t.refused || !in_lifted_code(fi.pc)) return os::FaultAction::Continue;
+    const Operand o = decode_operand(reinterpret_cast<const uint8_t*>(fi.pc));
+    greg_t* const r = o.base >= 0 && !o.cx16 ? context_register(c, o.base) : nullptr;
+    if (!r) return os::FaultAction::Continue;
+    if (!t.sink) {
+        void* const m = mmap(nullptr, 2 * kSinkHalf, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (m == MAP_FAILED) return os::FaultAction::Continue;
+        t.sink = static_cast<uint8_t*>(m);
+    }
+    if (!os::fault_step(fi, redirect_done)) return os::FaultAction::Continue;   // one is under way (then `t` is its), or it can't be ended
+    t.reg = o.base;
+    t.keep = keeps_base(o);
+    t.orig = static_cast<uint64_t>(*r);
+    t.pc = fi.pc;
+    *r += static_cast<greg_t>(reinterpret_cast<uint64_t>(t.sink) + kSinkHalf - fi.address);   // the operand's address becomes the block's middle
+    if (first_time_pc(fi.pc)) {
+        const int slot = g_redirect_used.fetch_add(1, std::memory_order_relaxed);
+        if (slot < kMaxRedirectLogs) {
+            Entry& e = g_redirect_logs[slot];
+            e.addr = fi.address;
+            e.rip = fi.pc;
+            e.write = fi.is_write;
+            e.redirected = true;
+            e.ready.store(true, std::memory_order_release);
+        }
+    }
+    g_faults.fetch_add(1, std::memory_order_relaxed);
+    return os::FaultAction::Retry;
+}
+
 os::FaultAction on_fault(const os::FaultInfo& fi, void*) {
     if (!g_on.load(std::memory_order_relaxed)) return os::FaultAction::Continue;
     const uint64_t addr = fi.address;
-    if (addr < kLow || addr >= kHigh || fi.is_exec || !kernel::current_ctx()) return os::FaultAction::Continue;   // not a read or write
+    if (addr >= kHigh || fi.is_exec || !kernel::current_ctx()) return os::FaultAction::Continue;   // not a read or write
+    if (addr < kLow) return redirect(fi);   // the null page area can't be mapped
     const uint64_t granule = addr & ~(kGranule - 1);
     if (vm_query(granule).state != kMemFree) return os::FaultAction::Continue;   // not free for the guest
     if (g_used.load(std::memory_order_relaxed) >= kMaxGranules) return os::FaultAction::Continue;
@@ -811,21 +978,42 @@ os::FaultAction on_fault(const os::FaultInfo& fi, void*) {
     return os::FaultAction::Retry;
 }
 
+void log_entry(const Entry& e) {
+    const uint64_t fn = guest_function_of(e.rip);
+    NXLOG_W(kTag, "unmapped %s at 0x%llx (guest function f_%llx): answered as the emulators do, %s ([memory] unmapped_access = zero; "
+            "a broken mod table is the usual cause)", e.write ? "write" : "read", static_cast<unsigned long long>(e.addr),
+            static_cast<unsigned long long>(fn),
+            e.redirected ? (e.write ? "the write is dropped (that instruction is pointed at scratch zeros each time; logged once)"
+                                    : "it reads 0 (that instruction is pointed at zeros each time; logged once)")
+            : e.write    ? "the write kept in zeroed memory mapped there"
+                         : "it reads 0");
+}
+
 void log_thread() {
-    int logged = 0;
-    for (;;) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
-        const int n = std::min(g_used.load(std::memory_order_relaxed), kMaxGranules);
-        while (logged < n && g_entries[logged].ready.load(std::memory_order_acquire)) {
-            const Entry& e = g_entries[logged++];
-            const uint64_t fn = guest_function_of(e.rip);
-            NXLOG_W(kTag, "unmapped %s at 0x%llx (guest function f_%llx): answered as the emulators do, %s ([memory] unmapped_access = zero; "
-                    "a broken mod table is the usual cause)", e.write ? "write" : "read", static_cast<unsigned long long>(e.addr),
-                    static_cast<unsigned long long>(fn), e.write ? "the write kept in zeroed memory mapped there" : "it reads 0");
+    int logged = 0, logged_redirects = 0;
+    uint64_t lifted_for = 0, last_count = ~uint64_t(0);
+    bool full_said = false;
+    for (int tick = 0;; ++tick) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        // Lifted functions registered since the last list (modules load at boot, mods can add replacements): publish a new one for
+        // in_lifted_code, once the registrations have held still for a tick (modules register thousands at boot).
+        const uint64_t gen = fn_generation();
+        if (gen != lifted_for && gen == last_count) {
+            const std::vector<Range>* const old = g_lifted.exchange(lifted_ranges(), std::memory_order_seq_cst);
+            while (g_lifted_readers.load(std::memory_order_seq_cst) > 0) os::cpu_relax();
+            delete old;
+            lifted_for = gen;
         }
-        if (logged >= kMaxGranules) {
+        last_count = gen;
+        if (tick % 5) continue;   // log every 500 ms
+        const int n = std::min(g_used.load(std::memory_order_relaxed), kMaxGranules);
+        while (logged < n && g_entries[logged].ready.load(std::memory_order_acquire)) log_entry(g_entries[logged++]);
+        const int nr = std::min(g_redirect_used.load(std::memory_order_relaxed), kMaxRedirectLogs);
+        while (logged_redirects < nr && g_redirect_logs[logged_redirects].ready.load(std::memory_order_acquire))
+            log_entry(g_redirect_logs[logged_redirects++]);
+        if (logged >= kMaxGranules && !full_said) {
             NXLOG_W(kTag, "unmapped accesses: %d granules mapped, the most there may be: further ones crash", kMaxGranules);
-            return;
+            full_said = true;
         }
     }
 }
@@ -846,6 +1034,7 @@ void unmapped_install() {
         NXLOG_W(kTag, "unmapped guest accesses: no exception handler: they crash");
         return;
     }
+    if (!os::fault_step_install()) NXLOG_W(kTag, "unmapped guest accesses: no SIGTRAP handler: those below 64 KiB crash");
     g_on.store(true, std::memory_order_relaxed);
     std::thread(log_thread).detach();
     NXLOG_I(kTag, "unmapped guest accesses below 4 GiB read 0, as on the yuzu-family emulators ([memory] unmapped_access = zero)");
@@ -866,9 +1055,8 @@ void unmapped_release(uint64_t addr, uint64_t size) {
     }
 }
 
-// The redirect is Windows-only: no handler state to set or ask here (the tests that need it skip on Linux).
-void unmapped_set_eden_for_test(bool) {}
-bool unmapped_knows_lifted_for_test(uint64_t) { return false; }
+void unmapped_set_eden_for_test(bool) {}   // no [memory] unmapped_eden here
+bool unmapped_knows_lifted_for_test(uint64_t host_fn) { return in_lifted_code(host_fn); }
 
 }  // namespace nxrt::mem
 

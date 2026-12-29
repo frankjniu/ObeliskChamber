@@ -19,6 +19,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#ifndef _WIN32
+#include <signal.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <filesystem>
+#endif
 #include <memory>
 #include <mutex>
 #include <string>
@@ -458,6 +466,171 @@ NXTEST(unmapped_eden_reads_zero_at_any_height) {
     mem::unmapped_set_eden_for_test(false);
     end_case();
 }
+
+// [memory] unmapped_access = zero in the first 64 KiB (the game reads fields of objects that are not there): a registered function's reads
+// give 0 and its writes are dropped, on Windows and Linux alike.
+struct NullPageProbe {
+    uint64_t base = 0;      // the object that is not there
+    uint64_t field = 1, byte = 1, after_write = 1, after_add = 1, last = 1, kept_base = 1;
+    int done = 0;
+};
+NXTEST_NOINLINE void fn_null_page(::Ctx* c) {
+    NullPageProbe* p = reinterpret_cast<NullPageProbe*>(c->x[0]);
+    const uint64_t base = *static_cast<volatile uint64_t*>(&p->base);
+    p->field = *reinterpret_cast<volatile uint64_t*>(base + 0x18);
+    p->byte = *reinterpret_cast<volatile uint8_t*>(base + 0x31);
+    *reinterpret_cast<volatile uint64_t*>(base + 0x18) = 0x1234;
+    p->after_write = *reinterpret_cast<volatile uint64_t*>(base + 0x18);
+    *reinterpret_cast<volatile uint32_t*>(base + 0x20) += 5;
+    p->after_add = *reinterpret_cast<volatile uint32_t*>(base + 0x20);
+    p->last = *reinterpret_cast<volatile uint64_t*>(base + 0xfff0);
+    p->kept_base = base;
+    p->done = 1;
+}
+
+// Registers `fn`, waits until the fault handler's list holds it (rebuilt every 100 ms once registrations settle: a miss would crash) and
+// runs it on `threads` guest threads at once, each with its own argument.
+bool run_as_lifted(nxrt::GuestFn fn, const std::vector<uint64_t>& args) {
+    std::vector<uint32_t> hs;
+    for (uint64_t a : args) hs.push_back(make_thread(fn, a, 44, 0, "null page"));
+    for (uint32_t h : hs)
+        if (!h) return false;
+    bool known = false;
+    for (int n = 0; n < 200 && !(known = mem::unmapped_knows_lifted_for_test(reinterpret_cast<uint64_t>(fn))); ++n) nxtest::sleep_ms(50);
+    if (!known) return false;
+    for (uint32_t h : hs)
+        if (k::thread_start(h) != k::kOk) return false;
+    for (uint32_t h : hs)
+        if (!join_guest(h, "null page")) return false;
+    return true;
+}
+
+NXTEST(null_page_reads_zero_and_drops_writes) {
+    begin();
+    nxrt::config_set("memory", "unmapped_access", "zero");
+    mem::unmapped_install();
+    NullPageProbe p;
+    REQUIRE(run_as_lifted(fn_null_page, {reinterpret_cast<uint64_t>(&p)}));
+    CHECK_EQ(p.done, 1);
+    CHECK_EQ(p.field, 0ull);
+    CHECK_EQ(p.byte, 0ull);
+    CHECK_EQ(p.after_write, 0ull);
+    CHECK_EQ(p.after_add, 0ull);
+    CHECK_EQ(p.last, 0ull);
+    CHECK_EQ(p.kept_base, 0ull);
+    end_case();
+}
+
+#ifndef _WIN32
+// The same with exact instructions (Linux: os::fault_step): what each leaves in its registers, the flags, the red zone and the vector
+// registers, and that the trap flag is gone right behind it. `bad` collects a bit per kind that went wrong.
+struct NullPageLoop {
+    uint64_t rounds = 0, bad = 0, done = 0;
+    bool block_trap = false;
+};
+[[gnu::target("avx2")]] NXTEST_NOINLINE void fn_null_page_instructions(::Ctx* c) {
+    NullPageLoop* p = reinterpret_cast<NullPageLoop*>(c->x[0]);
+    sigset_t trap, before;
+    sigemptyset(&trap);
+    sigaddset(&trap, SIGTRAP);
+    if (p->block_trap) pthread_sigmask(SIG_BLOCK, &trap, nullptr);
+    uint64_t bad = 0;
+    for (uint64_t n = 0; n < p->rounds; ++n) {
+        const uint64_t off = 8 * (n % 512);     // the object: null or a small number
+        uint64_t base = off, got = ~0ull, flags = 0;
+        errno = 1234;
+        // into another register, base rbp-like (a callee-saved one); the base and the carry flag stay, the trap flag is gone
+        asm volatile("stc\n movzbl 0x31(%[b]), %k[g]\n pushfq\n popq %[f]" : [b] "+r"(base), [g] "=&r"(got), [f] "=&r"(flags) : : "cc", "memory");
+        if (got || base != off) bad |= 1;
+        if ((flags & 0x101) != 1) bad |= 2;
+        // into the base register: 64 and 32 bits
+        asm volatile("movq 0x10(%[b]), %[b]" : [b] "+r"(base) : : "memory");
+        if (base) bad |= 4;
+        base = off;
+        asm volatile("movl (%q[b]), %k[b]" : [b] "+r"(base) : : "memory");
+        if (base) bad |= 4;
+        // index and scale
+        base = off;
+        uint64_t index = 3;
+        asm volatile("movq 0x40(%[b],%[i],8), %[g]" : [b] "+r"(base), [i] "+r"(index), [g] "=&r"(got) : : "memory");
+        if (got || base != off || index != 3) bad |= 8;
+        // writes: dropped, the stored register may be the base itself
+        asm volatile("movq %[b], 0x18(%[b])\n movl $77, 0x20(%[b])\n movq 0x18(%[b]), %[g]\n orq 0x20(%[b]), %[g]"
+                     : [b] "+r"(base), [g] "=&r"(got) : : "cc", "memory");
+        if (got || base != off) bad |= 16;
+        // read-modify-write: works on 0 (the flags show it), the result is dropped
+        uint8_t zero = 1, sign = 0;
+        uint64_t add = 9;
+        asm volatile("subl $1, 0x24(%[b])\n sets %[s]\n lock xaddq %[a], 0x28(%[b])\n lock incl 0x24(%[b])\n cmpl $0, 0x24(%[b])\n sete %[z]"
+                     : [b] "+r"(base), [s] "=&q"(sign), [a] "+r"(add), [z] "=&q"(zero) : : "cc", "memory");
+        if (sign != 1 || add || zero != 1 || base != off) bad |= 32;
+        // compare with a register
+        uint8_t below = 0;
+        asm volatile("cmpq %[one], 0x30(%[b])\n setb %[z]" : [b] "+r"(base), [z] "=q"(below) : [one] "r"(uint64_t(1)) : "cc", "memory");
+        if (below != 1 || base != off) bad |= 64;
+        // vectors: the loaded one is 0 in full, another keeps all 32 bytes; stores are dropped
+        alignas(32) uint64_t v[8];
+        const uint64_t mark = 0x0101010101010101ull * (1 + n % 200);
+        asm volatile("vmovq %[m], %%xmm9\n vpbroadcastq %%xmm9, %%ymm9\n vmovdqa %%ymm9, %%ymm8\n vmovups 0x20(%[b]), %%ymm8\n"
+                     "vmovups %%ymm9, 0x40(%[b])\n vmovdqa %%ymm8, (%[v])\n vmovups 0x40(%[b]), %%ymm8\n vpor (%[v]), %%ymm8, %%ymm8\n"
+                     "vmovdqa %%ymm8, (%[v])\n vmovdqa %%ymm9, 32(%[v])\n vzeroupper"
+                     : [b] "+r"(base) : [v] "r"(v), [m] "r"(mark) : "xmm8", "xmm9", "memory");
+        for (int i = 0; i < 4; ++i)
+            if (v[i] || v[4 + i] != mark) bad |= 128;
+        if (base != off) bad |= 128;
+        // the 128 bytes below the stack pointer belong to the code
+        uint64_t red = 0;
+        asm volatile("movq %[m], -8(%%rsp)\n movq %[m], -120(%%rsp)\n movq 8(%[b]), %[g]\n movq -8(%%rsp), %[r]\n xorq -120(%%rsp), %[r]"
+                     : [b] "+r"(base), [g] "=&r"(got), [r] "=&r"(red) : [m] "r"(mark) : "cc", "memory");
+        if (got || red) bad |= 256;
+        if (errno != 1234) bad |= 512;
+    }
+    pthread_sigmask(SIG_BLOCK, nullptr, &before);
+    if ((sigismember(&before, SIGTRAP) == 1) != p->block_trap) bad |= 1024;
+    if (p->block_trap) pthread_sigmask(SIG_UNBLOCK, &trap, nullptr);
+    p->bad = bad;
+    p->done = 1;
+}
+
+// Two threads at once, tens of thousands of answered instructions each, while other signals keep arriving between an instruction and its trap.
+NXTEST(null_page_instructions_on_two_threads_with_signals) {
+    if (!__builtin_cpu_supports("avx2")) nxtest::skip("needs AVX2");
+    if (!__builtin_cpu_supports("avx2")) return;
+    begin();
+    nxrt::config_set("memory", "unmapped_access", "zero");
+    mem::unmapped_install();
+    static std::atomic<uint64_t> s_signals;
+    s_signals = 0;
+    struct sigaction sa{}, old{};
+    sa.sa_handler = [](int) { s_signals.fetch_add(1, std::memory_order_relaxed); };
+    sa.sa_flags = SA_RESTART;
+    REQUIRE(sigaction(SIGURG, &sa, &old) == 0);
+    NullPageLoop a, b;
+    a.rounds = b.rounds = 4000;
+    b.block_trap = true;
+    std::atomic<bool> stop{false};
+    std::thread noise([&] {      // to every thread of the process in turn
+        while (!stop.load()) {
+            for (const auto& e : std::filesystem::directory_iterator("/proc/self/task")) {
+                const pid_t t = static_cast<pid_t>(std::atoi(e.path().filename().c_str()));
+                if (t != static_cast<pid_t>(syscall(SYS_gettid))) syscall(SYS_tgkill, getpid(), t, SIGURG);
+            }
+        }
+    });
+    const bool ran = run_as_lifted(fn_null_page_instructions, {reinterpret_cast<uint64_t>(&a), reinterpret_cast<uint64_t>(&b)});
+    stop = true;
+    noise.join();
+    nxtest::sleep_ms(20);        // the last ones
+    sigaction(SIGURG, &old, nullptr);
+    REQUIRE(ran);
+    CHECK_EQ(a.done, 1ull);
+    CHECK_EQ(b.done, 1ull);
+    CHECK_EQ(a.bad, 0ull);
+    CHECK_EQ(b.bad, 0ull);
+    CHECK(s_signals.load() > 100);
+    end_case();
+}
+#endif
 
 NXTEST(thread_start_runs_entry_on_host_thread) {
     begin();
