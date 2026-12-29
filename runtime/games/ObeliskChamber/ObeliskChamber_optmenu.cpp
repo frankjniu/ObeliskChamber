@@ -655,7 +655,7 @@ const Row kRows[] = {
     FN_ROW(kPageDisplay, "Camera Speed (Mouse)", "How fast the mouse turns the camera, on top of the game's own Camera Speed (Mouse). 100% is the game's own. Applies at once.",
            cam_count, [] { return cam_index("camera_speed_mouse"); }, [](int i) { cam_write("camera_speed_mouse", i); }, cam_name),
     // Graphics
-    INI_ROW(kPageGraphics, "3D Renderer", "{renderer} is our experimental renderer for 3D scenes. Restart to switch renderers. Menus and movies stay the same.",
+    INI_ROW(kPageGraphics, "3D Renderer", "{renderer} is experimental. Mods that change the game's 3D shaders or drawing may have no effect with it. Restart to switch. Menus and movies stay the same.",
             "gfx", "own_renderer", "0", kRendererNames, kRendererVals, nullptr),
     INI_ROW(kPageGraphics, "Glow", "Wide keeps the console look. Narrow uses the picture's pixels, so glows shrink at higher resolutions. Applies at once.",
             "gfx", "own_glow_width", "console", kGlowNames, kGlowVals, apply_glow),
@@ -1510,6 +1510,13 @@ const char* help_wrap(const char* in) {
     out[o] = 0;
     return out;
 }
+const char* row_help(const Row& r) {
+    if (r.set == preset_set && !ini("fefw", "render", "").empty())
+        return "Fixed render size (F1 > Graphics) overrides Render Scale. If render and output aspect ratios differ by over 2%, Game draws the scene. "
+               "Shadows and Quality apply now. Restart for Reflections, Ambient Occlusion, Crowd and Scenery Detail.";
+    return r.help;
+}
+
 // slot 88: the current row's help line
 void menu_help(::Ctx* c) {
     const uint64_t menu = c->x[0];
@@ -1518,7 +1525,7 @@ void menu_help(::Ctx* c) {
     const Row* r = cur ? row_of(cur) : nullptr;
     const int li = cur ? list_row(cur) : -1;
     if (!r && li < 0) return;
-    const char* text = r && r->help ? r->help : kEmpty;
+    const char* text = r && r->help ? row_help(*r) : kEmpty;
     std::string dynres_help;
     if (r) {
         if (const char* reason = row_blocked(*r)) text = reason;
@@ -1878,7 +1885,7 @@ void optmenu_install(uint64_t base) {
 std::string option_for_tests(const char* label, int step, const char** help) {
     for (const Row& r : kRows) {
         if (std::strcmp(label, r.label)) continue;
-        if (help) *help = r.help;
+        if (help) *help = row_help(r);
         if (step) row_step(r, step, true);
         char value[64];
         row_name(r, row_get(r), value, sizeof value);

@@ -795,7 +795,7 @@ void resolution_group(Menu& m) {
                                 "reflections, ambient occlusion, crowd and scenery detail."));
     if (begin_rows("res")) {
         ini_combo_row(m, *ini_key("gfx", "own_renderer"), "3D Renderer",
-                      "{renderer} is our experimental renderer for 3D scenes. Restart to switch renderers. Menus and movies stay the same.",
+                      "{renderer} is experimental. Mods that change the game's 3D shaders or drawing may have no effect with it. Restart to switch. Menus and movies stay the same.",
                       kRendererNames, kRendererVals, 2);
         if (const char* note = scene_view_note(); note && !own::start_problem()) ImGui::TextWrapped("%s", tr(note));
         ini_combo_row(m, *ini_key("gfx", "own_glow_width"), "Glow",
@@ -1029,39 +1029,62 @@ void upscaler_group(Menu& m, const render_status::Snapshot& s) {
 
 void hdr_group(UiHost& host, Menu& m) {
     extras::HdrSettings& h = m.edit.extras.hdr;
+    const auto& boot = m.boot.extras.hdr;
+    auto locked = [](const char* key, const char* value) {
+        const auto source = !std::strcmp(config_source("hdr", key), "env") ? config_env_name("hdr", key) : std::string("ObeliskChamber.ini [hdr] ") + key;
+        ImGui::TextDisabled(tr("%s (set by %s)"), tr(value), source.c_str());
+    };
     section("HDR");
     if (begin_rows("hdr")) {
-        row(m, "HDR output", When::Restart, "Off keeps SDR; Auto and On turn the game's SDR picture into HDR (Auto when the display and Windows offer it); Native is the game's own HDR picture (HDR10 only).");
-        int mode = static_cast<int>(h.mode);
-        if (combo(m, "##hm", &mode, kHdrModeNames, 4)) {
-            h.mode = static_cast<extras::HdrMode>(mode);
-            apply(host, m);
+        const bool mode_fixed = config_has("hdr", "mode");
+        row(m, "HDR output", mode_fixed ? When::Info : When::Restart, "Off keeps SDR; Auto and On turn the game's SDR picture into HDR (Auto when the display and Windows offer it); Native is the game's own HDR picture (HDR10 only).");
+        const char* mode_name = kHdrModeNames[static_cast<int>(boot.mode)];
+        if (mode_fixed) locked("mode", mode_name);
+        else {
+            int mode = static_cast<int>(h.mode);
+            if (combo(m, "##hm", &mode, kHdrModeNames, 4)) {
+                h.mode = static_cast<extras::HdrMode>(mode);
+                apply(host, m);
+            }
+            pending_note(h.mode != boot.mode, mode_name);
         }
-        pending_note(h.mode != m.boot.extras.hdr.mode, kHdrModeNames[static_cast<int>(m.boot.extras.hdr.mode)]);
-        row(m, "Signal", When::Restart, "HDR10 or scRGB; Auto picks HDR10 when the display offers it.");
-        int fmt = static_cast<int>(h.format);
-        if (combo(m, "##hf", &fmt, kHdrFormatNames, 3)) {
-            h.format = static_cast<extras::HdrFormat>(fmt);
-            apply(host, m);
+        const bool format_fixed = config_has("hdr", "format");
+        row(m, "Signal", format_fixed ? When::Info : When::Restart, "HDR10 or scRGB; Auto picks HDR10 when the display offers it.");
+        const char* format_name = kHdrFormatNames[static_cast<int>(boot.format)];
+        if (format_fixed) locked("format", format_name);
+        else {
+            int fmt = static_cast<int>(h.format);
+            if (combo(m, "##hf", &fmt, kHdrFormatNames, 3)) {
+                h.format = static_cast<extras::HdrFormat>(fmt);
+                apply(host, m);
+            }
+            pending_note(h.format != boot.format, format_name);
         }
-        pending_note(h.format != m.boot.extras.hdr.format, kHdrFormatNames[static_cast<int>(m.boot.extras.hdr.format)]);
-        row(m, "Peak brightness", When::Live, "Nits of the brightest highlights; 0 = what the display reports.");
+        row(m, "Peak brightness", When::Live, "Nits of the brightest highlights; 0 = what the display reports. "
+            "With Highlights to peak on, Game updates the highlight curve after a restart, {renderer} at once.");
         if (slider(m, "##pk", &h.peak_nits, 0, 4000, 50, h.peak_nits <= 0 ? tr("auto") : tr("%.0f nits"))) {
             if (h.peak_nits > 0 && h.peak_nits < 200) h.peak_nits = 200;
             apply(host, m);
         }
-        row(m, "Paper white", When::Live, "Nits of ordinary white; 0 = Windows' SDR content brightness (203 without it).");
+        row(m, "Paper white", When::Live, "Nits of ordinary white; 0 = Windows' SDR content brightness (203 without it). "
+            "With Highlights to peak on, Game updates the highlight curve after a restart, {renderer} at once.");
         if (slider(m, "##pw", &h.paper_white_nits, 0, 500, 10, h.paper_white_nits <= 0 ? tr("auto") : tr("%.0f nits"))) {
             if (h.paper_white_nits > 0 && h.paper_white_nits < 80) h.paper_white_nits = 80;
             apply(host, m);
         }
-        row(m, "Highlight boost", When::Live, "0 keeps the SDR look, 1 lets highlights reach the peak, 2 pushes them further.");
+        row(m, "Highlight boost", When::Live, "0 keeps the SDR look, 1 lets highlights reach the peak, 2 pushes them further. "
+            "With Highlights to peak on, Game updates the highlight curve after a restart, {renderer} at once.");
         if (slider(m, "##hb", &h.highlight_boost, 0.0, 2.0, 0.1, "%.2f")) apply(host, m);
         // [hdr] gt_tonemap, sdr_gamma: the SDR-extended HDR by moistman7 in fefw-recomp (8c190fc, 27d07ad)
-        row(m, "Highlights to peak", When::Restart, "In HDR On or Auto, let sunlight, fire and magic reach the display's peak brightness. Off limits them to menu "
+        const bool gt_fixed = config_has("hdr", "gt_tonemap");
+        row(m, "Highlights to peak", gt_fixed ? When::Info : When::Restart, "In HDR On or Auto, let sunlight, fire and magic reach the display's peak brightness. Off limits them to menu "
             "white. Shadows and mid-tones stay unchanged. Native HDR handles this itself.");
-        if (check(m, "##gt", &h.gt_tonemap)) apply(host, m);
-        pending_note(h.gt_tonemap != m.boot.extras.hdr.gt_tonemap, m.boot.extras.hdr.gt_tonemap ? "On" : "Off");
+        const char* gt_name = boot.gt_tonemap ? "On" : "Off";
+        if (gt_fixed) locked("gt_tonemap", gt_name);
+        else {
+            if (check(m, "##gt", &h.gt_tonemap)) apply(host, m);
+            pending_note(h.gt_tonemap != boot.gt_tonemap, gt_name);
+        }
         row(m, "Shadow depth", When::Live, "HDR On and Auto only. sRGB curve: dark areas look a little lifted and greyish. 2.2 (TV): dark areas as deep as a Switch shows them on a TV. Bright areas don't change.");
         {
             constexpr const char* kGammaNames[] = {"sRGB curve", "2.2 (TV)"};
@@ -1072,7 +1095,8 @@ void hdr_group(UiHost& host, Menu& m) {
             }
         }
         // [hdr] ui_nits (by moistman7 in fefw-recomp)
-        row(m, "UI brightness", When::Live, "Nits of the white of menus, text and the HUD, apart from the 3D scene; 0 = the same as paper white. Needs Highlights to peak.");
+        row(m, "UI brightness", When::Live, "Menu and HUD white in HDR On or Auto (nits). 0 uses paper white. Only Game needs Highlights to peak. "
+            "{renderer} works with it off, in its scenes and in menus after them.");
         if (slider(m, "##ui", &h.ui_nits, 0, 500, 10, h.ui_nits <= 0 ? tr("same as paper white") : tr("%.0f nits"))) {
             if (h.ui_nits > 0 && h.ui_nits < 40) h.ui_nits = 40;
             apply(host, m);
@@ -1220,7 +1244,11 @@ void live_status_group(const render_status::Snapshot& s) {
     if (s.fg_dlss && s.status) ImGui::TextDisabled(tr("Streamline status %u"), s.status);
 }
 
-void graphics_page(UiHost& host, Menu& m) {
+void graphics_page(UiHost& host, Menu& m, gfx::Overlay& ov) {
+    if (int key = ov.blocked_comparison_key())
+        ImGui::TextWrapped(tr("The comparison key is disabled. Your controls already use %s."), play::input_name({play::InKind::Key, key}).c_str());
+    if (int key = ov.blocked_mark_key())
+        ImGui::TextWrapped(tr("The mark key is disabled. Your controls already use %s."), play::input_name({play::InKind::Key, key}).c_str());
     resolution_group(m);
     const auto live = render_status::live_snapshot();
     upscaler_group(m, live);
@@ -2018,8 +2046,9 @@ std::string pending_list(Menu& m) {
         if (ini_pending(m, k)) add(k.label);
     const play::Settings& e = m.edit;
     const play::Settings& b = m.boot;
-    if (e.extras.hdr.mode != b.extras.hdr.mode) add("HDR output");
-    if (e.extras.hdr.format != b.extras.hdr.format) add("HDR signal");
+    if (e.extras.hdr.mode != b.extras.hdr.mode && !config_has("hdr", "mode")) add("HDR output");
+    if (e.extras.hdr.format != b.extras.hdr.format && !config_has("hdr", "format")) add("HDR signal");
+    if (e.extras.hdr.gt_tonemap != b.extras.hdr.gt_tonemap && !config_has("hdr", "gt_tonemap")) add("Highlights to peak");
     if (e.extras.latency.mode != b.extras.latency.mode) add("low latency");
     if (e.extras.latency.log_timings != b.extras.latency.log_timings) add("latency log");
     if (e.audio.device != b.audio.device) add("audio device");
@@ -2155,6 +2184,14 @@ void menu_ask_quit() { g_quit_asked_ms.store(now_ms(), std::memory_order_release
 
 void draw_upscaler_for_tests() { upscaler_group(menu(), render_status::live_snapshot()); }
 
+std::string pending_hdr_for_tests(const extras::HdrSettings& boot, const extras::HdrSettings& edit, bool draw) {
+    Menu state;
+    state.boot.extras.hdr = boot;
+    state.edit.extras.hdr = edit;
+    if (draw) hdr_group(*play::ui_host(), state);
+    return pending_list(state);
+}
+
 // Either menu can edit a restart-only setting before the other has opened.
 void menu_remember_start(play::UiHost& host) {
     static const bool loaded = [&host] {
@@ -2252,7 +2289,7 @@ void settings_menu(play::UiHost& host, gfx::Overlay& ov) {
                 ImGui::PushItemWidth(-FLT_MIN);
                 switch (t) {
                     case kTabDisplay: display_page(host, m, live); break;
-                    case kTabGraphics: graphics_page(host, m); break;
+                    case kTabGraphics: graphics_page(host, m, ov); break;
                     case kTabFrameRate: framerate_page(host, m, live, ov); break;
                     case kTabAudio: audio_page(host, m); break;
                     case kTabControls: controls_page(host, m, live); break;

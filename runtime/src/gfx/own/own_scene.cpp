@@ -203,9 +203,9 @@ const char* explanation(StartProblem problem) {
             if (!emitted_hooks_supplied()) return "Using Game. This program has no record of {renderer} scene hooks. Run Set up again.";
             const auto reason = emitted_hooks_reason();
             if (reason == "wrong record size") return "Using Game. The {renderer} hook record has the wrong size. Run Set up again.";
-            if (reason == "function changed") return "Using Game. Modified game code prevents verification of {renderer} scene hooks.";
+            if (reason == "function changed") return "Using Game. Modified code blocks {renderer} scene hooks. Check the Set up log, disable the conflicting patch and run Set up again.";
             if (reason == "mod site conflict") return "Using Game. A mod conflicts with a {renderer} scene hook. Check the setup log, move that mod out temporarily and run Set up again.";
-            return "Using Game. This build could not verify {renderer} scene hooks.";
+            return "Using Game. This build could not verify {renderer} scene hooks. Check the Set up log and run Set up again.";
         }
         case StartProblem::Device: return "Using Game. {renderer} could not start. Check the log for details.";
         case StartProblem::Feature: return "Using Game. This graphics card lacks a feature that {renderer} needs. The log names it.";
@@ -266,11 +266,15 @@ void cycle_view() {
 
 FrameScene* scene_of_graph(FrameScene* scene) { return std::exchange(t_graph, scene); }
 
+bool missing_objects(const Scene& scene, const Characters* people) {
+    return scene.unsupported + scene.invalid > scene.in_sun_lists || scene.clear_unsupported ||
+           (people && people->unsupported + people->invalid > people->in_shadow_lists);
+}
+
 OpenView open_view(const Scene& scene, const Characters* people, const Effects* effects) {
     const Particles* particles = effects ? effects->particles.get() : nullptr;
     const Sky* sky = effects && !effects->sky.ramp.empty() ? &effects->sky : nullptr;
-    const bool left_out = scene.unsupported + scene.invalid > scene.in_sun_lists || scene.clear_unsupported || scene.unread ||
-                          (people && people->unsupported + people->invalid > people->in_shadow_lists) || (particles && particles->left_out) || (sky && sky->partly);
+    const bool left_out = missing_objects(scene, people) || scene.unread || (particles && particles->left_out) || (sky && sky->partly);
     const bool seen = (people && !people->meshes.empty()) || !scene.crowds.empty() || !scene.sheets.empty() || !scene.spots.empty() ||
                       (particles && (!particles->emitters.empty() || !particles->marks.empty())) || (sky && shows(*sky));
     if (!seen && !left_out && !(effects && effects->sky.unread)) return OpenView::Empty;

@@ -1304,13 +1304,13 @@ NXTEST(renderer_installation_is_complete_or_off) {
         CHECK(!messages.warnings.empty() && messages.warnings.front().find(reason) != std::string::npos);
     };
     set_emitted_hooks({}, {});
-    check_refusal("empty record", "Using Game. This build could not verify {renderer} scene hooks.");
+    check_refusal("empty record", "Using Game. This build could not verify {renderer} scene hooks. Check the Set up log and run Set up again.");
     set_emitted_hooks(old, {}, "wrong record size");
     check_refusal("wrong record size", "Using Game. The {renderer} hook record has the wrong size. Run Set up again.");
     set_emitted_hooks(old, {}, "function changed");
-    check_refusal("function changed", "Using Game. Modified game code prevents verification of {renderer} scene hooks.");
+    check_refusal("function changed", "Using Game. Modified code blocks {renderer} scene hooks. Check the Set up log, disable the conflicting patch and run Set up again.");
     set_emitted_hooks(old, {}, "mod hook");
-    check_refusal("mod hook", "Using Game. This build could not verify {renderer} scene hooks.");
+    check_refusal("mod hook", "Using Game. This build could not verify {renderer} scene hooks. Check the Set up log and run Set up again.");
     set_emitted_hooks(old, {}, "mod site conflict");
     check_refusal("mod site conflict", "Using Game. A mod conflicts with a {renderer} scene hook. Check the setup log, move that mod out temporarily and run Set up again.");
     set_emitted_hooks(id, sites);
@@ -1367,7 +1367,7 @@ NXTEST(renderer_installation_is_complete_or_off) {
     res_dynres_install();
     CHECK(!res_host_scaling());
     own_scene_check();   // no lifted function behind the registered hook
-    CHECK(own::start_problem() && std::strcmp(own::start_problem(), "Using Game. This build could not verify {renderer} scene hooks.") == 0);
+    CHECK(own::start_problem() && std::strcmp(own::start_problem(), "Using Game. This build could not verify {renderer} scene hooks. Check the Set up log and run Set up again.") == 0);
     CHECK(res_host_scaling());
     modnotice::reset_for_tests();
     own_scene_remove();

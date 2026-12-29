@@ -481,6 +481,8 @@ directly rather than through `NxModApi`.
 
 - **Graphics:** a mod can set the picture controls (`nxp.render`) and save a frame (`nxp.capture`), but can't read the depth
   buffer or add its own pass.
+- **Tessera:** mods that change the game's 3D shaders or drawing may have no effect with Tessera. A DLL that hooks scene
+  drawing may make its changes after Tessera has read the scene. Choose Game and restart to see those changes.
 - **Audio:** no interface. Input: `nxp.input` lends the player's input and reads pad and keyboard, but has no mouse movement.
 - **Other modules:** hook sites work only in main. Code patches work in `sdk`, `subsdk0`..`subsdk2` and `rtld` too
   ([4](#4-code-patches-ips-and-pchtxt)), but new code files (`subsdk3`..`subsdk9`, as exlaunch plugins use) are not loaded.

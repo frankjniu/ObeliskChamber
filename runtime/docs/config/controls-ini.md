@@ -38,6 +38,8 @@ The factory keys (`games/ObeliskChamber/ObeliskChamber_game.cpp`, `kFactoryKeys`
 
 None of them is a runtime key: `F1` (the settings overlay, `[gfx] overlay_key`), `F8` (the Mods window, `[gfx] mods_key`), `F2` (`[fps] key`), `F12` (`[screenshot] key`) and `Alt+Enter` (full screen) are handled before the bindings. The keyboard prompts (`[prompts] style` `keyboard`, or `auto` after a key press) show the first key listed for a button: Enter for A, Esc for B, Tab for +. **F1 > Controls > Keyboard** lists the keys in use.
 
+While the game's on-screen keyboard is open, it takes every key with either 3D renderer. The frame counter (`F2`), screenshot (`F12`) and RenderDoc capture shortcuts do nothing until it closes.
+
 Defaults revision 1 added these keys. Before it the fefw module had no factory keys, and the `controls.ini` it wrote has empty `[bindings.*]` sections at `defaults_rev = 0`, so at the next start every key above that the file does not bind in `[bindings.all]` is added (see `[meta] defaults_rev` below), the old file is kept as `controls.ini.bak`, and the log says `controls.ini updated to defaults revision 1 (added: ...)`. A key a player bound themselves keeps their action. A file with no `[bindings.*]` section at all uses the factory keys as they are.
 
 ## Controller sticks (`controls.ini`, `[pad]`)

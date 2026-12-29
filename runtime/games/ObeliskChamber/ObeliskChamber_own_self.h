@@ -11,6 +11,13 @@ struct SelfShadows {
     struct Item { Addr model; uint8_t person; bool visible = false; };
     std::vector<Item> items;
 
+    // The view has already counted the sun and lamp lists. Losing a personal
+    // shadow or its hidden stand-in does not mean the figure is missing.
+    static void invalid_shadow(own::Characters& out) {
+        ++out.invalid;
+        ++out.in_shadow_lists;
+    }
+
     // Pass family five must be offered by the material and enabled on the
     // shape. Colour has a separate disable bit. A single hidden proxy can
     // cast for several pieces (for instance, the head under the hair).
@@ -32,7 +39,7 @@ struct SelfShadows {
         if (receive) mesh.receiver = it->person;
         Reader r;
         if ((r.get<uint32_t>(r.ptr(b.model, 616), 8 * b.index) & 4) && enabled(r, b.renderer)) mesh.person = it->person;
-        if (!r.ok) ++out.invalid;
+        if (!r.ok) invalid_shadow(out);
     }
 
     static bool shown(Reader& r, Addr bits, uint16_t index) {
@@ -48,7 +55,7 @@ struct SelfShadows {
             const auto count = r.get<uint16_t>(model, 164);
             const Addr flags = r.ptr(model, 616), shapes = r.ptr(model, 176);
             if (!r.ok || !count || count > remaining || !r.span(flags, count * 8) || !r.span(shapes, count * 112)) {
-                ++out.invalid;
+                invalid_shadow(out);
                 continue;
             }
             remaining -= count;
@@ -59,16 +66,16 @@ struct SelfShadows {
                 Reader part;
                 const Addr desc = part.ptr(shapes, 112 * i);
                 const Addr renderer = mesh_renderer(part, model, i);
-                if (!part.ok || !renderer) { ++out.invalid; continue; }
+                if (!part.ok || !renderer) { invalid_shadow(out); continue; }
                 if (!enabled(part, renderer) ||
                     !shown(part, part.ptr(model, 152), part.get<uint16_t>(desc, 82)) ||
                     !shown(part, part.ptr(model, 144), part.get<uint16_t>(desc, 84))) {
-                    if (!part.ok) ++out.invalid;
+                    if (!part.ok) invalid_shadow(out);
                     continue;
                 }
                 // The hidden shapes seen so far supply one level.
                 if (part.get<uint8_t>(desc, 91) != 1) ++out.multiple_levels;
-                if (!part.ok || !add_shape(part, BendingMesh{model, renderer, i, 0})) { ++out.invalid; continue; }
+                if (!part.ok || !add_shape(part, BendingMesh{model, renderer, i, 0})) { invalid_shadow(out); continue; }
                 auto& m = out.meshes.back();
                 m.person = item.person;
                 m.fine_only = true;
@@ -113,11 +120,11 @@ struct SelfShadows {
         Reader r;
         const Addr first = r.ptr(module, 8), end = r.ptr(module, 16);
         if (!r.ok || end < first || (end - first) % 160 || (end - first) / 160 > 16) {
-            ++out.invalid;
+            invalid_shadow(out);
             return;
         }
         for (Addr at = first; at < end; at += 160) {
-            if (!add(module, at)) ++out.invalid;
+            if (!add(module, at)) invalid_shadow(out);
         }
         std::sort(items.begin(), items.end(), [](auto a, auto b) { return a.model < b.model; });
     }

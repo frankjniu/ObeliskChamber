@@ -185,6 +185,7 @@ struct Steady {
 } g_steady;
 uint64_t g_present = ~0ull;                 // the presents counted when our picture was last tried
 uint64_t g_ours_at = ~0ull, g_theirs_at = ~0ull;   // and when a scene last had our picture, and the game's
+bool g_missing = false;                     // visible objects missing from the picture we just placed
 bool g_whole = false;                       // ours was not a split view
 uint64_t g_new_at = 0;                      // own_new_picture_at
 struct { const Texture* texture; uint32_t level, layer; } g_ours_in = {};   // what our picture went into last. Only compared
@@ -771,12 +772,12 @@ bool own_late(own::GraphFrame& graph) {
 
 void own_theirs() { lose(); }
 
-render_status::Scene scene_status(own::Shown shown, own::View view, const char* problem, bool whole) {
+render_status::Scene scene_status(own::Shown shown, own::View view, const char* problem, bool whole, bool missing) {
     using own::Shown;
     using render_status::Picture;
     // The view may have changed after drawing. A picture already placed wins over the new selection.
     switch (shown) {
-        case Shown::Ours: return {whole ? Picture::Native : Picture::Split};
+        case Shown::Ours: return {whole ? Picture::Native : Picture::Split, missing ? "Some objects in this scene could not be drawn by {renderer}." : ""};
         case Shown::Kept:
         case Shown::StoodIn:
         case Shown::Again:
@@ -812,7 +813,7 @@ render_status::Scene scene_status(own::Shown shown, own::View view, const char* 
 render_status::Scene own_status(uint32_t frame) {
     if (own::view() == own::View::Game && g_start.state.load(std::memory_order_acquire) == Start::Ready) g_own.collect_finished();
     const auto shown = own::shown_in(frame);
-    auto s = scene_status(shown, own::view(), own::start_problem(), g_whole);
+    auto s = scene_status(shown, own::view(), own::start_problem(), g_whole, g_missing);
     s.detail = own::shown_name(shown);
     if (shown == own::Shown::Ours) {
         const auto render = g_own.render_size();
@@ -1253,6 +1254,7 @@ bool own_place(Frame& f, own::GraphFrame& graph, const own::FrameScene* scene, f
     g_ours_at = graph.ours_at = present;
     g_ours_in = {t, graph.level, graph.layer};
     g_whole = to.width == e.width;
+    g_missing = fresh && own::missing_objects(*scene->world, scene->characters.get());
     const bool fed = fresh && own_alone() && feed_framegen(f);
     g_counts.fed += fed;
     if (!fed && extras::framegen_requested()) {   // our last picture once more, black, half of each, or ours without a motion of its own

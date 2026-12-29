@@ -167,9 +167,9 @@ Texture filtering (anisotropic filtering) is `[display] anisotropy` in `controls
 | `[dlss] frame_gen` (`ObeliskChamber.ini`) | `0` | Frame generation: `dlss` (RTX 40+) or `fsr3` | You have a 120 Hz+ display and the files |
 | `[hdr] mode` | `auto` | `off`; `auto` (the game's SDR picture made into HDR when Windows has HDR on); `on`; `native`, the game's own HDR picture as on a Switch 2 with an HDR TV | You have an HDR display: `native`. The game's own Brightness options then work |
 | `[hdr] peak_nits` / `paper_white_nits` | `0` / `0` | `0` takes your display's peak and Windows' SDR brightness | Your display reports wrong levels. With `native` the game may need a restart to see a change |
-| `[hdr] gt_tonemap` | `0` | `1`: the game's own tone curve, its highlights rolled off up to your display's peak instead of stopping at paper white. Only with `mode = on` or `auto` | Highlights look flat or clipped in `on`/`auto` |
+| `[hdr] gt_tonemap` | `0` | `1`: the game's own tone curve, its highlights rolled off up to your display's peak instead of stopping at paper white. Applies at the next start. Only with `mode = on` or `auto` | Highlights look flat or clipped in `on`/`auto` |
 | `[hdr] sdr_gamma` | `srgb` | `2.2`: the SDR range on a 2.2 power curve (deeper shadows, like a Switch on a TV) instead of sRGB. Only with `mode = on` or `auto` | Dark scenes look washed out in `on`/`auto` |
-| `[hdr] ui_nits` | `0` | Menu, text and HUD brightness in nits (40 to 500), including full-screen menus after a Tessera scene. `0` keeps them at paper white. Only with `mode = on` or `auto` | Menus are too bright or too dim in `on`/`auto` |
+| `[hdr] ui_nits` | `0` | Menu, text and HUD brightness in nits (40 to 500), including full-screen menus after a Tessera scene. `0` keeps them at paper white. Game needs `gt_tonemap = 1`. Only with `mode = on` or `auto` | Menus are too bright or too dim in `on`/`auto` |
 | `[hdr] gamut_expand` | `0` | 0 to 1: strongly saturated colours reach past the game's own colour range on a wide-colour HDR display; greys and skin stay. Only with `mode = on` or `auto`. F1 > Graphics > HDR > Wider colour. By moistman7 in fefw-recomp | You want more vivid reds, greens and blues in HDR |
 | `[picture] exposure` | `0` | Brightness of the whole picture in camera stops (-2 to 2); bright parts roll off to white (SDR) or your peak (HDR) instead of clipping. SDR, `on`/`auto` and `native` alike, menus included. F1 > Graphics > Picture | The game looks too dark or too bright overall |
 | `[picture] shadows` / `highlights` | `0` / `0` | -1 to 1: up to a stop darker or brighter for the dark tones (black stays black) or the bright tones; mid-tones stay | Shadows are crushed or murky, or bright areas are too harsh or too dull |
@@ -220,8 +220,12 @@ Measured on an RTX 3090 Ti at 4K DLAA: the lighting pass went from about 1.85 ms
 experimental box on the Set up page; it is now made for every player (existing installs get it the next time Set up runs, in a few
 seconds; nothing else is rebuilt). It has been measured on NVIDIA only, so by default the game uses it on NVIDIA GPUs only; on AMD and Intel
 it should give the same picture, but the speed gain is not measured (`[nvn] edited_shaders = true` in `ObeliskChamber.ini` uses it on
-any GPU). The edited shader is written to `shader_cache/edited` beside the translated ones, which stay as they are. To go back to the
-translated shader (to compare, or if lighting looks wrong), set `[nvn] edited_shaders = false`. Linux: the step needs native
+any GPU). The edited shader is written to `shader_cache/edited` beside the translated ones, which stay as they are.
+
+This edit only affects **Game**. If the lighting looks wrong with Tessera enabled, press **F7** to compare the two renderers.
+To try Game's original translated shader, set `[nvn] edited_shaders = false` and restart.
+
+Linux: the step needs native
 `spirv-cross` and `glslang` on the PATH; without them it does nothing.
 If the edit does nothing, the Set up log says why: the tool leaves alone a
 shader it was not written for (another game version, or `[setup] intel_shaders`).

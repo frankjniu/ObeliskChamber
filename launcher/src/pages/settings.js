@@ -28,7 +28,7 @@ const SECTIONS = [
         options: [['console', 'settings.glow.wide'], ['picture', 'settings.glow.narrow']], hint: 'settings.glow.hint' },
       // Low / Handheld / Medium / High / Ultra: render scale, shadow map size, quality and the four detail keys together (PRESETS below). Not a key of its
       // own: it shows the preset those seven hold, Custom when they hold anything else, as the F1 menu and Recomp Options do (games/ObeliskChamber/ObeliskChamber_presets.h).
-      { id: 'preset', type: 'preset', label: 'settings.preset.label', hint: 'settings.preset.hint' },
+      { id: 'preset', type: 'preset', label: 'settings.preset.label', hint: 'settings.preset.hint', note: 'preset' },
       // grouped by shape ('--' starts a group): an ultrawide monitor needs a 21:9 or 32:9 size here, not a wide window
       { id: 'output', type: 'select', label: 'settings.output.label', sec: 'fefw', key: 'output', def: 'console', note: 'output',
         options: [['screen', 'settings.output.screen'], ['--', 'settings.output.group169'], ['720p', '1280 x 720'], ['1080p', '1920 x 1080'], ['1440p', '2560 x 1440'], ['2160p', '3840 x 2160 (4K)'],
@@ -344,8 +344,8 @@ export async function render(el, ctx) {
     if (f.id === 'reflections' && roomOnly()) return t('settings.reflections.native');
     return '';
   };
-  // Keep edits to Game's reflections even if Native was selected before saving.
-  const dirtyFields = () => all.filter((f) => f.type !== 'preset' && !data.scene_env?.[f.id] && (f.id === 'reflections' || !blocked(f))
+  // Switching renderers can disable Glow or Reflections after an edit. Only an environment override prevents saving it.
+  const dirtyFields = () => all.filter((f) => f.type !== 'preset' && !data.scene_env?.[f.id]
     && JSON.stringify(model[f.id]) !== orig[f.id]);
   const monitor = monitorSize();
 
@@ -402,6 +402,7 @@ export async function render(el, ctx) {
 
   // A line under a field that says what the chosen values mean together (warn: shown as a warning).
   const NOTES = {
+    preset: () => (data.scene_env?.render ?? data.game['fefw.render']) ? { text: t('settings.preset.fixed') } : null,
     output: () => {
       const v = String(model.output).trim().toLowerCase();
       if (v === 'window') return { text: t('settings.note.window') };

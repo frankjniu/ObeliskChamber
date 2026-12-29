@@ -15,6 +15,7 @@
 #include "nxrt/gfx.h"
 #include "nxrt/input.h"
 
+namespace nxrt::play { struct Settings; }
 namespace nxrt::gfx {
 
 // Background shader work (S24). The threads that compile pipeline parts publish how many jobs are waiting or running; while there are some
@@ -48,6 +49,10 @@ public:
     int mods_scancode() const;               // SDL scancode of the Mods window's key ([gfx] mods_key), SDL_SCANCODE_UNKNOWN = none
     int capture_scancode() const;            // SDL scancode of RenderDoc's capture key ([gfx] renderdoc_key), SDL_SCANCODE_UNKNOWN = none
     void set_toggle_scancode(int sc);
+    // Check the two renderer shortcuts at startup and after edits. F1 shows the conflicting scancode (zero if none).
+    void set_player_keys(const play::Settings& settings);
+    int blocked_comparison_key() const;
+    int blocked_mark_key() const;
     // The on-screen keyboard (the software keyboard applet's question, services_api.h swkbdui): drawn over the game whenever a question is
     // open, menu or not (the menu is not drawn meanwhile). While it is up it takes the keyboard, the mouse and the pad (handle_event returns
     // true for them). Physical keys type into it (needs SDL text input: platform::set_text_input), Enter answers, Escape cancels; the mouse

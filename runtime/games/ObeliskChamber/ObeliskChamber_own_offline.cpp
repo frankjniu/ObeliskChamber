@@ -45,6 +45,7 @@
 #include "ObeliskChamber_own_pushes.h"
 #include "ObeliskChamber_own_reader.h"
 #include "ObeliskChamber_own_steps.h"
+#include "ObeliskChamber_own_surfaces.h"
 #include "ObeliskChamber_own_ticket.h"
 #include "ObeliskChamber_own_where.h"
 #include "extras/taau.h"
@@ -614,6 +615,7 @@ static int run(int argc, char** argv) {
     nxrt_register_game_ObeliskChamber_core();                      // the console: how its textures are laid out
     own::configure();
     games::ObeliskChamber::detail_corners = config_get_bool("fefw", "ambient_occlusion", true);
+    games::ObeliskChamber::detail_water_limit = games::ObeliskChamber::own_read::surfaces::water_limit(config_get_str("fefw", "reflections", "full"));
     std::string err;
     snapshot::Registers regs;
     if (!snapshot::map(argv[1], &regs, &err)) { std::fprintf(stderr, "%s: %s\n", argv[1], err.c_str()); return 1; }

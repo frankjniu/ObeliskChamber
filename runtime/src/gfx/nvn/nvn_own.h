@@ -96,7 +96,7 @@ void own_theirs();
 void own_repeated(const own::GraphFrame& graph, const Texture* target, uint32_t level, uint32_t layer);
 // Our picture is all there is of a scene in the present that is being made: only then do its depth and motion fit what is shown.
 bool own_alone();
-render_status::Scene scene_status(own::Shown shown, own::View view, const char* problem, bool whole);
+render_status::Scene scene_status(own::Shown shown, own::View view, const char* problem, bool whole, bool missing = false);
 // The last present with a new picture of ours, whole and alone (0: none yet), also while the window is minimised. Not one of ours that was up before, nor
 // one that the game drew over, that was thrown away or that came late. Render thread.
 void own_presented_new(uint64_t present);

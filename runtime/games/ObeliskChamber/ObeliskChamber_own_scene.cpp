@@ -899,8 +899,7 @@ bool read_scene(Addr task, Addr inputs, const own::PlantPushes& pushes, own::Sce
     s->draws.reserve(last_draws.load(std::memory_order_relaxed) + 64);
     s->instances.reserve(last_instances.load(std::memory_order_relaxed) + 256);
     if (own_addresses().draws_water_reflections() && own::part_enabled("surfaces")) {
-        static const auto limit = surfaces::water_limit(config_get_str("fefw", "reflections", "full"));
-        surfaces::read_water(task, inputs, s->surfaces.reflection, limit, own_shot());
+        surfaces::read_water(task, inputs, s->surfaces.reflection, detail_water_limit, own_shot());
     }
     read_layers(layer, *s);
     if (!read_list(list, layer, *s, characters) || reading.row_lost) return false;
