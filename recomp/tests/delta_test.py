@@ -66,8 +66,8 @@ def made_up_code(rnd):
             jump('tail' if x < .75 else 'cold')
         for k, word in enumerate(w):
             struct.pack_into('<I', mem, start + 4 * k, word)
-        pc = start + 4 * len(w)
-        funcs.append((start, pc))
+        funcs.append((start, start + 4 * len(w)))
+        pc = start + 4 * len(w) + rnd.choice([0, 0, 4, 12])   # padding: zero words
 
     def branch_if(at, to):
         return (0x54000000 if rnd.random() < .5 else 0xb4000000) | (((to - at) >> 2) & 0x7FFFF) << 5      # b.eq / cbz x0
@@ -81,6 +81,7 @@ def made_up_code(rnd):
 
 def image(mem, listed):
     img = Image('main', BASE, bytes(mem), (0, len(mem)))
+    img.mod0 = struct.unpack_from('<I', mem, 4)[0]            # (one_game) the game's main has it in the read-only data
     img.segments = [(0, len(mem), 5), (SIZE, 0x1000, 4)]
     img.symtab_is_dynamic, img.abs_is_addr = False, True
     img.symbols = lambda: [('fn_%d' % i, 2, 1, 1, BASE + a, b - a) for i, (a, b) in enumerate(listed)]
@@ -128,7 +129,7 @@ def one_mod(rnd, mem, funcs, listed, tmp, base_texts, base_files, facts):
     mem, plain, words = bytearray(mem), [], []
     for _ in range(rnd.choice([0, 1, 4])):
         a, b = rnd.choice(funcs)
-        p = rnd.randrange(a, b, 4)
+        p = rnd.choice([rnd.randrange(a, b, 4), b - 4])       # a function's last instruction: it may run on into what follows
         t, u = rnd.choice(funcs)
         w = rnd.choice([NOP, RET, bl(BASE + p, BASE + t), branch(BASE + p, BASE + t), branch(BASE + p, BASE + rnd.randrange(t, u, 4)), 0x8b130000])
         struct.pack_into('<I', mem, p, w)
@@ -142,6 +143,10 @@ def one_mod(rnd, mem, funcs, listed, tmp, base_texts, base_files, facts):
         struct.pack_into('<I', mem, p, bl(BASE + p, BASE + cave))
         plain += [(p, p + 4), (cave, cave + 12)]
         words.append('%x: a call of code at %x' % (p, cave))
+        if rnd.random() < .5:                                # reached by a branch and back behind it, instead
+            struct.pack_into('<I', mem, p, branch(BASE + p, BASE + cave))
+            struct.pack_into('<I', mem, cave + 8, branch(BASE + cave + 8, BASE + p + 4))
+            words.append('(a branch, and back)')
     lines = [program.MOD_SITES_MARK]
     for _ in range(rnd.choice([0, 1, 3]) if plain else rnd.choice([1, 3])):
         a, b = rnd.choice(funcs)
@@ -166,9 +171,12 @@ def one_mod(rnd, mem, funcs, listed, tmp, base_texts, base_files, facts):
     want, have = lifted(full)[0], lifted(part)[0]
     assert {a for k, a in have if k == 'f'} == set(r['functions']), what
     # An entry nothing branches to any more: the full lift has it in the function before it; the delta keeps it, and the function before it
-    # runs on into it.
+    # runs on into it. Cut there, a branch that stays inside the full lift's function may leave the delta's: its target is one more entry.
     entries = {a for k, a in want if k == 'f'}
     gone = sorted({a for k, a in base_texts if k == 'f'} - entries)
+    more = {a for k, a in have if k == 'f'} - entries - set(gone)
+    assert gone or not more, '%s: only the delta has f_%x' % (what, min(more))
+    gone = sorted(more | set(gone))
     order = sorted(entries)
 
     def cut(a):
@@ -176,9 +184,12 @@ def one_mod(rnd, mem, funcs, listed, tmp, base_texts, base_files, facts):
         return any(a < g and (i == len(order) or g < order[i]) for g in gone)
     for key, text in have.items():
         assert key not in want or want[key] == text or cut(key[1]), '%s: %s_%x differs from the full lift' % ((what,) + key)
+    used = {a for t in want.values() for a in re.findall(r'\bfi_([0-9a-f]+)\(c\)', t)}
     for key, text in want.items():
         if text != base_texts.get(key) and key not in have:
-            assert cut(key[1]), '%s: %s_%x is missing' % ((what,) + key)
+            # (a copy of a function only the mod made an entry, for a listed caller that does not call it, is never used)
+            unused = key[0] == 'fi' and ('f', key[1]) not in base_texts and '%x' % key[1] not in used
+            assert cut(key[1]) or unused, '%s: %s_%x is missing' % ((what,) + key)
     for a, n in base_files.items():                          # what the host compiler may have inlined old code into
         if a not in r['functions']:
             stale = {c for c in called(base_texts['f', a]) if c in r['functions'] and base_files.get(c) == n}
@@ -199,6 +210,8 @@ def refuses(why, *args):
 def one_game(seed):
     rnd = random.Random(seed)
     mem, funcs, listed = made_up_code(rnd)
+    if seed % 4 > 1:
+        struct.pack_into('<I', mem, 4, SIZE)
     words = rnd.sample(range(funcs[0][0], funcs[-1][1], 4), 12) if seed % 2 else ()      # landing pads, and functions that catch
     pads = sorted(BASE + a for a in words)
     catch = {BASE + a for a, b in listed if rnd.random() < .5 and any(a <= x < b for x in words)}

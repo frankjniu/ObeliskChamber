@@ -131,6 +131,7 @@ When a change takes effect:
   case comes before lower case (`A` before `a`). Players can control the order with prefixes such as `01-`, `02-`. The
   launcher's Mods page shows clashes and can reorder mods for the player, which renames the folders to `NN-name`.
 - **Code patches:** applied in name order ignoring case, and where two mods write the same bytes the later one wins.
+  For example, with the default settings, `Z` wins over `a` for an ordinary data file and for overlapping patch bytes.
 - **DLLs:** loaded in name order ignoring case. Several DLLs in one mod load in file-name order.
 
 ## 3. Data mods (RomFS)
@@ -222,22 +223,35 @@ Patches go in `exefs/`, as for an emulator.
   pointer you edited); an `ADR`, or an `ADRP` followed within 8 instructions by an `ADD` of the same register, that makes its
   address; or an `LDR` of an 8-byte literal holding its address or its offset in main (`ldr x16, =target` then `br x16`). For the
   last two the address must start your code or follow a `ret`, `br` or `b`. Code reached only another way (an `ADRP` + `LDR`, an
-  address computed at run time) is not compiled, and calling it stops the game with "indirect call to an address that is not a known
-  function". The padding after read-only data is for data only: code there is never compiled.
+  address computed at run time) may run in the interpreter instead. Check the game log for [interp].
 
 As on Eden, bytes a patch writes below offset `0x100` are not written; past the end of main (its data and zeroed memory, to
 the page) a pchtxt record is skipped or cut, and an `.ips` file with a record that reaches past it is not applied. Set up and
 the game's log note each case. Malformed lines (a title line in a block, odd-length hex) are passed over or refused rather than
 written as Eden would.
 
-A mod is **left out whole**, with a note in Set up's output and the game's log, when one of its patches:
-- touches an instruction Obelisk Chamber hooks (any site in `recomp/games/fefw/builds/<build ID>/main.sites` for the game's build, or one another mod adds),
-- writes inside a code file but outside its code, read-only data, data or cave padding (for example into its zeroed memory),
+A patch can replace a hook marked `# tessera-only` in `recomp/games/fefw/builds/<build ID>/main.sites`.
+Set up applies the patch and the game uses the Game renderer. Changing other code in the same functions also
+stops Tessera. To use Tessera again, disable the patch and run Set up. A required hook or a mod hook at the
+same instruction still takes priority.
+
+Set up **leaves out the folder's patches across all modules** when one of them
+- touches an instruction reserved by a required hook or a mod hook,
+- writes outside the allowed segments, padding or supported `.bss` range,
 - writes cave padding another mod already wrote,
 - or can't be read or parsed.
 
-A mod with patches for several files (`main` and `sdk`, say) is left out of all of them when one is left out. The other mods
-still apply. The game's log says at each start which mods' patches are in the build.
+Set up accepts up to 16 MiB of expanded patch data per mod across all modules. Overlapping writes count
+each time. A whole module's declared image, including zeroed memory, must fit the runtime's 1 GiB limit.
+
+A folder's data files, DLLs and hook requests are separate. They may still load when its patches are left out.
+To test without that mod, switch off both parts and run **Set up** again. If its hooks still conflict, move the
+folder outside the mods folder and run **Set up** again.
+
+The Mods page shows the results for patches and hook sites separately. A patch for a different build ID or a
+pchtxt with no enabled writes can leave the game unchanged. Check the module's build ID, enabled blocks and
+`patch_rules`. Set up checks these files even when there is nothing to compile. If a file is incomplete or
+locked, replace it or restore access before trying again.
 
 Functions your patch touches are translated in a simpler way that doesn't assume the usual calling convention, so hand-written
 patch code behaves as on an emulator.
@@ -381,7 +395,11 @@ other places adds its own sites.
 - A midhook can also run the rest of the function itself with `call_guest(c, <site address>, ...)` and then return nonzero, to do
   work after it. Pass `c->x[0..7]` as the arguments. Because `call_guest` runs the call on a lower stack and restores every
   register afterwards, this only works where the rest of the function does not use its stack frame and only its `x0` result
-  matters. Read [the flags rule](#the-flags-rule) too.
+  matters. Read [the flags rule](#the-flags-rule) too. In a loop, such a hook runs on the first pass only: the copy that runs the rest
+  does not call the hook at its own address again (only a loop that goes back to the function's first instruction does, and the hook then
+  runs inside itself).
+- An import stub (the small piece of code in main that jumps to a function of the SDK or another module) can't be hooked: a hook there
+  never runs. Hook the function in main that calls it.
 - Several hooks can share a site and run in registration order. For midhooks and entry hooks, the first one that returns
   nonzero ends the chain.
 - A site costs a call every time that instruction runs, even with nothing attached. Avoid sites in very hot loops.

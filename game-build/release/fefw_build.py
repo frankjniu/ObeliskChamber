@@ -47,6 +47,7 @@ import os
 import re
 from functools import lru_cache
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -67,7 +68,7 @@ ZIG_TARGET = 'x86_64-linux-gnu.2.31' if LINUX_TARGET else 'x86_64-windows-gnu'
 EXE = 'ObeliskChamber' if LINUX_TARGET else 'ObeliskChamber.exe'    # the file name of the game's executable
 # FEFW_ZIG: a zig other than the bundled one (development on a machine with a system Zig)
 ZIG = os.environ.get('FEFW_ZIG') or os.path.join(HERE, 'zig', 'zig.exe' if WINDOWS else 'zig')
-FORMAT = 2          # bump when the build layout or the stamp changes: older builds (partial or done) are then started over
+FORMAT = 3          # bump when the build layout or the stamp changes: older builds (partial or done) are then started over
 # the lifter as game-build/scripts/make-release.ps1 ships it: paths under RECOMP, the same in the zip (tools/build/recomp/...)
 # and in the repo (recomp/...)
 # builds/: each supported build's hook sites and hot lists (recomp/games/fefw/config.py BUILDS)
@@ -75,7 +76,7 @@ LIFTER = ['nxrecomp', 'include/nxrecomp', 'games/fefw/CMakeLists.txt', 'games/fe
 
 
 FIRST_BUILD = 'DB93B0125F4850601D61C3EDDE012F8EB2ECFE77'   # update 131072: its build keeps the folders it always had (build_paths)
-RENDERER_RECORD_VERSION = 1  # bump when the builder changes how records are generated or linked
+RENDERER_RECORD_VERSION = 2  # bump when the builder changes how records are generated or linked
 HOOK_CHECK = Path(HERE) / 'check_renderer_hooks.py'
 if not HOOK_CHECK.is_file():   # source checkout
     HOOK_CHECK = Path(HERE).parent / 'scripts' / HOOK_CHECK.name
@@ -466,7 +467,7 @@ def pick_variant(want):
                   "an AMD FX of 2011 or newer)." % ', '.join(f.replace('cx16', 'CMPXCHG16B').replace('sse4_2', 'SSE4.2').upper() for f in missing))
 
 
-def check(game, variant, want_bid=None):
+def check(game, variant, want_bid=None, report=None):
     """Whether ObeliskChamber.exe and <game>/build/done.json were built with this package's tools for this processor: (current, reason)."""
     if not os.path.isfile(os.path.join(game, EXE)):
         return False, '%s is not built yet' % EXE
@@ -474,7 +475,7 @@ def check(game, variant, want_bid=None):
     if not isinstance(done, dict):
         return False, '%s has no finished build record' % EXE
     if done.get('format') != FORMAT or not isinstance(done.get('tools'), dict):
-        return False, '%s was built by an older release' % EXE
+        return False, 'The port was updated. Run Set up again.'
     try:
         load_tune(game, quiet=True)
         bid = done.get('main_build_id') or ''
@@ -486,19 +487,20 @@ def check(game, variant, want_bid=None):
             return False, 'the game files are %s, %s is built for %s' % (e['version'] if e else 'another version', EXE,
                                                                         hash_build(bid)['version'])
         rules_by_mod = {}
-        found, left_out, _ = collect_exefs_patches(game, bid, None, rules_by_mod)
+        inputs = ModInputs(game, bid)
+        notes, sites_left = [], {}
+        found, left_out, unused = collect_exefs_patches(game, bid, notes, rules_by_mod, inputs)
         main_patches = found  # other modules have their own offsets, and whole-file stamps contain hashes
-        mod_sites = collect_mod_sites(game, bid, code_range(os.path.join(game, 'exefs', 'main')))     # the main of the last Set up
+        mod_sites = collect_mod_sites(game, bid, code_range(os.path.join(game, 'exefs', 'main'), True), sites_left, inputs)     # the main of the last Set up
         mod_sites = sites_for_patches(mod_sites, main_patches, rules_by_mod)
-        if module_patches(game):         # as main() adds them; the build IDs come from the NSOs the last Set up put in <game>/exefs
-            for mname, (mp, mleft, mrules) in collect_module_patches(game, os.path.join(game, 'exefs')).items():
-                found = found + mp
-                left_out = dict(left_out, **{'%s (%s)' % (n, mname): why for n, why in mleft.items()})
-                rules_by_mod.update(mrules)
+        for mname, (mp, mleft, mrules) in collect_module_patches(game, os.path.join(game, 'exefs'), notes, inputs).items():
+            found = found + module_stamp_rows(mname, mp)
+            left_out = dict(left_out, **{'%s (%s)' % (n, mname): why for n, why in mleft.items()})
+            rules_by_mod.update(mrules)
         if layered_exefs(game):          # as main(): the whole files themselves are stamped
-            found = found + layered_stamp(layered_picks(game, rules_by_mod), module_patches(game))
+            found = found + layered_stamp(layered_picks(game, rules_by_mod, inputs), module_patches(game))
         patch_stamp = exefs_patch_stamp(found, left_out, rules_by_mod, bss_patches(game), cross_file_jumps_on(game))
-        sites_stamp = mod_sites_stamp(mod_sites)
+        sites_stamp = mod_sites_stamp(mod_sites, bool(done.get('dropped_sites')))
     except Fail as e:
         return False, str(e)
     want = tool_stamp(variant, patch_stamp, sites_stamp)
@@ -506,7 +508,7 @@ def check(game, variant, want_bid=None):
     here = {addr for _, _, addr in mod_sites}
     freed = [a for a in done.get('patch_blockers') or () if a not in here]     # a hook that kept a mod's patch out is gone
     # A mod that prevented renderer verification needs a fresh check when its sites disappear.
-    if (changed == ['mod_sites'] and not freed
+    if (changed == ['mod_sites'] and not freed and not done.get('dropped_sites')
             and (not checks_renderer() or done.get('renderer') in ('verified', 'function changed', 'missing hook'))
             and mod_sites_lifted(game, mod_sites, bid, main_patches)):
         changed = []                     # mods only took sites away: the build still has every site the installed mods need
@@ -532,6 +534,10 @@ def check(game, variant, want_bid=None):
     # translation is only resumed, as when the stamp was deleted at that point before the per-version records, so the exe stays
     if isinstance(shaders, dict) and 'translator_version' in shaders and shaders['translator_version'] != SHADER_TRANSLATOR_VERSION:
         return False, 'this release changes the shader translator (shaders are translated again)'
+    sites_left.update(done.get('dropped_sites') or {})
+    results = mod_results(game, bid, inputs, done.get('patch_results', {}), notes, unused, mod_sites, sites_left)
+    if report is not None:
+        report.update(results)
     return True, '%s matches this release' % EXE
 
 
@@ -667,7 +673,18 @@ PROGRAM_ID = 0x04007EF01F8AE000
 NSO_HEADER = 0x100              # IPS offsets (and pchtxt addresses with @flag offset_shift 0x100) count from the NSO header
 
 
-def find_mod_dirs(root, include_off=False):
+def is_mod_dir(path):
+    try:
+        return stat.S_ISDIR(os.stat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def mod_off_by_name(name):
+    return any(p.startswith(('-', '_')) for p in name.split('/'))
+
+
+def find_mod_dirs(root, include_off=False, errors=None):
     """The mods as the runtime finds them (runtime/src/services/common.cpp find_mods): a folder below mods/ that has romfs/,
     romfslite/, romfs_ext/ or exefs/ is a mod; names starting with -, _ or . are off (with include_off, those starting with - or _ are found too); a
     16-digit hex folder that is another title's program ID is skipped. Returns [(name, path)] sorted by name, so the mod whose
@@ -678,25 +695,31 @@ def find_mod_dirs(root, include_off=False):
     parts = ('romfs', 'romfslite', 'romfs_ext', 'exefs') if ext_on else ('romfs', 'exefs')
 
     def walk(d, name, depth):
-        if depth > 0 and any(os.path.isdir(os.path.join(d, k)) for k in parts):
+        if depth > 0 and any(is_mod_dir(os.path.join(d, k)) for k in parts):
             out.append((name, d))
             return
         if depth >= 4:
             return
-        try:
-            subs = sorted(os.listdir(d))
-        except OSError:
-            return
+        subs = sorted(os.listdir(d))
         for sub in subs:
             p = os.path.join(d, sub)
-            if not os.path.isdir(p) or not sub or sub[0] in ('.' if include_off else '-_.'):
+            if not sub or sub[0] in ('.' if include_off else '-_.'):
                 continue
             if len(sub) == 16 and all(c in '0123456789abcdefABCDEF' for c in sub) and int(sub, 16) != PROGRAM_ID:
                 continue
-            walk(p, sub if not name else name + '/' + sub, depth + 1)
+            child = sub if not name else name + '/' + sub
+            try:
+                if is_mod_dir(p):
+                    walk(p, child, depth + 1)
+            except OSError as e:
+                if errors is not None and not mod_off_by_name(child):
+                    errors[child] = 'cannot read %s: %s' % (p, e)
 
-    if os.path.isdir(root):
-        walk(root, '', 0)
+    try:
+        if is_mod_dir(root):
+            walk(root, '', 0)
+    except OSError as e:
+        raise Fail('Cannot list the mods in %s: %s' % (root, e))
     if exefs_order(os.path.dirname(os.path.abspath(root))) == 'case_sensitive':
         return sorted(out, key=lambda t: mod_sort_key(t[0]))     # name bytes (str order is code-point order, the UTF-8 byte order), as on Eden
     return sorted(out, key=lambda t: mod_sort_key(t[0].lower()))
@@ -815,10 +838,9 @@ def patch_rules(game):
 MOD_RULES = {'emulator': 'emulator', 'recomp': 'recomp'}
 
 
-def mod_ini_value(d, key):
-    """The value of `key` in the mod's mod.ini (lower case, comments after # or ; dropped), or None when the file or line is missing.
-    The last such line counts."""
-    out = None
+def read_mod_ini(d):
+    """Last value for each key. Only an absent file means defaults."""
+    out = {}
     try:
         with open(os.path.join(d, 'mod.ini'), encoding='utf-8-sig', errors='replace') as f:
             for line in f:
@@ -826,11 +848,14 @@ def mod_ini_value(d, key):
                 if '=' not in line:
                     continue
                 k, v = (x.strip().lower() for x in line.split('=', 1))
-                if k == key:
-                    out = v[1:-1].strip() if len(v) >= 2 and v[0] == v[-1] and v[0] in '"\'' else v
-    except OSError:
+                out[''.join(k.split())] = v[1:-1].strip() if len(v) >= 2 and v[0] == v[-1] and v[0] in '"\'' else v
+    except FileNotFoundError:
         pass
     return out
+
+
+def mod_ini_value(d, key):
+    return (d if isinstance(d, dict) else read_mod_ini(d)).get(key)
 
 
 def mod_patch_rules(d, default):
@@ -854,7 +879,17 @@ def bid_matches(text, build_id):
     return full.startswith(t) and set(full[len(t):]) <= {'0'}
 
 
-def parse_ips(data, where):
+MAX_PATCH_BYTES = 16 << 20  # per mod, including overlaps and writes to other modules
+MAX_IMAGE_BYTES = 1 << 30   # the runtime's LoadOptions.max_image_size
+
+
+def patch_size(where, size):
+    if size > MAX_PATCH_BYTES:
+        raise Fail('%s exceeds the limit of %d expanded patch bytes per mod' % (where, MAX_PATCH_BYTES))
+    return size
+
+
+def parse_ips(data, where, used=0):
     """IPS (PATCH ... EOF, 3-byte offsets) or IPS32 (IPS32 ... EEOF, 4-byte offsets); RLE records too. -> [(file offset, bytes)]."""
     if data[:5] == b'IPS32':
         osz, end, p = 4, b'EEOF', 5
@@ -875,11 +910,13 @@ def parse_ips(data, where):
             if p + 3 > len(data):
                 raise Fail('%s: an RLE record is cut short' % where)
             count = int.from_bytes(data[p:p + 2], 'big')
+            used = patch_size(where, used + count)
             out.append((off, RleBytes(bytes([data[p + 2]]) * count)))
             p += 3
         else:
             if p + size > len(data):
                 raise Fail('%s: a record at 0x%x is cut short' % (where, off))
+            used = patch_size(where, used + size)
             out.append((off, bytes(data[p:p + size])))
             p += size
 
@@ -975,7 +1012,7 @@ def c_strtoll(text):
     return max(-(1 << 63), min((1 << 63) - 1, sign * n))
 
 
-def parse_pchtxt(text, where, build_id, rules='recomp', notes=None):
+def parse_pchtxt(text, where, build_id, rules='recomp', notes=None, other_ids=None):
     """IPSwitch .pchtxt: @nsobid-<id>, @flag offset_shift <n>, @enabled / @disabled blocks, @stop, @little-endian / @big-endian,
     `ADDR HEXBYTES` and `ADDR "string"` lines, comments. -> [(file offset, bytes)], or None when it is for another build. Notes
     about lines read differently from other readers go to `notes` (a list) when given.
@@ -1005,6 +1042,8 @@ def parse_pchtxt(text, where, build_id, rules='recomp', notes=None):
         if low.startswith('@nsobid-'):
             bid = line[8:].strip()
             if not emulator and not bid_matches(bid, build_id):
+                if other_ids is not None:
+                    other_ids.add(bid)
                 return None
             continue                     # emulator: the last @nsobid counts (checked at the end)
         if low == '@stop':
@@ -1087,6 +1126,8 @@ def parse_pchtxt(text, where, build_id, rules='recomp', notes=None):
     if bid is None:
         raise Fail('%s has no @nsobid line, so it cannot be matched to the game version' % where)
     if emulator and not bid_matches(bid, build_id):
+        if other_ids is not None:
+            other_ids.add(bid)
         return None                      # another version: its notes and malformed lines do not matter here
     if bad:
         raise Fail(bad)
@@ -1112,7 +1153,10 @@ def exefs_files(ex):
     """Every file in a mod's exefs/ and the folders in it (EmblemWeave's patches.rs walks them too), skipping folders whose name
     starts with "." -> [(path relative to exefs/ with /, full path)], sorted by that relative path, case ignored."""
     out = []
-    for root, dirs, files in os.walk(ex):
+    def unreadable(err):
+        raise err
+
+    for root, dirs, files in os.walk(ex, onerror=unreadable):
         dirs[:] = [d for d in dirs if not d.startswith('.')]
         for f in files:
             full = os.path.join(root, f)
@@ -1121,7 +1165,49 @@ def exefs_files(ex):
     return out
 
 
-def collect_exefs_patches(game, build_id, notes=None, rules_by_mod=None):
+class ModInputs:
+    """One selection and file listing for all modules, whole files and hook lists in this pass."""
+    def __init__(self, game, bid=None):
+        self.expanded, self.shadowed = {}, {}
+        self.other_ids, self.skipped_modules, self.site_notes = {}, set(), {}
+        self.enabled, self.files, self.errors, self.text = {}, {}, {}, {}
+        self.matched, self.site_files, self.site_matches, self.whole = set(), set(), set(), set()
+        default = patch_rules(game)
+        # Until a folder can be examined there is no code to stamp. Report the failure on this scan only.
+        self.unreadable = {}
+        for name, d in find_mod_dirs(mods_dir(game, bid), include_off=True, errors=self.unreadable):
+            off = mod_off_by_name(name)
+            ex = os.path.join(d, 'exefs')
+            where = ex
+            try:
+                if not is_mod_dir(ex):
+                    continue
+                where = os.path.join(d, 'mod.ini')
+                ini = {} if off else read_mod_ini(d)
+                where = ex
+                if not off and mod_exefs_on(ini):
+                    self.enabled[name] = mod_patch_rules(ini, default)
+                    self.files[name] = exefs_files(ex)
+                else:  # Disabled mods still supply top-level hook sites.
+                    self.files[name] = [(f, os.path.join(ex, f)) for f in sorted(os.listdir(ex), key=str.lower)
+                                        if f.lower().endswith('.sites') and stat.S_ISREG(os.stat(os.path.join(ex, f)).st_mode)]
+            except OSError as e:
+                if not off:
+                    self.errors[name] = 'cannot read %s: %s' % (where, e)
+
+    def pchtxt(self, path):
+        if path not in self.text:
+            try:
+                with open(path, encoding='utf-8-sig', errors='replace') as f:
+                    self.text[path] = f.read()
+            except OSError as e:
+                self.text[path] = e
+        if isinstance(self.text[path], OSError):
+            raise self.text[path]
+        return self.text[path]
+
+
+def collect_exefs_patches(game, build_id, notes=None, rules_by_mod=None, inputs=None):
     """The exefs patches of the installed mods for main: ([(mod name, file, [(memory offset, bytes)])] in the order they apply,
     {mod name: why it is left out}, [mod names with patch files but none for this main]). IPS files count when their name (up to
     its first dot) is main's build ID; pchtxt files when their @nsobid is. A mod with a patch file that cannot be read is left out
@@ -1130,21 +1216,20 @@ def collect_exefs_patches(game, build_id, notes=None, rules_by_mod=None):
     back over them), with a note; with recomp it leaves the mod out. A mod's mod.ini line "patch_rules = emulator | recomp" sets the
     rules for that mod alone (mod_patch_rules). Notes go to `notes` (a list) when given; each mod's rules go to `rules_by_mod` (a dict
     of mod name -> emulator / recomp) when given."""
-    default = patch_rules(game)
-    found, left_out, unused = [], {}, []
-    for name, d in find_mod_dirs(mods_dir(game, build_id)):
-        ex = os.path.join(d, 'exefs')
-        if not os.path.isdir(ex) or not mod_exefs_on(d):
+    inputs = inputs or ModInputs(game, build_id)
+    found, left_out, unused = [], dict(inputs.errors), []
+    for name, (rules, from_ini, bad_value) in inputs.enabled.items():
+        if name in left_out:
             continue
-        rules, from_ini, bad_value = mod_patch_rules(d, default)
         if rules_by_mod is not None:
             rules_by_mod[name] = rules
+        other_ids = inputs.other_ids.setdefault(name, set()) if build_id[:40].upper() == MAIN_BUILD else None
         mine, any_file = [], False
         mod_notes, read_notes = [], 0     # read_notes: notes about pchtxt lines Eden reads differently from EmblemWeave
         if bad_value is not None:
             mod_notes.append('%s/mod.ini: patch_rules = %s is not emulator or recomp, %s is used' % (name, bad_value, rules))
         try:
-            for rel, p in exefs_files(ex):
+            for rel, p in inputs.files[name]:
                 f = os.path.basename(rel)
                 stem, ext = os.path.splitext(f)
                 ext = ext.lower()
@@ -1154,17 +1239,23 @@ def collect_exefs_patches(game, build_id, notes=None, rules_by_mod=None):
                 if ext in ('.ips', '.ips32'):
                     any_file = True
                     if not bid_matches(stem, build_id):
+                        if other_ids is not None:
+                            other_ids.add(stem)
                         continue         # another module or another version
-                    recs = parse_ips(open(p, 'rb').read(), where)
+                    with open(p, 'rb') as src:
+                        recs = parse_ips(src.read(), where, inputs.expanded.get(name, 0))
                 elif ext == '.pchtxt':
                     any_file = True
                     before = len(mod_notes)
-                    recs = parse_pchtxt(open(p, encoding='utf-8-sig', errors='replace').read(), where, build_id, rules, mod_notes)
+                    recs = parse_pchtxt(inputs.pchtxt(p), where, build_id, rules, mod_notes, other_ids)
                     read_notes += len(mod_notes) - before
                     if recs is None:
                         continue
                 else:
                     continue
+                if rules == 'emulator' or build_id[:40].upper() == MAIN_BUILD:
+                    inputs.matched.add(name)
+                    inputs.expanded[name] = patch_size(where, inputs.expanded.get(name, 0) + sum(len(b) for _, b in recs))
                 mem = []
                 for off, b in recs:
                     if off < NSO_HEADER:
@@ -1182,7 +1273,7 @@ def collect_exefs_patches(game, build_id, notes=None, rules_by_mod=None):
             left_out[name] = str(e)
             continue
         except OSError as e:
-            left_out[name] = 'cannot read %s/exefs: %s' % (name, e)
+            left_out[name] = 'cannot read %s: %s' % (where, e)
             continue
         finally:
             # a mod read the Eden way whose lines Eden reads differently was most likely made for EmblemWeave or fefw-recomp: say how
@@ -1197,6 +1288,11 @@ def collect_exefs_patches(game, build_id, notes=None, rules_by_mod=None):
         elif any_file:
             unused.append(name)
     return found, left_out, unused
+
+
+def module_stamp_rows(module, patches):
+    """A pchtxt can move between modules with its path, offsets and bytes unchanged."""
+    return [(name, '%s (%s)' % (where, module), mem) for name, where, mem in patches]
 
 
 def exefs_patch_stamp(patches, left_out=None, rules=None, bss=True, layout=True):
@@ -1225,17 +1321,44 @@ def exefs_patch_stamp(patches, left_out=None, rules=None, bss=True, layout=True)
     return h.hexdigest()
 
 
-def site_addresses(module=0):
-    """main.sites: {module offset: kind} of every site but noinline (patch, inline, midhook, entryhook, dynimm, jtable) in the module
-    MODULES[module] (main by default: the list names guest addresses of every module, each at its own base)."""
+def renderer_rows(lines):
+    """Only the shipped, explicitly marked rows may yield to patches. An unmarked
+    reservation at the same instruction remains binding, even for the same kind."""
+    if not checks_renderer():
+        return {}
+    checker = renderer_checker()
+    tagged = []
+    for line in lines:
+        row, _, comment = line.partition('#')
+        if comment.strip() == 'tessera-only':
+            try:
+                kind, addr = row.split()
+                tagged.append((kind, int(addr, 16), line))
+            except ValueError:
+                raise Fail('Invalid Tessera hook in main.sites. Extract the release again.') from None
+    if sorted((k, a) for k, a, _ in tagged) != sorted(checker.required(checker.BUILDS[MAIN_BUILD])):
+        raise Fail('The Tessera hooks in main.sites do not match this build. Extract the release again.')
+    return {line: a for _, a, line in tagged}
+
+
+def site_addresses(module=0, optional=None):
+    """main.sites: {module offset: kind} of every required site but noinline (patch, inline, midhook, entryhook, dynimm, jtable) in the module
+    MODULES[module] (main by default: the list names guest addresses of every module, each at its own base).
+    When given, optional collects the absolute addresses of Tessera's hooks."""
     out = {}
     try:
-        lines = open(os.path.join(RECOMP, *SITES.split('/')), encoding='utf-8').read().splitlines()
-    except OSError:
-        return out
+        with open(os.path.join(RECOMP, *SITES.split('/')), encoding='utf-8') as f:
+            lines = f.read().splitlines()
+    except (OSError, UnicodeError) as e:
+        raise Fail('Cannot read the required site list %s: %s' % (SITES, e))
     base = MODULES[module][2]
     top = min([m[2] for m in MODULES if m[2] > base], default=1 << 64)
+    renderer = renderer_rows(lines) if module == 0 else {}
+    if optional is not None:
+        optional.update(renderer.values())
     for line in lines:
+        if line in renderer:
+            continue
         t = line.split('#', 1)[0].split()
         if len(t) >= 2 and t[0] != 'noinline':
             a = int(t[1], 16)
@@ -1249,12 +1372,14 @@ def module_build_id(path):
     try:
         with open(path, 'rb') as f:
             head = f.read(0x60)
-    except OSError:
+    except FileNotFoundError:
         return None
+    except OSError as e:
+        raise Fail('Cannot read module %s: %s' % (path, e))
     return head[0x40:0x60].hex() if len(head) == 0x60 and head[:4] == b'NSO0' else None
 
 
-def collect_module_patches(game, exefs, notes=None):
+def collect_module_patches(game, exefs, notes=None, inputs=None):
     """The exefs patches of the installed mods for the modules other than main (sdk, subsdk0..2, rtld), as Eden applies them to every
     module by its build ID (file_sys/patch_manager.cpp PatchExeFS / PatchNSO run for each NSO the title loads). `exefs`: the folder
     holding those NSOs (their headers give the build IDs). -> {module name: (patches, left out, rules by mod)} for modules with any
@@ -1262,20 +1387,29 @@ def collect_module_patches(game, exefs, notes=None):
     read with the emulator rules count: fefw-recomp and EmblemWeave patch main alone, so a mod read the recomp way keeps that. A note
     already in `notes` (one about a mod's mod.ini, say) is not added again."""
     out = {}
+    inputs = inputs or ModInputs(game)
+    enabled = module_patches(game)
+    # IDs from the main scan distinguish a disabled target from a patch for another game version.
+    skipped = {m: ids for m, ids in inputs.other_ids.items() if ids and (not enabled or inputs.enabled[m][0] == 'recomp')}
+    if not enabled and not skipped:
+        return {}
     for name, nso, _, _, _ in MODULES[1:]:
         bid = module_build_id(os.path.join(exefs, nso))
         if not bid:
             continue
+        inputs.skipped_modules.update(m for m, ids in skipped.items() if any(bid_matches(t, bid) for t in ids))
+        if not enabled:
+            continue
         rules = {}
         mine = []
-        found, left, _ = collect_exefs_patches(game, bid, mine, rules)
+        found, left, _ = collect_exefs_patches(game, bid, mine, rules, inputs)
         emulator = {m for m, r in rules.items() if r == 'emulator'}
         found = [p for p in found if p[0] in emulator]
         left = {m: why for m, why in left.items() if m in emulator}
         if found or left:
             out[name] = (found, left, {m: r for m, r in rules.items() if m in emulator})
-            if notes is not None:
-                notes.extend(n for n in mine if n not in notes)
+        if notes is not None:
+            notes.extend(n for n in mine if n not in notes and any(n.startswith(m + '/') or n.startswith(m + ':') for m in emulator))
     return out
 
 
@@ -1432,16 +1566,19 @@ def address_targets(text, ts, pc):
 PATCH_BLOCKERS = set()   # guest addresses of the mods' hook sites that kept another patch out (apply_exefs_patches)
 
 
-def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=None, bss=False, module=0, written=None):
+def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=None, bss=False, module=0, written=None,
+                        replaced=None, checked_writes=None):
     """Write the patches into the plain main NSO (uncompressed segments) and fix its header. Mod by mod: a mod with a patch that
-    cannot be applied (outside main, on a main.sites site or one a mod adds, or in padding another mod already wrote) is left out whole
+    cannot be applied (outside main, on a required main.sites site or one a mod adds, or in padding another mod already wrote) is left out whole
     with a note, and the rest apply. A patch in the padding after text or rodata (a code cave, segment_limit) grows that segment: the
     bytes go in after it, the later segments move up in the file, and the sizes and hashes in the header follow, so the lifter lifts
     the cave's code. `rules`: emulator / recomp for every mod, or {mod name: rules} (collect_exefs_patches rules_by_mod; a mod not in it
     is read recomp). `bss`: [mods] bss_patches, a record in .bss is applied for a mod read with the emulator rules (the data segment grows
     over it). `module`: the index in MODULES of the NSO patched (its main.sites sites are checked). `written` (a list, when given) gets
     the (memory offset, length) of each record as it was written: only applied mods, after records past the image were cut or
-    dropped (write_plain_ranges). -> ([mod names applied], {mod name: why it was left out})."""
+    dropped (write_plain_ranges). When given, replaced collects (mod name, guest address) for each Tessera hook
+    that an accepted write touches. checked_writes records the first byte each mod writes inside a function
+    checked for Tessera, as a main offset. These writes alone never remove a hook. -> ([mod names applied], {mod name: why it was left out})."""
     mname = MODULES[module][0]
     if not patches:
         return [], {}
@@ -1452,7 +1589,11 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=
         raise Fail('exefs/%s has LZ4-compressed segments; exefs patches need the plain NSO Set up writes' % mname)
     segs = nso_segments(data)
     body = [bytearray(data[fo:fo + sz]) for fo, _, sz in segs]
-    sites = site_addresses(module)
+    functions = ()
+    if module == 0 and checked_writes is not None and checks_renderer():
+        functions = [(lo, lo + size) for lo, size, _ in renderer_checker().BUILDS[MAIN_BUILD]]
+    optional = set()
+    sites = site_addresses(module, optional) if replaced is not None else site_addresses(module)
     for where, kind, addr in mod_sites:
         sites.setdefault(addr - MODULES[0][2], (kind, where))
     owner = {}                           # memory offset -> file, for bytes patched so far
@@ -1525,7 +1666,10 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=
         for seg, off, b, where in plan:
             clash = next((owner[a] for a in range(off, off + len(b)) if owner.get(a, where) != where), None)
             if clash:
-                progress('verify', 0, 1, 'Note: %s overwrites bytes %s patched at 0x%x (the later mod wins)' % (where, clash, off))
+                note = '%s overwrites bytes %s patched at 0x%x (the later mod wins)' % (where, clash, off)
+                progress('verify', 0, 1, 'Note: ' + note)
+                if notes is not None and note not in notes:
+                    notes.append(note)
             for a in range(off, off + len(b)):
                 owner[a] = where
             mo = segs[seg][1]
@@ -1536,6 +1680,15 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=
                 bss_writers[where] = bss_writers.get(where, 0) + off + len(b) - max(off, segs[2][1] + segs[2][2])
             if written is not None and b:
                 written.append((off, len(b)))
+            # Use accepted, clipped writes, including writes of the original bytes.
+            if optional and b:
+                start = MODULES[0][2] + off
+                replaced.update((name, pc) for pc in optional if start < pc + 4 and pc < start + len(b))
+            if functions and b and name not in checked_writes:
+                for lo, hi in functions:
+                    if off < hi and lo < off + len(b):
+                        checked_writes[name] = max(off, lo)
+                        break
             if seg == 0 and off + len(b) > segs[0][1] + segs[0][2]:
                 lo, hi = caves.get(name, (off + len(b), 0))
                 caves[name] = (min(lo, max(off, segs[0][1] + segs[0][2])), max(hi, off + len(b)))
@@ -1545,6 +1698,9 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=
             applied.append(name)
     if not applied:
         return applied, left_out
+    if len(body[0]) > segs[0][2]:
+        # The lifter reads complete instructions. These bytes were zero in the page padding.
+        body[0].extend(bytes(-len(body[0]) % 4))
     order = sorted(range(3), key=lambda i: segs[i][0])
     out = bytearray(data[:segs[order[0]][0]])
     prev = None
@@ -1615,17 +1771,105 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=
 EXEFS_RECORD = 'exefs_mods.txt'
 
 
+def mod_results(game, bid, inputs, built, notes, unused, sites, sites_left, announce=False):
+    """Combine the finished build's decisions with today's files, including ones that need no build."""
+    rows = []
+
+    def row(name, part, status, reason='', details=()):
+        rows.append(dict(mod=name, part=part, status=status, reason=reason, notes=list(details)))
+
+    applied, left = set(built.get('applied', [])), {**built.get('left', {}), **inputs.unreadable}
+    names = applied | set(left) | set(unused or ()) | inputs.whole
+    by_mod = notes_by_mod(names, notes + built.get('notes', []))
+    included = {site_mod(w) for w, _, _ in sites}
+    required = None
+    site_notes = {name: list(lines) for name, lines in inputs.site_notes.items()}
+    warnings = built.get('hooks')
+    for warning in warnings if isinstance(warnings, list) else ():
+        if not isinstance(warning, (list, tuple)) or len(warning) != 3:
+            continue
+        hook, fn, owner = warning
+        if not isinstance(hook, int) or not isinstance(fn, int) or not isinstance(owner, str):
+            continue
+        mods = {site_mod(w) for w, kind, pc in sites if kind == 'midhook' and pc == hook}
+        if not mods:
+            # A removed mod can leave a hook in the build. Only warn for shipped midhooks outside Tessera.
+            if required is None:
+                try:
+                    required = site_addresses()
+                except Fail:
+                    required = {}
+            if required.get(hook - MODULES[0][2]) != 'midhook':
+                continue
+            note = ("The port's own hook at 0x%x may not run every time because %s changes the same function (0x%x)."
+                    % (hook, owner, fn))
+            if owner in applied:
+                by_mod.setdefault(owner, []).append(note)
+            if announce:
+                progress('finish', 0, 1, 'Note: ' + note)
+        for name in sorted(mods):
+            if name == owner:
+                note = ('%s: its hook at 0x%x may not run every time because its own patch changes the same function '
+                        '(0x%x). The mod author needs to fix this.' % (name, hook, fn))
+            else:
+                note = ('%s: its hook at 0x%x may not run every time, because %s changes the same function (0x%x). '
+                        'If something from %s is missing in the game, turn one of the two off.' % (name, hook, owner, fn, name))
+            site_notes.setdefault(name, []).append(note)
+            if announce:
+                progress('finish', 0, 1, 'Note: ' + note)
+    for name in sorted(names):
+        conflicts = inputs.shadowed.get(name, [])
+        details = by_mod.get(name, [])
+        if conflicts and name not in left and name not in applied:
+            row(name, 'patches', 'unused', conflicts[0], details + conflicts[1:])
+            continue
+        details = details + conflicts
+        if name in left:
+            row(name, 'patches', 'left_out', left[name], details)
+        elif name in applied:
+            row(name, 'patches', 'applied', details=details)
+        elif name in inputs.skipped_modules:
+            row(name, 'patches', 'unused', 'Patches for modules other than main need patch_rules = emulator and module_patches on.', details)
+        elif name in inputs.matched or name in inputs.whole:
+            row(name, 'patches', 'unused', 'No usable changes. Check the enabled blocks and patch rules.', details)
+        else:
+            row(name, 'patches', 'wrong_version', 'No patch matches a game module for this version.', details)
+    for name in sorted(inputs.site_files):
+        if name in sites_left:
+            row(name, 'sites', 'left_out', sites_left[name], site_notes.get(name, ()))
+        elif name in included:
+            row(name, 'sites', 'applied', details=site_notes.get(name, ()))
+        elif name not in inputs.site_matches:
+            row(name, 'sites', 'wrong_version', 'No hook list matches this game version.')
+        else:
+            row(name, 'sites', 'unused', 'No usable hook sites for this build.', site_notes.get(name, ()))
+
+    result = dict(main_build_id=bid, results=rows)
+    path = os.path.join(game, 'build', 'mod_results.json')
+    try:
+        if read_json(path) != result:
+            write_json(path, result)
+    except OSError as e:
+        print('Note: cannot save the mod results to %s: %s' % (path, e), file=sys.stderr, flush=True)
+    return result
+
+
+def notes_by_mod(names, notes):
+    by_mod = {}
+    names = sorted(names, key=len, reverse=True)
+    for n in notes or ():  # Match the longest name because mod folders can nest.
+        mod = next((m for m in names if n.startswith(m) and n[len(m):len(m) + 1] in ('/', ':')), None)
+        if mod is not None:
+            by_mod.setdefault(mod, []).append(n)
+    return by_mod
+
+
 def write_exefs_record(exefs, applied, left_out, unused, notes=()):
     """<game>/exefs/exefs_mods.txt: what the last Set up did with each mod's exefs patches, for the runtime's start-up log
     (runtime/src/services/fs.cpp). Lines: applied<TAB>mod[<TAB>notes], left out<TAB>mod<TAB>why, not used<TAB>mod (none for this
     main), each with the mod's notes after a tab ("; " after the why). The notes are Set up's notes about lines read as Eden reads them ([mods] patch_rules), joined by "; "."""
     dst = os.path.join(exefs, EXEFS_RECORD)
-    by_mod = {}
-    names = sorted(set(applied) | set(left_out) | set(unused), key=len, reverse=True)
-    for n in notes or ():               # a note starts with its mod's name, then / or : (the longest name that fits: mods nest)
-        mod = next((m for m in names if n.startswith(m) and n[len(m):len(m) + 1] in ('/', ':')), None)
-        if mod is not None:
-            by_mod.setdefault(mod, []).append(n)
+    by_mod = notes_by_mod(set(applied) | set(left_out) | set(unused), notes)
     # every row carries its mod's notes: a pchtxt read the Eden way with no @enabled line applies nothing ("not used"), and its note
     # (lines before the first block, made for EmblemWeave?) is the one the player needs
     rows = [('applied', n, '; '.join(by_mod.get(n, []))) for n in applied] + \
@@ -1690,36 +1934,38 @@ def site_mod(where):
     return where.split('/exefs/')[0]
 
 
-def collect_mod_sites(game, build_id, code=None, left_out=None):
+def collect_mod_sites(game, build_id, code=None, left_out=None, inputs=None):
     """The hook sites the installed mods add to main: [(file:line, kind, guest address)], in mod order. A mod with a .sites file for this
     main that cannot be used (a line that is no site, an address outside main or outside `code`, a file without @nsobid) adds none
     of its sites, as a mod with a broken patch is left out (collect_exefs_patches): it never stops Set up. left_out gets {mod name: why}.
     The launcher has the same rule (launcher/src-tauri/src/setup.rs mod_sites)."""
     found = []
-    for name, d in find_mod_dirs(mods_dir(game, build_id), include_off=True):
+    inputs = inputs or ModInputs(game, build_id)
+    if left_out is not None:
+        left_out.update(inputs.errors)
+    for name, files in inputs.files.items():
         try:
-            found += one_mods_sites(name, d, build_id)
+            found += one_mods_sites(name, files, build_id, inputs)
         except Fail as e:
             if left_out is not None:
                 left_out[name] = str(e)
-        except OSError as e:
-            if left_out is not None:
-                left_out[name] = 'cannot read %s/exefs: %s' % (name, e)
     return drop_sites_outside(found, code, left_out)
 
 
-def one_mods_sites(name, d, build_id):
-    """collect_mod_sites for the mod `name` in folder d. Raises Fail for a file that cannot be used."""
+def one_mods_sites(name, files, build_id, inputs):
+    """collect_mod_sites for the mod `name`. Raises Fail for a file that cannot be used."""
     found = []
-    ex = os.path.join(d, 'exefs')
-    if os.path.isdir(ex):                # exefs = off and a switched-off folder do not count here (see above)
-        for f in sorted(os.listdir(ex), key=str.lower):
-            if not f.lower().endswith('.sites') or not os.path.isfile(os.path.join(ex, f)):
-                continue
+    for f, path in files:
+        if '/' not in f and f.lower().endswith('.sites'):
+            inputs.site_files.add(name)
             where = '%s/exefs/%s' % (name, f)
             bid, recs, skipped = None, [], []
             problem = no_bid = None      # the first bad line; it counts only once the build ID says the file is for this main
-            text = open(os.path.join(ex, f), encoding='utf-8-sig', errors='replace').read()
+            try:
+                with open(path, encoding='utf-8-sig', errors='replace') as src:
+                    text = src.read()
+            except OSError as e:
+                raise Fail('cannot read %s: %s' % (where, e))
             for ln, line in enumerate(text.split('\n'), 1):
                 t = line.split('#', 1)[0].split()
                 if not t:
@@ -1747,14 +1993,16 @@ def one_mods_sites(name, d, build_id):
                 raise Fail(no_bid or '%s has no @nsobid line (the build ID of the main its sites are for)' % where)
             if not bid_matches(bid, build_id):
                 continue                 # another version of the game
-            if problem:
-                raise Fail(problem)
+            inputs.site_matches.add(name)
             for ln, kind in skipped:     # stderr, once per run: --check prints one JSON line on stdout
+                note = '%s:%d: "%s" is not a site a mod can add here (%s): skipped' % (where, ln, kind, ', '.join(MOD_SITE_KINDS))
+                inputs.site_notes.setdefault(name, []).append(note)
                 key = (where, ln)
                 if key not in WARNED_SITES:
                     WARNED_SITES.add(key)
-                    print('warning: %s:%d: "%s" is not a site a mod can add here (%s): skipped'
-                          % (where, ln, kind, ', '.join(MOD_SITE_KINDS)), file=sys.stderr, flush=True)
+                    print('warning: ' + note, file=sys.stderr, flush=True)
+            if problem:
+                raise Fail(problem)
             for ln, kind, addr in recs:
                 if addr % 4 or not MODULES[0][2] <= addr < MODULES[1][2]:
                     raise Fail('%s:%d: 0x%x is not an instruction address in main (main is at 0x%x)' % (where, ln, addr, MODULES[0][2]))
@@ -1776,17 +2024,20 @@ def patched_sites(addresses, patches):
 
 def sites_for_patches(sites, patches, rules_by_mod):
     """Keep disabled mods' sites for quick switching unless they would block an enabled patch. collect_exefs_patches
-    records rules for every enabled exefs folder, including those with only hooks. Built-in sites always take priority."""
+    records rules for every enabled exefs folder, including those with only hooks. Required built-in sites always take priority."""
     if not patches:
         return sites
     hits = patched_sites((a for _, _, a in sites), patches)
     return [s for s in sites if s[2] not in hits or site_mod(s[0]) in rules_by_mod]
 
 
-def mod_sites_stamp(mod_sites):
+def mod_sites_stamp(mod_sites, grouped=False):
     """One hash over the sites the mods add (comments, order and duplicates do not count)."""
     if not mod_sites:
         return None
+    if grouped:  # A late refusal drops an entire mod's list, including its otherwise valid sites.
+        groups = sorted({(site_mod(w), k, a) for w, k, a in mod_sites})
+        return hashlib.sha256(json.dumps(groups).encode()).hexdigest()
     return hashlib.sha256(''.join('%s %x\n' % ka for ka in sorted({(k, a) for _, k, a in mod_sites})).encode()).hexdigest()
 
 
@@ -1861,17 +2112,25 @@ def flags_warning(word_at, off, lo, hi):
     return None
 
 
-def write_sites(main_path, mod_sites, build):
-    """The site list main is lifted with: main.sites itself when no mod adds sites, else build/main.sites = main.sites plus the
-    sites of the mods (all in main's code: drop_sites_outside)."""
+def write_sites(main_path, mod_sites, build, omitted=()):
+    """The site list main is lifted with: the shipped list less any replaced Tessera hooks, plus the sites of the mods."""
     base = os.path.join(RECOMP, *SITES.split('/'))
-    if not mod_sites:
+    if not mod_sites and not omitted:
         return base
+    # A patch alone needs only the filtered list, not a second read of main.
+    own = Path(base).read_text(encoding='utf-8')
+    out = os.path.join(build, 'main.sites')
+    if omitted:
+        rows = own.splitlines()
+        optional = renderer_rows(rows)
+        own = '\n'.join(line for line in rows if optional.get(line) not in omitted) + '\n'
+        if not mod_sites:
+            Path(out).write_text(own, encoding='utf-8')
+            return out
     with open(main_path, 'rb') as f:
         data = f.read()
     text_file, text_off, text_size = (int.from_bytes(data[o:o + 4], 'little') for o in (0x10, 0x14, 0x18))
     word_at = lambda off: int.from_bytes(data[text_file + off - text_off:text_file + off - text_off + 4], 'little')
-    own = open(base, encoding='utf-8').read()
     have = set()
     for line in own.splitlines():
         t = line.split('#', 1)[0].split()
@@ -1889,7 +2148,6 @@ def write_sites(main_path, mod_sites, build):
         if (kind, addr) not in have:
             have.add((kind, addr))
             lines.append('%s 0x%x   # %s' % (kind, addr, where))
-    out = os.path.join(build, 'main.sites')
     with open(out, 'w', encoding='utf-8') as f:
         # the lifter keeps the sites after this line out of what every unit shares (recomp/nxrecomp/program.py MOD_SITES_MARK)
         f.write(own.rstrip('\n') + '\n\n# ---- added by mods (exefs/*.sites)\n' + ''.join(l + '\n' for l in lines))
@@ -1925,8 +2183,11 @@ def mod_sites_lifted(game, mod_sites, build_id, patches=()):
     hits = patched_sites(removed, patches)
     if not hits:
         return True
-    # The lifted list also contains built-in hooks. These still block the patch even without the mod.
-    built_in = site_addresses()
+    # Required built-in hooks still block the patch. A hook just for Tessera yields to it.
+    try:
+        built_in = site_addresses()
+    except Fail:
+        return False
     return all(a - MODULES[0][2] in built_in for a in hits)
 
 
@@ -2076,27 +2337,26 @@ def layered_exefs(game):
     return game_setting(game, 'mods', 'layered_exefs', 'true').lower() not in ('0', 'false', 'off', 'no')
 
 
-def layered_picks(game, rules_by_mod):
+def layered_picks(game, rules_by_mod, inputs=None):
     """The whole exefs files the installed mods supply: {file name: (mod name, full path)}, the first mod by name holding a file of that
     name winning, as Eden's first layer (names matched case-insensitively, top of exefs/
     only). Mods off in the game's mod menu (mod.ini exefs = off) and mods read with the recomp rules (fefw-recomp and EmblemWeave
     patch main by IPS / pchtxt only) are skipped."""
     picks = {}
     lower = {n.lower(): n for n in LAYERED_FILES}  # the first mod by name (code-point order, the UTF-8 byte order Eden sorts by) wins
-    for name, d in sorted(find_mod_dirs(mods_dir(game)), key=lambda t: mod_sort_key(t[0])):   # name bytes, as Eden, whatever exefs_order
-        ex = os.path.join(d, 'exefs')
-        if not os.path.isdir(ex) or not mod_exefs_on(d):
+    inputs = inputs or ModInputs(game)
+    for name in sorted(inputs.enabled, key=mod_sort_key):
+        if rules_by_mod.get(name, inputs.enabled[name][0]) != 'emulator':
             continue
-        if rules_by_mod.get(name, mod_patch_rules(d, patch_rules(game))[0]) != 'emulator':
-            continue
-        try:
-            entries = sorted(os.listdir(ex))
-        except OSError:
-            continue
-        for f in entries:
+        for f, path in sorted(inputs.files.get(name, ())):
             n = lower.get(f.lower())
-            if n and n not in picks and os.path.isfile(os.path.join(ex, f)):
-                picks[n] = (name, os.path.join(ex, f))
+            if n:
+                inputs.whole.add(name)
+                if n in picks:
+                    note = '%s/exefs/%s is not used because %s has the same file and comes first.' % (name, f, picks[n][0])
+                    inputs.shadowed.setdefault(name, []).append(note)
+                else:
+                    picks[n] = (name, path)
     return picks
 
 
@@ -2104,25 +2364,57 @@ def layered_stamp(picks, modules_on=True):
     """Stamp entries for the picked files (patch-shaped, for exefs_patch_stamp): their mod, name and sha256, so a changed or
     removed file builds again. check() has no dump to compare against, so the file itself is stamped, not the bytes it changes.
     `modules_on` ([mods] module_patches) is in each entry for a module other than main: off, such a file leaves its mod out."""
-    return [(mod, '%s/exefs/%s (whole file%s)' % (mod, n, '' if modules_on or n == 'main' else ', module_patches off'),
-             [(0, bytes.fromhex(sha256(path)))]) for n, (mod, path) in sorted(picks.items())
-            if n != 'main.npdm']        # never read: changing it needs no build
+    stamp = []
+    for _ in layered_files(picks, modules_on, stamp, {}):
+        pass
+    return stamp
+
+
+def layered_files(picks, modules_on, stamp, left):
+    """Read each replacement once. A locked file cannot acquire the stamp of a healthy second read."""
+    for n, (mod, path) in sorted(picks.items()):
+        where = '%s/exefs/%s' % (mod, os.path.basename(path))
+        if n == 'main.npdm':
+            yield n, mod, where, None
+            continue
+        label = '%s (whole file%s)' % (where, '' if modules_on or n == 'main' else ', module_patches off')
+        try:
+            with open(path, 'rb') as src:
+                data = src.read()
+        except OSError as e:
+            left.setdefault(mod, '%s cannot be read (%s)' % (where, e))
+            stamp.append((mod, label + ' unreadable', []))
+            continue
+        stamp.append((mod, label, [(0, hashlib.sha256(data).digest())]))
+        yield n, mod, where, data
 
 
 def read_plain_nso(path):
-    """An NSO's bytes with plain segments (nso_unpack when compressed), or None when it is not an NSO."""
     with open(path, 'rb') as f:
-        data = f.read()
+        return plain_nso(f.read())
+
+
+def plain_nso(data):
     if len(data) < 0x100 or data[:4] != b'NSO0':
         return None
-    if int.from_bytes(data[12:16], 'little') & 7:
+    flags = int.from_bytes(data[12:16], 'little')
+    segs = nso_segments(data)
+    if (nso_image_end(data, segs) > MAX_IMAGE_BYTES or any(mo + sz > MAX_IMAGE_BYTES for _, mo, sz in segs)
+            or sum(sz for _, _, sz in segs) > MAX_IMAGE_BYTES):
+        raise ValueError('declared module image exceeds the %d byte limit' % MAX_IMAGE_BYTES)
+    for i, (fo, _, size) in enumerate(segs):
+        if flags & (1 << i):
+            size = int.from_bytes(data[0x60 + 4*i:0x64 + 4*i], 'little')
+        if fo + size > len(data):
+            raise ValueError('segment %d is cut short' % i)
+    if flags & 7:
         sys.path.insert(0, HERE)
         from nso_unpack import unpack
         data, _ = unpack(data)
     return data
 
 
-def layered_records(dump, mine):
+def layered_records(dump, mine, where='whole file', used=0):
     """The patch records (memory offsets) that turn the plain NSO `dump` into the plain NSO `mine` of the same build: changed bytes
     in text, rodata and data, and bytes past a segment's end when `mine`'s segment is longer (a cave, or .bss initial values). ->
     (records, None) or (None, why) when the layout differs (another memory offset, a shorter segment)."""
@@ -2135,34 +2427,35 @@ def layered_records(dump, mine):
         if bsz < asz:
             return None, 'its %s is shorter than the game\'s (0x%x bytes, not 0x%x)' % (seg, bsz, asz)
         old, new = dump[afo:afo + asz], mine[bfo:bfo + bsz]
-        diff = []                        # changed byte indexes, found a page at a time (main's text is tens of MB)
-        for c in range(0, asz, PAGE):
-            if old[c:c + PAGE] != new[c:c + PAGE]:
-                diff.extend(x for x in range(c, min(c + PAGE, asz)) if old[x] != new[x])
+        diff = (x for c in range(0, asz, PAGE) if old[c:c + PAGE] != new[c:c + PAGE]
+                for x in range(c, min(c + PAGE, asz)) if old[x] != new[x])
         lo = None
         for x in diff:                   # runs of changed bytes, joined only within a word or the next one (an unchanged whole word
             if lo is None:               # between two runs splits them, so a main.sites site there is never touched)
                 lo = hi = x
             elif (x >> 2) > (hi >> 2) + 1:
+                used = patch_size(where, used + hi + 1 - lo)
                 recs.append((amo + lo, bytes(new[lo:hi + 1])))
                 lo = hi = x
             else:
                 hi = x
         if lo is not None:
+            used = patch_size(where, used + hi + 1 - lo)
             recs.append((amo + lo, bytes(new[lo:hi + 1])))
         if bsz > asz:
+            used = patch_size(where, used + bsz - asz)
             recs.append((amo + asz, bytes(new[asz:bsz])))
     return recs, None
 
 
-def collect_layered(game, dump_exefs, rules_by_mod, notes=None, modules_on=True):
+def collect_layered(game, dump_exefs, rules_by_mod, notes=None, modules_on=True, inputs=None):
     """The mods' whole exefs files ([mods] layered_exefs) against the dump's files in `dump_exefs`: ({module name: [(mod name, file,
     records)]}, {mod name: why it is left out}, stamp entries, {module name: (mod name, image end)} for files whose image (data + .bss) ends elsewhere than the game's: bigger or smaller, as Eden loads it). main.npdm is noted, not used: the runtime takes those values from its
     own [process] keys. `modules_on`: [mods] module_patches; off, a whole file other than main leaves its mod out."""
-    picks = layered_picks(game, rules_by_mod)
-    out, left, grows = {}, {}, {}
-    for n, (mod, path) in sorted(picks.items()):
-        where = '%s/exefs/%s' % (mod, os.path.basename(path))
+    inputs = inputs or ModInputs(game)
+    picks = layered_picks(game, rules_by_mod, inputs)
+    out, left, grows, stamp = {}, dict(inputs.errors), {}, []
+    for n, mod, where, data in layered_files(picks, modules_on, stamp, left):
         if n == 'main.npdm':
             if notes is not None:
                 notes.append('%s is not read: Obelisk Chamber takes the values main.npdm sets from its own [process] settings' % where)
@@ -2175,10 +2468,11 @@ def collect_layered(game, dump_exefs, rules_by_mod, notes=None, modules_on=True)
                             'files' % (where, n))
             continue
         try:
-            mine, dump = read_plain_nso(path), read_plain_nso(os.path.join(dump_exefs, n))
-        except Exception as e:           # OSError, a bad header, or the lz4 / zbic decoder's own errors
+            mine = plain_nso(data)
+        except (Exception, SystemExit) as e:           # OSError, a bad header, or the lz4 / zbic decoder's own errors
             left.setdefault(mod, '%s cannot be read (%s)' % (where, e))
             continue
+        dump = read_plain_nso(os.path.join(dump_exefs, n))
         if mine is None or dump is None:
             left.setdefault(mod, '%s is not an NSO' % where)
             continue
@@ -2187,10 +2481,15 @@ def collect_layered(game, dump_exefs, rules_by_mod, notes=None, modules_on=True)
                             'code, so it can only use a file of the same build' % (where, n, mine[0x40:0x54].hex().upper(),
                                                                                     dump[0x40:0x54].hex().upper()))
             continue
-        recs, why = layered_records(dump, mine)
+        try:
+            recs, why = layered_records(dump, mine, where, inputs.expanded.get(mod, 0))
+        except Fail as e:
+            left.setdefault(mod, str(e))
+            continue
         if recs is None:
             left.setdefault(mod, '%s: %s' % (where, why))
             continue
+        inputs.expanded[mod] = inputs.expanded.get(mod, 0) + sum(len(b) for _, b in recs)
         name = next(m[0] for m in MODULES if m[1] == n)
         mine_end, dump_end = nso_image_end(mine, nso_segments(mine)), nso_image_end(dump, nso_segments(dump))
         if mine_end != dump_end:
@@ -2205,10 +2504,11 @@ def collect_layered(game, dump_exefs, rules_by_mod, notes=None, modules_on=True)
                 notes.append('%s replaces %s (same build): its %d changed range(s) are applied as patches' % (where, n, len(recs)))
         elif notes is not None and mine_end == dump_end:      # only its .bss differs: the note above says what it changes
             notes.append('%s is the same as the game\'s %s' % (where, n))
-    return out, left, layered_stamp(picks, modules_on), grows
+    return out, left, stamp, grows
 
 
-def apply_mod_patches(exefs, plain, build, patches, left_out, rules_by_mod, modules, mod_sites, notes, bss, grows=None):
+def apply_mod_patches(exefs, plain, build, patches, left_out, rules_by_mod, modules, mod_sites, notes, bss, grows=None,
+                      replaced=None, checked_writes=None):
     """Writes the dump's NSOs (`exefs`) to `plain` and applies the mods' patches: main's (`patches`, `left_out`, `rules_by_mod` from
     collect_exefs_patches, `mod_sites`) and the other modules' (`modules`, collect_module_patches). A mod is applied whole or not at
     all across its modules, as for one module (a patch of a mod that goes wrong could leave the game in a state its author never
@@ -2217,6 +2517,7 @@ def apply_mod_patches(exefs, plain, build, patches, left_out, rules_by_mod, modu
     module's .bss is made to end there first (longer or shorter). -> ([mod names applied], {mod name: why it was left out}, {module name: patched ranges file})."""
     # a mod is applied whole or not at all, across all its modules: a mod left out of one module (when its patches are read, or
     # when they are written) is left out of every module, and the NSOs are written again without it
+    PATCH_BLOCKERS.clear()
     drop = dict(left_out)
     for mname, (_, mleft, _) in modules.items():
         for n, why in mleft.items():
@@ -2231,7 +2532,12 @@ def apply_mod_patches(exefs, plain, build, patches, left_out, rules_by_mod, modu
         notes_now = list(notes)
         keep = [p for p in patches if p[0] not in drop]
         written = []
-        applied, refused = apply_exefs_patches(os.path.join(plain, 'main'), keep, mod_sites, rules_by_mod, notes_now, bss, 0, written)
+        if replaced is not None:
+            replaced.clear()   # a mod rejected by another module leaves its hooks intact on the next pass
+        if checked_writes is not None:
+            checked_writes.clear()
+        applied, refused = apply_exefs_patches(os.path.join(plain, 'main'), keep, mod_sites, rules_by_mod, notes_now, bss, 0,
+                                               written, replaced, checked_writes)
         now = dict(refused)                  # this pass's refusals (a mod refused only because of another may pass next time)
         plain_ranges = {'main': write_plain_ranges(os.path.join(build, 'mod_patched.txt'), written)}
         mod_applied = set()
@@ -2556,12 +2862,33 @@ def hashed_args(args):
     return [sha256(a) if i and args[i - 1] in LIFT_INPUT_FLAGS and os.path.isfile(a) else a for i, a in enumerate(args)]
 
 
-def lift(runner, exefs, gen, jobs, sites, plain_ranges=None, layout=None, entries=None, kept=(), facts=None, facts_key=None):
+class HookWarnings(set):
+    """Pairs of (hook, function) reported by the lifter. A restarted lift can report the same hook twice."""
+    def collect(self, line):
+        m = re.search(r'hook not called on every path: midhook 0x([0-9a-fA-F]+) in the function at 0x([0-9a-fA-F]+)', line)
+        if m:
+            self.add((int(m[1], 16), int(m[2], 16)))
+
+    def restore(self, pairs):
+        for pair in pairs if isinstance(pairs, list) else ():
+            if isinstance(pair, list) and len(pair) == 2 and all(isinstance(pc, int) for pc in pair):
+                self.add(tuple(pair))
+
+    def with_owners(self, patches, applied):
+        # The lifter only gives us the function's start. Only attribute a patch if it is unambiguous before the hook.
+        base = MODULES[0][2]
+        for hook, fn in sorted(self):
+            owners = {name for name, _, records in patches if name in applied
+                      for off, data in records if base + off < hook and base + off + len(data) > fn}
+            yield hook, fn, owners.pop() if len(owners) == 1 else 'another mod'
+
+
+def lift(runner, exefs, gen, jobs, sites, plain_ranges=None, layout=None, entries=None, kept=(), facts=None, keys=None, hooks=None):
     """One lifter process per module (the lifter itself runs `jobs` worker processes); main with the site list `sites`; each module
     with the ranges the mods patched in it (`plain_ranges`: {module name: path} from write_plain_ranges, or main's path alone), and
     with [mods] cross_file_jumps Eden's module layout (`layout`: path, write_emulator_file_layout) and the entries found in mod code (`entries`:
     {module name: path}, write_mod_entries) when there are any. The modules in `kept` (kept_objects) are left out. facts: main's lift also
-    saves what it learned there, recorded with main's lift key `facts_key` (facts_saved)."""
+    saves what it learned there, recorded with main's lift key (facts_saved)."""
     for k, (name, nso, base, index, shards) in enumerate(MODULES):
         if name in kept:
             continue
@@ -2571,11 +2898,13 @@ def lift(runner, exefs, gen, jobs, sites, plain_ranges=None, layout=None, entrie
         saves = name == 'main' and facts is not None
         # the marker holds what the module was lifted from: the arguments, with each input file's contents hashed (the Set up stamp
         # does not cover the files Set up itself writes, such as the mod entries of [mods] cross_file_jumps); any change lifts it again
-        key = json.dumps(hashed_args(args))
-        if os.path.isfile(marker):
-            with open(marker, encoding='utf-8') as f:
-                if f.read() == key and (not saves or facts_saved(facts, facts_key)):
-                    continue
+        # The positional NSO path can stay the same across two refused mod swaps. Its hash is in the module key.
+        key = hashed_args(args) + [keys[name] if keys else sha256(os.path.join(exefs, nso))]
+        warnings = hooks if name == 'main' and hooks is not None else HookWarnings()
+        saved = read_json(marker)
+        if isinstance(saved, dict) and saved.get('key') == key and (not saves or facts_saved(facts, keys[name])):
+            warnings.restore(saved.get('hooks'))
+            continue
         progress('lift', k, len(MODULES), 'Translating the game code: %s (%d of %d)' % (name, k + 1, len(MODULES)))
         if os.path.isdir(out):
             shutil.rmtree(out)
@@ -2587,7 +2916,7 @@ def lift(runner, exefs, gen, jobs, sites, plain_ranges=None, layout=None, entrie
         # Normal priority, unlike the compilers: beside 24 busy normal-priority workers, a below-normal lift of main had not finished
         # after 15 minutes (the test's own limit), where a normal one took 2 to 4 (i7-13700K; about 45 s on a quiet PC)
         for attempt in range(LIFT_TRIES):
-            rc, tail = runner.run(cmd, cwd=RECOMP, idle=LIFT_IDLE, priority=NORMAL)
+            rc, tail = runner.run(cmd, cwd=RECOMP, idle=LIFT_IDLE, priority=NORMAL, on_line=warnings.collect)
             if rc != STALLED:
                 break
             progress('lift', k, len(MODULES), 'Translating %s stopped making progress: starting it again (%d of %d)'
@@ -2599,9 +2928,8 @@ def lift(runner, exefs, gen, jobs, sites, plain_ranges=None, layout=None, entrie
         if rc != 0:
             raise Fail('Translating %s failed (exit %d):\n%s' % (name, rc, tail))
         if saves:
-            write_json(facts + '.json', {'lift': facts_key, 'sha256': sha256(facts)})
-        with open(marker, 'w', encoding='utf-8') as f:
-            f.write(key)
+            write_json(facts + '.json', {'lift': keys[name], 'sha256': sha256(facts)})
+        write_json(marker, {'key': key, 'hooks': sorted(warnings)})
     progress('lift', len(MODULES), len(MODULES), 'Game code translated')
 
 
@@ -2801,9 +3129,11 @@ def renderer_units_key(lift, names, result):
     return hashlib.sha256(json.dumps([lift, names, result]).encode()).hexdigest()
 
 
-def write_units(cache, keys, shared, objects, renderer):
+def write_units(cache, keys, shared, objects, renderer, hooks=()):
     """Record what the objects of a finished build were made from (kept_objects)."""
     modules = {n: {'lift': keys[n], 'objects': sorted(os.path.basename(p) for p in ps)} for n, ps in objects.items()}
+    if hooks and 'main' in modules:
+        modules['main']['hooks'] = sorted(hooks)
     if checks_renderer() and 'main' in modules:
         modules['main']['renderer'] = renderer
         modules['main']['record'] = renderer_units_key(keys['main'], modules['main']['objects'], renderer)
@@ -3259,7 +3589,7 @@ def kept_swap(game, key):
     return None
 
 
-def lift_swap(runner, exefs, out, facts, sites, plain_ranges, layout, entries):
+def lift_swap(runner, exefs, out, facts, sites, plain_ranges, layout, entries, hooks):
     """The sources of the DLL for the patched main in `exefs` (delta.py) -> None, or why it can't be swapped in."""
     progress('lift', 0, 1, 'Translating what the mods change')
     shutil.rmtree(out, ignore_errors=True)
@@ -3270,7 +3600,7 @@ def lift_swap(runner, exefs, out, facts, sites, plain_ranges, layout, entries):
         del args[i:i + 2]
     args[0] = 'delta'
     cmd = [sys.executable, '-I', '-X', 'utf8', os.path.abspath(__file__), '--lift-one', json.dumps(args)]
-    rc, tail = runner.run(cmd, cwd=RECOMP, idle=LIFT_IDLE, priority=NORMAL)
+    rc, tail = runner.run(cmd, cwd=RECOMP, idle=LIFT_IDLE, priority=NORMAL, on_line=hooks.collect)
     if rc == 0:
         if checks_renderer() and renderer_checker().swap_changes_renderer(MAIN_BUILD, Path(out)):
             return 'a mod changes a verified renderer function, so its hooks must be checked with the game'
@@ -3329,14 +3659,21 @@ def build_swap(runner, src, obj, exe, jobs, env, variant, before_retry=None):
     return tmp
 
 
-def place_swap(game, name, new):
+def place_swap(game, name, new, hooks):
     """The DLL Set up just built (`new`; None when it was there already) to <game>/mod_swap under its name, and ObeliskChamber.swap naming it.
     The first of the game's files to change, before the exe: from here to the end of Set up the two SWAP_RECORDS differ when a DLL comes or
     goes, so the runtime does not start what is half done."""
     if new:
         try:
             os.makedirs(os.path.join(game, 'mod_swap'), exist_ok=True)
-            replace_retry(new, os.path.join(game, 'mod_swap', name))
+            dll = os.path.join(game, 'mod_swap', name)
+            # The DLL can be reused even after a stop before done.json. Keep its notes under the same lift and DLL hashes.
+            if hooks:
+                try:
+                    write_json(dll + '.hooks', sorted(hooks))
+                except OSError as e:
+                    print('Note: cannot save the hook notes for %s: %s' % (name, e), file=sys.stderr, flush=True)
+            replace_retry(new, dll)
         except OSError as e:
             raise SwapFailed(str(e))
     write_swap(os.path.join(game, SWAP_RECORDS[0]), name)
@@ -3354,10 +3691,11 @@ def prune_swaps(game, name, new_exe):
             raise Fail('The code Set up built for your mods (mod_swap\\%s) was removed or locked right after it was made (%s). An antivirus may do '
                        'that: allow the game\'s folder there and press Set up again. Or set "mod_swap" to false in build_options.json and press '
                        'Set up: the mods are then built into the game.' % (name, e))
-    old = sorted((n for n in os.listdir(d) if n != name), key=lambda n: -os.path.getmtime(os.path.join(d, n)))
+    old = sorted((n for n in os.listdir(d) if n != name and n.endswith('.dll')), key=lambda n: -os.path.getmtime(os.path.join(d, n)))
     for n in old if new_exe else old[SWAPS_KEPT - bool(name):]:
         try:
             os.remove(os.path.join(d, n))
+            Path(d, n + '.hooks').unlink(missing_ok=True)
         except OSError:                  # held open (an antivirus, the game running): next time
             pass
 
@@ -3389,12 +3727,13 @@ def main():
         if not a.game:
             ap.error('--check needs --game')
         variant, why = pick_variant(a.cpu)
+        report = {}
         try:
             want_bid = nso_build_id(os.path.join(a.exefs, 'main')) if a.exefs else None
-            current, reason = check(os.path.abspath(a.game), variant, want_bid) if variant else (False, why)
+            current, reason = check(os.path.abspath(a.game), variant, want_bid, report) if variant else (False, why)
         except OSError as e:                 # a tool file that cannot be read: Set up then runs and names it
             current, reason = False, 'cannot read the build tools: %s' % e
-        print(json.dumps({'current': current, 'reason': reason}), flush=True)
+        print(json.dumps(dict(report, current=current, reason=reason)), flush=True)
         return 0 if current else 3
     if not a.exefs or not a.game:
         ap.error('--exefs and --game are required')
@@ -3434,27 +3773,31 @@ def main():
         plain = os.path.join(build, 'exefs')
         patch_notes = []
         rules_by_mod = {}
-        patches, left_out, unused = collect_exefs_patches(game, want['main_build_id'], patch_notes, rules_by_mod)
+        inputs = ModInputs(game)
+        for name, why in inputs.unreadable.items():
+            progress('verify', 0, 1, 'Note: %s left out: %s' % (name, why))
+        patches, left_out, unused = collect_exefs_patches(game, want['main_build_id'], patch_notes, rules_by_mod, inputs)
         # the other modules' patches ([mods] module_patches): each NSO is unpacked, patched like main and lifted with its patched
         # ranges. Their build IDs come from the dump's NSO headers (never compressed; check() reads the copies in <game>/exefs).
-        modules = collect_module_patches(game, a.exefs, patch_notes) if module_patches(game) else {}
+        modules = collect_module_patches(game, a.exefs, patch_notes, inputs)
+        read_notes = list(patch_notes)
         for n in patch_notes:
             progress('verify', 0, 1, 'Note: %s' % n)
         for name in sorted(left_out):
             progress('verify', 0, 1, 'Note: %s left out: %s' % (name, left_out[name]))
         sites_left = {}
         # a site in the padding after the code counts only once a patch has put code there (below)
-        mod_sites = collect_mod_sites(game, want['main_build_id'], code_range(os.path.join(a.exefs, 'main'), True), sites_left)
+        mod_sites = collect_mod_sites(game, want['main_build_id'], code_range(os.path.join(a.exefs, 'main'), True), sites_left, inputs)
         mod_sites = sites_for_patches(mod_sites, patches, rules_by_mod)
         stamp_patches, stamp_left, stamp_rules = list(patches), dict(left_out), dict(rules_by_mod)
         for mname, (mp, mleft, mrules) in modules.items():
-            stamp_patches += mp
+            stamp_patches += module_stamp_rows(mname, mp)
             stamp_left.update({'%s (%s)' % (n, mname): why for n, why in mleft.items()})
             stamp_rules.update(mrules)
         grows = {}
         if layered_exefs(game):          # whole exefs files ([mods] layered_exefs): their changed bytes become patch records
             seen = len(patch_notes)
-            lmods, lleft, lstamp, grows = collect_layered(game, a.exefs, rules_by_mod, patch_notes, module_patches(game))
+            lmods, lleft, lstamp, grows = collect_layered(game, a.exefs, rules_by_mod, patch_notes, module_patches(game), inputs)
             for n in patch_notes[seen:]:
                 progress('verify', 0, 1, 'Note: %s' % n)
             stamp_patches += lstamp
@@ -3470,8 +3813,30 @@ def main():
                 if mname != 'main':
                     mp, mleft, mrules = modules.get(mname, ([], {}, {}))
                     modules[mname] = (recs + mp, mleft, dict(mrules, **{m: 'emulator' for m, _, _ in recs}))
-        applied, left_out_all, plain_ranges = apply_mod_patches(a.exefs, plain, build, patches, left_out, rules_by_mod, modules,
-                                                                mod_sites, patch_notes, bss_patches(game), grows)
+        replaced, checked_writes = set(), {}
+        requested = mod_sites
+        initial_notes = list(patch_notes)
+
+        dropped = {}
+        while True:
+            patch_notes[:] = initial_notes
+            applied, left_out_all, plain_ranges = apply_mod_patches(
+                a.exefs, plain, build, patches, left_out, rules_by_mod, modules, mod_sites, patch_notes,
+                bss_patches(game), grows, replaced=replaced, checked_writes=checked_writes)
+            if not mod_sites:
+                break
+            # Releasing a patch can change the extent of the code again. Each retry removes at least one entire list.
+            kept_sites = drop_sites_outside(mod_sites, code_range(os.path.join(plain, 'main')), dropped)
+            if len(kept_sites) == len(mod_sites):
+                break
+            mod_sites = kept_sites
+        sites_left.update(dropped)
+        omitted = {pc for _, pc in replaced}
+        for name, pc in sorted(replaced):
+            note = ('%s: applied. Its patch at main+0x%x replaces a Tessera hook. Game will run. '
+                    'To use Tessera, disable the patch and run Set up again.' % (name, pc - MODULES[0][2]))
+            patch_notes.append(note)
+            progress('verify', 0, 1, 'Note: ' + note)
         unused = [n for n in unused if n not in applied and n not in left_out_all]
         layout_path, entry_paths = None, {}
         if cross_file_jumps_on(game) and any(plain_ranges.values()):      # mod code lifted for Eden's module layout
@@ -3484,17 +3849,32 @@ def main():
                     len(es), 'y' if len(es) == 1 else 'ies', m)
                 progress('verify', 0, 1, 'Note: %s' % n)
                 patch_notes.append(n)
-        mod_sites = drop_sites_outside(mod_sites, code_range(os.path.join(plain, 'main')), sites_left)
         for name in sorted(sites_left):
             progress('verify', 0, 1, 'Note: the hooks of %s are left out: %s' % (name, sites_left[name]))
-        sites = write_sites(os.path.join(plain, 'main'), mod_sites, build)
+        sites = write_sites(os.path.join(plain, 'main'), mod_sites, build, omitted)
         stamp = {'format': FORMAT, 'main_build_id': want['main_build_id'], 'sha256': want['sha256'],   # sha256: every module, borrowed ones too
                  'tools': tool_stamp(variant, exefs_patch_stamp(stamp_patches, stamp_left, stamp_rules, bss_patches(game),
                                                                 cross_file_jumps_on(game)),
-                                     mod_sites_stamp(mod_sites))}
+                                     mod_sites_stamp(requested, bool(dropped)))}
+        if dropped:
+            stamp['dropped_sites'] = dropped
         if PATCH_BLOCKERS:               # check(): once one of these hooks is gone, the patch can go in
             stamp['patch_blockers'] = sorted(PATCH_BLOCKERS)
+
+        def explain_changes(result):
+            # A write in the surrounding code is relevant only if verification failed.
+            # Use the final record, including when the main object was already built.
+            if result == 'function changed':
+                for name, off in sorted(checked_writes.items()):
+                    note = ('%s: applied. It changes code that Tessera checks at main+0x%x. '
+                            'To use Tessera, disable the patch and run Set up again.' % (name, off))
+                    patch_notes.append(note)
+                    progress('verify', 0, 1, 'Note: ' + note)
+
         if unshelve(game, shelf, stamp):
+            restored = read_json(os.path.join(build, 'done.json'))
+            explain_changes(restored.get('renderer'))
+            mod_results(game, want['main_build_id'], inputs, restored.get('patch_results', {}), read_notes, unused, mod_sites, sites_left, announce=True)
             progress('finish', 1, 1, '%s for %s is ready: the earlier build with these tools was kept' % (EXE, want['version']))
             return 0
         # mod swap: the exe is built from the game without the mods (`source`), whose changes then become a DLL
@@ -3504,7 +3884,7 @@ def main():
         if TUNE['mod_swap'] and (PGO['gen'] or PGO['use']):   # a profile lets clang inline a function behind a pointer, past the jump
             raise Fail('build_options.json: "mod_swap" does not go together with --pgo-gen and --pgo-use')
         if TUNE['mod_swap']:
-            why = swap_blocked(plain_ranges, entry_paths, grows)
+            why = 'a patch replaces a Tessera hook' if omitted else swap_blocked(plain_ranges, entry_paths, grows)
             if why:
                 progress('verify', 0, 1, 'Note: the mods are built into %s: %s' % (EXE, why))
             else:
@@ -3537,6 +3917,19 @@ def main():
 
         renderer = exe_done.get('renderer') if exe_done else None
 
+        def build_code(step, *args, **kwargs):
+            try:
+                return step(*args, **kwargs)
+            except (Fail, OSError) as e:
+                mods = set(applied) | {site_mod(w) for w, _, _ in mod_sites}
+                if facts or not mods:  # A mod swap translates and compiles the original game separately.
+                    raise
+                raise Fail('%s\nThis build includes code from %s. To test without it, switch these mods off and run Set up again. '
+                           'If their hooks remain, move their folders out of %s and run Set up again.'
+                           % (e, ', '.join(sorted(mods)), mods_dir(game))) from e
+
+        hooks = HookWarnings()
+
         def translate():
             """Lifts what ObeliskChamber.exe needs of `source` -> (lift keys, the kept modules' objects). A module with the same code as in
             the last finished build (lift_keys), compiled the same way, is not lifted: its objects are linked as they are."""
@@ -3545,14 +3938,18 @@ def main():
             kept = {} if pgo else modules_to_keep(build, cache, keys, shared)
             if facts and 'main' in kept and not facts_saved(facts, keys['main']):
                 del kept['main']
-            if checks_renderer() and 'main' in kept:
-                renderer = read_json(os.path.join(cache, 'units.json'))['modules']['main']['renderer']
+            if 'main' in kept:
+                unit = read_json(os.path.join(cache, 'units.json'))['modules']['main']
+                if checks_renderer():
+                    renderer = unit['renderer']
+                if not facts:
+                    hooks.restore(unit.get('hooks'))
             if len(kept) == len(MODULES):
                 progress('lift', len(MODULES), len(MODULES), 'The game code is unchanged since the last build: nothing to translate or compile')
                 return keys, kept
             if kept:
                 print('Unchanged since the last build, not translated or compiled again: %s' % ', '.join(kept), flush=True)
-            lift(runner, source[0], gen, a.jobs, *source[1:], kept=kept, facts=facts, facts_key=keys['main'])
+            build_code(lift, runner, source[0], gen, a.jobs, *source[1:], kept=kept, facts=facts, keys=keys, hooks=None if facts else hooks)
             if checks_renderer() and 'main' not in kept:
                 renderer = renderer_unit(os.path.join(source[0], 'main'), source[1], Path(gen) / 'main')
             return keys, kept
@@ -3567,17 +3964,18 @@ def main():
         # Before the exe's own lift, which a mod that can't be swapped in makes useless. Without saved facts (the first Set up, or a new
         # lifter) that lift has to come first, since it saves them.
         if delta and facts_saved(facts, base_key):
-            why, delta = lift_swap(runner, plain, swap_src, facts, *modded[1:]), False
+            why, delta = lift_swap(runner, plain, swap_src, facts, *modded[1:], hooks), False
         if not (exe_done or why):
             units_keys, kept = translate()
         if delta:
-            why = lift_swap(runner, plain, swap_src, facts, *modded[1:])
+            why = lift_swap(runner, plain, swap_src, facts, *modded[1:], hooks)
         swap_new = None
 
         def into_exe(why):
             """The other way: the mods are built into the exe."""
             nonlocal source, facts, base, exe_done, units_keys, kept, swap_dll, swap_new
             progress('lift', 0, 1, 'Note: the mods are built into %s, which takes longer: %s' % (EXE, why))
+            hooks.clear()
             source, facts, base, exe_done, swap_dll, swap_new = modded, None, None, None, None, None
             units_keys, kept = translate()
         if why:
@@ -3593,7 +3991,9 @@ def main():
             t = time.time()
             key = swap_key + sha256(exe)[:8]
             swap_dll = kept_swap(game, key) if exe_done else None      # a new exe (the launcher's Rebuild): a new DLL too
-            if not swap_dll:
+            if swap_dll:
+                hooks.restore(read_json(os.path.join(game, 'mod_swap', swap_dll + '.hooks')))
+            else:
                 try:
                     swap_new = build_swap(runner, swap_src, os.path.join(obj, 'swap'), exe, a.jobs, env, variant, before_retry)
                     swap_dll = swap_new and '%s.%s.dll' % (key, sha256(swap_new)[:12])
@@ -3604,17 +4004,19 @@ def main():
         def exe_linked(new):             # the DLL comes first: when it fails, the old ObeliskChamber.exe stays, with its files
             make_swap(new)
             shelve_other(game, want['main_build_id'])
-            place_swap(game, swap_dll, swap_new)
+            place_swap(game, swap_dll, swap_new, hooks)
 
         def make_exe():
+            if omitted and renderer == 'verified':
+                raise Fail('Tessera verification succeeded despite a missing hook. Run Set up again with a fresh copy of the release.')
             if exe_done:
                 times['compile'], times['link'] = 0.0, 0.0
                 print('%s is unchanged since the last build' % EXE, flush=True)
                 make_swap(os.path.join(game, EXE))
-                place_swap(game, swap_dll, swap_new)
+                place_swap(game, swap_dll, swap_new, hooks)
                 return os.path.join(game, EXE)
             t = time.time()
-            objects = kept if len(kept) == len(MODULES) else compile_all(runner, gen, cache, a.jobs, env, variant, kept)
+            objects = kept if len(kept) == len(MODULES) else build_code(compile_all, runner, gen, cache, a.jobs, env, variant, kept)
             times['compile'] = round(time.time() - t, 1)
             t = time.time()
             record = os.path.join(game, SWAP_RECORDS[0])
@@ -3627,7 +4029,7 @@ def main():
                 raise
             prune_objects(cache, objects)
             if not pgo:
-                write_units(cache, units_keys, shared, objects, renderer)
+                write_units(cache, units_keys, shared, objects, renderer, () if facts else hooks)
             times['link'] = round(time.time() - t - times.get('swap', 0), 1)
             return exe
         try:
@@ -3641,6 +4043,7 @@ def main():
         for n in EXEFS_FILES:
             if os.path.isfile(os.path.join(plain, n)):
                 replace_retry(os.path.join(plain, n), os.path.join(live, n))
+        explain_changes(renderer)
         write_exefs_record(live, applied, left_out_all, unused, patch_notes)
         write_lifted_sites(game, sites, want['main_build_id'])
         write_swap(os.path.join(game, SWAP_RECORDS[1]), swap_dll)       # the last of them (place_swap)
@@ -3654,7 +4057,13 @@ def main():
             done['renderer'] = renderer
         if TUNE['mod_swap']:             # base: None when the mods are in the exe
             done['swap'] = {'base': base, 'lift': base_key if facts else None, 'dll': swap_dll, 'exe': exe_header(exe)}
+        patch_results = dict(applied=applied, left=left_out_all, notes=patch_notes[len(read_notes):])
+        if hooks:
+            patch_results['hooks'] = list(hooks.with_owners(patches, applied))
+        if applied or left_out_all or patch_results['notes'] or hooks:
+            done['patch_results'] = patch_results
         write_json(os.path.join(build, 'done.json'), done)
+        mod_results(game, want['main_build_id'], inputs, patch_results, read_notes, unused, mod_sites, sites_left, announce=True)
         progress('finish', 1, 1, '%s ready (%d s)' % ('The mods are' if exe_done else EXE + ' is', time.time() - t0))
         return 0
     except Cancelled:

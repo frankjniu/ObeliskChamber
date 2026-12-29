@@ -22,7 +22,18 @@ jobs:
       - name: test runner self-tests (A/B statistics, route and reference screenshot checks; no game needed)
         run: python3 -I tools/test/test_testlib.py
       - name: renderer hooks in lifted functions and mod continuations
-        run: python3 -I recomp/tests/renderer_hooks_test.py
+        run: |
+          python3 -I recomp/tests/renderer_hooks_test.py
+          python3 -m venv "$RUNNER_TEMP/lifter"
+          "$RUNNER_TEMP/lifter/bin/python" -m pip install capstone==5.0.9
+          "$RUNNER_TEMP/lifter/bin/python" -I recomp/tests/mod_boundaries_test.py clang++
+          "$RUNNER_TEMP/lifter/bin/python" -I recomp/tests/native_mods_test.py clang++
+          "$RUNNER_TEMP/lifter/bin/python" -I recomp/tests/delta_test.py
+      - name: ExeFS patches and hook priority
+        run: |
+          python3 -m venv "$RUNNER_TEMP/exefs"
+          "$RUNNER_TEMP/exefs/bin/python" -m pip install lz4==4.4.5
+          "$RUNNER_TEMP/exefs/bin/python" -I game-build/release/tests/test_exefs_patches.py
       - name: release renderer record and mod swaps
         run: python3 -I game-build/release/tests/mod_swap_test.py clang++
       # Claude Code sessions start from docs/CODEMAP.md instead of searching the tree, so a stale map sends them to the wrong files.

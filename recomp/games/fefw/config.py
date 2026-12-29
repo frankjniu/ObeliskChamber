@@ -152,10 +152,12 @@ class Config(GameConfig):
         0x7100280a00: ('nx_hle_atk_sound_update(c, NX_ORIG);', (0xd503237f, 0xd10243ff, 0xa9047bfd, 0xf9002bf9)),
     }
     # what two of those do themselves (game-build/fefw/src/fefw_hle.cpp): the occlusion test runs the depth tile test, the visibility job
-    # the per-object visibility check
+    # the per-object visibility check. And the heap: only the native Free, Reallocate and GetSizeOf know the slots the native Allocate hands
+    # out, so a mod in any of them takes Allocate back to the game's own (the other native ones then pass everything on)
     native_absorbs = {
         0x710196c9e0: (0x710196d100,),
         0x710197ee60: (0x7100a831a0,),
+        0x750015d330: (0x750015d480, 0x750015d520, 0x750015d810),
     }
     # hot code packed together (guest entries from the perf push's profiles, hottest first; see hot.txt's header), per build
     hot_order = 'builds/%s/hot.txt' % BUILD_BASE

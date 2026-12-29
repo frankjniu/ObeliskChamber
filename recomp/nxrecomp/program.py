@@ -169,6 +169,8 @@ class Env:
         # --entries: extra function entries Set up found from mod code (another module's code reaching a cave here; code a mod wrote in
         # .data and reached by a branch): [(lo, hi)] of those in data, kept as code ranges (is_code), sorted
         self.code_extra = []
+        # midhooks that every branch to their address, and code that runs on into it, has to call (hooks_behind_patches); empty without mods
+        self.hook_through = frozenset()
         self.pads = []                # sorted landing pad addresses
         self.catchers = set()         # entries of functions entered through nx_catch_call
         self.eh_starts = set()        # entries of functions that have an LSDA
@@ -595,6 +597,7 @@ def lift_function(env, entry, scan=False):
         except Unimpl as e:
             stmt = 'guest_unimpl(0x%xULL, 0x%08xU, "%s");' % (pc, w, str(e).replace('"', "'"))
             bad.append((pc, w, str(e)))
+        raw = stmt                       # without the callouts put before it
         pre = ''
         if pc in env.sites['inline']:
             pre += 'nx_site_inline(c, 0x%xULL); ' % pc
@@ -631,10 +634,16 @@ def lift_function(env, entry, scan=False):
     for pc, stmt in lines:
         out.append(('L_%x: %s' % (pc, stmt)) if pc in needed else '  ' + stmt)
     last = lines[-1][1]
-    ends_open = env.last_ends_open = not last.startswith(TAILS)
+    if last.startswith('{ nx_'):         # an inline site on the last instruction: whether the code runs on is the instruction's to say
+        last = raw
+    ends_open = env.last_ends_open = not (last.startswith(TAILS) or raw.startswith('{ if (nx_site_midhook('))      # the latter: Fn.jump's
     listed = env.ends
-    if ends_open and (env.is_code(end) if env.code_extra else end < env.text_hi) and end in listed:
-        out.append('  f_%x(c); return;' % end)           # falls through into the next listed function
+    # Falls through into the next listed function. A function whose last instruction a mod replaced may run on into the padding behind it,
+    # which nothing lists: discovery lifts what is there.
+    if ends_open and (env.is_code(end) if env.code_extra else end < env.text_hi) and (end in listed or env.holds_plain(end - 4, end)):
+        if end in env.hook_through:
+            out.append('  if (nx_site_midhook(c, 0x%xULL)) return;' % end)
+        out.append('  f_%x(c); return;' % end)
         env.wanted.setdefault(end, None)
     elif ends_open:
         out.append('  guest_trap("fell off the end of a function", 0x%xULL); return;' % end)
@@ -651,7 +660,7 @@ def lift_function(env, entry, scan=False):
     if 'nvlocal' in env.opt:
         env.last_cs_alien = touches_cs_unsaved(text)
     if env.opt and not scan:
-        modded = env.holds_plain(entry, end)
+        modded = env.holds_plain(entry, end) or (bool(env.hook_through) and any(int(x, 16) in env.hook_through for x in _DIRECT_CALL.findall(text)))
         text, info = opt.optimize(text, flags_abi='flags' in env.opt and not modded, xregs='xregs' in env.opt,
                                   vregs='vregs' in env.opt, vstore='vstore' in env.opt)
         if info.get('flag_entry') or info.get('flag_after_call'):
@@ -822,6 +831,7 @@ def make_env(spec):
     env.site_boxes = [tuple(b) for b in spec.get('site_boxes') or ()]
     env.jt = {int(k): v for k, v in spec['jt'].items()}
     env.tailbr = set(spec.get('tailbr', ()))
+    env.hook_through = frozenset(spec.get('hook_through', ()))
     env.nonabi = frozenset(spec.get('nonabi', ()))
     env.plain = [(img.base + lo, img.base + hi) for lo, hi in spec.get('plain', ())] if spec.get('plain') else []
     env.pads = spec['pads']
@@ -981,8 +991,8 @@ def analyse_module(spec, log=print):
     env.site_made = set()
     mods = getattr(env, 'mod_sites', set())
     skip = set(mod_entries)
-    containers = mod_site_containers({a: e for a, e in env.ends.items() if a not in skip},
-                                     sorted(a for k, a in mods if k == 'midhook'))
+    bodies = {a: e for a, e in env.ends.items() if a not in skip}
+    containers = mod_site_containers(bodies, sorted(a for k, a in mods if k == 'midhook'))
     for a in sorted(env.sites['midhook']):                 # a mid-function hook makes its address a function of its own
         if a not in env.ends:
             env.ends[a] = env.extent(a)
@@ -1010,9 +1020,11 @@ def analyse_module(spec, log=print):
     env.load_eh()
     from . import jumptables
     jumptables.resolve(env)
+    if env.plain:
+        env.hook_through = hooks_behind_patches(env, bodies, mod_entries, log)
     starts = env.starts
     log('%s: %d function entries, %d landing pads, %d jump tables  (%.1fs)' % (img.name, len(starts), len(env.pads), len(env.jt), time.time() - t0))
-    spec = dict(spec, site_boxes=containers, code_extra=env.code_extra, ends=env.ends, jt={str(k): v for k, v in env.jt.items()}, tailbr=sorted(env.tailbr), pads=env.pads, catchers=sorted(env.catchers), cfa_cs=sorted(env.cfa_cs))
+    spec = dict(spec, site_boxes=containers, code_extra=env.code_extra, ends=env.ends, jt={str(k): v for k, v in env.jt.items()}, hook_through=sorted(env.hook_through), tailbr=sorted(env.tailbr), pads=env.pads, catchers=sorted(env.catchers), cfa_cs=sorted(env.cfa_cs))
     return env, spec, mod_entries, containers, seeds, late
 
 
@@ -1196,6 +1208,124 @@ def mod_site_containers(ends, hooks):
         if i >= 0 and heads[i] < a < ends[heads[i]]:
             out.add((heads[i], ends[heads[i]]))
     return sorted(out)
+
+
+class Paths:
+    """Where lifted code goes, address by address, for hooks_behind_patches: direct branches, code running on, jump tables and landing pads.
+    A call comes back, a return or a trap ends the path."""
+    INSIDE, LEFT, BY_PATCH = 'inside', 'left', 'by patch'              # arrivals
+    COLD_HOPS = 2                    # a function's cold parts are functions of their own to the lifter, one branch away from it
+
+    def __init__(self, env, bodies, entries):
+        self.env, self.bodies, self.entries = env, bodies, list(entries)
+        self.heads = sorted(bodies)
+        self.cs, self.fns = None, {}
+
+    def owner(self, a):
+        """The index of the last function that starts at or before a, and whether a is in it (else in what no function lists)."""
+        i = bisect.bisect_right(self.heads, a) - 1
+        return i, i >= 0 and a < self.bodies[self.heads[i]]
+
+    def br(self, a):
+        """The targets of the `br` at a, None when unknown. The hooks split their function, so env.jt does not have all of its tables."""
+        env = self.env
+        i, listed = self.owner(a)
+        if not listed or env.holds_plain(a, a + 4) or a in env.sites['jtable']:
+            return None
+        from . import jumptables
+        s = self.heads[i]
+        if s not in self.fns:
+            self.cs = self.cs or jumptables.disassembler()
+            self.fns[s] = jumptables.function(env, self.cs, s, self.bodies[s])
+        return jumptables.where(env.img, self.fns[s], a)
+
+    def pads(self, a):
+        """Where an exception out of the call at a lands."""
+        env = self.env
+        i, listed = self.owner(a)
+        eh = env.eh_data.get(self.heads[i]) if listed else None
+        return [env.base + s.pad for s in eh[1] if s.pad and s.start <= a - env.base < s.start + s.len] if eh else []
+
+    def after(self, a):
+        """The addresses that can run after the instruction at a, None when that is not known."""
+        env = self.env
+        w = env.word(a)
+        if (w >> 25) & 15 < 4 or w & 0xffe0001f == 0xd4200000 or w & 0xff9ffc1f == 0xd69f0000 or w & 0xfffffc1f == 0xd65f0000:
+            return []                                        # undefined, brk, eret, ret
+        if w & 0xfffffc1f == 0xd61f0000:
+            return self.br(a)
+        if w & 0xfffffc1f == 0xd63f0000:
+            return [a + 4] + self.pads(a)
+        if w & 0x7c000000 == 0x14000000:                     # b, bl
+            t = env.pcrel(a, a + sext(w & 0x3ffffff, 26) * 4)
+            if not w >> 31:
+                return [t]
+            # a function the game calls returns; one a mod wrote may branch anywhere
+            return [a + 4] + self.pads(a) + ([t] if env.holds_plain(t, t + 4) or not env.is_code(t) else [])
+        if w & 0xff000010 == 0x54000000 or w & 0x7e000000 == 0x34000000:         # b.cond, cbz, cbnz
+            return [a + 4, env.pcrel(a, a + sext(bits(w, 23, 5), 19) * 4)]
+        if w & 0x7e000000 == 0x36000000:                     # tbz, tbnz
+            return [a + 4, env.pcrel(a, a + sext(bits(w, 18, 5), 14) * 4)]
+        return [a + 4]
+
+    def arrivals(self, first, lo, hi, hook):
+        """How code that starts at `first`, in the function [lo, hi), gets to `hook`: a set of INSIDE (in a lifted function that has the
+        hook's call in it), LEFT (the path left the function and came back), BY_PATCH (so, and a patch sent it out) and None (it goes
+        somewhere unknown, so perhaps). From outside, a path is inside again at the function's start and behind another midhook of
+        it: that one's own function runs on to the end and holds the later hooks."""
+        env = self.env
+        starts = {lo} | {m for m in env.sites['midhook'] if lo < m < hi and m != hook and m not in self.entries}
+        # body: the start of the lifted function the path is in, None outside; patched: a patch sent it outside
+        seen, todo, met = {}, [(first, lo, False, 0)], set()
+        while todo:
+            a, body, patched, hops = todo.pop()
+            if seen.get((a, body, patched), 99) <= hops:
+                continue
+            seen[a, body, patched] = hops
+            mod = env.holds_plain(a, a + 4)
+            nxt = self.after(a)
+            if nxt is None:
+                met.add(None)
+                nxt = [None] if mod else []
+            for to in nxt:
+                # code in another module, and a mod's branch through a register, may come back at any of the entries Set up found
+                direct = to is not None and env.is_code(to)
+                for t in [to] if direct else self.entries:
+                    stays = direct and body is not None and body <= t < env.ends[body]
+                    into = body if stays else t if t in starts else None
+                    out = into is None and (patched or (mod and (body is not None or not (direct and lo <= a < hi and lo <= t < hi))))
+                    if t == hook:
+                        met.add(self.INSIDE if into is not None else self.BY_PATCH if out else self.LEFT)
+                    n = 0 if lo <= t < hi or env.holds_plain(t, t + 4) else hops + (self.owner(t) != self.owner(a))
+                    if n <= self.COLD_HOPS and env.is_code(t) and env.plt_symbol(t) is None:
+                        todo.append((t, into, out, n))
+        return met
+
+
+def hooks_behind_patches(env, bodies, entries, log):
+    """The midhooks that must also be called by code that comes into their function's body from outside, because of a mod's patch in the
+    same function: the patch branches away before the hook and back behind the branch. What it comes back to is lifted as a function of its
+    own (f_<address>), which goes to the hook's address as f_<hook>: the code the hook itself runs to go on, so without the hook's call.
+    A hook is taken only when nothing gets from it back to it: then each run of the function calls it once, whether the hook goes on by
+    returning 0 or runs the rest itself (call_guest). Otherwise its function stays as it is and, when the patch is why, a log line
+    names it (Set up reads it). bodies: the
+    functions (entry -> end) without the hooks' own; entries: those Set up found in mod code (--entries)."""
+    heads, out, paths = sorted(bodies), set(), Paths(env, bodies, entries)
+    for m in sorted(env.sites['midhook']):
+        i = bisect.bisect_right(heads, m) - 1
+        if i < 0 or not heads[i] < m < bodies[heads[i]] or not env.holds_plain(heads[i], bodies[heads[i]]):
+            continue
+        f, end = heads[i], bodies[heads[i]]
+        ways = paths.arrivals(f, f, end, m)
+        if paths.LEFT not in ways and paths.BY_PATCH not in ways:
+            continue
+        # an inline site at the same address runs before the hook in the body and after it on the way in
+        if m in env.sites['inline'] or paths.arrivals(m, f, end, m):
+            if paths.BY_PATCH in ways:       # else it is not called there without the patch either
+                log('hook not called on every path: midhook 0x%x in the function at 0x%x, which a mod patches as well' % (m, f))
+        else:
+            out.add(m)
+    return frozenset(out)
 
 
 def site_pieces(found, containers):

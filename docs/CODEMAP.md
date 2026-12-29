@@ -18,16 +18,16 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## game-build/release
 
-- `fefw_build.py` (3672) First-run game build of the release package: turns the player's own dump into ObeliskChamber.exe on their PC.
+- `fefw_build.py` (4081) First-run game build of the release package: turns the player's own dump into ObeliskChamber.exe on their PC.
 - `object_cache_test.py` (200) Ported from fefw-recomp #208 (metrist38).
 
 ## game-build/release/tests
 
 - `lift_stall_test.py` (60) Runner.run(idle=...): a silent process and what it started are killed and reported STALLED;
-- `mod_swap_test.py` (601) Mod swap (build_options.json "mod_swap"): what Set up builds when mods come, change and go.
+- `mod_swap_test.py` (726) Mod swap (build_options.json "mod_swap"): what Set up builds when mods come, change and go.
 - `renderer_stub_test.cpp` (50) Link the real release stub to a stand-in for the runtime, without any game files.
 - `test_dump_versions.py` (316) Tests of Set up's handling of more than one supported version (fefw_build.py): the dump check of a complete dump and of a patch dump (the update's main and main.npdm, the other ...
-- `test_exefs_patches.py` (1500) Tests of Set up's exefs patch handling (fefw_build.py) on a synthetic NSO: patches inside a segment, code caves in the padding after text, mods left out instead of failing Set u...
+- `test_exefs_patches.py` (2073) Tests of Set up's exefs patch handling (fefw_build.py) on a synthetic NSO: patches inside a segment, code caves in the padding after text, mods left out instead of failing Set u...
 - `test_setup_finishes.py` (119) Tests of what keeps Set up from failing for reasons that look like something else (fefw_build.py): a PC that slept during the lift, compilers that have not taken their memory ye...
 - `zig_cache_test.py` (123) Zig's kept libraries (build/zig-cache): when a build may use an earlier build's, and the link's second try when one of them is damaged.
 
@@ -135,20 +135,20 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `__init__.py` (0)
 - `__main__.py` (108) python -m nxrecomp <command> ...   (see README.md) lift   <input> <outdir> [--game NAME] [--kind nso/nx_elf/static_elf] [--base 0x..] [--name N] [--jobs J] [--shards S] [--patch...
 - `config.py` (101) The per-game configuration seam. Everything game-specific that the generic lifter must not know lives in a `GameConfig` subclass under recomp/games/<name>/config.py (and is sele...
-- `delta.py` (329) Lift only what a mod changes, from what the lift of the unmodded module learned.
+- `delta.py` (333) Lift only what a mod changes, from what the lift of the unmodded module learned.
 - `eh.py` (455) Unwind data of a module: .eh_frame CIEs and FDEs, the CFA programs run to rows, and the C++ LSDA (call sites, landing pads, action and type tables).
 - `ehtables.py` (73) Emit the NxEh unwind tables (nxrecomp/ctx.h) of a module: CFI rows and saved-register lists of every FDE, plus the C++ LSDA call sites, action records and type tables.
 - `funcs.py` (185) The list of every function of a loaded module (a Switch NSO, or a static AArch64 ELF), with start and end offsets, the evidence for each boundary, and the names the module's own...
 - `image.py` (282) A loaded guest module: the memory image the lifter reads, independent of where it came from.
-- `jumptables.py` (287) Jump-table resolution for `br xN`. recomp/THIRD_PARTY.md): the backward search for the `add anchor, entry << shift` that computes the target, the table read, and the bound from ...
+- `jumptables.py` (304) Jump-table resolution for `br xN`. recomp/THIRD_PARTY.md): the backward search for the `add anchor, entry << shift` that computes the target, the table read, and the bound from ...
 - `nso.py` (104) Switch NSO reading (LZ4 segments) and NSO->ELF conversion;
-- `opt.py` (577) Function-level optimisation of the lifter's C++ (program.lift_function output): guest registers and NZCV in locals.
-- `program.py` (1367) The program level of the lifter: function discovery -> one C++ function per guest function -> sharded sources.
+- `opt.py` (602) Function-level optimisation of the lifter's C++ (program.lift_function output): guest registers and NZCV in locals.
+- `program.py` (1497) The program level of the lifter: function discovery -> one C++ function per guest function -> sharded sources.
 
 ## recomp/nxrecomp/lift
 
 - `__init__.py` (35) The instruction lifter: one 32-bit word -> one statement.
-- `a64.py` (884) Tier 1 of the instruction lifter: AArch64 word -> one C/C++ statement, by bit-field decoding.
+- `a64.py` (887) Tier 1 of the instruction lifter: AArch64 word -> one C/C++ statement, by bit-field decoding.
 
 ## recomp/nxrecomp/lift/tier2
 
