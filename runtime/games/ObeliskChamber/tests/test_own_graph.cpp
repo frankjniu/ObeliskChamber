@@ -442,7 +442,7 @@ NXTEST(hidden_ground_is_the_games) {
     Plan p = m.plan();
     CHECK(gated(p));
     CHECK_EQ(p.hidden, m.list[6]);
-    p.covered();                             // ours hides it in this frame. The game's scene stays: it is shown when ours cannot be drawn
+    p.covered(0);                            // explicit opt-out keeps the game's scene available even with our cover
     CHECK(p.replaces() && !p.leaves_out() && p.scene == Why::Used && p.user == kHides);
     p = m.plan();
     p.covered(2);
@@ -1066,7 +1066,7 @@ NXTEST(cover_changes_after_depth) {
     put(type + 24, kMain + t.pass[Own::TaskSightMapRender]);
     config_set("gfx", "own_renderer", "true");
     config_set("gfx", "own_renderer_only", "true");
-    config_set("gfx", "own_cover_frames", "2");
+    // Leave own_cover_frames unset to exercise the two-picture default through the installed hooks.
     own::configure();
     REQUIRE(own_read::own_passes_install());
     const auto previous = own_read::covers_hidden_ground.exchange(sight::covers);

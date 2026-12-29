@@ -267,7 +267,7 @@ void enter_graph(::Ctx* c) {
     if (plan.hidden && plan.views == 1) {
         const auto covers = own_read::covers_hidden_ground.load(std::memory_order_acquire);
         if (covers && covers(plan.hidden)) {
-            static const auto frames = static_cast<uint32_t>(std::clamp<int64_t>(config_get_int("gfx", "own_cover_frames", 0), 0, 300));
+            static const auto frames = static_cast<uint32_t>(std::clamp<int64_t>(config_get_int("gfx", "own_cover_frames", 2), 0, 300));
             if (t_depth == 1) g.cover_frames = frames;
             plan.covered(g.cover_frames);
         }
