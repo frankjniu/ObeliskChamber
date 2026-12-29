@@ -11,7 +11,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `fefw_fma.c` (247) fma and fmaf for the compatible build of fefw.exe (processors without FMA3: tools/build/fefw_build.py, variant "compat").
 - `fefw_hle.cpp` (2044) Native routines that the lifted game code calls in place of a lifted guest function (GameConfig.inline_replace bodies;
 - `fefw_hle_build.h` (58) The addresses of main that fefw_hle.cpp uses, and the build ID itself (fefw_stub.cpp), for each supported build of main (recomp/games/fefw/config.py BUILDS).
-- `fefw_main.cpp` (1211) ObeliskChamber.exe (Linux: the ELF ObeliskChamber): Fire Emblem: Fortune's Weave (Switch 2, 04007EF01F8AE000, update 131072 or 1.2.0) as a native Windows process.
+- `fefw_main.cpp` (1217) ObeliskChamber.exe (Linux: the ELF ObeliskChamber): Fire Emblem: Fortune's Weave (Switch 2, 04007EF01F8AE000, update 131072 or 1.2.0) as a native Windows process.
 - `fefw_rt_api.h` (75) The one call between fefw.exe (linked on the player's PC: the lifted game libraries + fefw_stub.cpp) and fefw_rt.dll (the runtime, shipped prebuilt with no game code).
 - `fefw_save_lock.h` (41)
 - `fefw_stub.cpp` (56) fefw.exe of the release package: built on the player's PC (tools/build/fefw_build.py, bundled Zig) from this file and the six libraries lifted out of their own dump.
@@ -91,7 +91,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `prepare.rs` (429) `ObeliskChamber-launcher.exe --prepare --game <dump folder or .nup>`: Set up without a window, for RecompLauncher (recomplauncher.json at the top of the release;
 - `saves.rs` (1271) Save backups: copies of the game's save folder in `save-backups/` of the run folder, made by the launcher before Play when something changed (the first Play, a new launcher vers...
 - `settings.rs` (592) Reads and edits the runtime's ini files in the run folder: ObeliskChamber.ini (every key: runtime/docs/CONFIG.md) and controls.ini (the play-mode file the game writes on its fir...
-- `setup.rs` (2188) First-run setup from a source checkout. The repository ships no game code: every step runs one of the repository's own scripts on the player's PC, against the player's own dump,...
+- `setup.rs` (2201) First-run setup from a source checkout. The repository ships no game code: every step runs one of the repository's own scripts on the player's PC, against the player's own dump,...
 - `steam.rs` (587) Linux: adds ObeliskChamber.exe to Steam as a non-Steam game (userdata/<account>/config/shortcuts.vdf), so it can be started from Steam and from the Steam Deck's Game Mode.
 - `trinity.rs` (781) Trinity Core (XiØN's shared plugin layer, github.com/XiONDiGiTaL/Trinity) as a bundled code mod with updates.
 - `update.rs` (786) Updates of the release package from inside the launcher: asks GitHub for the latest release, downloads its package for this platform (the -win64.zip, or the -linux-x64.tar.gz) w...
@@ -182,6 +182,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `cpu_limit.h` (19) "Potato mode" for performance tests (M5, Road to 0.4.0): [sched] cpu_limit = N holds the whole process to N physical cores, so a fast PC runs the game the way a small one would.
 - `diag.h` (181) Diagnostics: crash report ("HOST EXCEPTION"), thread registry, recent-file ring, freeze watchdog.
 - `dispatch.h` (71) Indirect-call dispatch: guest address -> lifted function (hash table), and HLE thunks (placeholder guest addresses for host functions: imports, run-time handed-out function poin...
+- `driver_env.h` (20) Linux: the variables a graphics driver reads from the environment.
 - `eh.h` (160) C++ exception support for lifted code: the unwinder (the runtime IS _Unwind_RaiseException / _Unwind_Resume), Itanium-ABI typeinfo matching (__do_catch semantics) and the catch ...
 - `entry_patch.h` (23) Jumps from lifted functions to their replacements (mod_swap.h): the first 5 bytes of each function are overwritten with a jump, once, before any guest thread runs, so no call pa...
 - `experimental.h` (54) Experimental features: off-by-default switches offered to players in the launcher's Settings > Experimental tab and the F1 menu's Experimental tab.
@@ -267,7 +268,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## runtime/include/nxrt/os
 
 - `dynlib.h` (18) nxrt::os dynamic libraries: LoadLibrary / dlopen with UTF-8 paths or bare names (searched by the platform loader).
-- `fault.h` (48) nxrt::os memory-fault dispatch: one place that owns the process's access-violation hook (Windows vectored exception handler, POSIX SIGSEGV/SIGBUS sigaction) and calls the regist...
+- `fault.h` (65) nxrt::os memory-fault dispatch: one place that owns the process's access-violation hook (Windows vectored exception handler, POSIX SIGSEGV/SIGBUS sigaction) and calls the regist...
 - `file.h` (48) nxrt::os files: handle-based I/O with UTF-8 paths and explicit offsets (ReadFile/WriteFile with OVERLAPPED offsets / pread, pwrite), so concurrent readers need no seek lock.
 - `futex.h` (15) nxrt::os futex: wait on a 32-bit word until it changes (WaitOnAddress / FUTEX_WAIT_PRIVATE) and wake waiters.
 - `lock.h` (134) Inline lock and condition variable types for the runtime's hot paths (the kernel lock, guest sync objects, write tracking).
@@ -288,13 +289,14 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `boot_gpu.cpp` (18) [boot] gpu_thread: the wait every graphics entry point takes first (nxrt/boot_gpu.h).
 - `build_info.cpp` (16)
 - `dispatch.cpp` (458) Function table + HLE thunks. Pattern from smo-recomp runtime/core/hostrt.c (open-addressing hash, hostfn thunks) and SuperMarioWonderRecomp runtime/src/loader.cpp (thunks, loggi...
+- `driver_env.cpp` (30) Linux: the variables a graphics driver reads from the environment, set by nxrt::init before the process has threads (nxrt/driver_env.h).
 - `entry_patch.cpp` (98) Jumps from lifted functions to their replacements (include/nxrt/entry_patch.h): each function's first 5 bytes become `jmp rel32` to a 14-byte `jmp [rip+0];
 - `hooks.cpp` (293) Site hooks (hooks.h): nx_site_inline / nx_site_midhook / nx_hook_entry, the runtime half of the lifter's site lists.
 - `interp_glue.cpp` (100) [mods] interp_fallback: guest code with no lifted function runs in the guest interpreter (core/interp/interp.h) instead of stopping the game.
 - `mod_swap.cpp` (178) Mod swap (include/nxrt/mod_swap.h): loads the DLL with the functions the installed mods change and puts them in place of the exe's.
 - `nxmodule.cpp` (297) Registry of lifted modules (nxmodule.h) and import resolution for host_import(c, import_id).
 - `pgo.cpp` (43) Profile-guided builds (docs/PGO.md). See nxrt/pgo.h.
-- `runtime.cpp` (144)
+- `runtime.cpp` (148)
 - `switch2.cpp` (276) Switch 2 platform pieces that replace guest SDK code (game::Platform::Switch2 only).
 
 ## runtime/src/core/interp
@@ -314,7 +316,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `config.cpp` (553)
 - `cpu_info.cpp` (541) The host processor: what it is and how busy the game keeps it (nxrt/cpu_info.h).
 - `crash.cpp` (717) Crash handler (declared in nxrt/diag.h): an unhandled-exception filter that writes the "HOST EXCEPTION" report, plus a vectored handler that catches stack overflow on a fresh he...
-- `crash_posix.cpp` (711) Crash handler on Linux (declared in nxrt/diag.h;
+- `crash_posix.cpp` (718) Crash handler on Linux (declared in nxrt/diag.h;
 - `experimental.cpp` (179) Experimental features (nxrt/experimental.h): the table from docs/experimental.json, what is on now, the start-up log line, the freeze dump and crash report lines, and <exe>_gpu....
 - `fault_watch.cpp` (238) [diag] fault_watch: where the process' page faults land and which code takes them (declared in nxrt/gauge.h).
 - `fn_record.cpp` (329) Call recorder for the lifter's whole-function tests (recomp/oracle/fncheck, [diag] fn_record;
@@ -698,7 +700,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## runtime/src/mem
 
 - `memory.cpp` (1345) Guest address space on the host (layout and contract: include/nxrt/memory.h).
-- `unmapped.cpp` (875) Reads (and writes) of guest addresses nothing is mapped at: [memory] unmapped_access = zero (default) answers them the way the yuzu family of emulators (yuzu, Eden, Citron, Suyu...
+- `unmapped.cpp` (1063) Reads (and writes) of guest addresses nothing is mapped at: [memory] unmapped_access = zero (default) answers them the way the yuzu family of emulators (yuzu, Eden, Citron, Suyu...
 - `write_watch.cpp` (1464) Page write tracking by page protection (include/nxrt/write_watch.h).
 
 ## runtime/src/os
@@ -709,7 +711,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## runtime/src/os/posix
 
 - `dynlib.cpp` (33) nxrt::os dynamic libraries on Linux: dlopen(RTLD_NOW / RTLD_LOCAL) / dlsym / dlclose;
-- `fault.cpp` (219) nxrt::os fault dispatch on Linux: one SIGSEGV + SIGBUS sigaction (SA_SIGINFO / SA_ONSTACK / SA_NODEFER) installed on first use.
+- `fault.cpp` (316) nxrt::os fault dispatch on Linux: one SIGSEGV + SIGBUS sigaction (SA_SIGINFO / SA_ONSTACK / SA_NODEFER) installed on first use.
 - `file.cpp` (127) nxrt::os files on Linux: open(2) with O_CLOEXEC, pread/pwrite looped over short transfers and EINTR, fsync, statx for the times.
 - `futex.cpp` (33) nxrt::os futex on Linux: the futex(2) syscall with FUTEX_WAIT_PRIVATE / FUTEX_WAKE_PRIVATE on the 32-bit word (relative timeout).
 - `proc.cpp` (295) nxrt::os process facts on Linux: /proc/self/exe, /proc/self/status (VmRSS, VmHWM) and getrusage for page faults, sched_getaffinity for the CPU count (honours taskset / cgroup cp...

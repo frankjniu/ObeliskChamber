@@ -43,6 +43,23 @@ bool fault_guarded(void (*fn)(void*), void* arg);
 // __except. A fault inside a fault handler is never this guard's: leaving the handler would keep the locks it holds. `mine` runs in the
 // signal handler. Cheap (no system call), for readers that are asked many times a frame.
 bool fault_guarded_if(void (*fn)(void*), void* arg, bool (*mine)(const FaultInfo&));
+
+// Lets the faulting instruction run once with registers a fault handler has changed, and puts them back after it (src/mem/unmapped.cpp;
+// Windows does the same with a vectored handler of its own). x86-64.
+// fault_step_install: the SIGTRAP handler the single step ends in; call it once, before the first step. SIGTRAPs that are not such a step go
+// on to the handler set with fault_trap_handler (the crash report's), else to the action that was installed before.
+bool fault_step_install();
+// Called by a fault handler before it changes anything. True: it may now change registers in fi.context and must return Retry; the instruction
+// at fi.pc runs, then `done` is called in the SIGTRAP handler with the context behind it (finished = true), or, if the instruction faults, with
+// that fault's context before any fault handler or crash report sees it (finished = false). False: change nothing (a step is under way in this
+// thread, somebody else is stepping it, or SIGTRAP no longer comes here).
+using FaultStepDone = void (*)(void* context, bool finished);
+bool fault_step(const FaultInfo& fi, FaultStepDone done);
+// For the handlers of other signals (the crash report), before they look at `context`: ends a step whose instruction raised that signal.
+void fault_step_failed(void* context);
+// The handler for every SIGTRAP that is not a step; nullptr: none. It is called with the arguments of an SA_SIGINFO handler.
+using TrapHandler = void (*)(int sig, void* siginfo, void* context);
+bool fault_trap_handler(TrapHandler fn);
 #endif
 
 }  // namespace nxrt::os

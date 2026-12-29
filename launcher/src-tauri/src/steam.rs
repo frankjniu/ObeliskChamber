@@ -440,16 +440,31 @@ pub fn add(exe: &Path, start_dir: &Path, launcher_dir: Option<&str>, reads: &[Pa
 
 // Steam treats the words before %command% as a wrapper, not game arguments.
 fn native_options(existing: &str) -> String {
-    let has_play = |args: &str| args.split_whitespace().any(|s| s == "--play");
-    if let Some((wrapper, args)) = existing.split_once("%command%") {
-        let wrapper = wrapper.strip_prefix("--play ").unwrap_or(wrapper);
-        let play = if has_play(args) { "" } else { " --play" };
-        format!("{wrapper}%command%{play}{args}")
-    } else if has_play(existing) {
-        existing.to_owned()
-    } else {
-        format!("--play {existing}").trim_end().to_owned()
-    }
+    // The AppImage runtime only recognises the extraction flag first. Move both launcher flags
+    // into place on every update, keeping quoted paths and the player's other arguments intact.
+    const START: &str = "--appimage-extract-and-run --play";
+    let (prefix, args) = match existing.split_once("%command%") {
+        Some((mut wrapper, args)) => {
+            // Older shortcuts could put --play before the wrapper. Leave the wrapper's own options alone.
+            while let Some(rest) = wrapper.strip_prefix("--play ").or_else(|| wrapper.strip_prefix("--appimage-extract-and-run ")) {
+                wrapper = rest.trim_start();
+            }
+            (format!("{wrapper}%command% "), args)
+        }
+        None => (String::new(), existing),
+    };
+    let mut quote = None;
+    let mut escaped = false;
+    let words = args.split_inclusive(|c: char| {
+        if escaped { escaped = false; }
+        else if c == '\\' && quote != Some('\'') { escaped = true; }
+        else if quote == Some(c) { quote = None; }
+        else if quote.is_none() && matches!(c, '"' | '\'') { quote = Some(c); }
+        else { return quote.is_none() && c.is_whitespace(); }
+        false
+    });
+    let rest: String = words.filter(|w| !matches!(w.trim_end(), "--play" | "--appimage-extract-and-run")).collect();
+    format!("{prefix}{START} {}", rest.trim_start()).trim_end().to_owned()
 }
 
 #[cfg(test)]
@@ -511,15 +526,24 @@ mod tests {
     }
 
     #[test]
-    fn native_play_is_an_argument_to_the_wrapped_command() {
+    fn native_shortcuts_extract_before_play_and_keep_the_players_arguments() {
+        let start = "--appimage-extract-and-run --play";
         for (original, expected) in [
-            ("mangohud %command%", "mangohud %command% --play"),
-            ("ENV=1 gamemoderun %command% --window", "ENV=1 gamemoderun %command% --play --window"),
-            ("--play mangohud %command%", "mangohud %command% --play"),
-            ("--window", "--play --window"),
+            ("", start.to_owned()),
+            ("--play", start.to_owned()),
+            ("--appimage-extract-and-run", start.to_owned()),
+            ("--play --appimage-extract-and-run --window", format!("{start} --window")),
+            ("mangohud %command%", format!("mangohud %command% {start}")),
+            ("wrapper --play %command% --window", format!("wrapper --play %command% {start} --window")),
+            ("--appimage-extract-and-run --play mangohud %command%", format!("mangohud %command% {start}")),
+            ("ENV=1 gamemoderun %command% --play --window", format!("ENV=1 gamemoderun %command% {start} --window")),
+            ("--play mangohud %command%", format!("mangohud %command% {start}")),
+            ("--window", format!("{start} --window")),
+            (r#"--ini "my --play file.ini""#, format!(r#"{start} --ini "my --play file.ini""#)),
+            (r#"--ini "my  game.ini" --play"#, format!(r#"{start} --ini "my  game.ini""#)),
         ] {
             assert_eq!(native_options(original), expected);
-            assert_eq!(native_options(expected), expected);
+            assert_eq!(native_options(&expected), expected);
         }
     }
 
@@ -569,7 +593,7 @@ mod tests {
         let Some(Node::Map(l)) = get(&top, "shortcuts") else { panic!() };
         assert_eq!(l.len(), 2);
         let Node::Map(e) = &l[1].1 else { panic!() };
-        assert_eq!(str_of(e, "LaunchOptions"), "--play");
+        assert_eq!(str_of(e, "LaunchOptions"), "--appimage-extract-and-run --play");
         assert!(str_of(e, "AppName").contains("Linux"));
     }
 

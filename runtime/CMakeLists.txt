@@ -247,6 +247,15 @@ if(NXRT_LINUX)
     target_link_libraries(nxrt_mem_check PRIVATE nxrt)
     add_test(NAME mem_kernel_linux COMMAND nxrt_mem_check WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     set_tests_properties(mem_kernel_linux PROPERTIES TIMEOUT 180)
+
+    # Environment check (tests/linux/env_check.cpp): nxrt::init changes the environment only while the process has one thread. Needs the
+    # graphics shell, because nxrt::init does.
+    if(NXRT_BUILD_GFX)
+        add_executable(nxrt_env_check tests/linux/env_check.cpp)
+        target_link_libraries(nxrt_env_check PRIVATE nxrt)
+        add_test(NAME env_linux COMMAND nxrt_env_check WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+        set_tests_properties(env_linux PROPERTIES TIMEOUT 60)
+    endif()
 endif()
 
 if(NXRT_BUILD_TESTS)

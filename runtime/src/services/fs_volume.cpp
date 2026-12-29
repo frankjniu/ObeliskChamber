@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -31,6 +32,34 @@ namespace nxrt::services::fs {
 namespace {
 
 std::atomic<int> g_crash_point{0};
+std::atomic<uint64_t> g_copy_number{0};
+
+// A scanner can keep a discarded scratch file open past unmount. Only retry files this process
+// has finished with: a concurrent read-only mount can run recovery while a copy is in progress.
+std::mutex g_scratch_mu;
+std::vector<stdfs::path> g_scratch_leftovers;
+void cleanup_scratch(const stdfs::path& discard = {}, bool held_for_test = false) {
+    std::lock_guard<std::mutex> lk(g_scratch_mu);
+    if (!discard.empty()) g_scratch_leftovers.push_back(discard);
+    if (held_for_test) return;
+    std::erase_if(g_scratch_leftovers, [](const auto& file) {
+        std::error_code ec;
+        stdfs::remove(file, ec);
+        return !ec;
+    });
+}
+
+// Match only .copy.<pid>.<number>, never another save with a similar name.
+bool dead_scratch(const std::string& tail) {
+    if (!tail.starts_with(".copy.")) return false;
+    const char* end = tail.data() + tail.size();
+    uint32_t pid = 0;
+    const auto owner = std::from_chars(tail.data() + 6, end, pid);
+    if (owner.ec != std::errc{} || !pid || owner.ptr == end || *owner.ptr != '.') return false;
+    uint64_t n;
+    const auto number = std::from_chars(owner.ptr + 1, end, n);
+    return number.ec == std::errc{} && number.ptr == end && pid != os::process_id() && !os::process_alive(pid);
+}
 
 stdfs::path u8(const std::string& s) { return stdfs::u8path(s); }
 std::string to_u8(const stdfs::path& p) {
@@ -379,6 +408,9 @@ struct Volume::Impl {
     std::set<std::string> tomb;   // committed paths deleted since the last commit (journalled volumes)
     std::set<std::string> failed_tombs;   // the deletions of this mount's last commit whose apply failed (its marker stays)
     bool journal = false, ro = false, ok = false;
+    bool fail_next_copy = false;
+    unsigned busy_removals = 0;
+    std::function<void(const std::string&)> after_copy;
 
     bool direct() const { return !journal; }
     stdfs::path cpath(const std::string& path) const { return root / u8(rel_of(path)); }
@@ -441,8 +473,50 @@ struct Volume::Impl {
         if (!journal || stdfs::exists(wpath(path), ec)) return 0;
         if (!committed_visible(path)) return rc::kPathNotFound;
         if (const uint32_t r = ensure_parents(path)) return r;
-        stdfs::copy_file(cpath(path), wpath(path), stdfs::copy_options::overwrite_existing, ec);
-        return ec ? rc::kGenericFailure : 0;
+        // No work file exists until the whole copy is ready, even if a short write leaves
+        // a file that cannot be removed. A marker from a previous commit cannot replay it.
+        cleanup_scratch();
+        const auto source = cpath(path), dest = wpath(path);
+        stdfs::path scratch;
+        do {
+            scratch = root;
+            scratch += ".copy." + std::to_string(os::process_id()) + "." + std::to_string(++g_copy_number);
+        } while (stdfs::exists(scratch, ec));
+        if (ec) return rc::kGenericFailure;
+        auto copy = [&](const stdfs::path& to) {
+            if (fail_next_copy) {
+                fail_next_copy = false;
+                std::ofstream(to, std::ios::binary).put('x');
+                ec = std::make_error_code(std::errc::no_space_on_device);
+            } else {
+                stdfs::copy_file(source, to, stdfs::copy_options::overwrite_existing, ec);
+            }
+        };
+        copy(scratch);
+        if (after_copy) after_copy(to_u8(scratch));
+        if (ec) {
+            cleanup_scratch(scratch, busy_removals != 0);
+            busy_removals = 0;
+            return rc::kGenericFailure;
+        }
+        // A scanner may share reads and writes but briefly deny renames.
+        for (int i = 0; i < 100; ++i) {
+            if (i) os::sleep_for_ms(10);
+            stdfs::rename(scratch, dest, ec);
+            if (!ec) return 0;
+        }
+        cleanup_scratch(scratch);
+        // Fall back to the original direct copy. If it runs out of space and another
+        // program also blocks removal for a second, a partial work file can still remain.
+        copy(dest);
+        if (!ec) return 0;
+        for (int i = 0; i < 100; ++i) {
+            if (i) os::sleep_for_ms(10);
+            if (busy_removals) { --busy_removals; continue; }   // tests
+            stdfs::remove(dest, ec);
+            if (!ec) break;
+        }
+        return rc::kGenericFailure;
     }
 
     // Copies the visible committed subtree under `path` into the work layer (before a directory rename).
@@ -537,6 +611,7 @@ Volume::Volume(const std::string& root, bool journal, bool read_only, uint64_t c
 
 Volume::~Volume() {
     if (!p_ || !p_->journal) return;
+    cleanup_scratch();
     std::error_code ec;
     // A decided commit that was not finished keeps its work folder: the next open rolls it forward. Otherwise the uncommitted
     // changes are dropped, as they are when a save is unmounted on the console without Commit.
@@ -546,6 +621,12 @@ Volume::~Volume() {
 bool Volume::ok() const { return p_->ok; }
 
 void Volume::set_crash_point_for_tests(int point) { g_crash_point = point; }
+
+void Volume::fail_next_copy_for_tests(unsigned busy_removals) {
+    p_->fail_next_copy = true;
+    p_->busy_removals = busy_removals;
+}
+void Volume::after_copy_for_tests(std::function<void(const std::string&)> hook) { p_->after_copy = std::move(hook); }
 
 void Volume::recover(const std::string& root_s) {
     const stdfs::path root = u8(root_s);
@@ -562,13 +643,19 @@ void Volume::recover(const std::string& root_s) {
         } else
             NXLOG_W("fs", "a commit of %s was interrupted after it was decided: finished now (%d changes)", root_s.c_str(), n);
     }
-    // Work folders and journals of processes that no longer run.
+    cleanup_scratch();
+    // Work folders, journals and scratch copies of processes that no longer run.
     const stdfs::path dir = root.parent_path();
     const std::string stem = root.filename().string();
     for (stdfs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = it->path().filename().string();
         if (name.compare(0, stem.size(), stem) != 0) continue;
         const std::string tail = name.substr(stem.size());
+        if (dead_scratch(tail)) {
+            std::error_code e2;
+            if (stdfs::is_regular_file(it->path(), e2)) stdfs::remove(it->path(), e2);
+            continue;
+        }
         const bool is_work = tail.rfind(".work.", 0) == 0, is_journal = tail.rfind(".journal.", 0) == 0;
         if (!is_work && !is_journal) continue;
         const uint32_t pid = static_cast<uint32_t>(std::strtoul(tail.c_str() + (is_work ? 6 : 9), nullptr, 10));

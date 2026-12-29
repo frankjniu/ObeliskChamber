@@ -66,9 +66,11 @@ impl Drop for KeepAwake {
 
 // ---- Vulkan --------------------------------------------------------------------------------------------------------------------
 
-/// The newest Vulkan version (as VK_MAKE_API_VERSION packs it) of any graphics card: Ok(0) when the loader finds none,
-/// Err when it cannot be asked.
-fn newest_vulkan() -> Result<u32, ()> {
+type Gipa = unsafe extern "system" fn(*mut std::ffi::c_void, *const std::ffi::c_char) -> Option<unsafe extern "system" fn()>;
+
+/// The newest Vulkan version of any graphics card. A missing loader or no cards means no Vulkan.
+/// A driver that could not be queried leaves the result unknown.
+fn newest_vulkan(loader: Option<Gipa>) -> Result<u32, ()> {
     use std::ffi::{c_char, c_void};
     #[repr(C)]
     struct AppInfo {
@@ -92,13 +94,12 @@ fn newest_vulkan() -> Result<u32, ()> {
         exts: *const *const c_char,
     }
     type Instance = *mut c_void;
-    type Gipa = unsafe extern "system" fn(Instance, *const c_char) -> Option<unsafe extern "system" fn()>;
     type Create = unsafe extern "system" fn(*const CreateInfo, *const c_void, *mut Instance) -> i32;
     type Enumerate = unsafe extern "system" fn(Instance, *mut u32, *mut *mut c_void) -> i32;
     type Properties = unsafe extern "system" fn(*mut c_void, *mut u64);
     type Destroy = unsafe extern "system" fn(Instance, *const c_void);
 
-    let gipa: Gipa = load_loader().ok_or(())?;
+    let Some(gipa) = loader else { return Ok(0) };
     // SAFETY: the calls follow the Vulkan C ABI; each function pointer is checked before use and cast to its Vulkan signature
     unsafe {
         let create: Create = std::mem::transmute(gipa(std::ptr::null_mut(), c"vkCreateInstance".as_ptr()).ok_or(())?);
@@ -157,7 +158,7 @@ fn newest_vulkan() -> Result<u32, ()> {
 }
 
 #[cfg(windows)]
-fn load_loader() -> Option<unsafe extern "system" fn(*mut std::ffi::c_void, *const std::ffi::c_char) -> Option<unsafe extern "system" fn()>> {
+fn load_loader() -> Option<Gipa> {
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
     let name: Vec<u16> = "vulkan-1.dll\0".encode_utf16().collect();
     // SAFETY: name is NUL-terminated; the export has PFN_vkGetInstanceProcAddr's signature
@@ -171,7 +172,7 @@ fn load_loader() -> Option<unsafe extern "system" fn(*mut std::ffi::c_void, *con
 }
 
 #[cfg(unix)]
-fn load_loader() -> Option<unsafe extern "system" fn(*mut std::ffi::c_void, *const std::ffi::c_char) -> Option<unsafe extern "system" fn()>> {
+fn load_loader() -> Option<Gipa> {
     // SAFETY: a C string; the export has PFN_vkGetInstanceProcAddr's signature
     unsafe {
         let lib = libc::dlopen(c"libvulkan.so.1".as_ptr(), libc::RTLD_NOW);
@@ -184,19 +185,13 @@ fn load_loader() -> Option<unsafe extern "system" fn(*mut std::ffi::c_void, *con
 }
 
 #[cfg(not(any(windows, unix)))]
-fn load_loader() -> Option<unsafe extern "system" fn(*mut std::ffi::c_void, *const std::ffi::c_char) -> Option<unsafe extern "system" fn()>> {
+fn load_loader() -> Option<Gipa> {
     None
 }
 
-/// `--probe-vulkan` (main.rs): the line the parent reads, "vulkan <major> <minor>", or nothing when it cannot be told. On Windows a
-/// missing vulkan-1.dll means no graphics driver installed Vulkan, so it counts as none.
+/// `--probe-vulkan` (main.rs): the line the parent reads, "vulkan <major> <minor>", or nothing when it cannot be told.
 pub fn probe_main() {
-    let v = match newest_vulkan() {
-        Ok(v) => Some(v),
-        Err(()) if cfg!(windows) && load_loader().is_none() => Some(0),
-        Err(()) => None,
-    };
-    if let Some(v) = v {
+    if let Ok(v) = newest_vulkan(load_loader()) {
         println!("vulkan {} {}", (v >> 22) & 0x7f, (v >> 12) & 0x3ff);
     }
 }
@@ -295,6 +290,15 @@ pub fn warnings(tools_bin: &Path) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_loader_is_no_vulkan_but_an_incomplete_probe_is_unknown() {
+        unsafe extern "system" fn missing_entry(_: *mut std::ffi::c_void, _: *const std::ffi::c_char) -> Option<unsafe extern "system" fn()> {
+            None
+        }
+        assert_eq!(newest_vulkan(None), Ok(0));
+        assert_eq!(newest_vulkan(Some(missing_entry)), Err(()));
+    }
 
     #[test]
     fn vulkan_probe_output() {
