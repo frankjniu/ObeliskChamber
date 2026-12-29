@@ -4,15 +4,20 @@
 // Two shaders are the ones of test_nvn_shaderint.cpp, and one is below, served from a shader cache of this file's own. Validation must report nothing.
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <string>
+#include <thread>
 #include <unordered_set>
 #include <vector>
 
@@ -232,12 +237,17 @@ struct Rig {
     int jitter[2] = {};                      // how far the game's camera moves the scene in this frame, in its pixels, x right and y down
     be::gpu::OwnSkipped did;
     int early = 3;                           // [gfx] own_early_parts, as it is by default
+    int cut_at = -1;                         // a frame comes in two submissions. The second begins before the first kind of markers (0), between the two (1) or after them (2)
+    std::function<void()> at_cut;            // what happens between the submissions
+    bool uncalled = false;                   // the game's passes of its scene are not called
+    bool more = false;                       // another one of them comes after the markers
+    bool waits = true;                       // for every pipeline of ours. Else threads make them meanwhile, as for the player
 
     bool make(bool only = false, int scale = 1) {
         if (!shaders_there()) return false;
         config_set("gfx", "own_early_parts", std::to_string(early).c_str());
         config_set("gfx", "own_renderer", "true");
-        config_set("gfx", "own_pipelines_wait", "true");
+        config_set("gfx", "own_pipelines_wait", waits ? "true" : "false");
         config_set("gfx", "own_renderer_only", only ? "true" : "false");
         config_set("gfx", "own_renderer_view", "own");
         // A marker is not left out of the first frame because its shaders are still being compiled.
@@ -280,6 +290,7 @@ struct Rig {
         config_set("gfx", "own_renderer", "false");
         config_set("gfx", "own_renderer_only", "false");
         config_set("gfx", "own_early_parts", "3");
+        config_set("gfx", "own_pipelines_wait", "true");
         own::configure();
     }
     uint64_t command() const { return reinterpret_cast<uint64_t>(cb->obj.get()); }
@@ -364,15 +375,17 @@ struct Rig {
             CHECK(own::put_mark(command(), own::Mark::SceneEnd, whose));
         };
         if (crowd && others == Others::First) people();
-        CHECK(own::put_mark(command(), own::Mark::SceneBegin, graph));
+        CHECK(own::put_mark(command(), uncalled ? own::Mark::NotCalled : own::Mark::SceneBegin, graph));
         NVNtexture* t[] = {scene->obj.get()};
         const float red[4] = {1, 0, 0, 1}, green[4] = {0, 1, 0, 1};
         api.nvnCommandBufferSetRenderTargets(c, 1, t, nullptr, depth->obj.get(), nullptr);
         api.nvnCommandBufferSetViewport(c, 0, 0, width, height);
         api.nvnCommandBufferSetScissor(c, 0, 0, width, height);
-        api.nvnCommandBufferClearColor(c, 0, red, NVN_CLEAR_COLOR_MASK_RGBA);
-        api.nvnCommandBufferClearDepthStencil(c, 0, 1, 0, 0);
-        CHECK(own::put_mark(command(), own::Mark::SceneEnd, graph));
+        if (!uncalled) {
+            api.nvnCommandBufferClearColor(c, 0, red, NVN_CLEAR_COLOR_MASK_RGBA);
+            api.nvnCommandBufferClearDepthStencil(c, 0, 1, 0, 0);
+            CHECK(own::put_mark(command(), own::Mark::SceneEnd, graph));
+        }
         if (crowd && others != Others::First) {
             people();
             api.nvnCommandBufferSetRenderTargets(c, 1, t, nullptr, depth->obj.get(), nullptr);
@@ -413,7 +426,16 @@ struct Rig {
         api.nvnCommandBufferBindChannelMaskState(c, &ms);
         api.nvnCommandBufferBindPolygonState(c, &ps);
         api.nvnCommandBufferBindMultisampleState(c, &mss);
+        size_t first = 0;                    // recordings of the first submission. 0: there is only one
+        const auto cut = [&](int here) {
+            if (cut_at != here) return;
+            lists.push_back(api.nvnCommandBufferEndRecording(c));
+            first = lists.size();
+            api.nvnCommandBufferBeginRecording(c);
+        };
+        cut(0);
         for (const bool over : {false, true}) {
+            if (over) cut(1);
             if (std::none_of(boxes.begin(), boxes.end(), [&](const Box& b) { return b.over == over; })) continue;
             CHECK(own::put_mark(command(), over ? own::Mark::MarksOver : own::Mark::Marks, graph));
             if (odd == Odd::Clears) api.nvnCommandBufferClearDepthStencil(c, 0, 1, 0, 0);
@@ -453,6 +475,15 @@ struct Rig {
             if (odd != Odd::NoEnd) CHECK(own::put_mark(command(), own::Mark::MarksEnd, graph));
         }
         api.nvnCommandBufferSetDepthRange(c, 0, 1);
+        cut(2);
+        if (more) {
+            NVNtexture* n[] = {numbers->obj.get()};
+            CHECK(own::put_mark(command(), own::Mark::SceneBegin, graph));
+            api.nvnCommandBufferSetRenderTargets(c, 1, n, nullptr, nullptr, nullptr);
+            api.nvnCommandBufferSetScissor(c, 0, 0, width, height);
+            api.nvnCommandBufferClearColor(c, 0, red, NVN_CLEAR_COLOR_MASK_RGBA);
+            CHECK(own::put_mark(command(), own::Mark::SceneEnd, graph));
+        }
         if (odd == Odd::Switched) {          // ours is not wanted up to here, and is again for the rest
             lists.push_back(api.nvnCommandBufferEndRecording(c));
             own::set_view(own::View::Game);
@@ -487,7 +518,12 @@ struct Rig {
         app.finish();
         be::gpu::own_skipped() = {};
         lists.push_back(api.nvnCommandBufferEndRecording(c));
-        api.nvnQueueSubmitCommands(app.queue.get(), odd == Odd::Lost ? 1 : static_cast<int>(lists.size()), lists.data());
+        if (first) {
+            api.nvnQueueSubmitCommands(app.queue.get(), static_cast<int>(first), lists.data());
+            app.finish();
+            if (at_cut) at_cut();
+        }
+        api.nvnQueueSubmitCommands(app.queue.get(), odd == Odd::Lost ? 1 : static_cast<int>(lists.size() - first), lists.data() + first);
         app.finish();
         if (odd == Odd::Lost) CHECK(be::gpu::own_mask_held_for_test());
         did = be::gpu::own_skipped();
@@ -732,7 +768,7 @@ NXTEST(markers_laid_on_with_more_than_all) {
         r.effects->exposure.automatic = false;
         r.effects->exposure.fixed = 1.3f;
         r.effects->bloom.strength = 0;
-        if (!r.make() || !r.frame(boxes)) r.px.clear();
+        if (!r.make() || !r.frame({}) || !r.frame(boxes) || close(r.at(4, 4), {0, 255, 0})) r.px.clear();   // the first markers go into ours once it is up
         if (r.app.dev && (r.app.dev->properties().vendorID == 0x8086 || r.app.dev->properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)) last = 1;
         return r.px;
     };
@@ -955,11 +991,204 @@ NXTEST(markers_when_ours_does_not_go_in) {
         why = v;
         Rig r;
         REQUIRE(r.make());
-        for (int i = 0; i < 70; ++i) {
-            REQUIRE(r.frame(box));
-            const auto c = r.theirs(44, 29);
-            CHECK(close(r.at(44, 29), {0, 255, 0}) && c[0] == 1.0f && c[2] == 1.0f);
+        for (const int frames : {70, 3}) {
+            for (int i = 0; i < frames; ++i) {
+                REQUIRE(r.frame(box));
+                const auto c = r.theirs(44, 29);
+                CHECK(close(r.at(44, 29), {0, 255, 0}) && c[0] == 1.0f && c[2] == 1.0f);
+            }
+            for (int i = 0; i < 65; ++i) REQUIRE(r.frame({}, Rig::Odd::NotRead));   // and after a while without a scene of ours
         }
+    }
+}
+
+// Markers of both kinds, each in its own colour, and whose picture is shown with all of them. Lost: one is missing in the picture that is shown.
+const std::vector<Box> kBothKinds = {{40, 26, 8, 6, {1, 0, 1, 1}, 0.4f}, {40, 34, 8, 6, {0, 0, 1, 1}, 0.4f, NVN_DEPTH_FUNC_GEQUAL, false, true}};
+enum class Whose { Ours, Game, Lost };
+Whose with_all(Rig& r) {
+    const Color a = r.at(44, 29), b = r.at(44, 37), green = {0, 255, 0};
+    if (a[0] > 200 && a[1] < 60 && a[2] > 200 && b[0] < 60 && b[1] < 60 && b[2] > 200) return Whose::Ours;
+    const auto x = r.theirs(44, 29), y = r.theirs(44, 37);
+    if (close(a, green) && close(b, green) && x == std::array{1.0f, 0.0f, 1.0f} && y == std::array{0.0f, 0.0f, 1.0f}) return Whose::Game;
+    std::printf("    shown %d %d %d, %d %d %d. In the game's scene %g %g %g, %g %g %g\n", a[0], a[1], a[2], b[0], b[1], b[2], static_cast<double>(x[0]), static_cast<double>(x[1]),
+                static_cast<double>(x[2]), static_cast<double>(y[0]), static_cast<double>(y[1]), static_cast<double>(y[2]));
+    return Whose::Lost;
+}
+// Until ours is shown with them, and without the game's scene where that is wanted.
+bool settled(Rig& r, bool only) { return r.frames_until(kBothKinds, [&] { return with_all(r) == Whose::Ours && r.did.passes == (only ? 1u : 0u); }) >= 0; }
+
+// Ours takes the place of the game's picture: at the start, after a graph that was still recorded when its markers came, after a failure. They are in the picture that is
+// shown in every frame, and ours comes with the next one.
+NXTEST(markers_when_ours_takes_over) {
+    for (const bool only : {false, true}) {
+        Rig r;
+        REQUIRE(r.make(only));
+        const auto comes = [&] {             // the game's whole picture once, then ours beside its scene, then without it
+            REQUIRE(r.frame(kBothKinds));
+            CHECK(with_all(r) == Whose::Game);
+            CHECK_EQ(r.did.passes, 0u);
+            REQUIRE(r.frame(kBothKinds));
+            CHECK(with_all(r) == Whose::Ours);
+            CHECK_EQ(r.did.passes, 0u);
+        };
+        const auto warm = [&](int frames) {
+            for (int i = 0; i < frames; ++i) {
+                REQUIRE(r.frame(kBothKinds));
+                CHECK(with_all(r) == Whose::Ours);
+                CHECK_EQ(r.did.passes, only ? 1u : 0u);
+                if (!only) CHECK(r.theirs(44, 29)[2] == 0.0f && r.theirs(44, 37)[2] == 0.0f);
+            }
+        };
+        comes();
+        warm(6);
+        for (int i = 0; i < 2; ++i) REQUIRE(r.frame({}));
+        warm(2);                             // markers that begin while ours is up change nothing
+        REQUIRE(r.frame(kBothKinds, Rig::Odd::Open));
+        CHECK(with_all(r) == Whose::Game);
+        CHECK_EQ(r.did.passes, 0u);
+        REQUIRE(r.frame(kBothKinds));
+        CHECK(with_all(r) == Whose::Ours);
+        warm(3);
+        REQUIRE(r.frame({}, Rig::Odd::NothingOfOurs));
+        comes();
+        int n = 0;                           // after a failure the game's scene is drawn for a while
+        do {
+            REQUIRE(r.frame(kBothKinds));
+            CHECK(with_all(r) == Whose::Ours);
+        } while (only && !r.did.passes && ++n < 80);
+        CHECK(n < 80);
+        warm(3);
+    }
+}
+
+// The same while pipelines of ours are still being made, as at the player's first start. One is held back until ours has been tried without it for a while.
+NXTEST(markers_before_every_pipeline_is_made) {
+    static std::mutex lock;
+    static std::string late;
+    static std::atomic<bool> held, reached;
+    struct Hold {
+        Hold() {
+            own::pipeline_result_for_test = [](const char* n) {
+                bool waits;
+                {
+                    const std::lock_guard lk(lock);
+                    waits = !std::strncmp(n, late.c_str(), late.size());   // every kind of that name
+                }
+                if (waits) reached = true;
+                while (waits && held) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                return VK_SUCCESS;
+            };
+        }
+        ~Hold() { own::pipeline_result_for_test = nullptr; }
+    } const hold;
+    const auto run = [&](const char* name, bool only) {
+        { const std::lock_guard lk(lock); late = name; }
+        held = true;
+        reached = false;
+        Rig r;
+        struct Free { ~Free() { held = false; } } const free;   // before the rig ends, which waits for the threads
+        r.waits = false;
+        REQUIRE(r.make(only));
+        int game = 0, frames = 0, lost = 0;
+        Whose w = Whose::Game;
+        // Until done, a minute at most.
+        const auto show = [&](auto done) {
+            const auto t0 = std::chrono::steady_clock::now();
+            do {
+                if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(60) || !r.frame(kBothKinds)) return false;
+                w = with_all(r);
+                game += w == Whose::Game;
+                lost += w == Whose::Lost;
+                ++frames;
+            } while (!done());
+            return true;
+        };
+        REQUIRE(show([] { return reached.load(); }));
+        const auto since = std::chrono::steady_clock::now();   // ours looks again twice a second
+        REQUIRE(show([&] { return std::chrono::steady_clock::now() - since > std::chrono::milliseconds(1500); }));
+        CHECK_MSG(game == frames, name);     // it was needed
+        held = false;
+        REQUIRE(show([&] { return w == Whose::Ours && r.did.passes == (only ? 1u : 0u); }));
+        std::printf("    %s: %d of %d pictures were the game's\n", name, game, frames);
+        CHECK_MSG(!lost, (std::string(name) + ", without all markers: " + std::to_string(lost)).c_str());
+    };
+    for (const char* name : {"our picture under the menus", "the world"}) for (const bool only : {false, true}) run(name, only);
+}
+
+// It is not put off for ever: where every graph is still recorded when its markers come, ours is shown without them after a while, and stays.
+NXTEST(markers_that_never_come_in_time) {
+    for (const bool only : {false, true}) {
+        Rig r;
+        REQUIRE(r.make(only));
+        const auto game = [&] { return close(r.at(20, 36), {0, 255, 0}); };
+        for (int round = 0; round < 2; ++round) {
+            int n = 0;
+            for (; n < 200; ++n) {
+                REQUIRE(r.frame(kBothKinds, Rig::Odd::Open));
+                if (!game()) break;
+                CHECK(with_all(r) == Whose::Game);
+            }
+            CHECK_MSG(n > 10 && n < 100, std::to_string(n).c_str());
+            for (int i = 0; i < 20; ++i) {
+                REQUIRE(r.frame(kBothKinds, Rig::Odd::Open));
+                CHECK(!game());
+            }
+            REQUIRE(settled(r, only));       // they come in time again
+        }
+    }
+}
+
+// The first kind had to go into the game's picture. What comes later in the same graph goes there too, though ours could have it by then.
+NXTEST(markers_that_stay_together) {
+    for (const bool only : {false, true}) {
+        Rig r;
+        REQUIRE(r.make(only));
+        r.at_cut = [&] { own::graph_recorded(*r.last); };
+        for (const int cut : {1, 2}) {
+            REQUIRE(settled(r, only));
+            r.cut_at = cut;
+            r.more = true;
+            REQUIRE(r.frame(kBothKinds, Rig::Odd::Open));
+            r.cut_at = -1;
+            r.more = false;
+            CHECK(with_all(r) == Whose::Game);
+            CHECK_EQ(r.did.passes, 0u);
+            REQUIRE(r.frame(kBothKinds));
+            CHECK(with_all(r) == Whose::Ours);
+        }
+    }
+}
+
+// The view changes in the middle of a graph: before its markers, between the two kinds and after them. It is shown in the view that its first pass or marker was
+// decided for, with all of them, and the next one in the new view.
+NXTEST(markers_and_a_change_of_view) {
+    using own::View;
+    enum Way { Beside, LeftOut, NotCalled };   // the game's scene
+    for (const Way way : {Beside, LeftOut, NotCalled}) {
+        const bool only = way != Beside;
+        Rig r;
+        REQUIRE(r.make(only));
+        for (const auto& [from, to] : {std::pair{View::Own, View::Game}, std::pair{View::Own, View::Split}, std::pair{View::Split, View::Own}, std::pair{View::Split, View::Game},
+                                       std::pair{View::Game, View::Own}, std::pair{View::Game, View::Split}})
+            for (const int cut : {0, 1, 2}) {
+                own::set_view(View::Own);
+                REQUIRE(settled(r, only));
+                own::set_view(from);
+                r.at_cut = [to] { own::set_view(to); };
+                r.cut_at = cut;
+                r.uncalled = way == NotCalled;
+                const bool shown = r.frame(kBothKinds);
+                r.cut_at = -1;
+                r.uncalled = false;
+                REQUIRE(shown);
+                const std::string what = "way " + std::to_string(way) + ", view " + std::to_string(static_cast<int>(from)) + " to " + std::to_string(static_cast<int>(to)) + " at " + std::to_string(cut);
+                const View first = way == LeftOut || cut ? from : to;   // beside the game's scene nothing is decided before the first markers
+                CHECK_MSG(with_all(r) == (way == NotCalled || first == View::Own ? Whose::Ours : Whose::Game), what.c_str());   // of two halves the game's is looked at
+                REQUIRE(r.frame(kBothKinds));
+                const Whose next = with_all(r);
+                CHECK_MSG(next == (to == View::Own ? Whose::Ours : Whose::Game), (what + ", the next one").c_str());
+            }
+        own::set_view(View::Own);
     }
 }
 
@@ -1069,7 +1298,7 @@ NXTEST(markers_without_the_games_scene) {
     CHECK_EQ(r.did.passes, 0u);
     for (int i = 0; i < 6; ++i) {
         REQUIRE(r.frame(boxes));
-        CHECK_EQ(r.did.passes, 1u);
+        CHECK_EQ(r.did.passes, i ? 1u : 0u);   // the first picture was the game's, for its markers. This is the first of ours, and the next one goes without
         CHECK(r.at(44, 29)[0] > 200 && r.at(44, 29)[1] < 60);
         CHECK(r.at(44, 37)[2] > 200 && r.at(44, 37)[0] < 60);
         CHECK(!close(r.at(20, 36), {0, 255, 0}));
@@ -1104,7 +1333,8 @@ NXTEST(markers_of_a_scene_that_was_not_read) {
     for (int i = 0; i < 4; ++i) CHECK(shows({}) == Shown::Ours && !theirs());
     CHECK(shows(box, Rig::Odd::Switched) == Shown::NotRead && theirs());
     // The graph is still being recorded when its markers come up: they are noted, and nobody asks for its scene, which that recording may be writing.
-    CHECK(shows(box, Rig::Odd::Open) == Shown::Ours && r.last->scene && r.last->marked);
+    // They are in the game's picture then, which is shown.
+    CHECK(shows(box, Rig::Odd::Open) == Shown::Starting && theirs() && r.last->scene && r.last->marked);
 }
 
 // The commands of a frame are thrown away in the middle of a marker pass: what the game draws in the next one is its own again.
@@ -1122,7 +1352,7 @@ NXTEST(markers_in_a_frame_that_is_thrown_away) {
         REQUIRE(r.frame(box));
         const auto v = r.theirs(44, 29);
         CHECK(v[0] == 1.0f && v[2] == 1.0f);
-        CHECK(!ours() && !close(r.at(20, 36), {0, 255, 0}));
+        CHECK(close(r.at(44, 29), {0, 255, 0}) && close(r.at(20, 36), {0, 255, 0}));   // and it is shown, with the marker
         CHECK(r.frames_until(box, ours) >= 0);
     }
 }
@@ -1178,6 +1408,7 @@ NXTEST(markers_know_where_our_people_are) {
         REQUIRE(r.make(true, scale));
         REQUIRE(r.frame(box));               // the first frame has the game's scene
         for (const auto& p : places) CHECK(r.who_is_at(p[0], p[1]) == theirs);
+        REQUIRE(r.frame(box));               // and so has the first one of ours
         for (int i = 0; i < 3; ++i) {
             REQUIRE(r.frame(box));
             for (size_t k = 0; k < places.size(); ++k) {

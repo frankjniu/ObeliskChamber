@@ -186,6 +186,7 @@ struct Steady {
 uint64_t g_present = ~0ull;                 // the presents counted when our picture was last tried
 uint64_t g_ours_at = ~0ull, g_theirs_at = ~0ull;   // and when a scene last had our picture, and the game's
 bool g_whole = false;                       // ours was not a split view
+uint64_t g_new_at = 0;                      // own_new_picture_at
 struct { const Texture* texture; uint32_t level, layer; } g_ours_in = {};   // what our picture went into last. Only compared
 uint64_t g_serial[own::kSlots] = {};        // the submission that last used a slot
 uint32_t g_slot = 0;
@@ -202,6 +203,10 @@ struct {
     uint64_t tried = ~0ull;                 // the present of the last try. ~0: nothing failed
     uint64_t seen = 0;                      // the last present that had markers
 } g_no_canvas;
+// Pictures of ours in a row that were drawn and not shown because the graph's markers were in the game's (GraphFrame::left). The next graph has them in ours. Where that
+// never comes, as with graphs that are always submitted before they are recorded to their end, ours is shown without them after so many, a second or less: a guess.
+constexpr uint32_t kWaitsMost = 60;
+uint32_t g_waited = 0;                      // since markers last went into ours
 struct Point {                              // of the run of scenes
     bool any = false;
     uint32_t frame = 0, breaks = 0;         // of its GraphFrame
@@ -827,6 +832,9 @@ bool own_alone() {
     return g_ours_at == present && g_theirs_at != present && g_whole;
 }
 
+void own_presented_new(uint64_t present) { g_new_at = present; }
+uint64_t own_new_picture_at() { return g_new_at; }
+
 // It draws the game's scene over ours when ours is there already, in this target or by this graph. Another view or a menu's picture leaves ours alone,
 // and what ran before ours is under it.
 void own_repeated(const own::GraphFrame& graph, const Texture* target, uint32_t level, uint32_t layer) {
@@ -855,17 +863,27 @@ own::Output own_output(VkFormat target, const own::FrameScene* scene) {
     return out;
 }
 
+own::View own_view(own::GraphFrame& graph) {
+    if (graph.skipping || graph.uncalled.load(std::memory_order_acquire)) return own::View::Own;
+    if (!std::exchange(graph.view_known, true)) graph.view = own::view();
+    return graph.view;
+}
+
+bool own_can_wait(own::GraphFrame& graph) {
+    return !graph.skipping && !graph.uncalled.load(std::memory_order_acquire) && own_view(graph) == own::View::Own && g_waited < kWaitsMost;
+}
+
 bool own_may_skip(own::GraphFrame& graph, OwnAhead ahead, const OwnGoal& goal) {
     if (graph.skipping) return !graph.over || graph.uncalled;
     if (graph.over || late(graph) || !own::only()) return false;
     const uint64_t present = counters().presents.load(std::memory_order_relaxed);
     lost_turn(present);
-    if (own::view() != own::View::Own) return not_ready();   // back in this view our picture has to go in once before the scene goes
+    if (own_view(graph) != own::View::Own) return not_ready();   // back in this view our picture has to go in once before the scene goes
     const auto no = [&](OwnDoubt d) { graph.doubt = static_cast<uint8_t>(d); return false; };
     if (ahead == OwnAhead::No) return no(OwnDoubt::Ahead);
     if (graph.refused.load(std::memory_order_acquire)) return no(OwnDoubt::Refused);
     if (!graph.read.load(std::memory_order_acquire) || !graph.width) return no(OwnDoubt::Scene);
-    if (g_discarded.load(std::memory_order_relaxed) || g_debtor || !g_ready || present < g_wait_until || present == g_present || no_canvas(present) ||
+    if (graph.left || g_discarded.load(std::memory_order_relaxed) || g_debtor || !g_ready || present < g_wait_until || present == g_present || no_canvas(present) ||
         !graph.scene || !recent(graph) || !goes_on(graph, *graph.scene, g_kept.of))
         return no(OwnDoubt::Before);
     if (!own::after_resize(g_kept.of.frame) || !own::after_resize(graph.frame) || graph.width != g_kept.scene.width || graph.height != g_kept.scene.height ||
@@ -879,15 +897,16 @@ bool own_may_skip(own::GraphFrame& graph, OwnAhead ahead, const OwnGoal& goal) {
     return graph.skipping = true;
 }
 
-bool own_canvas_wanted(const own::GraphFrame& graph, OwnAhead ahead, const OwnGoal& goal) {
+bool own_canvas_wanted(own::GraphFrame& graph, OwnAhead ahead, const OwnGoal& goal) {
     const uint64_t present = counters().presents.load(std::memory_order_relaxed);
-    if (graph.over || late(graph) || g_discarded.load(std::memory_order_relaxed)) return false;
+    if (graph.left || graph.over || late(graph) || g_discarded.load(std::memory_order_relaxed)) return false;
     if (g_open.graph == &graph && g_open.present == present) return g_open.scene != nullptr;
-    if (own::view() != own::View::Own || ahead == OwnAhead::No || !graph.scene || graph.refused.load(std::memory_order_acquire)) return false;
+    if (own_view(graph) != own::View::Own || ahead == OwnAhead::No || !graph.scene || graph.refused.load(std::memory_order_acquire)) return false;
     // Also in the first frame at another size or back in this view: if ours fails there all the same, the markers are missing for that one frame. Not after a
     // failure, not before ours was up at all, and not while ours is whole but the game's stays a little longer.
     const bool ready = g_ready || (g_drawn_at != ~0ull && present >= g_wait_until && would_be_steady());
-    return ready && present != g_present && (!g_debtor || g_debtor == &graph || own_turns_for_all_for_test) && fits(graph, goal);
+    return ready && present != g_present && (!g_debtor || g_debtor == &graph || own_turns_for_all_for_test) && fits(graph, goal) &&
+           g_place.ready(fit_of(goal.texture, goal.level, goal.view_format).format);   // asked for here at the latest: a picture that cannot go in would take them with it
 }
 
 bool own_canvas_waits() {
@@ -948,7 +967,7 @@ const OwnCanvas* own_canvas(Frame& f, own::GraphFrame& graph, const OwnGoal& goa
             g_marks.use(turn.slot, *g_open.scene);
             put_people(f, turn.slot, *g_open.scene, people);
             ++g_counts.marked;
-            if (g_open.scene->marks) g_no_canvas = {};
+            if (g_open.scene->marks) g_no_canvas = {}, g_waited = 0;
             else g_no_canvas = {present, present};
         }
     } else if (mixed) {
@@ -1007,7 +1026,7 @@ bool own_place(Frame& f, own::GraphFrame& graph, const own::FrameScene* scene, f
     // A graph whose scene was left out gets a picture in any case: this scene's, else our last one, however old, else what its image holds from before.
     const bool must = graph.skipping;
     if (must && scene && scene->world) g_things_left_out += scene->world->objects;
-    const own::View view = own::view();      // once: it can change at any time
+    const own::View view = own_view(graph);
     const bool wanted = view != own::View::Game, half = !must && view == own::View::Split;
     const auto says = [&](own::Shown what) { own::shown(graph.frame, what); };
     const Thrown thrown{graph.frame};
@@ -1161,12 +1180,18 @@ bool own_place(Frame& f, own::GraphFrame& graph, const own::FrameScene* scene, f
         theirs_shown(present);
         return false;
     }
-    if (draw && g_ready && !must && g_late.scenes && !steady()) {   // the game's stays a little longer, with its markers
+    const bool early = draw && g_ready && !must && g_late.scenes && !steady();
+    if (early || (draw && g_ready && !must && graph.left)) {   // the game's stays a little longer, with its markers
         now.view = picture;
         now.set = slot;
         drawn_only(now);
-        not_ready();
-        g_wait_until = present + 2;
+        if (early) {
+            not_ready();
+            g_wait_until = present + 2;
+        } else {                             // ours is drawn, and the next graph's markers go into it
+            own::g_settled.store(0);
+            ++g_waited;
+        }
         says(own::Shown::Starting);
         own_theirs();
         theirs_shown(present);
@@ -1284,6 +1309,7 @@ void own_shutdown() {
     g_late = {};
     g_steady = {};
     g_no_canvas = {};
+    g_waited = 0;
     own::end_orders();
     g_marks.shutdown();
     g_place.shutdown();
@@ -1297,6 +1323,7 @@ void own_shutdown() {
     own::cannot_start(false);
     g_present = g_drawn_at = ~0ull;         // another back end counts from the start
     g_ours_at = g_theirs_at = ~0ull;
+    g_new_at = 0;
     not_ready();
     g_debtor = nullptr;
     g_wait_until = 0;

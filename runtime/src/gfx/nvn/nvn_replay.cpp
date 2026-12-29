@@ -7349,15 +7349,21 @@ void own_markers(OwnMark& m, RecordReader look, int depth) {
         g_dirty = kAllDirty;
         return;
     }
-    if (std::exchange(m.met, true) || g_canvas || g_xfb_active || g_xfb_began) return;
+    if (std::exchange(m.met, true) || g_canvas) return;
     const OwnAhead ahead = own_ahead(*m.graph);
     const OwnGoal goal = own_goal(*m.graph, ahead);
     bool end = false;
-    if (!own_canvas_wanted(*m.graph, ahead, goal)) {
+    const own::View view = own_view(*m.graph);   // settled here at the latest, for the rest of the graph
+    if (g_xfb_active || g_xfb_began || !own_canvas_wanted(*m.graph, ahead, goal)) {
         own::GraphFrame& g = *m.graph;
         const bool known = g.closed.load(std::memory_order_acquire) && g.scene;   // while it is recorded, its scene may be being written. With one of ours nothing stands in
-        // Ours is not wanted now, and may be again before the graph ends: what the markers are is not worth a look then.
-        if (!known && !g.marked) g.marked = !own::wanted() || markers_in(look, &g, 0, &end) != Markers::None;
+        const bool ask = !known && !g.marked, wait = !g.left && own_can_wait(g);
+        if (view == own::View::Game) g.marked |= ask;   // what the markers are is not worth a look then
+        else if (ask || wait) {
+            const Markers what = markers_in(look, &g, 0, &end);
+            if (ask) g.marked = what != Markers::None;
+            g.left = g.left || (wait && what == Markers::Draws && end);   // others would stay there in every graph
+        }
         return;
     }
     if (markers_in(look, m.graph.get(), 0, &end) != Markers::Draws || !end || own_canvas_waits()) return;
@@ -7420,7 +7426,7 @@ const CmdList* own_mark(OwnMark& m, RecordReader& r, int depth) {
         own::GraphFrame& graph;
         ~Over() { graph.over = true; graph.target = {}; graph.goal = {}; own_scene.let_go(&graph); }
     } over{*m.graph};
-    if (no_pass || (!m.graph->skipping && (!m.scene || !own::wanted()))) {
+    if (no_pass || (!m.graph->skipping && (!m.scene || own_view(*m.graph) == own::View::Game))) {
         if (own::wanted()) own::shown(m.graph->frame, no_pass ? own::Shown::CannotGoIn : own::Shown::NotRead);
         else if (own::marking()) own::shown(m.graph->frame, m.scene && m.scene->held ? own::Shown::Held : own::Shown::NotRead);   // recorded before the view changed
         own_theirs();
@@ -7996,7 +8002,8 @@ void load_census(CensusEvent ev, uint64_t present) {
 // loading screen a few more) AND the game still stalling: a present gap over 100 ms in the last 1.5 s. A light screen that presents
 // steadily (the title screen, a menu) is paced again within 1.5 s, so it does not run at 1000 fps; so is any frame with 16+ draws, and
 // one while a movie plays (media::movie_playing()). The rule is nxrt::LoadingRule (frame_limiter.h).
-// With [gfx] own_renderer_only the draws of the game's 3D scene are missing, and the things in it count in their place.
+// With [gfx] own_renderer_only the draws of the game's 3D scene are missing, and the things in it count in their place. A quiet scene (open sky, a
+// bare stage) can still stay under 16, so a frame that showed a new picture of ours is never one of a loading screen, whatever its number.
 void note_frame_for_pacing() {
     static const bool on = nxrt::config_get_bool("display", "unpaced_loading", true);
     if (!on) return;
@@ -8006,11 +8013,12 @@ void note_frame_for_pacing() {
     if (p == last_p) return;
     const uint64_t d = counters().draws.load(std::memory_order_relaxed) + counters().draws_skipped.load(std::memory_order_relaxed) + own_things_left_out();
     const uint64_t per = (d - last_d) / (p - last_p);
+    const bool new_scene = own_new_picture_at() > last_p;   // in any of the presents since the last look
     last_p = p;
     last_d = d;
     nxrt::note_frame_draws(static_cast<uint32_t>(std::min<uint64_t>(per, UINT32_MAX)));   // for a scripted run's @loaded draws=<n>
-    const bool want = rule.on_present(nxrt::FrameLimiter::now_ns(), per, nxrt::media::movie_playing());
-    nxrt::note_load_frame(per < nxrt::LoadingRule::kLowDraws, rule.stalled());   // the load breakdown: where a load starts and its last stall
+    const bool want = rule.on_present(nxrt::FrameLimiter::now_ns(), per, nxrt::media::movie_playing(), new_scene);
+    nxrt::note_load_frame(rule.low(), rule.stalled());   // the load breakdown: where a load starts and its last stall
     if (want != nxrt::frame_limiter_unpaced()) {
         nxrt::frame_limiter_set_unpaced(want);
         nxrt::note_loading(want);                        // for a scripted run's @loaded

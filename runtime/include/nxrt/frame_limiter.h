@@ -86,17 +86,20 @@ bool frame_limiter_unpaced();
 // The rule for it, asked once per presented frame. Loading = 3 or more frames in a row with fewer than 16 draws AND a present gap over
 // 100 ms in the last 1.5 s. Never while a movie plays (media::movie_playing()): a movie opens with a stall and draws as little as a loading
 // screen, and a game that counts a whole step for every frame (30 fps) then ran its clock some 40 s ahead and left the movie that much early.
+// Nor is a frame with a new picture of the own renderer's (new_scene) one of the 3, however few draws the game has left in it: the draws of its 3D
+// scene are missing from the count then, and a loading screen has no 3D scene. The 3 are counted anew after it.
 class LoadingRule {
 public:
     static constexpr uint64_t kLowDraws = 16;
     static constexpr uint64_t kStallNs = 100'000'000, kStallKeepNs = 1'500'000'000;
-    bool on_present(uint64_t now_ns, uint64_t draws, bool movie) {
+    bool on_present(uint64_t now_ns, uint64_t draws, bool movie, bool new_scene) {
         stalled_ = last_present_ == 0 || now_ns - last_present_ > kStallNs;
         if (stalled_) last_stall_ = now_ns;
         last_present_ = now_ns;
-        low_ = draws < kLowDraws ? low_ + 1 : 0;
+        low_ = draws < kLowDraws && !new_scene ? low_ + 1 : 0;
         return low_ >= 3 && now_ns - last_stall_ < kStallKeepNs && !movie;
     }
+    bool low() const { return low_ > 0; }       // the last frame can be one of a loading screen's
     bool stalled() const { return stalled_; }   // the last frame came after such a gap (the first one counts too)
 
 private:
@@ -111,7 +114,8 @@ double present_interval_hz_override();
 
 // The lowest frame rate a game module needs from the frame limit (0 = none). A numeric [display] fps_limit below it is raised to it, so a
 // game mode that runs above the shipped limit (fefw's fps120 against fps_limit = 60) works without the player editing the limit; "auto" and
-// vsync are not touched (the display decides). Play mode re-applies the cap after the game's hooks are installed. Safe from any thread.
+// vsync are not touched (the display decides). Play mode works the cap out again after the game's hooks are installed, and at the next frame when
+// the floor changes later. The player's own limit stays as it is saved. Safe from any thread.
 void set_frame_cap_floor(double fps);
 double frame_cap_floor();
 }  // namespace nxrt

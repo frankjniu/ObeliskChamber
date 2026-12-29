@@ -144,7 +144,11 @@ void present_on_render_thread(Window* w, int index, bool again, uint32_t frame) 
     if (!w || index < 0 || static_cast<size_t>(index) >= w->textures.size()) return;
     Texture* t = w->textures[index].get();
     if (!t) return;
-    const bool marked = !again && own::marking(), ours = marked && own_alone();   // before the count goes on
+    const bool alone = !again && own_alone(), marked = !again && own::marking(), ours = marked && alone;   // before the count goes on
+    // For the loading rule (note_frame_for_pacing). Asked as late as it goes: the commands of our picture may be thrown away until then.
+    const auto note_new_scene = [&] {
+        if (alone && own::shown_in(frame) == own::Shown::Ours) own_presented_new(counters().presents.load(std::memory_order_relaxed));
+    };
     if (!again) {
         const uint64_t n = counters().presents.fetch_add(1, std::memory_order_relaxed) + 1;
         boot_first_frame();
@@ -192,7 +196,7 @@ void present_on_render_thread(Window* w, int index, bool again, uint32_t frame) 
         }
     }
     gfx::FrameInfo fi;
-    { NXFT("present.acquire"); nxrt::HitchTimer ht(nxrt::kHpRenderAcquire); if (!rend->begin_frame(&fi)) return; }
+    { NXFT("present.acquire"); nxrt::HitchTimer ht(nxrt::kHpRenderAcquire); if (!rend->begin_frame(&fi)) return note_new_scene(); }   // minimised: nobody sees it, but the scene is there
     if (marked) own::mark_present(*rend, {ours, own::shown_in(frame)});   // only now: a picture that is asked for waits for the next frame that begins
     if (tl_enter) gfx::timeline::present_begin(counters().presents.load(std::memory_order_relaxed), tl_enter, tl_limited, gfx::timeline::cpu_now());
     skipped.now = false;
@@ -287,6 +291,7 @@ void present_on_render_thread(Window* w, int index, bool again, uint32_t frame) 
         fg_work_lost();
         extras::framegen_present_skipped({current_serial, proven_completed}, true);
     }
+    note_new_scene();
     if (!again) frame_csv_line(static_cast<int64_t>(counters().presents.load()), frame_start, FrameLimiter::now_ns(), frame_wait, frame_rate, call_ns, extras::framegen_take_sleep_ns());
 }
 
