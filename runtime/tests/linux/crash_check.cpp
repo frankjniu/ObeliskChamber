@@ -318,7 +318,7 @@ int main() {
     run("null_call", NullCall, 4, "executing address 0x0", "call_through_null");
     run("worker_stack_overflow", WorkerStackOverflow, 4, "HOST EXCEPTION 0xC0000005 (SIGSEGV)", "crash-check-worker");
     run("heap_damage", HeapDamage, 4, "0xC0000409 (ABORT", "program+0x", false);
-    run("game_read_then_host_read", GameThenHost, 4, "HOST EXCEPTION 0xC0000005 (SIGSEGV)", "reading address 0x31");
+    run("game_read_then_host_read", GameThenHost, 4, "HOST EXCEPTION 0xC0000005 (SIGSEGV)", "host_function_reads");
     run("game_read_of_no_address", GameNoAddress, 4, "HOST EXCEPTION 0xC0000005 (SIGSEGV)", "game_function");
     run("game_trap_after_answered_read", GameTrap, 4, "0xE0000001 (GUEST TRAP)", nullptr);
     run("game_breakpoint_after_answered_read", GameBreakpoint, 4, "(SIGTRAP)", "game_function");

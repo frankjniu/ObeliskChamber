@@ -49,10 +49,10 @@ bool fault_guarded_if(void (*fn)(void*), void* arg, bool (*mine)(const FaultInfo
 // fault_step_install: the SIGTRAP handler the single step ends in; call it once, before the first step. SIGTRAPs that are not such a step go
 // on to the handler set with fault_trap_handler (the crash report's), else to the action that was installed before.
 bool fault_step_install();
-// Called by a fault handler that has changed fi.context and returns Retry right after: the instruction at fi.pc runs, then `done` is called in
-// the SIGTRAP handler with the context behind it (finished = true). If the instruction faults instead, `done` is called with that fault's
-// context before any fault handler or crash report sees it (finished = false). False, and nothing is changed: a step is under way in this
-// thread, somebody else is stepping it, or SIGTRAP no longer comes here.
+// Called by a fault handler before it changes anything. True: it may now change registers in fi.context and must return Retry; the instruction
+// at fi.pc runs, then `done` is called in the SIGTRAP handler with the context behind it (finished = true), or, if the instruction faults, with
+// that fault's context before any fault handler or crash report sees it (finished = false). False: change nothing (a step is under way in this
+// thread, somebody else is stepping it, or SIGTRAP no longer comes here).
 using FaultStepDone = void (*)(void* context, bool finished);
 bool fault_step(const FaultInfo& fi, FaultStepDone done);
 // For the handlers of other signals (the crash report), before they look at `context`: ends a step whose instruction raised that signal.
