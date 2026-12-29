@@ -86,6 +86,8 @@
 #include "fefw_build_pipelines.h"   // --build-pipelines: its progress lines and status file
 #ifdef __linux__
 #include "fefw_save_lock.h"
+#include <SDL3/SDL_init.h>
+#include <SDL3/SDL_messagebox.h>
 #endif
 
 // Two builds of this file (game-build/fefw/CMakeLists.txt):
@@ -125,6 +127,18 @@ GameModule kModules[6] = {{"rtld"}, {"main"}, {"subsdk0"}, {"subsdk1"}, {"subsdk
 std::unique_ptr<nxrt::gfx::Device> g_gfx_device;
 std::unique_ptr<nxrt::gfx::Renderer> g_gfx_renderer;
 
+#ifdef __linux__
+bool show_start_error() {
+    auto set = [](const char* name) { const char* s = std::getenv(name); return s && *s; };
+    if (!set("DISPLAY") && !set("WAYLAND_DISPLAY")) return false;
+    // The test runner sets NXRT_TEST_OUT even for runs without an input script. A dialog would block the runner.
+    return !nxrt::config_get_bool("gfx", "hidden") && !nxrt::config_get_bool("gfx", "headless") &&
+           nxrt::config_get_str("boot", "gfx", "window") == "window" && nxrt::config_get_bool("boot", "nvn", true) &&
+           !nxrt::config_get_bool("boot", "build_pipelines") && nxrt::config_get_int("boot", "max_seconds") <= 0 &&
+           nxrt::config_get_str("test", "script").empty() && nxrt::config_get_str("test", "out").empty() && nxrt::config_profile().empty();
+}
+#endif
+
 [[noreturn]] void die(const char* fmt, const char* a = "", const char* b = "") {
     NXLOG_E("boot", fmt, a, b);
     nxrt::log_flush();
@@ -135,6 +149,21 @@ std::unique_ptr<nxrt::gfx::Renderer> g_gfx_renderer;
     char msg[1024];
     std::snprintf(msg, sizeof msg, fmt, a, b);
     MessageBoxA(nullptr, msg, "fefw", MB_OK | MB_ICONERROR);
+#elif defined(__linux__)
+    if (FILE* f = std::fopen("ObeliskChamber_fatal.txt", "w")) {
+        std::fprintf(f, "ObeliskChamber\n\n");
+        std::fprintf(f, fmt, a, b);
+        std::fputc('\n', f);
+        std::fclose(f);
+    }
+    if (show_start_error()) {
+        char msg[4096];
+        std::snprintf(msg, sizeof msg, fmt, a, b);
+        // Device creation can fail on the graphics worker. The window thread pumps events while waiting for it.
+        SDL_RunOnMainThread([](void* text) {
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "ObeliskChamber", static_cast<const char*>(text), nullptr);
+        }, msg, true);
+    }
 #endif
     nxrt::os::process_terminate(1);
 }
@@ -963,7 +992,13 @@ int fefw_run(int argc, char** argv) {
     // ini the launcher created had [log] path set, so a run folder with an older or hand-made ini wrote the runtime's nxrt.log.
     opt.log_path = logp ? logp : "ObeliskChamber.log";
     opt.app_build = FEFW_BUILD_ID;   // the log's first line and the crash reports name the build
-    if (!nxrt::init(opt)) die("runtime start-up failed (address-space layout)");
+    if (!nxrt::init(opt)) {
+#ifdef __linux__
+        // Honour --headless and timed runs even when the runtime itself failed to start.
+        for (const auto& kv : boot_opts) nxrt::config_set("boot", kv.first.c_str(), kv.second.c_str());
+#endif
+        die("runtime start-up failed (address-space layout)");
+    }
     for (const auto& kv : boot_opts) nxrt::config_set("boot", kv.first.c_str(), kv.second.c_str());
     const std::string exefs = fs_path("exefs", exefs_arg, FEFW_EXEFS_DEFAULT);
     const std::string main_nso = fs_path("main", main_arg, FEFW_MAIN_DEFAULT);

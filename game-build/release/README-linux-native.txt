@@ -4,8 +4,8 @@ Extract the whole tar into a new, writable folder on a filesystem that can run
 programs. Keep tools/ beside ObeliskChamber-launcher.AppImage. Do not unpack
 this archive over a Windows, Proton or earlier Linux installation.
 
-Run ./ObeliskChamber-launcher.AppImage in Desktop Mode. If FUSE is unavailable,
-run ./ObeliskChamber-launcher.AppImage --appimage-extract-and-run instead.
+Run ./ObeliskChamber-launcher.AppImage in Desktop Mode.
+If the launcher or a shortcut you made won't start, put --appimage-extract-and-run right after the AppImage name, before --play or any other options.
 Choose your own decrypted game files (.nup or a dump folder) and update, then
 press Set up. Keep a folder dump where you selected it. The first build takes
 time and disk space. It uses the bundled Linux tools to produce ObeliskChamber
@@ -16,6 +16,7 @@ memory, up to one fewer than your CPU threads and always at least one.
 Choose a positive number in Settings to set your own limit.
 
 Add to Steam creates a separate Linux shortcut. Leave compatibility tools off.
+If /tmp doesn't allow programs to run, put TMPDIR=/path/to/a/writable/folder before %command% in Steam's launch options.
 The shortcut uses the launcher with --play. Run Set up in Desktop Mode again
 after changing game updates or code patches. For unattended setup, run the
 same AppImage with --prepare --game "/path/to/your dump" before using --play.
