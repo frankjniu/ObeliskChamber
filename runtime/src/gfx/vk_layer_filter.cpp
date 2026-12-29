@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "nxrt/config.h"
+#include "nxrt/driver_env.h"
 #include "nxrt/log.h"
 
 #ifdef _WIN32
@@ -258,20 +259,19 @@ void set_nvidia_shader_cache_size() {
     std::call_once(once, [] {
         const int64_t gb = config_get_int("gfx", "nv_shader_cache_gb", 10);
         if (gb <= 0) return;
-        auto set_if_absent = [](const char* name, const std::string& value) {
 #ifdef _WIN32
+        auto set_if_absent = [](const char* name, const std::string& value) {
             char cur[64];
             if (GetEnvironmentVariableA(name, cur, sizeof cur) > 0) return false;
             _putenv_s(name, value.c_str());
             SetEnvironmentVariableA(name, value.c_str());
-#else
-            if (std::getenv(name)) return false;
-            setenv(name, value.c_str(), 0);
-#endif
             return true;
         };
         const bool size = set_if_absent("__GL_SHADER_DISK_CACHE_SIZE", std::to_string(static_cast<unsigned long long>(gb) << 30));
         const bool keep = set_if_absent("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP", "1");
+#else
+        const bool size = set_driver_environment().nv_cache_size, keep = set_driver_environment().nv_cache_keep;   // nxrt::init did it
+#endif
         NXLOG_I(kTag, "NVIDIA shader disk cache: %s, %s ([gfx] nv_shader_cache_gb = %lld; other drivers ignore it)",
                 size ? "size set for this process" : "size left as set outside the game", keep ? "old entries kept" : "cleanup left as set outside",
                 static_cast<long long>(gb));

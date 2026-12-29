@@ -857,7 +857,8 @@ void version_saves(const MainBuild& b) {
         return;
     }
     const auto use = [](const std::string& dir) {
-        // the environment wins over the ini (diag/config.cpp lookup): with NXRT_FS_SAVE_DIR set, that is what has to change
+        // the environment wins over the ini (diag/config.cpp lookup): with NXRT_FS_SAVE_DIR set, that is what has to change. Other threads
+        // run by now; on Linux that is safe only because the variable exists: glibc then changes its entry in place and frees nothing.
         if (const char* e = std::getenv("NXRT_FS_SAVE_DIR"); e && *e) nxrt::os::setenv_utf8("NXRT_FS_SAVE_DIR", dir.c_str());
         else nxrt::config_set("fs", "save_dir", dir.c_str());
     };
@@ -1011,7 +1012,12 @@ int fefw_run(int argc, char** argv) {
     if ((!mb || !mb->romfs_patch) && !nxrt::services::romfs_patch_dir().empty()) {
         NXLOG_W("boot", "[fs] romfs_patch = %s is not used: main is update %s, which has no update RomFS", nxrt::services::romfs_patch_dir().c_str(),
                 mb ? mb->version : "(unknown)");
+#ifdef _WIN32
         if (const char* e = std::getenv("NXRT_FS_ROMFS_PATCH"); e && *e) nxrt::os::unsetenv_utf8("NXRT_FS_ROMFS_PATCH");
+#else
+        // empty counts as not set (diag/config.cpp lookup); removing it would shift the other entries under a thread that is in getenv
+        if (const char* e = std::getenv("NXRT_FS_ROMFS_PATCH"); e && *e) nxrt::os::setenv_utf8("NXRT_FS_ROMFS_PATCH", "");
+#endif
         nxrt::config_set("fs", "romfs_patch", "");
     }
     log_dlc(mb);
