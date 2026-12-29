@@ -1,4 +1,4 @@
-Obelisk Chamber @VERSION@ for x86-64 Linux (native beta)
+Obelisk Chamber @VERSION@, native Linux version (beta), x86-64
 
 Extract the whole tar into a new, writable folder on a filesystem that can run
 programs. Keep tools/ beside ObeliskChamber-launcher.AppImage. Do not unpack
@@ -23,6 +23,8 @@ same AppImage with --prepare --game "/path/to/your dump" before using --play.
 Use file mods in mods for 1.2.0 or mods-131072 for the earlier update. If a mod
 contains a Windows DLL, move the whole mod out of this folder and keep using it
 with the Proton package. Removing just its DLL can break its data or patches.
+Set up and Play stop while a Windows DLL is anywhere in the mods folder, even
+if the mod is switched off.
 Trinity Core and Windows graphics plug-ins are not included.
 
 Updates and saves
@@ -30,10 +32,11 @@ Updates and saves
 Keep the old installation. Unpack each beta alongside it and test a fresh
 build first. For either direction, close both games and back up the saves
 before importing. Set up the SAME game update and account in the destination.
-On the Saves page import the source's save folder for 1.2.0 or save-131072 for
-the older update. Import replaces the destination after making a safety copy.
-Check that progress loads before removing anything. To return, open the old
-launcher and repeat the import in reverse if you need the newer progress.
+On the Play page, under Saves, press Import saves and choose the source's save
+folder for 1.2.0 or save-131072 for the older update. Import replaces the
+destination after making a safety copy. Check that progress loads before
+removing anything. To return, open the old launcher and repeat the import in
+reverse if you need the newer progress.
 Saves do not sync automatically. Do not point both packages at one live save.
 A native game locks its save base while running. The Windows game under Proton
 cannot see this lock, whatever its version. If the log warns it could not lock

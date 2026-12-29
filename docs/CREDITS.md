@@ -184,6 +184,8 @@ The idea and its findings; our own code, written here.
   (`"mod_swap"` in `build_options.json`), no code.
 - The **Super Ultrawide 32:9** mod for this game (no licence stated, so ideas only): moving the HUD's panes where their global matrix is
   built (`[fefw] ultrawide_hud`), and a checklist of ultrawide places to look at. No code or tables taken.
+- **Kefu Chai**, in [EmblemWeave](https://github.com/XiONDiGiTaL/EmblemWeave) (commit b37b5024, GPL-3.0-or-later): finding and fixing the
+  on-screen keyboard that never appeared at name entry (#456). Our version is written here; its tests follow that commit's.
 - The Intel players on issue #81, whose logs and test runs made the Intel fixes possible.
 - **Mi-Kel** ([EmblemWeave #71](https://github.com/XiONDiGiTaL/EmblemWeave/pull/71)): the code mods' panels (the Mods window on
   F8 and the menu's Mods tab, `add_panel`, `panel_visible`, the `NxModUi` widgets). Ported from that pull request (GPL-3.0, as here)

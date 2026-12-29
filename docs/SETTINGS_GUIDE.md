@@ -77,6 +77,8 @@ Choose **3D Renderer** in the launcher's **Picture** tab, **F1 > Graphics** or *
 - **Tessera** (`own_renderer = 1`) is our experimental renderer for 3D scenes on updates 131072 and 1.2.0. Menus and movies stay the same. If the game detects a problem starting Tessera, a notice and F1 explain why Game is drawing the scene. Your choice stays saved.
 - **Glow** changes live in Tessera. **Wide (Console)** (`[gfx] own_glow_width = console`, the default) keeps the console look at high resolutions. **Narrow** (`picture`) follows the size of the drawn pixels. The difference is easiest to see around bright lights at 4K.
 
+Tessera needs more video memory than Game: about 7 to 17 % more in our measurements on a 24 GB card at 1080p and 4K. On an 8 GB card we ran it only at 1080p, where it had enough. If it runs short, lower **Render scale** or the output size, or go back to Game.
+
 Open **F1 > Graphics > Live render state** to see which renderer drew the scene. With Tessera enabled, **F7** cycles through Game, a split view and back to Tessera. The comparison does not change your saved choice. If the picture goes black or play becomes unstable, choose **Game** in the launcher and restart.
 
 The 3D renderer is separate from the game's own HDR mode (`[hdr] mode = native`) and the audio renderer.
@@ -225,7 +227,7 @@ any GPU). The edited shader is written to `shader_cache/edited` beside the trans
 This edit only affects **Game**. If the lighting looks wrong with Tessera enabled, press **F7** to compare the two renderers.
 To try Game's original translated shader, set `[nvn] edited_shaders = false` and restart.
 
-Linux: the step needs native
+Linux: the native version brings the two programs this step needs. With the Proton package it needs Linux versions of
 `spirv-cross` and `glslang` on the PATH; without them it does nothing.
 If the edit does nothing, the Set up log says why: the tool leaves alone a
 shader it was not written for (another game version, or `[setup] intel_shaders`).
