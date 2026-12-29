@@ -82,6 +82,8 @@ class SetUp:
 
     def write_exefs(self, exefs, out):
         os.makedirs(out, exist_ok=True)
+        for name in f.EXEFS_FILES[1:]:
+            (Path(out) / name).write_bytes(b'module')
         with open(os.path.join(out, 'main'), 'w', encoding='utf-8') as o:
             o.write('game')
 
@@ -330,6 +332,21 @@ def flows(game):
     assert s.run() == (['delta ' + one, 'dll'], s.dll())           # a mod: the DLL only
     assert s.live() == one and s.current()[0]
     assert f.read_json(path)['renderer'] == 'verified'
+    for name in ['exefs/' + n for n in f.EXEFS_FILES + [f.EXEFS_RECORD]] + ['ObeliskChamber.sites', *f.SWAP_RECORDS]:
+        output = Path(game) / name
+        data, stat = output.read_bytes(), output.stat()
+        output.unlink()
+        assert not s.current()[0], name
+        output.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+        os.utime(output, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        assert not s.current()[0], name
+        output.write_bytes(data)
+    assert s.current()[0]
+    pending = Path(game) / 'build/publishing'
+    pending.touch()
+    assert not s.current()[0]
+    assert s.run() == ([], s.dll())
+    assert not pending.exists()
     assert s.run() == ([], s.dll())                                # nothing changed
     first = s.loaded()
     s.mods = {'a': '2'}
@@ -359,7 +376,7 @@ def flows(game):
     s.run(1)
     assert f.read_swap(swap) != f.read_swap(os.path.join(game, 'exefs', 'mod_swap.txt'))       # so the runtime doesn't start the game
     f.write_lifted_sites, s.mods = write_lifted_sites, {'a': '1'}
-    assert s.current() == bad and s.run() == ([], first) and s.live() == one
+    assert pending.exists() and not s.current()[0] and s.run() == ([], first) and s.live() == one
     s.mods = {}
     assert s.run() == ([], None) and s.live() == 'game' and s.current()[0]        # no mods: the exe alone
 
@@ -403,6 +420,19 @@ def flows(game):
             raise PermissionError('held')
         replace_retry(src, dst)
     f.replace_retry = blocked                                      # the DLL is built but can't be put in place
+    original_lift = f.lift
+
+    def pause_before_fallback(runner, exefs, *args, **kwargs):
+        if s.text(exefs) != 'game':
+            assert not pending.exists()
+            raise f.Cancelled()
+        return original_lift(runner, exefs, *args, **kwargs)
+
+    with patch.object(f, 'lift', pause_before_fallback):
+        s.run(2)
+    s.mods = {'a': '5'}
+    assert s.current()[0]
+    s.mods = {'a': '6'}
     assert s.run() == (["delta game[('a', '6')]", 'lift game', 'link', 'dll', "lift game[('a', '6')]", 'link'], None) and s.current()[0]
     f.replace_retry = replace_retry
 
@@ -411,6 +441,9 @@ def flows(game):
     old, s.held = f.sha256(exe), True
     s.run(1)
     assert f.sha256(exe) == old and s.loaded() is None and s.live() == "game[('a', '6')]" and not s.current()[0]
+    s.mods = {'a': '6'}
+    assert s.current()[0]
+    s.mods = {'a': '3'}
     write_units, s.held, f.write_units = f.write_units, False, lambda *a: 1 / 0
     s.run(1)
     assert f.sha256(exe) != old and s.live() == "game[('a', '6')]" and f.read_swap(swap) and f.read_swap(note) is None and not s.current()[0]
@@ -435,7 +468,7 @@ def flows(game):
     s.run(1)
     assert s.said[0] == 'error' and 'antivirus' in s.said[1] and '"mod_swap" to false' in s.said[1], s.said
     f.prune_swaps = prune_swaps
-    assert s.current() == bad and s.run() == (["delta game[('a', '6')]", 'dll'], s.dll()) and s.current()[0]
+    assert pending.exists() and not s.current()[0] and s.run() == (["delta game[('a', '6')]", 'dll'], s.dll()) and s.current()[0]
 
     # the launcher's Rebuild (no done.json): a new DLL too, also for an exe that comes out the same
     os.remove(os.path.join(game, 'build', 'done.json'))

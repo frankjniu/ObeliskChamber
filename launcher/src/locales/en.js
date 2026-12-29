@@ -418,6 +418,8 @@ export const en = {
     'setup.valid': 'Valid',
     'setup.notNeeded': 'Not needed',
     'setup.notUsable': 'Not usable',
+    'setup.unpackAsk': 'Unpack this package? If it replaces your game files, the previous folder will be kept as a backup.',
+    'setup.unpackBackup': 'Previous files saved in {path}. Only in the backup — {files}',
     'setup.readingNup': 'Reading the .nup...',
     'setup.unpackingNup': 'Unpacking the .nup: {pct}%',
     'setup.unpackingNupFile': 'Unpacking the .nup: {pct}% ({file})',

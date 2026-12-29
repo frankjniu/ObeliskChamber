@@ -433,16 +433,19 @@ struct NupProgress {
 /// Unpacks a .nup (https://github.com/a55uka/nup) into `<repo>/game/nup_dump` (base/ and updates/<version>/, the layout of a dump
 /// folder) and returns that folder. Emits "nup-progress". A finished unpack of the same package is reused.
 #[tauri::command]
-async fn import_nup(app: AppHandle, state: State<'_, Arc<setup::Shared>>, path: String) -> Result<String, String> {
+async fn import_nup(app: AppHandle, state: State<'_, Arc<setup::Shared>>, path: String, current: String, base: Option<String>, build: Option<String>) -> Result<nup::Imported, String> {
     if state.progress.lock().unwrap().state == "running" {
         return Err("Setup is running. Pause it first.".into());
     }
-    let out = nup_dir(&load_config(&app))?;
+    let mut cfg = with_choice(load_config(&app), base, build);
+    cfg.dump_dir = current;
+    let out = nup_dir(&cfg)?;
     let src = PathBuf::from(path.trim());
     let emitter = app.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
         let mut last = 0u64;
         nup::extract(
+            &cfg,
             &src,
             &out,
             &mut |done, total, file| {
@@ -456,7 +459,7 @@ async fn import_nup(app: AppHandle, state: State<'_, Arc<setup::Shared>>, path: 
     })
     .await
     .map_err(|e| e.to_string())??;
-    Ok(dump::fwd(&res))
+    Ok(res)
 }
 
 /// The Setup page's base game files and version choice over the saved ones: None keeps the saved value.
@@ -879,9 +882,15 @@ async fn add_to_steam(app: AppHandle) -> Result<String, String> {
     let launcher_dir = (p.game_dir != exe_dir()).then(|| dump::game_path(&exe_dir()));
     let game_dir = p.game_dir.clone();
     // what ObeliskChamber.ini points the game at, for Flatpak Steam's sandbox
+    let reads = steam_reads(&p);
+    tauri::async_runtime::spawn_blocking(move || steam::add(&exe, &game_dir, launcher_dir.as_deref(), &reads, close)).await.map_err(|e| e.to_string())?
+}
+
+fn steam_reads(p: &setup::Paths) -> Vec<PathBuf> {
     let mut reads = vec![p.game_dir.clone(), p.romfs.clone(), p.plain_exefs(), exe_dir()];
     reads.extend(p.dlc.clone());
-    tauri::async_runtime::spawn_blocking(move || steam::add(&exe, &game_dir, launcher_dir.as_deref(), &reads, close)).await.map_err(|e| e.to_string())?
+    reads.extend(p.romfs_patch.clone());
+    reads
 }
 
 #[tauri::command]
@@ -1528,9 +1537,11 @@ fn main() {
         .setup(|app| {
             if package_tools().is_some() {
                 // a Rebuild whose Set up was ended by closing the launcher: the old build record goes back (setup::settle_rebuild)
-                if let Ok(p) = paths(&load_config(app.handle())) {
-                    setup::settle_rebuild(&p);
+                let cfg = load_config(app.handle());
+                if let Ok(out) = nup_dir(&cfg) {
+                    if let Err(e) = nup::recover(&cfg, &out) { eprintln!("{e}"); }
                 }
+                if let Ok(p) = paths(&cfg) { setup::settle_rebuild(&p); }
                 if NATIVE { return Ok(()); }
                 if let Err(e) = update::cleanup(&exe_dir()) {
                     let st = app.state::<Arc<update::Shared>>();
@@ -1620,6 +1631,18 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::page_url_ok;
+
+    #[test]
+    fn steam_mount_advice_includes_the_update_drive() {
+        let p = crate::setup::Paths {
+            repo: "/home/me".into(), game_dir: "/home/me/game".into(), romfs: "/home/me/base".into(),
+            romfs_patch: Some("/other/update".into()), exefs: "/home/me/code".into(), base_exefs: None,
+            dlc: None, build: String::new(), package: None, lighting_edit: false,
+        };
+        let reads = super::steam_reads(&p);
+        let mounts = crate::play::container_mounts(&reads, Some(std::path::Path::new("/home/me"))).unwrap();
+        assert!(mounts.contains("/other/update"));
+    }
 
     #[test]
     fn nintendo_buttons_are_opt_in_and_survive_a_restart() {

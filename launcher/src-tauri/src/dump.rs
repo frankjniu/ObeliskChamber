@@ -233,7 +233,7 @@ pub fn scan_dlc(dlc: &Path) -> Vec<String> {
                 .filter(|e| e.path().is_dir())
                 .filter_map(|e| {
                     let name = e.file_name().to_string_lossy().to_string();
-                    (is_title_id(&name) && has_romfs(&e.path())).then(|| name.to_uppercase())
+                    (is_title_id(&name) && u64::from_str_radix(&name, 16).is_ok_and(crate::setup::is_dlc_id) && has_romfs(&e.path())).then(|| name.to_uppercase())
                 })
                 .collect()
         })
@@ -251,9 +251,45 @@ fn version_order(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+fn base_search(root: &Path, base_dirs: &[PathBuf], replacing: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = base_dirs.to_vec();
+    if let Some(parent) = root.parent() {
+        dirs.push(parent.to_path_buf());   // a dump of each version side by side: <dumps>/1.2.0 and <dumps>/131072
+        if let Ok(rd) = fs::read_dir(parent) {
+            let mut sib: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir() && *p != root
+                && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("nup_dump."))).collect();
+            sib.sort();
+            dirs.extend(sib);
+        }
+    }
+    if let Some(old) = replacing {
+        // A staged update must still have its base after the old unpack moves.
+        let old = old.canonicalize().unwrap_or_else(|_| old.to_path_buf());
+        dirs.retain(|d| {
+            let Ok(p) = d.canonicalize() else { return false };
+            !p.starts_with(&old) && !p.starts_with(old.with_file_name("nup_dump.partial"))
+        });
+    }
+    dirs
+}
+
+pub fn require_base(out: &Path, builds: &[(String, String)], bases: &[PathBuf]) -> Result<(), String> {
+    if base_search(out, bases, Some(out)).iter().any(|dir| !complete_in(dir, builds).is_empty()) {
+        return Ok(());
+    }
+    if !complete_in(out, builds).is_empty() {
+        return Err(format!("This update needs a base game. Copy {} elsewhere and choose the copy under Base game files before unpacking again.", out.display()));
+    }
+    Err("This update needs a base game. Choose Base game files before unpacking again.".into())
+}
+
 /// The dump at `path`: its candidates, the one used and its add-ons. `builds`: the supported builds, oldest first. `base_dirs`: where
 /// else to look for a patch dump's base (pair_patches). `want`: the build ID the player picked, empty for the newest.
 pub fn scan(path: &str, builds: &[(String, String)], base_dirs: &[PathBuf], want: &str) -> DumpReport {
+    scan_import(path, builds, base_dirs, want, None)
+}
+
+pub fn scan_import(path: &str, builds: &[(String, String)], base_dirs: &[PathBuf], want: &str, replacing: Option<&Path>) -> DumpReport {
     let root = PathBuf::from(path.trim());
     let mut report = DumpReport {
         path: fwd(&root),
@@ -296,15 +332,7 @@ pub fn scan(path: &str, builds: &[(String, String)], base_dirs: &[PathBuf], want
         report.errors.push("This folder has no exefs/ folder, and no base/, updates/ or patch/ folder holding one. Pick the folder of your dump that contains exefs/ and romfs/.".into());
         return report;
     }
-    let mut dirs: Vec<PathBuf> = base_dirs.to_vec();
-    if let Some(parent) = root.parent() {
-        dirs.push(parent.to_path_buf());   // a dump of each version side by side: <dumps>/1.2.0 and <dumps>/131072
-        if let Ok(rd) = fs::read_dir(parent) {
-            let mut sib: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir() && *p != root).collect();
-            sib.sort();
-            dirs.extend(sib);
-        }
-    }
+    let dirs = base_search(&root, base_dirs, replacing);
     pair_patches(&mut report.candidates, &dirs, builds);
     // newest first: the supported builds are listed oldest first
     let rank = |c: &Candidate| builds.iter().position(|(b, _)| Some(b) == c.build.as_ref()).unwrap_or(0);
@@ -437,6 +465,23 @@ mod tests {
     }
 
     #[test]
+    fn staged_update_requires_a_base_that_will_stay_in_place() {
+        let d = tmp("staged");
+        let out = d.join("nup_dump");
+        assert!(require_base(&out, &builds(), &[]).is_err());
+        put_dump(&out.join("base"), OLD, true);
+        assert!(require_base(&out, &builds(), &[out.clone()]).unwrap_err().contains("Copy"));
+        let copy = d.join("elsewhere/copy");
+        put_dump(&copy, OLD, true);
+        require_base(&out, &builds(), &[copy.clone()]).unwrap();
+        let stage = d.join("nup_dump.partial");
+        put_dump(&stage.join("patch"), NEW, false);
+        assert!(scan_import(&fwd(&stage), &builds(), &[], "", Some(&out)).chosen.is_none());
+        assert!(scan_import(&fwd(&stage), &builds(), &[copy], "", Some(&out)).chosen.is_some());
+        fs::remove_dir_all(d.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn patch_dump_alone_is_not_usable() {
         let d = tmp("alone");
         put_dump(&d.join("patch"), NEW, false);
@@ -473,6 +518,10 @@ mod tests {
         let base_root = d.join("other").join("nup_dump");
         put_dump(&base_root.join("base"), OLD, true);
         fs::create_dir_all(base_root.join("dlc").join("04007EF01F8AF001").join("romfs")).unwrap();
+        // Foreign content beside the patch must not hide this game's add-ons beside the base.
+        fs::create_dir_all(patch.join("dlc/0100123456789001/romfs")).unwrap();
+        fs::create_dir_all(patch.join("dlc/04007EF01F8AF000/romfs")).unwrap();
+        assert!(scan_dlc(&patch.join("dlc")).is_empty());
         // the patch folder picked directly: the base comes from the folders the launcher names
         let r = scan(&fwd(&patch), &builds(), &[base_root.clone()], "");
         let c = r.chosen.clone().unwrap();

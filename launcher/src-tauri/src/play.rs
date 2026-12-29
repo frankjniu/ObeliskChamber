@@ -415,11 +415,11 @@ pub fn container_mounts(dirs: &[PathBuf], home: Option<&Path>) -> Option<String>
     (!out.is_empty()).then(|| out.iter().map(|d| d.to_string_lossy().into_owned()).collect::<Vec<_>>().join(":"))
 }
 
-/// The Linux folders ObeliskChamber.ini in `dir` points the game at ([fs] romfs, exefs, mods, [aoc] dir; Z:/x is /x) and the run folder.
+/// The Linux folders ObeliskChamber.ini in `dir` points the game at ([fs] romfs, romfs_patch, exefs, mods, [aoc] dir; Z:/x is /x) and the run folder.
 fn ini_dirs(dir: &Path) -> Vec<PathBuf> {
     let ini = crate::ini::Ini::parse(&std::fs::read_to_string(crate::settings::game_ini(dir)).unwrap_or_default());
     let mut v = vec![dir.to_path_buf()];
-    for (s, k) in [("fs", "romfs"), ("fs", "exefs"), ("fs", "mods"), ("aoc", "dir")] {
+    for (s, k) in [("fs", "romfs"), ("fs", "romfs_patch"), ("fs", "exefs"), ("fs", "mods"), ("aoc", "dir")] {
         let p = ini.get(s, k).unwrap_or_default().replace('\\', "/");
         if let Some(rest) = p.strip_prefix("Z:").or_else(|| p.strip_prefix("z:")) {
             v.push(PathBuf::from(rest));
@@ -466,6 +466,17 @@ mod tests {
         assert_eq!(fatal_message(""), "");
         assert_eq!(likely_cause("LIKELY CAUSE: the files are incomplete.\n\nHOST EXCEPTION").as_deref(), Some("The game stopped: the files are incomplete."));
         assert_eq!(likely_cause("HOST EXCEPTION 0xC0000005\n"), None);
+    }
+
+    #[test]
+    fn proton_can_see_an_update_on_another_drive() {
+        let dir = std::env::temp_dir().join(format!("oc-proton-patch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ObeliskChamber.ini"), "[fs]\nromfs = Z:/home/me/base\nromfs_patch = Z:/other/update\n").unwrap();
+        let dirs = ini_dirs(&dir);
+        assert!(dirs.contains(&PathBuf::from("/other/update")));
+        assert!(container_mounts(&dirs, Some(Path::new("/home/me"))).unwrap().contains("/other/update"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

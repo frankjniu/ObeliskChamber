@@ -655,7 +655,8 @@ class ExefsOrder(Base):
                 json.dump(dict(format=fb.FORMAT, main_build_id=BID, tools=tools, outputs={}), f)
             self.assertTrue(current())
 
-        with mock.patch.object(fb, 'hash_builds', return_value=[dict(main_build_id=BID)]), mock.patch.object(fb, 'tool_stamp', stamp):
+        with mock.patch.object(fb, 'hash_builds', return_value=[dict(main_build_id=BID)]), mock.patch.object(fb, 'tool_stamp', stamp), \
+                mock.patch.object(fb, 'check_outputs', return_value=None):
             build(None)
             ini = os.path.join(hooks, 'mod.ini')
             for value, winner in [('off', 11), ('on', None), ('off', 11)]:
@@ -1066,6 +1067,51 @@ class SetupInputs(unittest.TestCase):
     def current(self):
         return fb.check(str(self.game), 'fma')[0]
 
+    def test_rolled_back_publication_preserves_the_finished_build(self):
+        self.build()
+        marker = self.done.with_name('publishing')
+        replace = fb.replace_retry
+        shelve = fb.shelve_other
+
+        def held(src, dst):
+            if Path(src).name == 'exefs':
+                raise PermissionError('held')
+            replace(src, dst)
+
+        with patch.object(fb, 'replace_retry', held), patch.object(fb, 'shelve_other', lambda game, bid: shelve(game, 'cd' * 20)):
+            self.assertEqual(fb.main(), 1)
+            self.assertIn('Could not set aside', fb.say.call_args.args[1])
+        self.assertTrue(self.current())
+        prev = self.done.with_name('done.json.prev')
+        self.done.rename(prev)
+        with patch.object(fb, 'shelve_other', side_effect=fb.Cancelled):
+            self.assertEqual(fb.main(), 2)
+            self.assertFalse(marker.exists())
+            prev.rename(self.done)
+            self.assertTrue(self.current())
+            (self.game / 'exefs/main').write_bytes(b'changed')
+            self.assertEqual(fb.main(), 2)
+            self.assertTrue(marker.exists())
+
+    def test_publication_marker_can_be_missing_or_held_briefly(self):
+        marker = self.game / 'build/publishing'
+        marker.parent.mkdir()
+        fb.end_publication(self.game)
+        fb.begin_publication(self.game)
+        remove = os.unlink
+        attempts = []
+
+        def held(path):
+            attempts.append(path)
+            if len(attempts) == 1:
+                raise PermissionError('held')
+            remove(path)
+
+        with patch.object(os, 'unlink', held), patch.object(fb.time, 'sleep') as sleep:
+            fb.end_publication(self.game)
+            sleep.assert_called_once_with(0.1)
+        self.assertFalse(marker.exists())
+
     def test_denied_subfolders_do_not_change_the_stamp(self):
         mods = self.game / 'mods'
         self.build()
@@ -1157,6 +1203,14 @@ class SetupInputs(unittest.TestCase):
         self.assertEqual((self.game / 'exefs/main').read_bytes()[0x100 + TEXT[1]], 0xab)
         self.build()
         self.assertTrue(self.current())
+
+    def test_older_record_without_output_hashes_explains_update(self):
+        done = self.build()
+        del done['outputs']
+        fb.write_json(str(self.done), done)
+        current, why = fb.check(str(self.game), 'fma')
+        self.assertFalse(current)
+        self.assertIn('updated', why)
 
     def test_version_two_build_needs_one_refresh(self):
         with patch.object(fb, 'FORMAT', 2):
