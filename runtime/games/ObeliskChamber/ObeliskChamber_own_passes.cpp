@@ -54,6 +54,7 @@ struct Graph {
     std::shared_ptr<own::GraphFrame> marks;      // made at the graph's first mark
     own::FrameScene read;                        // what the readers publish while it is recorded
     Addr hidden = 0;                          // if active, the depth hook must have read this exact field
+    uint32_t cover_frames = 0;                 // successful presents needed before replay may leave this scene out
     std::shared_ptr<own::Reading> reading;       // or another thread reads it ([gfx] own_reading_thread)
     std::shared_ptr<const own::FrameScene> scene;   // the one or the other, for the Place mark
     bool ours = false;                           // it may have our picture. Else it runs without a mark
@@ -115,7 +116,7 @@ void drop(bool over) {
     } const freed{g};
     if (g.marks) {
         if (over && t_looks[t_depth]->complete(g.next)) {
-            own::graph_recorded(*g.marks);
+            own::graph_recorded(*g.marks, g.free && !g.unmarked ? g.cover_frames : 0);
         } else {
             own::refuse(*g.marks);
             if (g.theirs == Shown::Nothing) g.theirs = Shown::Changed;
@@ -265,7 +266,11 @@ void enter_graph(::Ctx* c) {
     if (own_read::guarded([&] { read = own_graph::plan(c->x[0], *look); })) plan = read;
     if (plan.hidden && plan.views == 1) {
         const auto covers = own_read::covers_hidden_ground.load(std::memory_order_acquire);
-        if (covers && covers(plan.hidden)) plan.covered();
+        if (covers && covers(plan.hidden)) {
+            static const auto frames = static_cast<uint32_t>(std::clamp<int64_t>(config_get_int("gfx", "own_cover_frames", 0), 0, 300));
+            if (t_depth == 1) g.cover_frames = frames;
+            plan.covered(g.cover_frames);
+        }
     }
     // A refusal outlives this node. A later menu hold or a view without a cover must not
     // take the game's commands away before the depth reader finds out about the refusal.
@@ -297,9 +302,8 @@ void enter_graph(::Ctx* c) {
         NXLOG_I(kTag, "%s", plan.held ? "a menu holds the picture: the game draws no 3D scene" : "the held picture is over");
     g.ours = (plan.replaces() && only_one) || g.held;
     g.theirs = g.held ? Shown::Nothing : plan.held ? Shown::Held : theirs(plan, only_one);
-    // Keep the scene available even if the GPU cannot draw the cover later.
     g.hidden = plan.hidden;
-    g.free = !g.hidden && own::only() && g.ours && plan.leaves_out();
+    g.free = own::only() && g.ours && plan.leaves_out();
     static const bool may_skip = config_get_bool("gfx", "own_renderer_uncalled", false);
     if (may_skip) own_guard::install_for_game();
     static std::atomic<uint32_t> looks{0};
@@ -310,7 +314,7 @@ void enter_graph(::Ctx* c) {
         const own_read::ViewStart v = own_read::own_view_start(c->x[3], plan.depth + own_graph::kFirstInput);
         since = stretch.goes_on(v.view, v.anew, own::frame_number());
     }
-    g.sparse = may_skip && g.free && !plan.may_cover && t_depth == 1 && looks.fetch_add(1, std::memory_order_relaxed) % kLookEvery && !g_changed.load(std::memory_order_relaxed) && own::scene_unneeded_since(since) && g_nothing.load(std::memory_order_relaxed);
+    g.sparse = may_skip && g.free && !g.hidden && !plan.may_cover && t_depth == 1 && looks.fetch_add(1, std::memory_order_relaxed) % kLookEvery && !g_changed.load(std::memory_order_relaxed) && own::scene_unneeded_since(since) && g_nothing.load(std::memory_order_relaxed);
 }
 
 void enter(::Ctx* c, uint64_t, void*) {
@@ -372,6 +376,10 @@ void before_pass(::Ctx* c, Graph* g) {
     const Addr context = c->x[1], node = c->x[0];
     bool same = false;
     own_read::guarded([&] { same = t_looks[t_depth - 1]->same(g->next, node, g->pass, t); });
+    if (same && g->cover_frames && g->hidden == node) {
+        if (g->read.world && g->read.world->sight) same = own_read::sight::unchanged(node, *g->read.world->sight);
+        else g->free = false;
+    }
     if (!same) {
         give_back(*g, g->pass, t);
         if (!g->ours) return;
@@ -390,9 +398,20 @@ void before_pass(::Ctx* c, Graph* g) {
             return body ? body : 1;
         }, t);
         const Kind kind = i < std::size(own_graph::kPassKinds) ? own_graph::kPassKinds[i].kind : Kind::Other;
-        if (g->pass == t.pass[Own::TaskObjectRender]) look_at_map_people(node, t);
+        if (g->pass == t.pass[Own::TaskObjectRender]) {
+            if (g->hidden) {
+                // Additional mask draws need the game's depth. Even earlier skip marks wait for graph_recorded.
+                int32_t n = -1;
+                if (!own_read::guarded([&] { n = own_graph::map_people(node, t); }) || n) {
+                    g->free = false;
+                    tell(Plan::Why::Used, g->pass);
+                }
+            } else look_at_map_people(node, t);
+        }
         if (g->pass == t.pass[Own::TaskDepth] && g->sparse) g->short_depth = !does_more(*g, i) && tell_uncalled(*g);   // not between the pass's own marks
-        if ((kind == Kind::Scene || kind == Kind::Draws) && !leave_uncalled(c, *g, i)) g->begun = mark(*g, own::Mark::SceneBegin, nullptr, &g_habits[i]);
+        // The game's sight pass advances two fields across frames. F7 or a failure can need either on the very next frame.
+        if (g->pass != t.pass[Own::TaskSightMapRender] && (kind == Kind::Scene || kind == Kind::Draws) && !leave_uncalled(c, *g, i))
+            g->begun = mark(*g, own::Mark::SceneBegin, nullptr, &g_habits[i]);
     }
     if (g->pass == t.pass[Own::Task3DFinal] || g->pass == t.pass[Own::TaskSharpness]) mark(*g, own::Mark::Finishing);
     if (const own::Mark m = markers(*g, node, t); m != own::Mark::Finished) g->marking = mark(*g, m);
@@ -407,8 +426,7 @@ void before_pass(::Ctx* c, Graph* g) {
         g->none = own::why_none(&g->read);
         g->scene = own::collect();
     }
-    // A hidden view always recorded the whole game scene. Commit before replay
-    // can pick up the Place mark, or keep that recording for this graph.
+    // Every pass was called. Replay cannot leave any out until Place and the end of the graph are both known.
     if (g->hidden && !own_read::sight::place(g->hidden, g->scene.get(), own_read::sight::current_battle())) {
         g_last_scene.given_back();
         if (g->marks) own::refuse(*g->marks);

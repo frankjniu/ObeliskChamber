@@ -190,7 +190,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `ftrace.h` (47) Frame trace: a tiny zone recorder for frame-time work.
 - `game.h` (103) The game boundary (docs/GAME_BOUNDARY.md): everything one title supplies to the game-independent base.
 - `gauge.h` (165) Gauges for long-session monitoring (S34).
-- `gfx.h` (492) Vulkan 1.3 device layer of the graphics shell (S4b).
+- `gfx.h` (494) Vulkan 1.3 device layer of the graphics shell (S4b).
 - `gfx_tuning.h` (26) Display tuning that the NVN back end reads on the render thread (S10): texture filtering overrides.
 - `gpu_capture.h` (35) [gfx] renderdoc: one-frame GPU captures through RenderDoc's in-application API (src/gfx/gpu_capture.cpp).
 - `guest_snapshot.h` (22) A copy of the guest's memory in a file, for work on code that reads the game's structures: a tool maps it at the same addresses and runs that code without the game.
@@ -238,7 +238,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_sight.h` (74) Ground hidden from the player in a scouting battle.
 - `own_surfaces.h` (55) Light lost in corners and short shadows from the depth of this view.
 - `own_surroundings.h` (33) Our own renderer's surroundings: the light that comes from all around a place, as two cubes, one for what is rough and one for what mirrors.
-- `own_takeover.h` (128) [gfx] own_renderer: marks in the game's command stream, so that our picture takes the place of the game's scene picture where the menus start to be drawn on it.
+- `own_takeover.h` (129) [gfx] own_renderer: marks in the game's command stream, so that our picture takes the place of the game's scene picture where the menus start to be drawn on it.
 - `own_trace.h` (21) [gfx] own_effects_trace: writes what moves the effects, picture by picture, next to the log.
 - `pgo.h` (14) Profile-guided builds (docs/PGO.md): writes the LLVM profile counters before the process ends.
 - `platform.h` (92) Platform layer (S4b): SDL3 window, fullscreen, relative (raw) mouse, gamepad hot-plug, Vulkan surface creation.
@@ -372,7 +372,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `vk_gauges.h` (47) Live-object gauges of the Vulkan layer (leak monitor, see nxrt/gauge.h).
 - `vk_layer_filter.cpp` (281) Overwolf installs Vulkan layers (VK_LAYER_OW_*, ow-graphics-vulkan.dll, ow-graphics-hook64.dll) in the registry.
 - `vk_layer_filter.h` (24) Process-local exclusion of Overwolf's Vulkan layers (see vk_layer_filter.cpp).
-- `vk_renderer.cpp` (1438) Renderer (declarations in include/nxrt/gfx.h): swapchain or offscreen image ring, present modes, frames in flight, GPU timestamps, resize and minimise handling, screenshots, ove...
+- `vk_renderer.cpp` (1444) Renderer (declarations in include/nxrt/gfx.h): swapchain or offscreen image ring, present modes, frames in flight, GPU timestamps, resize and minimise handling, screenshots, ove...
 - `vma_impl.cpp` (9) The one translation unit that holds the VulkanMemoryAllocator implementation (MIT, pinned in cmake/gfx_deps.cmake).
 
 ## runtime/src/gfx/extras
@@ -480,14 +480,14 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_memo_list.h` (48) What [nvn] compute_memo says: whose dispatches are skipped while their output holds what they would compute, and with which renderer.
 - `nvn_mirror_cap.h` (36) S38: how much video memory the device-local pool copies ([nvn] pool_mirror) may take.
 - `nvn_objects.cpp` (183) Guest/host object binding and the memory pool registry (GPU address -> pool).
-- `nvn_own.cpp` (1347) [gfx] own_renderer: our picture of the scene goes into the image that holds the game's finished 3D picture, right before the game draws its menus on that image (nxrt/own_takeove...
-- `nvn_own.h` (171) [gfx] own_renderer in the NVN back end: the marks of nxrt/own_takeover.h as a command list holds them, and our picture in the game's.
+- `nvn_own.cpp` (1389) [gfx] own_renderer: our picture of the scene goes into the image that holds the game's finished 3D picture, right before the game draws its menus on that image (nxrt/own_takeove...
+- `nvn_own.h` (175) [gfx] own_renderer in the NVN back end: the marks of nxrt/own_takeover.h as a command list holds them, and our picture in the game's.
 - `nvn_paths.h` (18) File names of the NVN back end. Paths from the ini, the shader cache and the texture folders are UTF-8 std::strings;
 - `nvn_pipeline.cpp` (2569) Pipeline layouts, shader modules and pipelines (see nvn_pipeline.h).
 - `nvn_pipeline.h` (333) Pipeline layouts and pipelines of the NVN back end (render thread only).
 - `nvn_pipeline_stats.cpp` (154) [nvn] pipeline_stats: the driver's statistics of chosen pipelines next to the console's register counts (nvn_pipeline_stats.h).
 - `nvn_pipeline_stats.h` (34) [nvn] pipeline_stats (measurement, default empty): what the driver's compiler made of chosen shaders.
-- `nvn_present.cpp` (298) nvnQueuePresentTexture: the window texture is drawn into the Renderer's frame (swapchain or headless image) and presented.
+- `nvn_present.cpp` (300) nvnQueuePresentTexture: the window texture is drawn into the Renderer's frame (swapchain or headless image) and presented.
 - `nvn_present_pass.cpp` (263) Present pass (declarations in nvn_present_pass.h): one graphics pipeline with dynamic rendering, a linear and a nearest sampler, and a ring of descriptor sets.
 - `nvn_present_pass.h` (65) Present pass of the NVN-on-Vulkan back end: draws a game's window texture (a VkImageView in SHADER_READ_ONLY_OPTIMAL) onto a destination image (the swapchain image or the headle...
 - `nvn_prewarm.cpp` (1386) Pipeline prewarm (S10). A graphics pipeline is created the first time a draw needs its combination of shaders and baked state, and on the real GPU that costs from a few to a few...
@@ -583,7 +583,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `own_seen_copy.cpp` (169)
 - `own_seen_copy.h` (73) The copy of the scene's colour for water that shows it bent (Context::behind_color), made only around where that water is seen.
 - `own_shown.cpp` (157) [gfx] own_renderer: whose picture of the 3D scene each frame shows, and why it is not ours (Shown in nxrt/own_takeover.h).
-- `own_sight_history.h` (47) The game's two histories of the visible area and its enlargement before projection.
+- `own_sight_history.h` (101) The game's two histories of the visible area and its enlargement before projection.
 - `own_sky.h` (65) What the sky (own_effects.cpp) and the fog in the last step (own_final.cpp) share: the picture's rays and the scene's unit of light.
 - `own_sky_rim.cpp` (378) Light of the sky over the edges of far things (own_sky_rim.h).
 - `own_sky_rim.h` (49) Light of the sky that comes over the edges of far things (own::SkyRim in nxrt/own_effects.h): the smooth sky where nothing solid is, softened in four sizes.

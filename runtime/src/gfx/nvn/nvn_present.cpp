@@ -156,6 +156,8 @@ void present_on_render_thread(Window* w, int index, bool again, uint32_t frame) 
     }
     // the freeze watchdog counts presented frames (and the test runner its frames); a frame shown again while the game waits on the player counts too
     { NXFT("present.frame_tick"); diag_frame_tick(); }
+    gfx::Renderer::SubmitPrefix pre;
+    if (skipped.native && !own_cover_may_present(frame, again, alone, pre.require_picture)) return;
     if (!rend || !pp) return;
     { NXFT("present.tex"); if (!tex_gpu(t)) return; }
     extras::pace_note_present();
@@ -273,7 +275,6 @@ void present_on_render_thread(Window* w, int index, bool again, uint32_t frame) 
     fg_hudless_present(w, t, f, fi.extent, rend->format(), again, crop, draw_picture);
     // the frame's own submissions go first: in the present's submission ([nvn] submit_batch = frame), or on their own before it
     static thread_local std::vector<VkCommandBuffer> cmds;
-    gfx::Renderer::SubmitPrefix pre;
     const bool merged = take_batch_for_present(&cmds, &pre);
     extras::framegen_present_begin(fi.cmd, fi.extent, VkExtent2D{e.width, e.height}, crop, keep_aspect(), again);
     render_status::Scene scene;
@@ -282,7 +283,7 @@ void present_on_render_thread(Window* w, int index, bool again, uint32_t frame) 
     render_status::set_screen(static_cast<int>(fi.extent.width), static_cast<int>(fi.extent.height), again, scene);
     const uint64_t call_start = FrameLimiter::now_ns();
     bool taken = false;
-    { NXFT("present.end"); nxrt::HitchTimer ht(nxrt::kHpRenderPresentEnd); taken = rend->end_frame(merged || pre.wait ? &pre : nullptr); }
+    { NXFT("present.end"); nxrt::HitchTimer ht(nxrt::kHpRenderPresentEnd); taken = rend->end_frame(merged || pre.wait || pre.require_picture ? &pre : nullptr); }
     const uint64_t call_ns = FrameLimiter::now_ns() - call_start;
     if (taken) extras::framegen_present_end({current_serial, proven_completed});
     if (merged) present_batch_done(pre);
@@ -291,6 +292,7 @@ void present_on_render_thread(Window* w, int index, bool again, uint32_t frame) 
         fg_work_lost();
         extras::framegen_present_skipped({current_serial, proven_completed}, true);
     }
+    if (taken && !again && skipped.native && (!pre.require_picture || pre.presented)) own_cover_presented(frame, alone);
     note_new_scene();
     if (!again) frame_csv_line(static_cast<int64_t>(counters().presents.load()), frame_start, FrameLimiter::now_ns(), frame_wait, frame_rate, call_ns, extras::framegen_take_sleep_ns());
 }

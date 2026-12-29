@@ -193,12 +193,12 @@ struct Plan {
         picture = Why::HiddenGround;
         after = code(Own::TaskSightMapRender);
     }
-    // Ours hides the same ground in this frame, if drawing it succeeds. The game's scene is drawn all the same: it is what is shown when it does not.
-    void covered() {
+    // Only replay can tell whether enough covered pictures have reached the screen. Keep every other reason to draw both.
+    void covered(uint32_t frames = 0) {
         if (picture != Why::HiddenGround || !hidden) return;
         picture = Why::Ours;
         after = 0;
-        if (scene != Why::Ours) return;
+        if (scene != Why::Ours || (frames && !may_cover)) return;
         scene = Why::Used;
         user = code(Own::TaskSightMapRender);
     }
@@ -393,6 +393,8 @@ inline Plan plan(Addr graph, Look& look) {
         p.after = unread_at;
     }
     if (covers && p.replaces()) {
+        // The game may hold the blurred picture across a menu, even after switching views.
+        if (blurs) against(p.scene, p.user, Why::Used, t.pass[Own::TaskGaussianBlur]);
         p.picture = Why::HiddenGround;
         p.after = t.pass[Own::TaskSightMapRender];
     }

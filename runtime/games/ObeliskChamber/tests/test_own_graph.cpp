@@ -442,11 +442,27 @@ NXTEST(hidden_ground_is_the_games) {
     CHECK_EQ(p.hidden, m.list[6]);
     p.covered();                             // ours hides it in this frame. The game's scene stays: it is shown when ours cannot be drawn
     CHECK(p.replaces() && !p.leaves_out() && p.scene == Why::Used && p.user == kHides);
+    p = m.plan();
+    p.covered(2);
+    CHECK(all_ours(p) && p.hidden == m.list[6]);
+    CHECK(!m.same(6, kDepth));               // the pass changed after planning
+    for (const auto& extra : {Made::Pass{kNobodyKnows, {8}}, Made::Pass{kBlur, {9}}, Made::Pass{kHides, {9}, false}}) {
+        auto other = g;
+        other.insert(other.begin() + 7, extra);
+        p = Made(other).plan();
+        p.covered(2);
+        CHECK(p.replaces() && !p.leaves_out());
+    }
+    auto two = g;
+    two.insert(two.begin() + 7, {kDepth, {0}});
+    p = Made(two).plan();
+    p.covered(2);
+    CHECK(!p.replaces() && !p.leaves_out() && p.picture == Why::Views);
     g[6].uses = {};                          // whatever it uses, it runs
     CHECK(gated(Made(g).plan()));
     g[6].closure = false;
     p = Made(g).plan();
-    p.covered();                             // the cover of ours does not lift this
+    p.covered(2);                            // the cover of ours does not lift this
     CHECK(not_read(p, kHides));
     g[6].on = false;                         // in the graph, but it does not run
     p = Made(g).plan();
@@ -461,7 +477,7 @@ NXTEST(hidden_ground_is_the_games) {
     CHECK(gated(p));
     CHECK_EQ(p.hidden, 0u);
     CHECK(p.several_covers);
-    p.covered();
+    p.covered(2);
     CHECK(gated(p));
 
     g = with(6, {kHides, {0, 1}});           // another reason stays when ours covers the ground
