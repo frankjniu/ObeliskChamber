@@ -25,12 +25,6 @@
 
 extern char** environ;
 
-// see crash_check.cpp: weak, for a build without the graphics shell
-namespace nxrt::tt {
-__attribute__((weak)) bool virtual_tick(uint64_t*) { return false; }
-__attribute__((weak)) bool virtual_sleep(int64_t) { return false; }
-}  // namespace nxrt::tt
-
 namespace {
 struct Write {
     std::string name;
@@ -98,6 +92,7 @@ int child(const Case& c, const std::string& dir) {
     };
     ::unsetenv(kKeep);
     ::unsetenv(kSize);
+    ::unsetenv("NXRT_GFX_NV_SHADER_CACHE_GB");   // would win over the ini below
     if (c.player_size) ::setenv(kSize, c.player_size, 1);
     std::ofstream(dir + "/t.ini") << "[gfx]\n" << c.ini;
     g_writes.clear();
