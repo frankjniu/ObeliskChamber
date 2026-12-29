@@ -88,6 +88,71 @@ NXTEST(field) {
     CHECK(read() == Result::Graph);
 }
 
+NXTEST(only_presented_covers_count) {
+    own::CoveredFrames run;
+    own::Sight s;
+    s.owner = 11;
+    s.battle = std::make_shared<own::SightBattle>();
+    s.frame = 10;
+    s.battle->placed = s.battle->shown = true;   // handed off and drawn, but never presented
+    CHECK(!run.ready(1, 10, s, 7));
+    run.presented(&s, 7);
+    ++s.frame;
+    CHECK(!run.ready(2, 11, s, 7));              // one frame too early
+    run.presented(&s, 7);
+    ++s.frame;
+    CHECK(run.ready(2, 12, s, 7));
+    CHECK(!run.ready(0, 12, s, 7));              // off
+    CHECK(!run.ready(2, 13, s, 7));              // another graph's field
+    CHECK(!run.ready(2, 12, s, 8));              // new view
+    auto other = s;
+    other.owner = 0;
+    CHECK(!run.ready(2, 12, other, 7));
+    other = s;
+    other.battle = std::make_shared<own::SightBattle>();   // a load reused the task
+    CHECK(!run.ready(2, 12, other, 7));
+    s.battle->refused = true;
+    CHECK(!run.ready(2, 12, s, 7));              // a refusal in flight
+    s.battle->refused = false;
+    run.presented(nullptr, 0);                   // held, Game or split
+    CHECK(!run.ready(1, 12, s, 7));
+    run.presented(&s, 7);
+    s.frame += 2;                                // no window image was acquired
+    CHECK(!run.ready(1, 14, s, 7));
+}
+
+NXTEST(no_open_map_after_omission) {
+    using own::CoveredFrames;
+    using own::Shown;
+    own::Sight s;
+    s.frame = 70;
+    s.battle = std::make_shared<own::SightBattle>();
+    s.owner = 8;
+    const auto fresh = [&](Shown why) { return CoveredFrames::current(70, &s, why, true, false); };
+    // Include an older open map, unchanged target, building and refused pipelines, a late mark and a dropped submission.
+    for (unsigned i = 0; i < static_cast<unsigned>(Shown::Count); ++i) {
+        CoveredFrames run;
+        run.require_cover(70);
+        const auto why = static_cast<Shown>(i);
+        CHECK(run.may_present(70, false, fresh(why)) == (why == Shown::Ours));
+        CHECK(!run.may_present(70, true, false));  // even a submitted frame might still fail at present
+        CHECK(run.may_present(71, false, false));  // Game tried to present, but the window was unavailable
+        CHECK(!run.may_present(71, true, false));
+        run.presented(nullptr, 0);                // a whole Game frame arrived
+        CHECK(run.may_present(71, true, false));
+    }
+    CHECK(!CoveredFrames::current(70, nullptr, Shown::Ours, true, false));   // an open scene
+    CHECK(!CoveredFrames::current(70, &s, Shown::Ours, false, false));       // F7 or a second view
+    CHECK(!CoveredFrames::current(70, &s, Shown::Ours, true, true));         // submission failed
+    CHECK(!CoveredFrames::current(71, &s, Shown::Ours, true, false));
+    CoveredFrames run;
+    run.require_cover(70);
+    run.discard();                               // loss noticed between marker and Place
+    CHECK(!run.may_present(70, false, fresh(Shown::Ours)));
+    run.require_cover(69);                       // late end of another graph
+    CHECK(!run.may_present(70, false, fresh(Shown::Ours)));
+}
+
 NXTEST(history) {
     own::Sight view;
     view.battle = std::make_shared<own::SightBattle>();

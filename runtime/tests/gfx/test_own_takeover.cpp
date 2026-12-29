@@ -1594,6 +1594,8 @@ struct Only : Rig {
         int again = -1;                      // the recording runs a second time, in this view
         NVNcommandHandle other = 0;          // ... or this one, that ran in an earlier frame
         bool keep_scene = false;            // record it without skip marks when the ground must be hidden
+        uint32_t cover_frames = 0;
+        bool withhold = false;              // no new window picture is safe
     };
     nvn::be::gpu::OwnSkipped did_again;      // of the second time
     bool alone = false, alone_again = false;   // frame generation may take our depth and motion, after each time
@@ -1694,7 +1696,7 @@ struct Only : Rig {
             CHECK(own::put_mark(command(), own::Mark::Place, graph, s));
         }
         if (how.late) CHECK(own::put_mark(command(), own::Mark::NotCalled, graph));
-        if (how.closed) own::graph_recorded(*graph);
+        if (how.closed) own::graph_recorded(*graph, how.cover_frames);
         if (how.refused) own::refuse(*graph);
         if (how.forbidden) own::forbid(*graph);
         if (how.no_layer) {
@@ -1728,6 +1730,12 @@ struct Only : Rig {
             app.finish();
             did_again = own_skipped();
             alone_again = nvn::be::gpu::own_alone();
+        }
+        if (how.withhold) {
+            const auto frames = app.rend->stats().frames;
+            api.nvnQueuePresentTexture(app.queue.get(), app.window.get(), idx);
+            app.finish();
+            return frames == app.rend->stats().frames;
         }
         const bool ok = app.present_and_capture(idx, &px);
         if (how.thrown) return true;         // the window shows what was there
@@ -3006,17 +3014,17 @@ NXTEST(a_scene_that_was_not_called) {
     CHECK(r.ours());
     settle();
 
-    // Ground that hides something came up when it was too late to go back: ours may not be seen. Our last picture was up already.
+    // Ground that hides something came up when it was too late to go back. Even a previous picture of ours could show an open map.
     none.forbidden = true;
     const uint32_t hidden = own::frame_number();
     REQUIRE(r.frame(none));
-    CHECK(r.ours() && own::shown_in(hidden) == own::Shown::Older);
+    CHECK(r.black() && own::shown_in(hidden) == own::Shown::Black);
     auto because = [times = nvn::be::gpu::own_missed().times](own::Shown why, nvn::be::gpu::OwnInstead instead, uint32_t more) mutable {
         const nvn::be::gpu::OwnMissed& m = nvn::be::gpu::own_missed();
         return m.why == why && m.instead == instead && m.times == (times += more);
     };
     using nvn::be::gpu::OwnInstead;
-    CHECK(because(own::Shown::HiddenGround, OwnInstead::Older, 0));
+    CHECK(because(own::Shown::HiddenGround, OwnInstead::Black, 0));
     CHECK(!own::scene_unneeded());
     none.forbidden = false;
     settle();
@@ -3063,7 +3071,7 @@ NXTEST(a_scene_that_was_not_called) {
     none.forbidden = true;
     REQUIRE(r.frame(none));
     none.forbidden = false;
-    CHECK(r.ours());
+    CHECK(r.black());
     CHECK(fails([](own::Scene&) {}) == Shown::Older && r.ours());
     settle();
 
@@ -3825,7 +3833,11 @@ NXTEST(overhead_without_a_game_sampler) {
 // Real pools: the cover's noise field has a texture number and tag but no game sampler.
 NXTEST(hidden_ground_pattern) {
     Only r;
-    REQUIRE(r.begin());
+    // No temporal jitter between the reference picture and the pictures with the game's scene left out.
+    config_set("gfx", "own_renderer_parts", "world,surfaces,cover");
+    const bool made = r.begin();
+    config_set("gfx", "own_renderer_parts", "all");
+    REQUIRE(made);
     auto tex = r.app.make_texture_2d(NVN_FORMAT_RGBA8, 16, 16);
     REQUIRE(tex != nullptr);
     std::memset(tex->pool->base() + tex->offset, 255, tex->size);
@@ -3846,23 +3858,90 @@ NXTEST(hidden_ground_pattern) {
     view->low = 1;
     view->high = 2;
     view->covered.fill(255);
+    s->view_id = 9;
     Only::How how;
     how.keep_scene = true;
     uint32_t uploads = 0;
     for (int i = 0; i < 3; ++i) {
+        view->frame = own::frame_number();
         REQUIRE(r.frame(f, how));
         uploads += r.did.textures;
+        CHECK_EQ(r.did.passes, 0u);
     }
     CHECK_EQ(uploads, 1u);
     CHECK(!view->battle->refused.load());
     const uint8_t* p = at(r.px, 10, 40);
     CHECK(p[0] <= 2 && p[1] > 100 && p[2] <= 2);
+    const auto both = r.px;
+    how.keep_scene = false;
+    how.cover_frames = 2;
+    const auto covered = [&] {
+        view->frame = own::frame_number();
+        return r.frame(f, how);
+    };
+    for (int i = 0; i < 4; ++i) {
+        REQUIRE(covered());
+        CHECK_EQ(r.did.passes, i < 2 ? 0u : 1u);
+        CHECK(r.px == both);
+    }
+    // A cut in this same view starts a new run with the cut frame itself.
+    for (int i = 0; i < 3; ++i) {
+        s->cut = i == 0;
+        REQUIRE(covered());
+        CHECK_EQ(r.did.passes, i < 2 ? 0u : 1u);
+    }
+    own::set_view(own::View::Split);
+    REQUIRE(covered());
+    CHECK_EQ(r.did.passes, 0u);
+    own::set_view(own::View::Game);
+    REQUIRE(covered());
+    CHECK(r.theirs() && !r.did.passes);
+    own::set_view(own::View::Own);
+    for (int i = 0; i < 3; ++i) {
+        REQUIRE(covered());
+        CHECK_EQ(r.did.passes, i < 2 ? 0u : 1u);
+    }
+    // The menu first softens a covered picture with both scenes drawn, then holds it.
+    how.cover_frames = 0;
+    REQUIRE(covered());
+    CHECK_EQ(r.did.passes, 0u);
+    CHECK(r.px == both);
+    const auto held = std::make_shared<own::FrameScene>();
+    held->held = true;
+    for (int i = 0; i < 3; ++i) {
+        const uint32_t frame = own::frame_number();
+        REQUIRE(r.frame(held, how));
+        CHECK(own::shown_in(frame) == own::Shown::Kept);
+        CHECK(r.px == both);
+    }
+    // Neither the blur nor the held pictures count towards the next omission.
+    how.cover_frames = 2;
+    for (int i = 0; i < 3; ++i) {
+        REQUIRE(covered());
+        CHECK_EQ(r.did.passes, i < 2 ? 0u : 1u);
+        CHECK(r.px == both);
+    }
+    // The map was open last frame. It closes just when ours loses its slot, after the game scene has gone.
+    view->covered.fill(0);
+    REQUIRE(covered());
+    CHECK_EQ(r.did.passes, 1u);
+    CHECK(r.px != both && !r.theirs());
+    view->covered.fill(255);
+    nvn::be::gpu::own_no_slot_for_test = true;
+    how.withhold = true;
+    REQUIRE(covered());
+    CHECK_EQ(r.did.passes, 1u);
+    CHECK(own::shown_in(view->frame) == own::Shown::Dropped);
+    how.withhold = false;
+    REQUIRE(covered());
+    CHECK_EQ(r.did.passes, 0u);
+    CHECK(r.px == both);
     // A number reused for another texture is unsafe even when the old one is still cached.
     // Recovering the original tag must not switch back in the middle of a battle.
     const auto pattern = view->pattern;
     for (auto id : {pattern ^ (uint64_t{1} << 32), pattern}) {
         view->pattern = id;
-        REQUIRE(r.frame(f, how));
+        REQUIRE(covered());
         CHECK(view->battle->refused.load());
         CHECK(r.theirs());
         CHECK_EQ(r.did.passes, 0u);

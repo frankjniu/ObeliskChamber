@@ -38,6 +38,7 @@
 #include "own/own_pipelines.h"
 #include "own/own_place.h"
 #include "own/own_renderer.h"
+#include "own/own_sight_history.h"
 
 namespace nxrt::own {
 namespace {
@@ -78,7 +79,10 @@ std::shared_ptr<GraphFrame> new_graph_frame() {
 }
 void scene_read(GraphFrame& graph) { graph.read.store(true, std::memory_order_release); }
 void scene_promised(GraphFrame& graph, std::shared_ptr<Reading> reading) { graph.reading = std::move(reading); }
-void graph_recorded(GraphFrame& graph) { graph.closed.store(true, std::memory_order_release); }
+void graph_recorded(GraphFrame& graph, uint32_t cover_frames) {
+    graph.cover_frames = cover_frames;
+    graph.closed.store(true, std::memory_order_release);
+}
 void forbid(GraphFrame& graph) { graph.forbidden.store(true, std::memory_order_release); }
 void refuse(GraphFrame& graph) { graph.refused.store(true, std::memory_order_release); }
 
@@ -225,7 +229,9 @@ struct Kept {
     Point of;                               // the scene that it was drawn for
     bool marked = false;                    // markers of the game were drawn into it
     VkExtent2D scene = {};                  // before scaling to the attachment
+    std::shared_ptr<const own::Sight> sight = {}; // only for a newly drawn cover awaiting presentation
 } g_kept;
+own::CoveredFrames g_covered;
 Kept g_last;                                // the same picture for as long as the image holds it, however old and whatever was up since. It is better than black
 Point g_seen;                               // the last one that had the turn at the place for our picture, drawn or not
 struct Fit {                                // what our picture last went into
@@ -698,6 +704,7 @@ void remember(uint64_t serial, uint32_t frame) {
 // Submissions were thrown away since the last look: nobody knows which of our pictures ran, and a scene that was begun is not there.
 bool forget_discarded() {
     if (!g_discarded.exchange(false)) return false;
+    g_covered.discard();
     g_own.discard();
     g_open = {};
     not_ready();
@@ -767,6 +774,7 @@ bool own_turns_for_all_for_test = false;
 
 bool own_late(own::GraphFrame& graph) {
     if (graph.met_at == ~0ull) graph.met_at = counters().presents.load(std::memory_order_relaxed);
+    if (graph.needs_cover && !graph.over) g_covered.require_cover(graph.frame);
     return late(graph);
 }
 
@@ -836,6 +844,28 @@ bool own_alone() {
 void own_presented_new(uint64_t present) { g_new_at = present; }
 uint64_t own_new_picture_at() { return g_new_at; }
 
+// Unlike the loading counter, a minimised window or a failed submission cannot confirm a cover.
+static bool current_cover(uint32_t frame, bool alone) {
+    return g_kept.sight && g_kept.of.frame == frame &&
+           own::CoveredFrames::current(frame, g_kept.sight.get(), own::shown_in(frame), alone, g_discarded.load());
+}
+bool own_cover_may_present(uint32_t frame, bool again, bool alone, bool& require_picture) {
+    require_picture = g_covered.protected_picture() || g_kept.sight;
+    if (g_covered.needed() && !again) submit_before_present();   // see a batch refusal before acquiring a window image
+    if (g_covered.may_present(frame, again, current_cover(frame, alone))) return true;
+    if (!again) {
+        own::shown(frame, own::Shown::Dropped);
+        NXLOG_W(kTag, "hidden ground: no finished cover, keeping the last frame on screen");
+        g_wait_until = counters().presents.load(std::memory_order_relaxed) + kWaitPresents;
+        not_ready();
+        lose_all();
+    }
+    return false;
+}
+void own_cover_presented(uint32_t frame, bool alone) {
+    g_covered.presented(current_cover(frame, alone) ? g_kept.sight.get() : nullptr, g_kept.of.view);
+}
+
 // It draws the game's scene over ours when ours is there already, in this target or by this graph. Another view or a menu's picture leaves ours alone,
 // and what ran before ours is under it.
 void own_repeated(const own::GraphFrame& graph, const Texture* target, uint32_t level, uint32_t layer) {
@@ -885,8 +915,11 @@ bool own_may_skip(own::GraphFrame& graph, OwnAhead ahead, const OwnGoal& goal) {
     if (graph.refused.load(std::memory_order_acquire)) return no(OwnDoubt::Refused);
     if (!graph.read.load(std::memory_order_acquire) || !graph.width) return no(OwnDoubt::Scene);
     if (graph.left || g_discarded.load(std::memory_order_relaxed) || g_debtor || !g_ready || present < g_wait_until || present == g_present || no_canvas(present) ||
-        !graph.scene || !recent(graph) || !goes_on(graph, *graph.scene, g_kept.of))
+        !graph.scene || !graph.scene->world || !recent(graph) || !goes_on(graph, *graph.scene, g_kept.of))
         return no(OwnDoubt::Before);
+    const auto& world = *graph.scene->world;
+    if (graph.forbidden.load() || (world.sight && !g_covered.ready(graph.cover_frames, graph.frame, *world.sight, world.view_id)) ||
+        (graph.cover_frames && !world.sight)) return no(OwnDoubt::Before);
     if (!own::after_resize(g_kept.of.frame) || !own::after_resize(graph.frame) || graph.width != g_kept.scene.width || graph.height != g_kept.scene.height ||
         !as_before(graph, goal)) {
         own::g_settled.store(0);
@@ -894,6 +927,10 @@ bool own_may_skip(own::GraphFrame& graph, OwnAhead ahead, const OwnGoal& goal) {
     }
     g_debtor = &graph;
     g_debt_present = present;
+    if (world.sight) {
+        graph.needs_cover = true;
+        g_covered.require_cover(graph.frame);
+    }
     g_counts.later += ahead == OwnAhead::Later;
     return graph.skipping = true;
 }
@@ -1024,7 +1061,7 @@ void own_not_called(own::GraphFrame& graph) {
 uint64_t own_things_left_out() { return g_things_left_out; }
 
 bool own_place(Frame& f, own::GraphFrame& graph, const own::FrameScene* scene, float gain) {
-    // A graph whose scene was left out gets a picture in any case: this scene's, else our last one, however old, else what its image holds from before.
+    // A covered scene can never use an older image or the target's previous contents. Even a unit visible one frame ago may be hidden now.
     const bool must = graph.skipping;
     if (must && scene && scene->world) g_things_left_out += scene->world->objects;
     const own::View view = own_view(graph);
@@ -1078,6 +1115,7 @@ bool own_place(Frame& f, own::GraphFrame& graph, const own::FrameScene* scene, f
     if (known && !shape) ++g_counts.other_shape;
     else if (known && !free) ++g_counts.twice;
     const bool forbidden = graph.forbidden.load(std::memory_order_acquire);
+    const bool protected_scene = forbidden || graph.needs_cover;
     bool draw = shape && free && !forbidden;
     if (!draw && !must && !held && !stands) {
         says(after ? own::Shown::Late : shape ? own::Shown::Second : own::Shown::OtherShape);
@@ -1157,9 +1195,9 @@ bool own_place(Frame& f, own::GraphFrame& graph, const own::FrameScene* scene, f
         g_ready = false;
     }
     const Kept* old = nullptr;               // the one of ours that goes in again
-    if (!picture && (must || held || stands)) {
+    if (!picture && !protected_scene && (must || held || stands)) {
         const auto same_size = [&](const Kept& k) { return k.view && k.extent.width == e.width && k.extent.height == e.height; };
-        if (!forbidden && (held || stands || may_stand(graph, on)) && same_size(g_kept)) old = &g_kept;
+        if ((held || stands || may_stand(graph, on)) && same_size(g_kept)) old = &g_kept;
         else if (must && same_size(g_last)) old = &g_last;
         if (old) {
             picture = old->view;
@@ -1168,7 +1206,7 @@ bool own_place(Frame& f, own::GraphFrame& graph, const own::FrameScene* scene, f
         }
     }
     const bool older = old == &g_last;
-    const bool left = !picture && must && tex_has_content(t);   // nothing goes over it
+    const bool left = !picture && must && !protected_scene && tex_has_content(t);   // nothing goes over it
     if (waits || denied) not_yet(picture != VK_NULL_HANDLE, !picture && must && !left, denied);
     if (!g_ready && !held && !stands) {
         not_ready();
@@ -1218,7 +1256,7 @@ bool own_place(Frame& f, own::GraphFrame& graph, const own::FrameScene* scene, f
             now.view = picture;
             drawn_only(now);
         }
-        const bool empty = must && !tex_has_content(t) && g_place.clear(f.cb, to);   // nobody knows what is in it
+        const bool empty = must && (protected_scene || !tex_has_content(t)) && g_place.clear(f.cb, to);
         if (empty) tex_mark_gpu_written(t);
         const bool later = own::orders_waiting();
         if (later) not_yet();
@@ -1238,7 +1276,10 @@ bool own_place(Frame& f, own::GraphFrame& graph, const own::FrameScene* scene, f
         for (bool& logged : g_logged) logged = false;
         now.view = picture;
         now.set = slot;
+        if (scene->world->sight && (graph.breaks != g_kept.of.breaks || scene->marks().any())) g_covered.discard();
         g_kept = g_last = now;
+        if (scene->world->sight && graph.closed.load(std::memory_order_acquire) && graph.cover_frames && g_own.stats().hidden_ground)
+            g_kept.sight = scene->world->sight;
         if (g_late.scenes) taken_over();
         if (no_canvas(present)) not_ready();   // the game's scene was left out, so the markers are missing this once. The next one is drawn
     }
@@ -1262,7 +1303,7 @@ bool own_place(Frame& f, own::GraphFrame& graph, const own::FrameScene* scene, f
         ++g_counts.left_out;
     }
     fg_own_picture(t, e, fed);
-    own::g_settled.store(must && g_ready && present >= g_wait_until ? uint64_t{own::frame_number()} << 32 | graph.frame : 0);   // 0 too when the game drew its scene
+    own::g_settled.store(must && !protected_scene && g_ready && present >= g_wait_until ? uint64_t{own::frame_number()} << 32 | graph.frame : 0);
     if (g_discarded.load()) says(own::Shown::Dropped);   // refused since then, by another thread perhaps, which did not find this frame if remember() came later
     if (g_discarded.load() || graph.breaks != own::g_breaks.load()) own::g_settled.store(0);
     if (must && g_debtor == &graph) g_debtor = nullptr;
@@ -1326,6 +1367,7 @@ void own_shutdown() {
     g_present = g_drawn_at = ~0ull;         // another back end counts from the start
     g_ours_at = g_theirs_at = ~0ull;
     g_new_at = 0;
+    g_covered = {};
     not_ready();
     g_debtor = nullptr;
     g_wait_until = 0;

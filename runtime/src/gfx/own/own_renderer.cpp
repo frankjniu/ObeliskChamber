@@ -433,14 +433,13 @@ static void keep_covered_scene(const Sight& sight) {
         NXLOG_W(kTag, "could not finish a scene with hidden ground, keeping the game's picture for this battle");
 }
 
-// Something in the scene has no pipeline, as it was refused, or there was no memory for it. Ours is not shown while that is in view. A battle with hidden
-// ground stays with the game's picture for good after the first. Memory can be there again in the next frame.
+// A permanent driver refusal keeps a battle with hidden ground on the game's picture. A shortage of memory allows another try.
 bool Renderer::refused(const Open& open) {
     if (!open.c.refused && !open.c.no_memory) return false;
     refused_ = true;
     no_memory_ = open.c.no_memory;
     by_driver_ = open.c.refused == kByDriver;
-    if (const auto& sight = open.now.scene.world->sight; sight && open.c.refused) keep_covered_scene(*sight);
+    if (const auto& sight = open.now.scene.world->sight; sight && by_driver_) keep_covered_scene(*sight);
     return true;
 }
 
@@ -972,7 +971,8 @@ bool Renderer::begin(VkCommandBuffer cb, uint32_t slot, const FrameScene& scene,
     if (mist && nothing_drawn()) return false;
     if (scene.world->sight && (!c.stats.hidden_ground || (fog && !fogged))) {
         // The cover asks a picture of the surfaces where people are, and one for the fog lies under it.
-        no_memory_ = c.stats.hidden_ground ? final_.no_fogged(frame_, render) : scene.world->sight->mask && shared_.surfaces && surfaces_.no_memory();
+        no_memory_ = c.stats.hidden_ground ? final_.no_fogged(frame_, render) :
+                     scene.world->sight->mask && (surfaces_later_ || (shared_.surfaces && surfaces_.no_memory()));
         last_ = {};
         return false;
     }

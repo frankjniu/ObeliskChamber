@@ -489,13 +489,46 @@ NXTEST(the_present_of_a_window) {
     d.width = 320;
     d.height = 180;
     d.frames = 80;
-    d.per_frame = [&](uint64_t frame, Renderer&) {
+    int extra = 0;
+    d.per_frame = [&](uint64_t frame, Renderer& renderer) {
         if (frame < 10) return;
         if (!driver) driver = std::make_unique<Driver>();
         const uint64_t at = (frame - 10) % 10;
         const int want = (frame - 10) / 10 % 2 ? 2 : 1;       // once, twice, once ...
-        if (frame >= 70) driver.reset();
-        else if (at == 0) driver->refuse(want);
+        if (frame >= 70) {
+            // Exercise the real swapchain, with ordinary frames between failures and after the last one.
+            if (extra < 3 && frame >= 70 + 3 * extra && renderer.begin_frame(nullptr)) {
+                const auto before = renderer.stats().presents;
+                Renderer::SubmitPrefix prefix;
+                prefix.require_picture = true;
+                if (extra == 0) {
+                    driver->refuse(2);
+                    CHECK(!renderer.end_frame(&prefix));
+                    CHECK_EQ(driver->refused, 2);
+                    CHECK(!prefix.submitted && !prefix.presented);
+                    CHECK_EQ(renderer.stats().presents, before);   // no stale swapchain image
+                } else if (extra == 1) {
+                    CHECK(renderer.end_frame(&prefix));
+                    CHECK(prefix.submitted && prefix.presented);
+                    CHECK_EQ(renderer.stats().presents, before + 1);
+                } else {
+                    // Without a prefix an empty submission still releases the image. The failed buffer must never go to the queue.
+                    static PFN_vkEndCommandBuffer end;
+                    end = std::exchange(vkEndCommandBuffer, [](VkCommandBuffer cb) {
+                        end(cb);
+                        return VK_ERROR_OUT_OF_HOST_MEMORY;
+                    });
+                    driver->refuse(1);   // would count a submission with commands
+                    const bool taken = renderer.end_frame();
+                    vkEndCommandBuffer = end;
+                    CHECK(!taken);
+                    CHECK_EQ(driver->refused, 0);
+                    CHECK_EQ(renderer.stats().presents, before + 1);
+                }
+                ++extra;
+            }
+            driver.reset();
+        } else if (at == 0) driver->refuse(want);
         else if (at == 5) bad += driver->refused != want || !driver->same || !driver->fence_waits || !driver->in_time;
     };
     const SceneRunResult r = run_scene(d);
@@ -504,6 +537,8 @@ NXTEST(the_present_of_a_window) {
     REQUIRE(r.ok);
     CHECK_EQ(bad, 0);
     CHECK_EQ(r.frames, 80ull);
-    CHECK_EQ(r.renderer.presents, r.renderer.frames);         // also of a frame that was refused twice: an empty one stands in
+    CHECK_EQ(extra, 3);
+    CHECK_EQ(r.renderer.frames, r.frames + 3);
+    CHECK_EQ(r.renderer.presents, r.renderer.frames - 1);     // only the protected frame was withheld
     CHECK_EQ(r.validation.errors, 0ull);
 }

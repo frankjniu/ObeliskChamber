@@ -261,6 +261,17 @@ inline bool check_node(Addr node, const std::shared_ptr<own::SightBattle>& state
     return result == Result::Ready || unavailable(state, result, false);
 }
 
+// Look::same checks the graph's resources, but the field and its task can change without changing a resource.
+// Compare just before the game's sight pass updates its history, while its reset flag still means what the depth hook saw.
+inline bool unchanged(Addr node, const own::Sight& captured) {
+    bool ready = false;
+    own::Sight now;
+    now.battle = battle(true, &ready);
+    now.frame = own::frame_number();
+    return ready && now.battle == captured.battle && checked([&](Reader& r) { return inputs(r, node, now); }) == Result::Ready &&
+           now == captured;
+}
+
 inline bool covers(Addr node) try {
     if (!own::part_enabled("cover")) return false;
     bool ready;

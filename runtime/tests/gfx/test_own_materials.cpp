@@ -2959,6 +2959,41 @@ NXTEST(hidden_ground_without_memory) {
     view->high = 8;
     view->weight = 0.75f;
     view->mask = true;
+    // Refusing a required pipeline for memory is temporary. A permanent driver refusal still retires this battle.
+    // The plain pipeline can succeed while the one writing surfaces fails. The veil still needs the people mask.
+    for (const auto [failure, mask] : {std::pair{VK_ERROR_OUT_OF_DEVICE_MEMORY, false}, {VK_ERROR_OUT_OF_DEVICE_MEMORY, true}, {VK_ERROR_UNKNOWN, false}}) {
+        static VkResult result;
+        static bool surfaces_only;
+        struct Pipelines {
+            Pipelines() {
+                own::pipeline_result_for_test = [](const char* name) {
+                    const std::string_view p(name);
+                    return p.starts_with("the world") && (!surfaces_only || p.ends_with("with surfaces")) ? result : VK_SUCCESS;
+                };
+            }
+            ~Pipelines() { own::pipeline_result_for_test = nullptr; }
+        } const pipelines;
+        surfaces_only = mask;
+        result = VK_SUCCESS;
+        view->battle = std::make_shared<own::SightBattle>();
+        none = "-";
+        Rig r;
+        REQUIRE(r.make());
+        r.put(1, {{0, 0, 0, 255}});
+        r.put(2, {{255, 255, 255, 255}}, false);
+        std::vector<uint8_t> px;
+        result = failure;
+        CHECK(!r.draw(s, &px, 1));
+        if (mask) CHECK(r.own.short_of_memory() && !r.own.refused());
+        else CHECK(r.own.refused());
+        CHECK(view->battle->refused.load() == (failure == VK_ERROR_UNKNOWN));
+        result = VK_SUCCESS;
+        if (failure == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+            int waited = 0;
+            while (waited < 2 * int{own::kPipelineRetry} && !r.draw(s, &px, 1)) ++waited;
+            CHECK(waited <= int{own::kPipelineRetry} && r.own.stats().hidden_ground);
+        }
+    }
     for (const bool shown : {false, true}) {
         for (const char* name : {"own scene colour", "own instances", "own materials", "own normals and material", "own picture"}) {
             const std::string what = name + std::string(shown ? ", shown before" : "");

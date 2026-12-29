@@ -25,6 +25,7 @@ struct GraphFrame {
     nvn::TextureViewInfo goal_view = {};
     bool goal_has_view = false;
     uint32_t width = 0, height = 0;          // of the scene with the Place mark. 0: there is none to draw
+    uint32_t cover_frames = 0;               // published with closed, never a promise that the cover drew
     std::shared_ptr<const FrameScene> scene;       // that scene, for markers that come before it
     std::shared_ptr<Reading> reading;        // scene_promised: the three above and `read` are only known when it is over (own_settle)
     const nvn::be::CmdList* pass_list = nullptr;   // where the last SceneBegin or Finishing mark went
@@ -33,6 +34,7 @@ struct GraphFrame {
     // The one run of the recordings that our picture belongs to: a mark counts the first time it is met (OwnMark::met). Render thread.
     uint64_t met_at = ~0ull;                 // the present in which its first mark was met. What comes later than that is not a part of its frame any more
     bool skipping = false;                   // a pass of its scene was left out: all are from then on, and the target must be written
+    bool needs_cover = false;                // the omitted scene hides ground, so only a fresh covered picture can be presented
     bool over = false;                       // Place was met
     bool marked = false;                     // without a scene of ours, or before one was known: the game may have drawn markers into its own, which our last picture would hide
     bool left = false;                       // its markers went into the game's picture because ours was not ready for them. The game's is shown then, and ours from the next graph on
@@ -100,6 +102,8 @@ render_status::Scene scene_status(own::Shown shown, own::View view, const char* 
 // The last present with a new picture of ours, whole and alone (0: none yet), also while the window is minimised. Not one of ours that was up before, nor
 // one that the game drew over, that was thrown away or that came late. Render thread.
 void own_presented_new(uint64_t present);
+bool own_cover_may_present(uint32_t frame, bool again, bool alone, bool& require_picture);
+void own_cover_presented(uint32_t frame, bool alone);
 uint64_t own_new_picture_at();
 render_status::Scene own_status(uint32_t frame);   // render thread, at present, after any draws over ours
 // Markers: a pass of the game that draws some into its scene comes up, or is over. Our scene is drawn before the first one of a frame, and they go into

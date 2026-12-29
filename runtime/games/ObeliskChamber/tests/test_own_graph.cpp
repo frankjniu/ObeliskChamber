@@ -19,6 +19,8 @@
 #include "ObeliskChamber_presets.h"
 #include "ObeliskChamber_own_graph.h"
 #include "ObeliskChamber_own_reader.h"
+#include "ObeliskChamber_own_sight.h"
+#include "nvn_own.h"
 #include "nxrt/abi.h"
 #include "nxrt/config.h"
 #include "nxrt/game.h"
@@ -440,13 +442,29 @@ NXTEST(hidden_ground_is_the_games) {
     Plan p = m.plan();
     CHECK(gated(p));
     CHECK_EQ(p.hidden, m.list[6]);
-    p.covered();                             // ours hides it in this frame. The game's scene stays: it is shown when ours cannot be drawn
+    p.covered(0);                            // explicit opt-out keeps the game's scene available even with our cover
     CHECK(p.replaces() && !p.leaves_out() && p.scene == Why::Used && p.user == kHides);
+    p = m.plan();
+    p.covered(2);
+    CHECK(all_ours(p) && p.hidden == m.list[6]);
+    CHECK(!m.same(6, kDepth));               // the pass changed after planning
+    for (const auto& extra : {Made::Pass{kNobodyKnows, {8}}, Made::Pass{kBlur, {9}}, Made::Pass{kHides, {9}, false}}) {
+        auto other = g;
+        other.insert(other.begin() + 7, extra);
+        p = Made(other).plan();
+        p.covered(2);
+        CHECK(p.replaces() && !p.leaves_out());
+    }
+    auto two = g;
+    two.insert(two.begin() + 7, {kDepth, {0}});
+    p = Made(two).plan();
+    p.covered(2);
+    CHECK(!p.replaces() && !p.leaves_out() && p.picture == Why::Views);
     g[6].uses = {};                          // whatever it uses, it runs
     CHECK(gated(Made(g).plan()));
     g[6].closure = false;
     p = Made(g).plan();
-    p.covered();                             // the cover of ours does not lift this
+    p.covered(2);                            // the cover of ours does not lift this
     CHECK(not_read(p, kHides));
     g[6].on = false;                         // in the graph, but it does not run
     p = Made(g).plan();
@@ -461,7 +479,7 @@ NXTEST(hidden_ground_is_the_games) {
     CHECK(gated(p));
     CHECK_EQ(p.hidden, 0u);
     CHECK(p.several_covers);
-    p.covered();
+    p.covered(2);
     CHECK(gated(p));
 
     g = with(6, {kHides, {0, 1}});           // another reason stays when ours covers the ground
@@ -1028,6 +1046,116 @@ NXTEST(passes_at_one_address) {
     CHECK_EQ(body(in, 0), 0xba8b80u);
     in.passes[0].closure = false;            // its code begins otherwise
     CHECK_EQ(body(in, 0), 1u);
+}
+
+// Run the installed hooks all the way from graph entry to the recording that replay receives. No device is needed.
+NXTEST(cover_changes_after_depth) {
+    using namespace nvn::be;
+    using own_read::Addr;
+    namespace sight = own_read::sight;
+    REQUIRE(code_there());
+    const auto& t = own_addresses();
+    const Addr closure = kMain + t.kSightClosure, slot = kMain + t.kBattleSlot, type = kMain + t.kSightNode;
+    struct Page {
+        uint8_t* data;
+        ~Page() { if (data) os::vm_release(data, 65536); }
+    } table{nxtest::guest_pages(closure & ~Addr{65535})}, battle{nxtest::guest_pages(slot & ~Addr{65535})};
+    REQUIRE(table.data && battle.data && (type >> 16) == (closure >> 16));
+    const auto put = [](Addr at, auto value) { std::memcpy(reinterpret_cast<void*>(at), &value, sizeof value); };
+    put(closure + 48, kMain + t.kSightBody);
+    put(type + 24, kMain + t.pass[Own::TaskSightMapRender]);
+    config_set("gfx", "own_renderer", "true");
+    config_set("gfx", "own_renderer_only", "true");
+    // Leave own_cover_frames unset to exercise the two-picture default through the installed hooks.
+    own::configure();
+    REQUIRE(own_read::own_passes_install());
+    const auto previous = own_read::covers_hidden_ground.exchange(sight::covers);
+    enum Change { None, ExtraMask, Unmarked, Cell, Owner, Battle };
+    for (Change change : {None, ExtraMask, Unmarked, Cell, Owner, Battle}) {
+        auto passes = with(6, {t.pass[Own::TaskSightMapRender], {0, 1, 8}, true, true, {}, {}, {}, 1376, {}, 1264});
+        passes.insert(passes.begin() + 7, {t.pass[Own::TaskObjectRender], {0, 1}});
+        Made m(passes);
+        const Addr node = m.list[6];
+        Made::Node task{}, owner{}, texture{};
+        put(slot, addr(&owner));
+        put(addr(&owner), node);
+        put(addr(&task), node);
+        put(addr(&owner) + 144, addr(&task));
+        put(node, type);
+        put(node + 1344, closure);
+        put(node + 1352, addr(&owner));
+        for (unsigned at : {120, 1264, 1272}) put(node + at, addr(&texture));
+        put(node + 184, 2.0f);
+        put(node + 188, 1.0f);
+        put(addr(&task) + 568, addr(&texture));
+        put(addr(&task) + 576, 1u);
+        put(addr(&texture), addr(&texture));
+        put(addr(&texture) + 8, kGuestMagic);
+        put(addr(&texture) + 12, static_cast<uint32_t>(Texture::kKind));
+        // An extra mask draw reads the depth of the game's scene.
+        uint64_t row[10] = {}, extra = addr(row), list[12] = {0, 0, 0, addr(&extra), addr(&extra) + (change == ExtraMask ? 8 : 0)};
+        uint64_t draws[6] = {0, 0, 0, 0, 0, addr(list)};
+        put(m.list[7] + passes[7].end - own_graph::kClosure + 8, addr(draws));
+
+        CommandBuffer cb;
+        cb.rec = Ref<CmdList>(new CmdList());
+        cb.recording = true;
+        struct { uint64_t pad; GuestHeader header; } command{0, {&cb, kGuestMagic, static_cast<uint32_t>(CommandBuffer::kKind)}};
+        const auto c = std::make_unique<::Ctx>();
+        own::frame_asked();
+        m.with_memory([&] {
+            c->x[31] = 0x500000;
+            c->x[0] = addr(m.graph);
+            nx_site_inline(c.get(), kMain + t.kEnter);
+            for (size_t n = 0; n < passes.size(); ++n) {
+                const uint32_t pass = passes[n].code;
+                if (n == 6) {
+                    if (change == Cell) put(node + 196 + 100, uint8_t{255});
+                    if (change == Owner) put(addr(&owner) + 144, Addr{0});
+                    if (change == Battle) put(slot, Addr{0});
+                }
+                const Addr context = change == Unmarked && pass == kLight ? 0 : addr(&command);
+                c->x[0] = m.list[n];
+                c->x[1] = addr(&context);
+                c->x[8] = kMain + pass;
+                const size_t before = cb.rec->bytes.size();
+                nx_site_inline(c.get(), kMain + t.kBefore);
+                if (pass == kDepth) {
+                    auto world = std::make_shared<own::Scene>();
+                    world->draws.resize(1);
+                    auto view = std::make_shared<own::Sight>();
+                    view->frame = own::frame_number();
+                    view->battle = sight::battle(true);
+                    own_read::Reader reader;
+                    CHECK(sight::inputs(reader, node, *view) == sight::Result::Ready);
+                    world->sight = view;
+                    own::publish(world);
+                }
+                nx_site_inline(c.get(), kMain + t.kAfter);
+                if (n == 6) CHECK_EQ(cb.rec->bytes.size(), before);   // no skip marks around the game's history update
+                if (pass == kDepth && before < cb.rec->bytes.size()) {
+                    RecordReader r(*cb.rec);
+                    r.rewind_to(cb.rec->bytes.data() + before);
+                    CHECK(r.next() && r.op() == Op::OwnMark && r.payload<P_OwnMark>().mark->mark == own::Mark::SceneBegin);
+                } else if (pass == kDepth) CHECK(false);
+            }
+            nx_site_inline(c.get(), kMain + t.kLeave);
+            return 0;
+        });
+        RecordReader first(*cb.rec);
+        if (first.next() && first.op() == Op::OwnMark) {
+            const auto& graph = *first.payload<P_OwnMark>().mark->graph;
+            CHECK(graph.closed.load());
+            CHECK_EQ(graph.refused.load(), change == Cell || change == Owner || change == Battle);
+            CHECK_EQ(graph.cover_frames, change == None ? 2u : 0u);
+            if (!graph.refused.load()) CHECK(graph.read.load() && graph.place.load() && graph.finished.load());
+        } else CHECK(false);
+        sight::forget_battle();
+    }
+    own_read::covers_hidden_ground = previous;
+    own_read::own_passes_remove();
+    config_clear();
+    own::configure();
 }
 
 // What was read at a graph's start goes when that graph ends, or is given up: not before, and nothing of the others' goes with it.

@@ -48,7 +48,8 @@ void scene_read(GraphFrame& graph);   // this graph's scene is ours to draw: fro
 // The same for a scene that another thread still reads (nxrt/own_reading.h). The render thread waits for it at the graph's first mark, and only then knows whether
 // it was read. The Place mark gets the Reading's scene. Null: taken back. On the thread that records the graph, before its recording is over.
 void scene_promised(GraphFrame& graph, std::shared_ptr<Reading> reading);
-void graph_recorded(GraphFrame& graph);   // its recording is over: a mark that is not there does not come. Any thread
+// Its recording is over. For a covered scene, zero keeps the game's scene, otherwise replay needs this many covered presents first.
+void graph_recorded(GraphFrame& graph, uint32_t cover_frames = 0);
 // It turned out not to be ours: it keeps the game's scene and picture, unless a part of its scene was already left out. Any thread. The game submits
 // nothing of a frame before all of it is recorded, so up to then this always comes in time.
 void refuse(GraphFrame& graph);
