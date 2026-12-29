@@ -9,6 +9,7 @@
 #include "nxrt/cpu_limit.h"
 #include "nxrt/diag.h"
 #include "nxrt/dispatch.h"
+#include "nxrt/driver_env.h"
 #include "nxrt/eh.h"
 #include "nxrt/experimental.h"
 #include "nxrt/ftrace.h"
@@ -48,6 +49,9 @@ bool init(const InitOptions& opt) {
     LogOptions lo;
     lo.path = opt.log_path;
     log_init(lo);
+#ifndef _WIN32
+    set_driver_environment();   // before the first log line, which starts the first thread
+#endif
     set_app_build(opt.app_build);
     if (*app_build()) NXLOG_I("runtime", "%s starting (ABI %s)", app_build(), abi_source());
     else NXLOG_I("runtime", "nxrt starting (ABI %s)", abi_source());
