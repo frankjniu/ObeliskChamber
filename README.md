@@ -60,7 +60,7 @@ the game.
   date itself).
 - **Styled after the game's menus,** and fully usable with a controller.
 - **Linux and Steam Deck** through Proton, with **Add to Steam** for Game Mode (the Steam Deck fixes are new and still being
-  tested).
+  tested). A first **[native Linux version](docs/PLAYING.md#the-native-linux-version-beta)**, which needs no Proton, is a separate beta download.
 
 ## Get started
 
@@ -68,18 +68,19 @@ the game.
 - Windows 10 or 11 (64-bit), or Linux / Steam Deck
 - A 64-bit processor with SSE4.2 and POPCNT: an Intel Core from 2008 on, or an AMD FX or Ryzen
   ([details](https://github.com/xinthefreefallxai/ObeliskChamber/blob/master/docs/PLAYING.md#requirements))
-- A graphics card with Vulkan 1.3 and an up-to-date driver (on NVIDIA, 621.47 or newer)
+- A graphics card with Vulkan 1.3 and an up-to-date driver. On NVIDIA: 621.47 or newer; for the GTX 900 and 10 series the
+  newest driver NVIDIA offers for them
 - 16 GB of RAM and about 30 GB of free disk space
 - Your own decrypted dump of the game at update **131072** or **1.2.0** (a folder or a `.nup` file; an update dumped as only the
   files it changed works together with your 131072 dump)
-- On Linux: Steam with Proton, umu-launcher or Wine to run the game
+- On Linux: Steam with Proton, umu-launcher or Wine to run the game (the native Linux beta needs none of them)
 
 **With RecompLauncher:** open
 [Obelisk Chamber on RecompLauncher](https://recomplauncher.com/game/obeliskchamber), install it, pick your dump, and play.
 RecompLauncher builds the game for you the first time.
 
 **From GitHub:**
-1. Download the latest release's Windows `.zip` (or the Linux `.tar.gz`) from
+1. Download the latest release's Windows `win64.zip` (or, for Linux, `linux-x64.tar.gz`) from
    [Releases](https://github.com/xinthefreefallxai/ObeliskChamber/releases/latest) and extract it to its own folder.
 2. Run `ObeliskChamber-launcher.exe` (on Linux, `ObeliskChamber-launcher.AppImage`).
 3. On **Setup**, choose your dump and press **Set up**. The first build takes a while; you can pause it and carry on later.
@@ -89,7 +90,7 @@ DLSS, FSR 3 and XeSS need files from NVIDIA, AMD or Intel that we don't include.
 [player guide](https://github.com/xinthefreefallxai/ObeliskChamber/blob/master/docs/PLAYING.md#upscalers) shows where to get them
 and where they go.
 
-> **No game files are included or downloadable here:** this project contains only its own tools and runtime. You need your own legally dumped copy of the game; everything that reads it
+> **The game is not included, and you can't download it here.** You need your own legally dumped copy. Everything that reads it
 > happens on your PC. See [LEGAL.md](https://github.com/xinthefreefallxai/ObeliskChamber/blob/master/LEGAL.md). Not affiliated
 > with or endorsed by Nintendo or Intelligent Systems.
 

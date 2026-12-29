@@ -14,7 +14,8 @@ Everything about installing, setting up and playing Obelisk Chamber. The [README
   Piledriver, 2012) get the faster build. Others, such as Sandy Bridge, Ivy Bridge, Xeon E5 v1 / v2, the first AMD FX and Pentium or
   Celeron chips from 2010 on without AVX, get a compatible build that plays the same, a little slower in busy scenes. Older processors (Core 2, AMD Phenom)
   are not supported; Set up and `ObeliskChamber.exe` say so instead of crashing
-- A GPU with Vulkan 1.3 and an up-to-date driver
+- A GPU with Vulkan 1.3 and an up-to-date driver. On NVIDIA: 621.47 or newer; for the GTX 900 and 10 series the newest driver NVIDIA
+  offers for them
 - 16 GB of RAM and about 30 GB of free disk space
 - Your own decrypted dump of the game at update **131072** or **1.2.0**, in one of these forms:
   - a folder with `exefs\` and `romfs\`
@@ -51,15 +52,40 @@ game runs through Proton: Play needs Steam with a Proton installed, [umu-launche
 press **Add to Steam** on the Play page and start it from Steam (also in the Steam Deck's Game Mode). After an update, if the launcher says
 Set up has to run again, run it (Desktop Mode on a Deck) before playing from Steam.
 
+#### The native Linux version (beta)
+
+`ObeliskChamber-<version>-linux-native-x64.tar.gz` is a separate download that runs the game as a Linux program, without Proton
+or Wine. It is a first version: if you just want to play, take the Proton package above.
+
+- **You need** a 64-bit PC with glibc 2.35 or newer (Ubuntu 22.04 or later, or a distribution as recent) and a Vulkan 1.3 driver.
+- **Use a new folder of its own.** Extract the whole archive there, never over a Windows or Proton install. Run
+  `ObeliskChamber-launcher.AppImage`, choose your dump, press **Set up**, then **Play**. If it complains about FUSE, start it with
+  `--appimage-extract-and-run`.
+- **Your saves** are not shared with the other install. Close both games, set up the same game update here, then open **Play**, press
+  **Import saves** under **Saves** and choose the other install's `save` folder (1.2.0) or `save-131072` folder (131072). The launcher
+  keeps a safety copy of what it replaces.
+- **Mods:** file mods, code patches and mods with their own Linux library (`.so`) work. Mods with a Windows DLL, and Trinity Core,
+  need the Proton package. Keep the whole mod out of this version's mods folder: Set up, Play and Add to Steam stop while a Windows DLL
+  is anywhere in it, even if the mod is switched off.
+- **Upscaling:** the launcher offers the built-in one. DLSS, FSR 3, XeSS and frame generation are not in this version.
+- **It does not update itself.** Extract a new version into another folder, try it, then import your saves.
+- **Add to Steam** makes a Linux shortcut. Leave Steam's compatibility tools off for it.
+
 ### Updating to a new release
 
 The launcher checks for new releases when it starts (**About > Check when the launcher starts**). When one is out, an
-**Update to ...** entry appears in its menu. It opens **About** with the release notes; press **Update to ...** there, and the
-launcher downloads the release, checks it against GitHub's checksum and installs it over the old files (putting the old ones back if
-anything fails). Then press **Restart launcher**. Your saves, settings, mods, upscaler files and shader cache are kept. It also tells
-you whether **Set up** has to run again (only when the new release changes the game build). This works the same with the Linux
-package. Launchers before 0.2.2 (and the original fefw-recomp's) look for updates in the original's repository, so update those by
-hand once; a launcher run from a source checkout says so and is updated with git.
+**Update to ...** entry appears in its menu. It opens **About** with the release notes. If that check is off, open **About** yourself and
+press **Check now**. Close the game, then press **Update to ...** there: the launcher downloads the release, checks it against GitHub's
+checksum and installs it over the old files (putting the old ones back if anything fails). Then press **Restart launcher**. Your saves,
+settings, mods, upscaler files and shader cache are kept. It also tells you whether **Set up** has to run again (only when the new release
+changes the game build). If it has to, you can play again when Set up has finished, so plan some time for it.
+
+This works the same with the Linux package for Proton. The launcher of 0.5.1 needs a very new Linux system (its files ask for glibc 2.43).
+If it does not start on yours, download `linux-x64` of the new release and [update by hand](#updating-by-hand).
+
+If you use RecompLauncher, update there. Launchers before 0.2.2 (and the original fefw-recomp's) look for updates in the original's
+repository, so update those by hand once; a launcher run from a source checkout says so
+and is updated with git.
 
 ### Updating by hand
 
@@ -78,7 +104,17 @@ Copy `ObeliskChamber.ini`, `controls.ini`, and any `upscalers`, `sdmc` and `mods
   save folder and uses its name, for example `MySaves.layout`.
 
 Check your dump path or import the package again. Choose **Version** if offered, press **Use these game files**, then
-**Set up**. Run **Set up** again after copying any code mods and when you first return to the other game version.
+**Set up**. Run **Set up** again after copying any code mods and when you first return to the other game version. In a fresh folder the
+shaders are translated again, so Set up takes about as long as the first time.
+
+### Unpacking another .nup
+
+The launcher unpacks a `.nup` package into `nup_dump` in its folder, and uses that again when you choose the same package. If you choose
+another one, it is unpacked beside the old files and then takes their place. The old files stay in `nup_dump.old` (the next time in
+`nup_dump.old.1`, and so on), so there must be room for both. The files of update 131072 take about 30 GB.
+
+The launcher never deletes these copies. Setup names what is only in the old folder, for example add-ons or another game version. Delete an
+old folder only when the game runs with the new files and you need nothing that is only in the old one.
 
 ## Settings
 
@@ -289,7 +325,11 @@ on), which you can also edit by hand. RomFS files and DLLs follow it at the next
 - **"ObeliskChamber.exe was built from the game code of update ..."** at start: the game files the launcher points at are another
   version than the one Set up built. Press **Set up** again.
 - **Setup stopped or failed**: press **Set up** again to continue where it stopped. **Open full log** on the Setup page shows what
-  went wrong.
+  went wrong. The game you had before is not damaged, but after an update, a mod change or a change of the game version you can only play
+  again when Set up has finished.
+- **A mod file is locked by another program**: if that happens during Set up, the mod is left out, and the launcher asks for Set up again
+  once the file is free. If it happens while the launcher checks the game, **Play** says that Setup is not finished. Close the other
+  program and open the **Play** page again; a restart is not needed. Files that are just open in an editor are normally fine.
 - **The game closes or freezes**: look at `ObeliskChamber.log` in the launcher's folder, and update your GPU driver.
 - **Intel GPU, crash at or after the title screen**: the log should have a `GPU quirks: [gfx] intel_compat on` line. If you copied
   `ObeliskChamber.ini` from a test build, remove the lines you added to its `[nvn]` and `[gfx]` sections: a key set by hand wins
