@@ -1,7 +1,7 @@
 Obelisk Chamber @VERSION@ (Linux x86_64, the game through Proton)
 
-A static recompilation of Fire Emblem: Fortune's Weave for PC. This package contains no game code or data: you need your own
-decrypted dump of the game (update 131072 or 1.2.0), as a folder with exefs/ and romfs/ or as a .nup package.
+A static recompilation of Fire Emblem: Fortune's Weave for PC. The game is not included: you need your own decrypted dump
+of the game (update 131072 or 1.2.0), as a folder with exefs/ and romfs/ or as a .nup package.
 
 ObeliskChamber.exe is a Windows program: the launcher builds it on this PC and starts it through Proton (Steam's own, else umu-run) or Wine.
 
