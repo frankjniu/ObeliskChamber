@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <cstring>
 #ifndef _WIN32
+#include <cpuid.h>
 #include <signal.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -594,8 +595,11 @@ struct NullPageLoop {
 
 // Two threads at once, tens of thousands of answered instructions each, while other signals keep arriving between an instruction and its trap.
 NXTEST(null_page_instructions_on_two_threads_with_signals) {
-    if (!__builtin_cpu_supports("avx2")) nxtest::skip("needs AVX2");
-    if (!__builtin_cpu_supports("avx2")) return;
+    unsigned eax = 0, ebx = 0, ecx = 0, edx = 0;
+    if (!__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) || !(ebx & bit_AVX2)) {
+        nxtest::skip("needs AVX2");
+        return;
+    }
     begin();
     nxrt::config_set("memory", "unmapped_access", "zero");
     mem::unmapped_install();
