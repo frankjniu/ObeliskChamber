@@ -1,4 +1,5 @@
 import { api, esc, icon, refreshIcons, toast, errText } from '../util.js';
+import { stepDetail } from '../rusttext.js';
 import { t } from '../i18n.js';
 
 /*
@@ -17,15 +18,44 @@ const count = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n /
 const size = (b) =>
   b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(1)} GB` : b >= 1024 ** 2 ? `${(b / 1024 ** 2).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`;
 
+export function resultText(row) {
+  const part = t(row.part === 'sites' ? 'mods.partSites' : 'mods.codePatches');
+  const details = [t(`mods.result.${row.status}`, { part }), row.reason, ...row.notes];
+  const active = [row.files_on && t('mods.partRomfs'), row.dll_on && 'DLL'].filter(Boolean);
+  if (active.length) details.push(t('mods.stillOn', { list: active.join(', ') }));
+  return details.filter(Boolean).join(' ');
+}
+
+// Why Windows would not load a DLL (its error code, from the runtime's ObeliskChamber_mods.json). Linux has no code: its text is in the log.
+export function loadReason(code) {
+  if (!code) return t('mods.errLog');
+  if (code === 126) return t('mods.err126');
+  if (code === 127) return t('mods.err127');
+  if (code === 193) return t('mods.err193');
+  return t('mods.errOther', { code });
+}
+
+export function installFailure(failure) {
+  const cut = failure.indexOf(': ');
+  return cut < 0 ? errText(failure) : failure.slice(0, cut + 2) + errText(failure.slice(cut + 2));
+}
+
+export function groupButtons(snap, busy) {
+  const on = snap.mods.some(m => !m.off_by_name && (m.state_error || (m.has_romfs && m.romfs_on) || (m.has_exefs && m.exefs_on)));
+  const button = restore => `<button class="btn" data-restore="${restore}" ${busy ? 'disabled' : ''}>${esc(t(restore ? 'mods.allOn' : 'mods.allOff'))}</button>`;
+  return (on ? button(false) : '') + (snap.paused ? button(true) : '');
+}
+
+export function omitted(setup) {
+  return [...new Set((setup?.mod_results || []).filter(r => r.status !== 'applied').map(r => r.mod))];
+}
+
 export async function render(el, ctx) {
   let snap = null;
   let status = await api('game_status').catch(() => ({ state: 'idle' }));
   let busy = false;
   let error = '';
   let preview = null; // an inspected source waiting for Install (mod_install.rs)
-  let setupNeeded = false;
-  // Setup's state: code patches and hooks (.ips, .pchtxt, .sites) only reach the game when Setup builds it again, so a mod that has
-  // them shows "Needs a build" while the build is not current, and the build can be started from here (the same Setup run).
   let setup = await api('setup_status').catch(() => null);
   let building = setup && setup.progress && setup.progress.state === 'running' ? setup.progress : null;
   const cfg = await api('get_config').catch(() => ({}));
@@ -44,7 +74,12 @@ export async function render(el, ctx) {
   async function load() {
     try {
       snap = await api('mods_list');
-      setup = await api('setup_status').catch(() => setup);
+      if (preview && preview.target !== snap.target) {
+        api('mods_cancel_install', { session: preview.session }).catch(() => {});
+        preview = null;
+        toast(t('mods.changedFolder'), 'error');
+      }
+      setup = await api('setup_status').catch(() => null);
       error = '';
     } catch (e) {
       error = errText(e);
@@ -53,8 +88,7 @@ export async function render(el, ctx) {
 
   const running = () => status.state === 'running' || status.state === 'building';
   const locked = () => running() || busy || !!building;
-  const buildCurrent = () => !setup || setup.complete;
-  const needsBuild = (m) => (m.patches || m.sites) && !m.off_by_name && m.exefs_on && !buildCurrent();
+  const pendingBuild = () => setup?.steps?.find(x => (x.id === 'build' || x.id === 'lift') && x.state === 'todo');
   const short = (folder) => {
     const m = snap.mods.find((x) => x.folder === folder);
     return m ? m.name : folder;
@@ -64,20 +98,11 @@ export async function render(el, ctx) {
     const chips = [];
     if (m.off_by_name) chips.push(`<span class="chip warn">${esc(t('mods.offByName'))}</span>`);
     if (m.has_romfs) chips.push(`<span class="chip ${m.romfs_on && !m.off_by_name ? 'ok' : ''}">${icon('layers')}${esc(t('mods.partRomfs'))}</span>`);
-    if (m.patches) chips.push(`<span class="chip ${m.exefs_on && !m.off_by_name ? 'ok' : ''}">${icon('file-code')}${esc(t(m.patches === 1 ? 'mods.partPatch' : 'mods.partPatches', { count: m.patches }))}</span>`);
-    if (m.dlls) chips.push(`<span class="chip ${m.exefs_on && !m.off_by_name && snap.dll_mods ? 'ok' : 'warn'}">${icon('plug')}${esc(t('mods.partDll'))}</span>`);
+    if (m.patches) chips.push(`<span class="chip">${icon('file-code')}${esc(t(m.patches === 1 ? 'mods.partPatch' : 'mods.partPatches', { count: m.patches }))}</span>`);
+    if (m.dlls) chips.push(`<span class="chip">${icon('plug')}${esc(t('mods.partDll'))}</span>`);
     if (m.sites) chips.push(`<span class="chip">${esc(t('mods.partSites'))}</span>`);
-    if (needsBuild(m)) chips.push(`<span class="chip warn">${icon('hammer')}${esc(t('mods.needsBuild'))}</span>`);
     if (canUpdate(m) && knownNewer(m)) chips.push(`<span class="chip warn">${icon('refresh-cw')}${esc(t('mods.updateAvailable'))}</span>`);
     return chips.join('');
-  }
-
-  // Why Windows would not load a DLL (its error code, from the runtime's ObeliskChamber_mods.json)
-  function loadReason(code) {
-    if (code === 126) return t('mods.err126');
-    if (code === 127) return t('mods.err127');
-    if (code === 193) return t('mods.err193');
-    return t('mods.errOther', { code });
   }
 
   const modLine = (warn, ic, text) => `<p class="mod-run ${warn ? 'warn' : 'dim'}">${icon(ic)}<span>${esc(text)}</span></p>`;
@@ -87,8 +112,14 @@ export async function render(el, ctx) {
   function leftOutLines(m) {
     if (m.off_by_name || !m.exefs_on) return '';
     const out = [];
-    if (m.left_out) out.push(modLine(true, 'circle-x', t(buildCurrent() ? 'mods.leftOut' : 'mods.leftOutLast', { why: m.left_out })));
-    if (m.hooks_left_out) out.push(modLine(true, 'circle-x', t('mods.leftOutHooks', { why: m.hooks_left_out })));
+    if (m.misplaced) out.push(modLine(true, 'circle-alert', t('mods.misplaced')));
+    const rows = (setup?.mod_results || []).filter(r => r.mod === m.folder);
+    for (const row of rows) {
+      const applied = row.status === 'applied';
+      out.push(modLine(!applied || row.notes.length > 0, applied ? 'info' : 'circle-alert', resultText(row)));
+    }
+    if ((m.patches && !rows.some(r => r.part === 'patches')) || (m.sites && !rows.some(r => r.part === 'sites')))
+      out.push(modLine(true, 'info', t('mods.unverified')));
     return out.join('');
   }
 
@@ -101,15 +132,22 @@ export async function render(el, ctx) {
     const out = [];
     for (const d of run.dlls.filter((x) => x.mod === m.folder && !x.changed)) {
       const p = (key, vars = {}) => t(key, { dll: d.dll, ...vars });
-      if (d.state === 'started') out.push(line(false, 'circle-check', p(d.hooks === 1 ? 'mods.runStartedOne' : 'mods.runStarted', { count: d.hooks })));
+      if (run.active?.mod === m.folder && run.active.dll === d.dll) {
+        out.push(line(true, 'circle-alert', p('mods.runInterrupted')));
+        continue;
+      }
+      if (run.active && d.state === 'loaded') out.push(line(false, 'info', p('mods.runLoaded')));
+      else if (d.state === 'loading') out.push(line(false, 'info', p('mods.runLoading')));
+      else if (d.state === 'started') out.push(line(false, 'circle-check', p(d.hooks === 1 ? 'mods.runStartedOne' : 'mods.runStarted', { count: d.hooks })));
       else if (d.state === 'loaded') out.push(line(true, 'circle-alert', p(run.phase === 'started' ? 'mods.runNotStarted' : 'mods.runNotReached')));
       else if (d.state === 'load_error') out.push(line(true, 'circle-x', p('mods.runLoadError', { reason: loadReason(d.error) })));
       else if (d.state === 'not_code_mod') out.push(line(false, 'info', p('mods.runNotCodeMod')));
       else if (d.state === 'declined_early' || d.state === 'declined_init') out.push(line(true, 'circle-alert', p('mods.runDeclined', { code: d.code })));
-      if (d.bad_hooks && !run.rebuilt && !m.hooks_left_out) out.push(line(true, 'hammer', p('mods.runBadHooks', { count: d.bad_hooks })));
+      if (d.edits_remain) out.push(line(true, 'circle-alert', p('mods.editsRemain')));
+      if (d.bad_hooks && !run.rebuilt) out.push(line(true, 'hammer', p('mods.runBadHooks', { count: d.bad_hooks })));
     }
     const miss = run.missing_sites.find((x) => x.mod === m.folder);
-    if (miss && !run.rebuilt && !needsBuild(m) && !m.hooks_left_out) out.push(line(true, 'hammer', t('mods.runMissingSites', { count: miss.count })));
+    if (miss && !run.rebuilt && !pendingBuild()) out.push(line(true, 'hammer', t('mods.runMissingSites', { count: miss.count })));
     return out.join('');
   }
 
@@ -131,6 +169,7 @@ export async function render(el, ctx) {
   }
 
   async function updateMod(m) {
+    const target = snap.target;
     busy = true;
     startOp('download');
     draw();
@@ -166,7 +205,8 @@ export async function render(el, ctx) {
     if (d && isNewer && newest) {
       try {
         dl = { file_id: newest.id };
-        const pv = await api('mods_download', { item: d.item, file: newest });
+        const pv = await api('mods_download', { target, item: d.item, file: newest });
+        pv.target = target;
         preview = updatePreview(pv, m.folder);
         previewFrom = d.item.name;
       } catch (e) {
@@ -189,7 +229,7 @@ export async function render(el, ctx) {
       .join(' · ');
     const dis = locked() ? 'disabled' : '';
     // off because a parent folder's name starts with - or _: only renaming that folder helps
-    const partsDis = dis || (m.off_by_parent ? 'disabled' : '');
+    const partsDis = dis || (m.state_error || m.off_by_parent ? 'disabled' : '');
     return `
       <div class="card mod-card ${used ? '' : 'mod-off'}" data-mod="${esc(m.folder)}">
         <div class="mod-head">
@@ -199,6 +239,7 @@ export async function render(el, ctx) {
             <div class="chips">${partsChips(m)}</div>
             <div class="faint mod-meta">${meta}</div>
             ${m.description ? `<p class="dim mod-desc">${esc(m.description)}</p>` : ''}
+            ${m.state_error ? `<p class="danger">${esc(errText(m.state_error))}</p>` : ''}
             ${leftOutLines(m)}
             ${runLines(m)}
           </div>
@@ -222,22 +263,29 @@ export async function render(el, ctx) {
       return `<div class="card"><h2>${icon('hammer')}${esc(t('mods.building'))}</h2><p class="dim">${esc(building.message || '')}</p>
         <progress max="100" ${pct === null ? '' : `value="${pct}"`}></progress></div>`;
     }
-    const need = snap.mods.filter(needsBuild);
-    if (!need.length && !setupNeeded) return '';
-    if (buildCurrent() && !setupNeeded) return '';
-    return `<div class="banner warn">${icon('hammer')}<div><strong>${esc(t('mods.buildNeeded'))}</strong> ${esc(t('mods.buildNeededRest', { list: need.map((m) => m.name).join(', ') }))}</div>
+    const step = pendingBuild();
+    if (!step) return '';
+    return `<div class="banner warn">${icon('hammer')}<div><strong>${esc(t('mods.buildNeeded'))}</strong> ${esc(stepDetail(step))}</div>
       <span class="row"><button class="btn primary" id="mods-build" ${running() || busy ? 'disabled' : ''}>${icon('hammer')}${esc(t('mods.buildNow'))}</button>
-      <button class="btn quiet" id="mods-to-setup">${esc(t('mods.openSetup'))}</button></span></div>`;
+      <button class="btn quiet" id="mods-to-setup" ${busy ? 'disabled' : ''}>${esc(t('mods.openSetup'))}</button></span></div>`;
+  }
+
+  function destination() {
+    if (snap.version === '') return `<p class="path">${esc(t('mods.chooseGame'))} ${esc(snap.mods_dir)}</p>`;
+    const text = t('mods.showing', { version: snap.version, dir: snap.mods_dir });
+    const other = snap.prepared === snap.version ? '' : t('mods.prepared', { version: snap.prepared || '—' });
+    return `<p class="path">${esc(text)} ${esc(other)}</p>`;
   }
 
   function installCard() {
     if (!preview) return '';
+    const include = (c) => !c.done && (c.include ?? (c.inside == null));
     const rows = preview.candidates
       .map(
-        (c, i) => `<div class="field install-pick${c.inside != null ? ' mod-off' : ''}" data-i="${i}">
-          <label class="pick-check"><input type="checkbox" data-pick="${i}" ${c.inside != null ? '' : 'checked'}>${esc(t('mods.installThis'))}</label>
+        (c, i) => `<div class="field install-pick${include(c) ? '' : ' mod-off'}" data-i="${i}">
+          <label class="pick-check"><input type="checkbox" data-pick="${i}" ${c.done || busy ? 'disabled' : ''} ${include(c) ? 'checked' : ''}>${esc(t('mods.installThis'))}</label>
           <div class="install-name">
-            <input type="text" data-name="${i}" value="${esc(c.name)}" maxlength="100" aria-label="${esc(t('mods.installName'))}">
+            <input type="text" data-name="${i}" value="${esc(c.typed ?? c.name)}" ${c.done || busy ? 'disabled' : ''} maxlength="100" aria-label="${esc(t('mods.installName'))}">
             <div class="chips">
               ${c.has_romfs ? `<span class="chip">${icon('layers')}${esc(t('mods.partRomfs'))}</span>` : ''}
               ${c.patches ? `<span class="chip">${icon('file-code')}${esc(t(c.patches === 1 ? 'mods.partPatch' : 'mods.partPatches', { count: c.patches }))}</span>` : ''}
@@ -256,23 +304,27 @@ export async function render(el, ctx) {
     return `
       <div class="card install-card">
         <h2>${icon('download')}${esc(t('mods.installTitle'))}</h2>
+        ${destination()}
         <div class="path">${esc(previewFrom || preview.source)}</div>
         <p class="dim">${esc(t(outer.length === 1 ? 'mods.installFoundOne' : 'mods.installFoundMany', { count: outer.length }))}</p>
+        ${preview.failure ? `<div class="banner warn">${esc(preview.failure)}</div>` : ''}
         <div class="fields">${rows}</div>
-        <div class="field" data-help="${esc(t('mods.installWinHint'))}"><label class="name">${esc(t('mods.installWin'))}</label><div class="control"><label class="switch"><input type="checkbox" id="install-win">${esc(t('common.off'))}</label></div></div>
+        <div class="field" data-help="${esc(t('mods.installWinHint'))}"><label class="name">${esc(t('mods.installWin'))}</label><div class="control"><label class="switch"><input type="checkbox" id="install-win" ${busy ? 'disabled' : ''} ${preview.win ? 'checked' : ''}>${esc(t(preview.win ? 'common.on' : 'common.off'))}</label></div></div>
         <div class="row"><button class="btn primary" id="install-go" ${busy ? 'disabled' : ''}>${icon('download')}${esc(t('mods.install'))}</button>
           <button class="btn quiet" id="install-cancel" ${busy ? 'disabled' : ''}>${esc(t('common.cancel'))}</button></div>
       </div>`;
   }
 
   async function addFrom(kind) {
+    const target = snap.target;
     const path = await api(kind === 'archive' ? 'mods_pick_archive' : 'mods_pick_folder').catch((e) => (toast(errText(e), 'error'), null));
     if (!path) return;
     busy = true;
     startOp(kind === 'archive' ? 'inspect' : 'folder');
     draw();
     try {
-      preview = await api('mods_inspect', { path });
+      preview = await api('mods_inspect', { target, path });
+      preview.target = target;
       previewFrom = '';
     } catch (e) {
       toast(errText(e), 'error');
@@ -293,7 +345,7 @@ export async function render(el, ctx) {
       const c = pv?.candidates[i];
       if (!c) return;
       const name = typedName(c, i);
-      const taken = await api('mods_install_replaces', { picks: [{ rel: c.rel, name }] }).catch(() => null);
+      const taken = await api('mods_install_replaces', { target: pv.target, session: pv.session, picks: [{ rel: c.rel, name }] }).catch(() => null);
       const chip = el.querySelector(`[data-replaces="${i}"]`);
       if (taken && chip && preview === pv && typedName(c, i) === name) chip.hidden = !taken[0];
     }, 250);
@@ -301,17 +353,16 @@ export async function render(el, ctx) {
 
   async function installNow() {
     const pv = preview;
-    const chosen = pv.candidates.map((c, i) => ({ c, i })).filter(({ i }) => el.querySelector(`[data-pick="${i}"]`)?.checked);
+    const chosen = pv.candidates.map((c, i) => ({ c, i })).filter(({ c, i }) => !c.done && el.querySelector(`[data-pick="${i}"]`)?.checked);
     const picks = chosen.map(({ c, i }) => ({ rel: c.rel, name: typedName(c, i), replace: false }));
     if (!picks.length) return toast(t('mods.installNone'), 'error');
     const win = !!el.querySelector('#install-win')?.checked;
     const session = pv.session;
-    // An installed mod is replaced only when the player knows: the name suggested for it says so from the start; a name typed since is
-    // asked about here (mod_install.rs refuses it otherwise).
-    const taken = await api('mods_install_replaces', { picks }).catch(() => null);
+    const taken = await api('mods_install_replaces', { target: pv.target, session: pv.session, picks }).catch((e) => { toast(errText(e), 'error'); return null; });
+    if (!taken) return;
     if (preview !== pv || busy) return;
     if (taken) {
-      const asked = taken.filter((old, k) => old && !(chosen[k].c.exists && chosen[k].c.name === picks[k].name));
+      const asked = taken.filter((old, k) => old && !(chosen[k].c.exists && old === chosen[k].c.name && old === picks[k].name));
       if (asked.length && !(await ctx.confirm(t('mods.installReplaceAsk', { list: asked.join(', ') }), t('mods.installReplaceYes'), t('common.no')))) return;
       if (preview !== pv || busy) return;
       picks.forEach((p, k) => (p.replace = !!taken[k]));
@@ -320,12 +371,16 @@ export async function render(el, ctx) {
     startOp('install');
     draw();
     try {
-      const r = await api('mods_install', { session, picks, win });
-      toast(t(r.replaced ? 'mods.installedReplaced' : 'mods.installed', { list: r.names.join(', ') }), 'ok');
+      const r = await api('mods_install', { target: pv.target, session, picks, win, approved: taken });
+      toast(t(r.replaced && !r.note ? 'mods.installedReplaced' : 'mods.installed', { list: r.names.join(', ') }), 'ok');
       if (r.note) toast(r.note, 'error');
-      if (r.needs_setup) setupNeeded = true;
-      preview = null;
-      previewFrom = '';
+      if (r.failed) {
+        for (const c of pv.candidates) if (r.finished.includes(c.rel)) c.done = true;
+        pv.failure = t('mods.partial', { list: r.names.join(', '), why: installFailure(r.failed) }) + (r.note ? ' ' + r.note : '');
+      } else {
+        preview = null;
+        previewFrom = '';
+      }
     } catch (e) {
       toast(errText(e), 'error');
     }
@@ -471,9 +526,11 @@ export async function render(el, ctx) {
         ${snap.recovered ? `<div class="banner ok">${icon('circle-check')}<div>${esc(t('mods.recovered', { count: snap.recovered }))}</div></div>` : ''}
         <div class="card">
           <h2>${icon('package')}${esc(t('mods.title'))}</h2>
+        ${destination()}
           <div class="row wrap"><button class="btn primary" id="mods-add-archive" data-help="${esc(t('mods.addArchiveHint'))}" ${locked() || preview ? 'disabled' : ''}>${icon('file-archive')}${esc(t('mods.addArchive'))}</button>
             <button class="btn" id="mods-add-folder" data-help="${esc(t('mods.addFolderHint'))}" ${locked() || preview ? 'disabled' : ''}>${icon('folder-search')}${esc(t('mods.addFolder'))}</button>
             <button class="btn" id="mods-folder">${icon('folder-open')}${esc(t('mods.openFolder'))}</button>
+            ${groupButtons(snap, locked() || preview)}
             <button class="btn quiet" id="mods-refresh">${icon('refresh-cw')}${esc(t('mods.refresh'))}</button></div>
           <p class="dim">${esc(introText(patches))}</p>
           ${patches ? `<div class="banner info">${icon('hammer')}<div>${esc(t('mods.patchesNote'))}</div></div>` : ''}
@@ -652,13 +709,15 @@ export async function render(el, ctx) {
   }
 
   async function download(f) {
+    const target = snap.target;
     const { item, replace } = detail;
     dl = { file_id: f.id };
     busy = true;
     startOp('download');
     draw();
     try {
-      const pv = await api('mods_download', { item, file: f });
+      const pv = await api('mods_download', { target, item, file: f });
+      pv.target = target;
       preview = updatePreview(pv, updateFolder(item, replace));
       previewFrom = item.name;
       tab = 0; // the install panel is on the Installed tab
@@ -730,7 +789,9 @@ export async function render(el, ctx) {
     };
     el.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => turnTo(Number(b.dataset.tab))));
     el.querySelectorAll('[data-turn]').forEach((b) => b.addEventListener('click', () => turnTo((tab + 1) % 2)));
-    el.querySelector('#mods-folder')?.addEventListener('click', () => api('open_mods_dir').catch((e) => toast(errText(e), 'error')));
+    el.querySelectorAll('[data-restore]').forEach(b => b.addEventListener('click', () =>
+      act(() => api('mods_switch_all', { target: snap.target, restore: b.dataset.restore === 'true' }))));
+    el.querySelector('#mods-folder')?.addEventListener('click', () => api('open_mods_dir', { target: snap.target }).catch((e) => toast(errText(e), 'error')));
     el.querySelector('#mods-add-archive')?.addEventListener('click', () => addFrom('archive'));
     el.querySelector('#mods-add-folder')?.addEventListener('click', () => addFrom('folder'));
     el.querySelector('#mods-to-setup')?.addEventListener('click', () => ctx.go('setup'));
@@ -744,9 +805,16 @@ export async function render(el, ctx) {
       draw();
     });
     el.querySelector('#install-go')?.addEventListener('click', installNow);
-    el.querySelectorAll('[data-name]').forEach((n) => n.addEventListener('input', () => nameTyped(Number(n.dataset.name))));
-    el.querySelectorAll('[data-pick]').forEach((c) => c.addEventListener('change', () => c.closest('.install-pick')?.classList.toggle('mod-off', !c.checked)));
+    el.querySelectorAll('[data-name]').forEach((n) => n.addEventListener('input', () => {
+      preview.candidates[n.dataset.name].typed = n.value;
+      nameTyped(Number(n.dataset.name));
+    }));
+    el.querySelectorAll('[data-pick]').forEach((c) => c.addEventListener('change', () => {
+      preview.candidates[c.dataset.pick].include = c.checked;
+      c.closest('.install-pick')?.classList.toggle('mod-off', !c.checked);
+    }));
     el.querySelector('#install-win')?.addEventListener('change', (e) => {
+      preview.win = e.target.checked;
       e.target.parentElement.lastChild.textContent = t(e.target.checked ? 'common.on' : 'common.off');
     });
     el.querySelector('#install-cancel')?.addEventListener('click', () => {
@@ -760,15 +828,16 @@ export async function render(el, ctx) {
       draw();
     });
     el.querySelectorAll('[data-mod]').forEach((card) => {
+      const target = snap.target;
       const folder = card.dataset.mod;
       const m = snap.mods.find((x) => x.folder === folder);
       card.querySelectorAll('[data-act]').forEach((b) =>
         b.addEventListener('click', async () => {
           const a = b.dataset.act;
           const on = !m.off_by_name;
-          if (a === 'romfs') return act(() => api('mods_set_parts', { folder, romfs: !(m.romfs_on && on), exefs: on ? m.exefs_on : false }));
-          if (a === 'exefs') return act(() => api('mods_set_parts', { folder, romfs: on ? m.romfs_on : false, exefs: !(m.exefs_on && on) }));
-          if (a === 'open') return api('mods_open', { folder }).catch((e) => toast(errText(e), 'error'));
+          if (a === 'romfs') return act(() => api('mods_set_parts', { target, folder, romfs: !(m.romfs_on && on), exefs: on ? m.exefs_on : false }));
+          if (a === 'exefs') return act(() => api('mods_set_parts', { target, folder, romfs: on ? m.romfs_on : false, exefs: !(m.exefs_on && on) }));
+          if (a === 'open') return api('mods_open', { target, folder }).catch((e) => toast(errText(e), 'error'));
           if (a === 'update') return updateMod(m);
           if (a === 'up' || a === 'down') {
             const order = [...tops];
@@ -777,12 +846,12 @@ export async function render(el, ctx) {
             if (i < 0 || j < 0 || j >= order.length) return;
             [order[i], order[j]] = [order[j], order[i]];
             const ok = await ctx.confirm(t('mods.reorderAsk'), t('common.yes'), t('common.no'));
-            if (ok) return act(() => api('mods_reorder', { order }));
+            if (ok) return act(() => api('mods_reorder', { target, order }));
             return;
           }
           if (a === 'delete') {
             const ok = await ctx.confirm(t('mods.deleteAsk', { name: m.name }), t('mods.delete'), t('common.no'));
-            if (ok) return act(() => api('mods_delete', { folder }), t('mods.deleted', { name: m.name }));
+            if (ok) return act(() => api('mods_delete', { target, folder }), t('mods.deleted', { name: m.name }));
           }
         }),
       );
@@ -796,11 +865,13 @@ export async function render(el, ctx) {
       return draw();
     }
     building = null;
-    if (p.state === 'done') {
-      setupNeeded = false;
-      toast(t('mods.buildDone'), 'ok');
-    } else if (p.state === 'error') toast(p.message || t('mods.buildFailed'), 'error');
+    if (p.state === 'error') toast(p.message || t('mods.buildFailed'), 'error');
     await load();
+    if (p.state === 'done') {
+      const left = omitted(setup);
+      if (left.length) toast(t('mods.finishedLeft', { list: left.join(', ') }), 'error');
+      else toast(t('mods.buildDone'), 'ok');
+    }
     draw();
   });
 

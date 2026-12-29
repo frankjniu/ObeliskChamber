@@ -169,7 +169,7 @@ mod tests {
         let dir = Path::new("/tmp/Native game");
         let exe = dir.join(crate::GAME);
         let runner = crate::play::runner("wine").unwrap();
-        let cmd = crate::play::game_command(&exe, dir, dir, &runner);
+        let (cmd, _) = crate::play::game_command(&exe, dir, dir, &runner);
         assert_eq!(cmd.get_program(), dir.join("ObeliskChamber"));
         assert_eq!(cmd.get_current_dir(), Some(dir));
         assert!(!cmd.get_envs().any(|(k, _)| k == "STEAM_COMPAT_MOUNTS"));

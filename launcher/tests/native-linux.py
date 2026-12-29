@@ -33,12 +33,15 @@ def test(binary, root):
     for filename in ["libfefw_rt.a", "libfefw_rt.syslibs"]:
         write(tools / "build/sdk" / filename, "fixture")
     write(tools / "build/fefw_build.py", r"""
-import os, sys, pathlib
+import json, os, sys, pathlib
 assert os.environ["FEFW_TARGET"] == "linux" and "FEFW_ZIG" not in os.environ
-assert pathlib.Path(sys.argv[sys.argv.index("--exefs")+1]) == pathlib.Path(os.environ["TEST_DUMP"]) / "exefs"
+if "--exefs" in sys.argv or "--check" not in sys.argv:   # Play checks the installed build without a dump
+    assert pathlib.Path(sys.argv[sys.argv.index("--exefs")+1]) == pathlib.Path(os.environ["TEST_DUMP"]) / "exefs"
 game = pathlib.Path(sys.argv[sys.argv.index("--game")+1])
 if "--check" in sys.argv:
-    sys.exit(int((game / "stale").exists()))
+    current = not (game / "stale").exists()
+    print(json.dumps({"current": current, "reason": "" if current else "The game files changed"}))
+    sys.exit(0 if current else 3)
 (game / "build").mkdir(exist_ok=True)
 (game / "build/done.json").write_text("{}")
 exe = game / "ObeliskChamber"

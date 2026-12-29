@@ -209,6 +209,61 @@ fn game_dir_of(cfg: &Config, repo: &Path) -> PathBuf {
     }
 }
 
+// The OS releases this lock even on a crash. Never unlink the file.
+// Acquire before the mods mutex and keep through the worker's last write.
+type Lease = Option<fs::File>;
+
+fn lock_optional(error: &std::io::Error, playing: bool) -> bool {
+    use std::io::ErrorKind::*;
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ENOLCK) { return true; }
+    error.kind() == Unsupported || (playing && matches!(error.kind(), PermissionDenied | ReadOnlyFilesystem))
+}
+
+fn reserve_folder(dir: &Path, playing: bool) -> Result<Lease, String> {
+    let open = || {
+        if !playing { fs::create_dir_all(dir)?; }
+        fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(".launcher.lock"))
+    };
+    let file = match open() {
+        Ok(file) => file,
+        Err(e) if lock_optional(&e, playing) => return Ok(None),
+        Err(e) => return Err(format!("Cannot use {}: {e}", dir.display())),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Err("Wait until the other operation in this game folder has finished, then try again.".into()),
+        Err(std::fs::TryLockError::Error(e)) if lock_optional(&e, playing) => Ok(None),
+        Err(e) => Err(format!("Cannot lock {}: {e}", dir.display())),
+    }
+}
+
+fn reserve(dir: &Path) -> Result<Lease, String> {
+    reserve_folder(dir, false)
+}
+
+fn reserve_change(app: &AppHandle, check: impl Fn() -> Result<(), String>) -> Result<Lease, String> {
+    check()?;
+    let lease = reserve_game(&load_config(app))?;
+    check()?;
+    Ok(lease)
+}
+
+fn reserve_play(dir: &Path, running: bool) -> Result<Lease, String> {
+    if running {
+        return Err(if cfg!(windows) {
+            format!("{GAME} is still running. Close it, or end it in Task Manager, then try again.")
+        } else {
+            format!("{GAME} is still running. Close it, then try again.")
+        });
+    }
+    reserve_folder(dir, true)
+}
+
+fn reserve_game(cfg: &Config) -> Result<Lease, String> {
+    reserve(&game_dir_of(cfg, &need_repo(cfg)?))
+}
+
 /// Where a .nup is unpacked: `nup_dump` in the install folder of the release package, `<repo>/game/nup_dump` in a checkout.
 fn nup_dir(cfg: &Config) -> Result<PathBuf, String> {
     let repo = need_repo(cfg)?;
@@ -439,10 +494,13 @@ async fn import_nup(app: AppHandle, state: State<'_, Arc<setup::Shared>>, path: 
     }
     let mut cfg = with_choice(load_config(&app), base, build);
     cfg.dump_dir = current;
+    let lease = reserve_game(&cfg)?;
+    if game_running(&app) { return Err("Wait until the game has finished, then try again.".into()); }
     let out = nup_dir(&cfg)?;
     let src = PathBuf::from(path.trim());
     let emitter = app.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
+        let _lease = lease;
         let mut last = 0u64;
         nup::extract(
             &cfg,
@@ -627,6 +685,7 @@ fn upscaler_files(app: AppHandle, fsr_dir: String, dlss_dir: String, xess_dir: O
 
 #[derive(Serialize)]
 struct SetupStatus {
+    mod_results: Vec<mods::PartResult>,
     progress: setup::Progress,
     steps: Vec<setup::StepState>,
     complete: bool,
@@ -650,8 +709,11 @@ fn setup_status(app: AppHandle, state: State<Arc<setup::Shared>>) -> SetupStatus
         progress.state = "idle".into();
     }
     let running = (progress.state == "running").then(|| progress.step.clone());
-    let steps = paths(&cfg).map(|p| setup::steps(&p, running.as_deref())).unwrap_or_default();
+    let p = paths(&cfg).ok();
+    let steps = p.as_ref().map(|p| setup::steps(p, running.as_deref())).unwrap_or_default();
+    let current = running.is_none() && steps.iter().any(|s| s.id == "build" && s.state == "done");
     SetupStatus {
+        mod_results: p.as_ref().filter(|_| current).map(setup::mod_results).unwrap_or_default(),
         complete: !steps.is_empty() && steps.iter().all(|s| s.state == "done"),
         steps,
         progress,
@@ -677,6 +739,7 @@ fn start_setup(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), S
     }
     unfinished_update(&app)?;
     let cfg = load_config(&app);
+    let lease = reserve_game(&cfg)?;
     let p = paths(&cfg)?;
     // each update's own saves and mods (layout.rs): the folders of the layout before change once, before Set up reads the mods
     native::preflight(&p)?;
@@ -704,6 +767,7 @@ fn start_setup(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), S
             emit_log(moved);
         }
         let end = setup::run(&shared, &p, jobs, &emit, &emit_log);
+        drop(lease);
         let _ = app.emit("setup-status", end);
     });
     Ok(())
@@ -716,7 +780,12 @@ fn cancel_setup(state: State<Arc<setup::Shared>>) {
 }
 
 #[tauri::command]
-fn play(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), String> {
+async fn play(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || play_checked(app)).await.map_err(|e| e.to_string())?
+}
+
+fn play_checked(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<Arc<setup::Shared>>();
     if state.progress.lock().unwrap().state == "running" {
         return Err("Setup is running. Wait for it or pause it first.".into());
     }
@@ -731,9 +800,10 @@ fn play(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), String> 
     }
     unfinished_update(&app)?;
     let cfg = load_config(&app);
+    let lease = reserve_play(&game_dir_of(&cfg, &need_repo(&cfg)?), game_running(&app))?;
     let p = paths(&cfg)?;
     native::preflight(&p)?;
-    if !setup::complete(&p) {
+    if !setup::ready_to_start(&p)? {
         // a finished build whose exe is gone: most often an antivirus quarantined it (it is built on this PC and not signed)
         if p.package.is_some() && p.in_game(&["build", "done.json"]).is_file() && !p.exe().is_file() {
             return Err(EXE_GONE.into());
@@ -744,6 +814,7 @@ fn play(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), String> 
         eprintln!("{line}");
     }
     settings::ensure_play_paths(&p.game_dir, &p)?;
+    saves::recover(&p.game_dir)?;
     // the bundled Trinity Core (trinity.rs): installed or brought up to the bundled version before the game reads its mods
     if !NATIVE {
         if let Err(e) = trinity::ensure_installed(&exe_dir(), &p.mods()) {
@@ -755,10 +826,10 @@ fn play(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), String> 
         let driver = pipelines::driver_fingerprint();
         let why = pipelines::reasons(&p.game_dir, &p.exe(), &cfg.pipelines_driver, driver.as_deref(), cfg.pipelines_cold_log);
         if !why.is_empty() {
-            return start_pipeline_build(&app, &p, &cfg, driver, false, Some(cfg.minimize_on_play));
+            return start_pipeline_build(&app, &p, &cfg, driver, false, Some(cfg.minimize_on_play), lease);
         }
     }
-    play::start(&app, &p.exe(), &p.game_dir, &exe_dir(), cfg.minimize_on_play, &cfg.runner)
+    play::start(&app, &p.exe(), &p.game_dir, &exe_dir(), cfg.minimize_on_play, &cfg.runner, lease)
 }
 
 /// The Setup page's "Rebuild the game code": the next Set up builds ObeliskChamber.exe again (setup::forget_build).
@@ -774,6 +845,7 @@ fn rebuild_game_code(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result
         return Err("An update is being installed: wait for it first.".into());
     }
     let cfg = load_config(&app);
+    let _lease = reserve_game(&cfg)?;
     let p = paths(&cfg)?;
     native::check_install(&p.game_dir, p.package.as_deref())?;
     setup::forget_build(&p)
@@ -795,7 +867,7 @@ fn remember_pipeline(path: &Path, driver: Option<String>, log_seen: u64, read: i
 }
 
 /// Runs ObeliskChamber.exe --build-pipelines (pipelines.rs); a finished build remembers the drivers it ran with.
-fn start_pipeline_build(app: &AppHandle, p: &setup::Paths, cfg: &Config, driver: Option<String>, force: bool, play_after: Option<bool>) -> Result<(), String> {
+fn start_pipeline_build(app: &AppHandle, p: &setup::Paths, cfg: &Config, driver: Option<String>, force: bool, play_after: Option<bool>, lease: Lease) -> Result<(), String> {
     let app2 = app.clone();
     let log_seen = pipelines::log_stamp(&p.game_dir);
     let remember = Box::new(move |st: &pipelines::BuildStatus| {
@@ -804,12 +876,17 @@ fn start_pipeline_build(app: &AppHandle, p: &setup::Paths, cfg: &Config, driver:
             remember_pipeline(&path, driver.filter(|_| st.state != "stopped"), log_seen, read_config);
         }
     });
-    pipelines::start(app, &p.exe(), &p.game_dir, &exe_dir(), &cfg.runner, force, play_after, remember)
+    pipelines::start(app, &p.exe(), &p.game_dir, &exe_dir(), &cfg.runner, force, play_after, remember, lease)
 }
 
 /// The Play page's "Build pipelines" button: builds what is not built yet for this GPU and driver (force: every recorded key).
 #[tauri::command]
-fn build_pipelines(app: AppHandle, state: State<Arc<setup::Shared>>, force: Option<bool>) -> Result<(), String> {
+async fn build_pipelines(app: AppHandle, force: Option<bool>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || build_pipelines_checked(app, force)).await.map_err(|e| e.to_string())?
+}
+
+fn build_pipelines_checked(app: AppHandle, force: Option<bool>) -> Result<(), String> {
+    let state = app.state::<Arc<setup::Shared>>();
     if state.progress.lock().unwrap().state == "running" {
         return Err("Setup is running. Wait for it or pause it first.".into());
     }
@@ -818,13 +895,14 @@ fn build_pipelines(app: AppHandle, state: State<Arc<setup::Shared>>, force: Opti
     }
     unfinished_update(&app)?;
     let cfg = load_config(&app);
+    let lease = reserve_play(&game_dir_of(&cfg, &need_repo(&cfg)?), game_running(&app))?;
     let p = paths(&cfg)?;
     native::preflight(&p)?;
-    if !setup::complete(&p) {
+    if !setup::ready_to_start(&p)? {
         return Err("Setup is not finished: open Setup and press Set up.".into());
     }
     settings::ensure_play_paths(&p.game_dir, &p)?;
-    start_pipeline_build(&app, &p, &cfg, pipelines::driver_fingerprint(), force.unwrap_or(false), None)
+    start_pipeline_build(&app, &p, &cfg, pipelines::driver_fingerprint(), force.unwrap_or(false), None, lease)
 }
 
 /// Skip: the build saves what it has and ends (a Play that started it then starts the game).
@@ -894,6 +972,19 @@ fn steam_reads(p: &setup::Paths) -> Vec<PathBuf> {
 }
 
 #[tauri::command]
+fn run_mods(state: State<play::PlayState>) -> Option<mods::LastRun> {
+    let status = state.0.lock().unwrap().clone();
+    let dir = status.mods_dir.as_ref()?.parent()?;
+    mods::last_run(dir).filter(|r| !status.run.is_empty() && r.run == status.run)
+}
+
+#[tauri::command]
+fn open_run_mods(state: State<play::PlayState>) -> Result<(), String> {
+    let dir = state.0.lock().unwrap().mods_dir.clone().ok_or("No mods for this run.")?;
+    play::open_with_shell(&dir)
+}
+
+#[tauri::command]
 fn game_status(state: State<play::PlayState>) -> play::Status {
     state.0.lock().unwrap().clone()
 }
@@ -921,9 +1012,9 @@ fn open_game_dir(app: AppHandle) -> Result<(), String> {
 
 /// Opens <run folder>/mods ([fs] mods), creating it: RomFS mods go in mods/<name>/romfs.
 #[tauri::command]
-fn open_mods_dir(app: AppHandle) -> Result<(), String> {
-    let cfg = load_config(&app);
-    let dir = mods::mods_root(&flipped(game_dir_of(&cfg, &need_repo(&cfg)?))?);
+fn open_mods_dir(app: AppHandle, target: Option<String>) -> Result<(), String> {
+    let current = mods_target(&app)?;
+    let dir = match target { Some(key) => current.checked(&key)?, None => current.root };
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     play::open_with_shell(&dir)
 }
@@ -1001,7 +1092,7 @@ fn report_info(game_dir: &Path, p: Option<&setup::Paths>) -> String {
             let _ = writeln!(s, "  {} {}{}", st.state, st.id, if st.detail.is_empty() { String::new() } else { format!(": {}", st.detail) });
         }
     }
-    let m = mods::list(game_dir);
+    let m = mods::snapshot(game_dir, &mods::mods_root(game_dir), None);
     let _ = writeln!(s, "\nmods ({}, priority {}):", m.mods.len(), m.priority);
     for e in &m.mods {
         let on = if e.off_by_name { "off" } else { "on " };
@@ -1034,7 +1125,7 @@ fn saves_game_dir(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 fn saves_may_change(app: &AppHandle) -> Result<(), String> {
-    if play::busy(app) {
+    if game_running(app) {
         return Err("The game is running: close it first, then change the saves.".into());
     }
     Ok(())
@@ -1045,22 +1136,25 @@ const LAUNCHER_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[tauri::command]
 async fn saves_info(app: AppHandle) -> Result<saves::Info, String> {
     let dir = saves_game_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || saves::info(&dir)).await.map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Ok(_lease) = reserve(&dir) { saves::recover(&dir)?; }
+        Ok(saves::info(&dir))
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn saves_backup_now(app: AppHandle) -> Result<saves::Backup, String> {
-    saves_may_change(&app)?;
+    let lease = reserve_change(&app, || saves_may_change(&app))?;
     let dir = saves_game_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || saves::backup(&dir, "manual", LAUNCHER_VERSION)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || { let _lease = lease; saves::backup(&dir, "manual", LAUNCHER_VERSION) }).await.map_err(|e| e.to_string())?
 }
 
 /// Puts a backup back; returns the safety copy of the saves it replaced (None when there were none).
 #[tauri::command]
-async fn saves_restore(app: AppHandle, name: String) -> Result<Option<saves::Backup>, String> {
-    saves_may_change(&app)?;
+async fn saves_restore(app: AppHandle, name: String, target: saves::Destination) -> Result<Option<saves::Backup>, String> {
+    let lease = reserve_change(&app, || saves_may_change(&app))?;
     let dir = saves_game_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || saves::restore(&dir, &name, LAUNCHER_VERSION)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || { let _lease = lease; saves::restore(&dir, &name, LAUNCHER_VERSION, &target) }).await.map_err(|e| e.to_string())?
 }
 
 /// Chooses the save folder (or the game folder) of another install for Import.
@@ -1070,10 +1164,10 @@ async fn saves_pick_import(app: AppHandle) -> Option<String> {
 }
 
 #[tauri::command]
-async fn saves_import(app: AppHandle, path: String) -> Result<Option<saves::Backup>, String> {
-    saves_may_change(&app)?;
+async fn saves_import(app: AppHandle, path: String, target: saves::Destination) -> Result<Option<saves::Backup>, String> {
+    let lease = reserve_change(&app, || saves_may_change(&app))?;
     let dir = saves_game_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || saves::import(&dir, Path::new(&path), LAUNCHER_VERSION)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || { let _lease = lease; saves::import(&dir, Path::new(&path), LAUNCHER_VERSION, &target) }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1087,6 +1181,7 @@ fn saves_open_backups(app: AppHandle) -> Result<(), String> {
 
 #[derive(Serialize)]
 struct TrinityStatus {
+    destination: String,
     installed: Option<trinity::Installed>,
     /// the version the release package carries, if any
     bundled: Option<String>,
@@ -1107,17 +1202,19 @@ async fn trinity_status(app: AppHandle, state: State<'_, Arc<setup::Shared>>) ->
     let cfg = load_config(&app);
     // before Set up has finished, the run folder may not be the one the game will use: nothing is installed yet
     let Some(p) = paths(&cfg).ok().filter(setup::complete) else {
-        return Ok(TrinityStatus { installed: None, bundled, message: None, ready: false, mods_dir: "mods".into(), duplicates: Vec::new() });
+        return Ok(TrinityStatus { destination: String::new(), installed: None, bundled, message: None, ready: false, mods_dir: "mods".into(), duplicates: Vec::new() });
     };
     let mods = p.mods();
     let mods_dir = mods.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "mods".into());
     // mods/ is the newest update's folder only once the layout before has been changed (flipped): until then nothing is installed
-    let may = !NATIVE && mods_may_change(&app, &state).is_ok() && flipped(p.game_dir.clone()).is_ok();
+    let lease = reserve(&p.game_dir).ok();
+    let may = !NATIVE && lease.is_some() && mods_may_change(&app, &state).is_ok() && flipped(p.game_dir.clone()).is_ok();
     tauri::async_runtime::spawn_blocking(move || {
+        let _lease = lease;
         let message = if may { trinity::ensure_installed(&exe_dir(), &mods)? } else { None };
         let all = trinity::find_all(&mods);
         let duplicates = if all.iter().filter(|i| i.enabled).count() > 1 { all.iter().filter(|i| i.enabled).map(|i| i.folder.clone()).collect() } else { Vec::new() };
-        Ok(TrinityStatus { installed: all.into_iter().next(), bundled, message, ready: true, mods_dir, duplicates })
+        Ok(TrinityStatus { destination: mods.to_string_lossy().into_owned(), installed: all.into_iter().next(), bundled, message, ready: true, mods_dir, duplicates })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1132,9 +1229,9 @@ async fn trinity_check() -> Result<trinity::Release, String> {
 
 /// Downloads, checks and installs the latest Trinity release into mods/ (the game must not be running).
 #[tauri::command]
-async fn trinity_update(app: AppHandle, state: State<'_, Arc<setup::Shared>>) -> Result<String, String> {
+async fn trinity_update(app: AppHandle, state: State<'_, Arc<setup::Shared>>, repair: Option<(String, String)>, destination: String) -> Result<String, String> {
     if NATIVE { return Err(native::TRINITY.into()); }
-    mods_may_change(&app, &state)?;
+    let lease = reserve_change(&app, || mods_may_change(&app, &state))?;
     let p = paths(&load_config(&app))?;
     if !setup::complete(&p) {
         return Err("Set up is not finished: open Setup and press Set up first.".into());
@@ -1142,6 +1239,11 @@ async fn trinity_update(app: AppHandle, state: State<'_, Arc<setup::Shared>>) ->
     let dir = flipped(p.game_dir.clone())?;
     let mods = p.mods();
     tauri::async_runtime::spawn_blocking(move || {
+        let _lease = lease;
+        if mods.to_string_lossy() != destination { return Err("The mods folder changed. Check Trinity again.".into()); }
+        if let Some((folder, version)) = repair {
+            return trinity::repair(&exe_dir(), &mods, &folder, &version, &dir.join("trinity-update"));
+        }
         let rel = trinity::latest()?;
         // scratch space beside mods/, so the final step is a rename on one drive
         trinity::install_release(&rel, &mods, &dir.join("trinity-update"))
@@ -1152,10 +1254,45 @@ async fn trinity_update(app: AppHandle, state: State<'_, Arc<setup::Shared>>) ->
 
 // ---- the Mods page (mods.rs) ----
 
-/// The run folder whose mods/ the game reads.
-fn mods_game_dir(app: &AppHandle) -> Result<PathBuf, String> {
+// The saved usable selection is also Set up's destination. With no available
+// dump, keep managing the prepared game. Bind approvals to both versions.
+struct ModsTarget {
+    game: PathBuf,
+    root: PathBuf,
+    build: String,
+    prepared: String,
+}
+
+impl ModsTarget {
+    fn key(&self) -> String {
+        format!("{}|{}|{}", self.root.display(), self.build, self.prepared)
+    }
+
+    fn install_root(self, shown: &str) -> Result<PathBuf, String> {
+        if self.build.is_empty() { return Err("Choose your game files first.".into()); }
+        self.checked(shown)
+    }
+
+    fn checked(self, shown: &str) -> Result<PathBuf, String> {
+        if self.key() != shown {
+            return Err("The game version or mods folder changed. Refresh Mods and check the folder again.".into());
+        }
+        Ok(self.root)
+    }
+}
+
+fn mods_target(app: &AppHandle) -> Result<ModsTarget, String> {
     let cfg = load_config(app);
-    flipped(game_dir_of(&cfg, &need_repo(&cfg)?))
+    let game = flipped(game_dir_of(&cfg, &need_repo(&cfg)?))?;
+    let prepared = saves::prepared_id(&game);
+    let build = paths(&cfg).map(|p| p.build).unwrap_or_else(|_| prepared.clone());
+    let root = layout::with_suffix(&game.join("mods"), layout::suffix_of(&build));
+    Ok(ModsTarget { game, root, build, prepared })
+}
+
+fn version_name(id: &str) -> String {
+    if id.is_empty() { return String::new(); }
+    if layout::suffix_of(id).is_empty() { "1.2.0".into() } else { "131072".into() }
 }
 
 /// `game_dir` after the folders of the layout before changed (saves::flip_folders_or_stop; not while the game runs: it has them
@@ -1205,30 +1342,49 @@ fn unfinished_update(app: &AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 async fn mods_list(app: AppHandle) -> Result<mods::Snapshot, String> {
-    let dir = mods_game_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || mods::list(&dir)).await.map_err(|e| e.to_string())
+    let lease = reserve_game(&load_config(&app)).ok();
+    let dest = mods_target(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut page = mods::snapshot(&dest.game, &dest.root, lease);
+        page.target = dest.key();
+        page.version = version_name(&dest.build);
+        if !dest.prepared.is_empty() { page.prepared = version_name(&dest.prepared); }
+        page
+    }).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn mods_switch_all(app: AppHandle, state: State<'_, Arc<setup::Shared>>, target: String, restore: bool) -> Result<(), String> {
+    let lease = reserve_change(&app, || mods_may_change(&app, &state))?;
+    let root = mods_target(&app)?.checked(&target)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lease = lease;
+        let result = mods::switch_all(&root, restore);
+        setup::forget_build_check();
+        result
+    }).await.map_err(|e| e.to_string())?
 }
 
 // The changes run off the main thread: a rename or a delete of a large mod must not freeze the window.
 #[tauri::command]
-async fn mods_set_parts(app: AppHandle, state: State<'_, Arc<setup::Shared>>, folder: String, romfs: bool, exefs: bool) -> Result<String, String> {
-    mods_may_change(&app, &state)?;
-    let dir = mods_game_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || mods::set_parts(&dir, &folder, romfs, exefs)).await.map_err(|e| e.to_string())?
+async fn mods_set_parts(app: AppHandle, target: String, state: State<'_, Arc<setup::Shared>>, folder: String, romfs: bool, exefs: bool) -> Result<String, String> {
+    let lease = reserve_change(&app, || mods_may_change(&app, &state))?;
+    let dir = mods_target(&app)?.checked(&target)?;
+    tauri::async_runtime::spawn_blocking(move || { let _lease = lease; mods::set_parts(&dir, &folder, romfs, exefs) }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn mods_reorder(app: AppHandle, state: State<'_, Arc<setup::Shared>>, order: Vec<String>) -> Result<std::collections::BTreeMap<String, String>, String> {
-    mods_may_change(&app, &state)?;
-    let dir = mods_game_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || mods::reorder(&dir, &order)).await.map_err(|e| e.to_string())?
+async fn mods_reorder(app: AppHandle, target: String, state: State<'_, Arc<setup::Shared>>, order: Vec<String>) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let lease = reserve_change(&app, || mods_may_change(&app, &state))?;
+    let dir = mods_target(&app)?.checked(&target)?;
+    tauri::async_runtime::spawn_blocking(move || { let _lease = lease; mods::reorder(&dir, &order) }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn mods_delete(app: AppHandle, state: State<'_, Arc<setup::Shared>>, folder: String) -> Result<(), String> {
-    mods_may_change(&app, &state)?;
-    let dir = mods_game_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || mods::delete(&dir, &folder)).await.map_err(|e| e.to_string())?
+async fn mods_delete(app: AppHandle, target: String, state: State<'_, Arc<setup::Shared>>, folder: String) -> Result<(), String> {
+    let lease = reserve_change(&app, || mods_may_change(&app, &state))?;
+    let dir = mods_target(&app)?.checked(&target)?;
+    tauri::async_runtime::spawn_blocking(move || { let _lease = lease; mods::delete(&dir, &folder) }).await.map_err(|e| e.to_string())?
 }
 
 /// Chooses a mod archive (.zip, .7z) for the installer.
@@ -1245,32 +1401,37 @@ async fn mods_pick_folder(app: AppHandle) -> Option<String> {
 
 /// Looks into an archive or a folder for mods (mod_install.rs): unpacks an archive into a staging folder inside mods/.
 #[tauri::command]
-async fn mods_inspect(app: AppHandle, state: State<'_, Arc<setup::Shared>>, path: String) -> Result<mod_install::Preview, String> {
-    mods_may_change(&app, &state)?;
-    let mods_dir = mods::mods_root(&mods_game_dir(&app)?);
-    tauri::async_runtime::spawn_blocking(move || mod_install::inspect(&mods_dir, Path::new(&path))).await.map_err(|e| e.to_string())?
+async fn mods_inspect(app: AppHandle, target: String, state: State<'_, Arc<setup::Shared>>, path: String) -> Result<mod_install::Preview, String> {
+    let lease = reserve_change(&app, || mods_may_change(&app, &state))?;
+    let mods_dir = mods_target(&app)?.install_root(&target)?;
+    tauri::async_runtime::spawn_blocking(move || { let _lease = lease; mod_install::inspect(&mods_dir, Path::new(&path)) }).await.map_err(|e| e.to_string())?
 }
 
 /// The installed folder each pick would replace, for the page to ask first.
 #[tauri::command]
-async fn mods_install_replaces(app: AppHandle, picks: Vec<mod_install::Pick>) -> Result<Vec<Option<String>>, String> {
-    let mods_dir = mods::mods_root(&mods_game_dir(&app)?);
-    tauri::async_runtime::spawn_blocking(move || mod_install::install_replaces(&mods_dir, &picks)).await.map_err(|e| e.to_string())
+async fn mods_install_replaces(app: AppHandle, target: String, session: String, picks: Vec<mod_install::Pick>) -> Result<Vec<Option<String>>, String> {
+    let mods_dir = mods_target(&app)?.install_root(&target)?;
+    tauri::async_runtime::spawn_blocking(move || mod_install::install_replaces(&mods_dir, &session, &picks)).await.map_err(|e| e.to_string())?
 }
 
 /// Installs the picked mods of an inspected source; `win`: the new mods are moved to the top of the order (they win clashes).
 #[tauri::command]
-async fn mods_install(app: AppHandle, state: State<'_, Arc<setup::Shared>>, session: String, picks: Vec<mod_install::Pick>, win: bool) -> Result<mod_install::Installed, String> {
-    mods_may_change(&app, &state)?;
-    let game_dir = mods_game_dir(&app)?;
+async fn mods_install(app: AppHandle, target: String, state: State<'_, Arc<setup::Shared>>, session: String, picks: Vec<mod_install::Pick>, win: bool, approved: Vec<Option<String>>) -> Result<mod_install::Installed, String> {
+    let lease = reserve_change(&app, || mods_may_change(&app, &state))?;
+    let dest = mods_target(&app)?;
+    let game_dir = dest.game.clone();
+    let root = dest.install_root(&target)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let mut done = mod_install::install(&mods::mods_root(&game_dir), &session, &picks)?;
-        if win && !done.names.is_empty() {
-            let tops: Vec<String> = mods::list(&game_dir).mods.into_iter().filter(|m| m.top_level).map(|m| m.folder).collect();
+        let _lease = lease;
+        let mut done = mod_install::install_approved(&root, &session, &picks, &approved)?;
+        setup::forget_build_check();
+        if win && done.names.iter().any(|n| !n.contains('/')) {
+            let tops: Vec<String> = mods::snapshot(&game_dir, &root, Some(None)).mods.into_iter().filter(|m| m.top_level).map(|m| m.folder).collect();
             let mut order: Vec<String> = done.names.iter().filter(|n| tops.contains(n)).cloned().collect();
+            if order.is_empty() { return Ok(done); }
             order.extend(tops.into_iter().filter(|f| !done.names.contains(f)));
             // installed either way: a reorder that cannot be done is said, not an error of the install
-            if let Err(e) = mods::reorder(&game_dir, &order) {
+            if let Err(e) = mods::reorder(&root, &order) {
                 done.note = Some(done.note.map_or(e.clone(), |n| format!("{n} {e}")));
             }
         }
@@ -1304,12 +1465,13 @@ async fn mods_browse_detail(app: AppHandle, source: String, id: String) -> Resul
 /// Downloads one file of a mod and looks into it as the installer does ("mods-download" events give the progress); the Mods page then
 /// shows the same install panel as for an archive the player picked.
 #[tauri::command]
-async fn mods_download(app: AppHandle, state: State<'_, Arc<setup::Shared>>, item: mod_browse::BrowseModItem, file: mod_browse::BrowseFile) -> Result<mod_install::Preview, String> {
+async fn mods_download(app: AppHandle, target: String, state: State<'_, Arc<setup::Shared>>, item: mod_browse::BrowseModItem, file: mod_browse::BrowseFile) -> Result<mod_install::Preview, String> {
     browse_on(&app)?;
-    mods_may_change(&app, &state)?;
-    let mods_dir = mods::mods_root(&mods_game_dir(&app)?);
+    let lease = reserve_change(&app, || mods_may_change(&app, &state))?;
+    let mods_dir = mods_target(&app)?.install_root(&target)?;
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _lease = lease;
         mod_browse::download_and_inspect(&mods_dir, &item, &file, |p| {
             let _ = app2.emit("mods-download", p);
         })
@@ -1348,8 +1510,8 @@ fn mods_cancel_install(session: String) {
 }
 
 #[tauri::command]
-fn mods_open(app: AppHandle, folder: String) -> Result<(), String> {
-    play::open_with_shell(&mods::dir_of(&mods_game_dir(&app)?, &folder)?)
+fn mods_open(app: AppHandle, target: String, folder: String) -> Result<(), String> {
+    play::open_with_shell(&mods::dir_of(&mods_target(&app)?.checked(&target)?, &folder)?)
 }
 
 #[tauri::command]
@@ -1387,6 +1549,11 @@ fn update_status(state: State<Arc<update::Shared>>) -> update::Status {
     s
 }
 
+fn cleanup_when_idle(install: &Path) -> Result<(), String> {
+    let Ok(_lease) = reserve(install) else { return Ok(()) };
+    update::cleanup(install)
+}
+
 #[tauri::command]
 fn start_update(
     app: AppHandle,
@@ -1412,6 +1579,8 @@ fn start_update(
     if st == "running" || st == "building" || saves::game_running_anywhere() {
         return Err("The game is running. Close it first.".into());
     }
+    let install = exe_dir();
+    let lease = reserve(&install)?;
     {
         let mut s = state.status.lock().unwrap();
         if s.state == "running" {
@@ -1420,7 +1589,6 @@ fn start_update(
         *s = update::Status { state: "running".into(), phase: "download".into(), message: "Starting".into(), version: release.version.clone(), ..Default::default() };
     }
     let cfg = load_config(&app);
-    let install = exe_dir();
     let game_dir = repo_of(&cfg).map(|r| game_dir_of(&cfg, &r)).unwrap_or_else(|| install.clone());
     let shared = state.inner().clone();
     shared.cancel.store(false, Ordering::SeqCst);
@@ -1434,6 +1602,7 @@ fn start_update(
             Ok(s) => s,
             Err(e) => update::Status { state: "error".into(), message: e, version: release.version.clone(), ..Default::default() },
         };
+        drop(lease);
         *shared.status.lock().unwrap() = end.clone();
         let _ = app.emit("update-status", end);
     });
@@ -1538,12 +1707,14 @@ fn main() {
             if package_tools().is_some() {
                 // a Rebuild whose Set up was ended by closing the launcher: the old build record goes back (setup::settle_rebuild)
                 let cfg = load_config(app.handle());
-                if let Ok(out) = nup_dir(&cfg) {
-                    if let Err(e) = nup::recover(&cfg, &out) { eprintln!("{e}"); }
+                if let Ok(_lease) = reserve_game(&cfg) {
+                    if let Ok(out) = nup_dir(&cfg) {
+                        if let Err(e) = nup::recover(&cfg, &out) { eprintln!("{e}"); }
+                    }
+                    if let Ok(p) = paths(&cfg) { setup::settle_rebuild(&p); }
                 }
-                if let Ok(p) = paths(&cfg) { setup::settle_rebuild(&p); }
                 if NATIVE { return Ok(()); }
-                if let Err(e) = update::cleanup(&exe_dir()) {
+                if let Err(e) = cleanup_when_idle(&exe_dir()) {
                     let st = app.state::<Arc<update::Shared>>();
                     *st.status.lock().unwrap() = update::Status { state: "error".into(), message: e.clone(), ..Default::default() };
                     *st.unfinished.lock().unwrap() = Some(e);
@@ -1585,6 +1756,8 @@ fn main() {
             build_pipelines,
             skip_pipelines,
             game_status,
+            run_mods,
+            open_run_mods,
             steam_status,
             add_to_steam,
             open_game_file,
@@ -1598,6 +1771,7 @@ fn main() {
             saves_open_backups,
             mods_list,
             mods_set_parts,
+            mods_switch_all,
             mods_reorder,
             mods_delete,
             mods_open,
@@ -1630,7 +1804,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::page_url_ok;
+    use super::{page_url_ok, reserve, fs, PathBuf};
 
     #[test]
     fn steam_mount_advice_includes_the_update_drive() {
@@ -1642,6 +1816,66 @@ mod tests {
         let reads = super::steam_reads(&p);
         let mounts = crate::play::container_mounts(&reads, Some(std::path::Path::new("/home/me"))).unwrap();
         assert!(mounts.contains("/other/update"));
+    }
+
+    #[test]
+    fn an_unknown_version_is_not_an_install_target() {
+        let dest = super::ModsTarget { game: "g".into(), root: "g/mods".into(), build: String::new(), prepared: String::new() };
+        assert!(super::version_name(&dest.build).is_empty());
+        let shown = dest.key();
+        assert_eq!(dest.install_root(&shown).unwrap_err(), "Choose your game files first.");
+    }
+
+    #[test]
+    fn a_changed_header_invalidates_a_mod_confirmation() {
+        let mut dest = super::ModsTarget { game: "g".into(), root: "g/mods-131072".into(), build: "old".into(), prepared: "old".into() };
+        let shown = dest.key();
+        dest.prepared.clear();
+        assert!(dest.checked(&shown).is_err());
+    }
+
+    #[test]
+    fn play_can_use_read_only_folders_but_never_ignores_contention() {
+        use std::io::ErrorKind::*;
+        for kind in [PermissionDenied, ReadOnlyFilesystem] {
+            assert!(super::lock_optional(&kind.into(), true));
+            assert!(!super::lock_optional(&kind.into(), false));
+        }
+        for playing in [false, true] {
+            assert!(super::lock_optional(&Unsupported.into(), playing));
+            assert!(!super::lock_optional(&WouldBlock.into(), playing));
+        }
+    }
+
+    #[test]
+    fn game_folder_lock_is_exclusive_and_released_on_process_exit() {
+        const CHILD: &str = "OBC_LOCK_TEST_DIR";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let dir = PathBuf::from(dir);
+            if dir.join("held").exists() {
+                assert!(reserve(&dir).unwrap_err().contains("Wait until"));
+            } else {
+                let _lease = reserve(&dir).unwrap();
+                std::process::exit(0); // skip Drop
+            }
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("oc-lock-{}", std::process::id()));
+        let held = reserve(&dir).unwrap();
+        assert!(super::reserve_play(&dir, true).unwrap_err().contains("still running"));
+        assert!(super::reserve_play(&dir, false).unwrap_err().contains("Wait until"));
+        assert!(reserve(&dir).is_err());
+        assert!(super::reserve_folder(&dir, true).is_err());
+        drop(reserve(&dir.join("other")).unwrap());
+        let child = || std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("game_folder_lock_is_exclusive").env(CHILD, &dir).status().unwrap().success();
+        fs::write(dir.join("held"), "").unwrap();
+        assert!(child());
+        fs::remove_file(dir.join("held")).unwrap();
+        drop(held);
+        assert!(child());
+        drop(reserve(&dir).unwrap());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

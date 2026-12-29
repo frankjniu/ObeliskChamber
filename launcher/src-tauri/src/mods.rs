@@ -58,6 +58,7 @@ pub struct ModEntry {
     pub off_by_parent: bool,
     pub has_romfs: bool,
     pub has_exefs: bool,
+    pub state_error: Option<String>,
     pub romfs_on: bool,
     pub exefs_on: bool,
     /// exefs/ patch files (.ips, .ips32, .pchtxt): Set up builds them into the game.
@@ -66,10 +67,7 @@ pub struct ModEntry {
     pub dlls: u32,
     /// exefs/ .sites files (code hooks Set up lifts).
     pub sites: u32,
-    /// Why the last Set up left the mod's code patches out (its record, exefs_mods.txt).
-    pub left_out: Option<String>,
-    /// Why Set up leaves the mod's hooks out (setup.rs mod_sites, judged now against the main of the last Set up).
-    pub hooks_left_out: Option<String>,
+    pub misplaced: bool,
     pub romfs_files: u64,
     pub bytes: u64,
     /// Installed from the Browse tab (source.json): the GameBanana mod, its page, and the date of the version installed.
@@ -92,6 +90,10 @@ pub struct Clash {
 #[derive(Serialize)]
 pub struct Snapshot {
     pub mods_dir: String,
+    pub paused: bool,
+    pub target: String,
+    pub version: String,
+    pub prepared: String,
     pub mods: Vec<ModEntry>,
     pub clashes: Vec<Clash>,
     /// `first` or `last` ([fs] mod_priority).
@@ -130,6 +132,7 @@ pub struct DllRun {
     pub hooks: u64,
     /// hooks at sites this build of the game was not lifted with: they never run
     pub bad_hooks: u64,
+    pub edits_remain: bool,
     /// The DLL was changed or removed after that run: what it says may no longer hold (set here, not by the runtime).
     pub changed: bool,
 }
@@ -145,6 +148,8 @@ pub struct MissingSites {
 #[derive(Serialize, serde::Deserialize, Clone, Default, Debug, PartialEq)]
 #[serde(default)]
 pub struct LastRun {
+    pub run: String,
+    pub active: Option<Active>,
     /// `loaded` (the DLLs were loaded; the game had not reached its first frame) or `started` (every mod's nxmod_init has run).
     pub phase: String,
     pub dll_mods: bool,
@@ -154,6 +159,28 @@ pub struct LastRun {
     pub at: u64,
     /// ObeliskChamber.exe was built again (Set up) after that run: its notes about hook sites may no longer hold.
     pub rebuilt: bool,
+}
+
+#[derive(Serialize, serde::Deserialize, Clone, Default, Debug, PartialEq)]
+#[serde(default)]
+pub struct Active {
+    #[serde(rename = "mod")]
+    pub folder: String,
+    pub dll: String,
+    pub step: String,
+}
+
+/// Keep the status path for Trinity too, but show general startup help only
+/// when a player's own mod has an enabled part.
+pub fn startup_mods(root: PathBuf) -> (Option<PathBuf>, bool) {
+    let found = discover(&root);
+    let ext = root.parent().is_none_or(|g| enabled(g, "romfs_ext"));
+    let player = found.iter().any(|m| {
+        if m.off_by_name || crate::trinity::is_trinity_folder(&m.folder) { return false; }
+        let Ok((files, code)) = read_state(&m.dir) else { return false };
+        (files && has_data(&m.dir, ext)) || (code && !for_a_dlc(&m.folder) && m.dir.join("exefs").is_dir())
+    });
+    ((!found.is_empty()).then_some(root), player)
 }
 
 fn mtime(p: &Path) -> Option<std::time::SystemTime> {
@@ -192,15 +219,20 @@ pub fn last_run(game_dir: &Path) -> Option<LastRun> {
 }
 
 /// The installed code mod a crash report's "  in <module>+0x..." line names, from the last run's results: (mod folder, DLL).
-pub fn crashed_in(report: &str, run: &LastRun) -> Option<(String, String)> {
+pub fn crashed_in(report: &str, run: &LastRun, token: &str) -> Option<(String, String)> {
+    if token.is_empty() || run.run != token || !report.lines().any(|l| l.strip_prefix("Mod run: ") == Some(token)) {
+        return None;
+    }
     let module = report.lines().find_map(|l| l.strip_prefix("  in "))?.split("+0x").next()?.trim();
     if module.is_empty() {
         return None;
     }
     // a declining DLL stays loaded too (its threads may still run); two mods with a DLL of that name: no guess
-    let mut hits = run.dlls.iter().filter(|d| d.state != "load_error" && d.state != "not_code_mod" && d.dll.eq_ignore_ascii_case(module));
+    let mut hits = run.dlls.iter().filter(|d| d.dll.eq_ignore_ascii_case(module));
     let hit = hits.next()?;
-    if hits.next().is_some() {
+    if hit.changed || hits.next().is_some()
+        || !matches!(hit.state.as_str(), "loading" | "loaded" | "started" | "declined_early" | "declined_init")
+        || run.active.as_ref().is_some_and(|a| !matches!(a.step.as_str(), "load" | "early" | "init" | "unload")) {
         return None;
     }
     Some((hit.mod_folder.clone(), hit.dll.clone()))
@@ -276,9 +308,23 @@ pub fn game_setting(game_dir: &Path, section: &str, key: &str) -> Option<String>
 }
 
 /// mod.ini as the runtime reads it (common.cpp read_mod_state): a missing file or line means on.
-pub(crate) fn read_state(dir: &Path) -> (bool, bool) {
+pub(crate) fn read_ini(dir: &Path) -> Result<Option<Vec<u8>>, String> {
+    let path = dir.join("mod.ini");
+    match fs::read(&path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+            && fs::symlink_metadata(&path).is_err_and(|m| m.kind() == std::io::ErrorKind::NotFound) => Ok(None),
+        Err(e) => Err(format!("Cannot read {}: {e}", path.display())),
+    }
+}
+
+pub(crate) fn read_state(dir: &Path) -> Result<(bool, bool), String> {
+    Ok(parse_state(read_ini(dir)?.as_deref().unwrap_or_default()))
+}
+
+fn parse_state(bytes: &[u8]) -> (bool, bool) {
     let (mut romfs, mut exefs) = (true, true);
-    if let Ok(bytes) = fs::read(dir.join("mod.ini")) {
+    {
         let text = String::from_utf8_lossy(&bytes); // a comment in another encoding must not hide the switches
         for line in text.trim_start_matches('\u{feff}').lines() {
             let line = line.split(['#', ';']).next().unwrap_or("");
@@ -312,7 +358,7 @@ fn unquote(v: &str) -> &str {
 fn ini_key(line: &[u8]) -> Option<String> {
     let line = line.split(|&c| c == b'#' || c == b';').next().unwrap_or(&[]);
     let eq = line.iter().position(|&c| c == b'=')?;
-    Some(String::from_utf8_lossy(&line[..eq]).trim().to_ascii_lowercase())
+    Some(String::from_utf8_lossy(&line[..eq]).split_whitespace().collect::<String>().to_ascii_lowercase())
 }
 
 /// The lines of mod.ini bytes, without a UTF-8 BOM and without line ends.
@@ -337,7 +383,7 @@ pub(crate) fn mod_ini_with_parts(text: &[u8], romfs: bool, exefs: bool) -> Vec<u
     .into_bytes();
     for line in ini_lines(text) {
         let lead = line.iter().position(|c| !c.is_ascii_whitespace()).unwrap_or(line.len());
-        if line[lead..].starts_with(b"# Written by the") || matches!(ini_key(line).as_deref(), Some("romfs" | "exefs")) {
+        if line.starts_with(RESUME) || line[lead..].starts_with(b"# Written by the") || matches!(ini_key(line).as_deref(), Some("romfs" | "exefs")) {
             continue;
         }
         out.extend_from_slice(line);
@@ -346,14 +392,24 @@ pub(crate) fn mod_ini_with_parts(text: &[u8], romfs: bool, exefs: bool) -> Vec<u
     out
 }
 
+fn saved_pair(bytes: &[u8]) -> Option<&[u8]> {
+    let pair = bytes.strip_prefix(RESUME)?.split(|c| *c == b'\n').next()?;
+    matches!(pair, b"10" | b"01" | b"11").then_some(pair)
+}
+
 /// The mod.ini of a reinstalled mod: the new version's file with the player's romfs / exefs switches from the old one, and the old
 /// file's patch_rules line when the new file has none (a player who added it because Set up suggested it keeps it).
-pub(crate) fn merged_mod_ini(new: &[u8], old_dir: &Path) -> Vec<u8> {
-    let (romfs, exefs) = read_state(old_dir);
-    let mut out = mod_ini_with_parts(new, romfs, exefs);
+pub(crate) fn merged_mod_ini(new: &[u8], old: &[u8]) -> Vec<u8> {
+    let (romfs, exefs) = parse_state(old);
+    let mut out = Vec::new();
+    if let Some(pair) = saved_pair(old).filter(|_| !romfs && !exefs) {
+        out.extend_from_slice(RESUME);
+        out.extend_from_slice(pair);
+        out.push(b'\n');
+    }
+    out.extend(mod_ini_with_parts(new, romfs, exefs));
     let has = |t: &[u8]| ini_lines(t).iter().any(|l| ini_key(l).as_deref() == Some("patch_rules"));
     if !has(new) {
-        let old = fs::read(old_dir.join("mod.ini")).unwrap_or_default();
         for line in ini_lines(&old).into_iter().filter(|l| ini_key(l).as_deref() == Some("patch_rules")) {
             out.extend_from_slice(line);
             out.push(b'\n');
@@ -365,10 +421,75 @@ pub(crate) fn merged_mod_ini(new: &[u8], old_dir: &Path) -> Vec<u8> {
 /// Writes mod.ini as the game's Mods menu does (common.cpp mods_set), through a temporary file so a crash leaves the old one. Lines
 /// other than romfs and exefs are kept.
 fn write_state(dir: &Path, romfs: bool, exefs: bool) -> Result<(), String> {
-    let text = mod_ini_with_parts(&fs::read(dir.join("mod.ini")).unwrap_or_default(), romfs, exefs);
+    let old = read_ini(dir)?;
+    replace_ini(dir, &mod_ini_with_parts(old.as_deref().unwrap_or_default(), romfs, exefs))
+}
+
+fn replace_ini(dir: &Path, text: &[u8]) -> Result<(), String> {
     let tmp = dir.join("mod.ini.tmp");
-    fs::write(&tmp, text).map_err(|e| format!("Could not write mod.ini: {e}"))?;
-    fs::rename(&tmp, dir.join("mod.ini")).map_err(|e| format!("Could not write mod.ini: {e}"))
+    use std::io::Write;
+    if fs::symlink_metadata(&tmp).is_ok_and(|m| m.file_type().is_file()) {
+        fs::remove_file(&tmp).map_err(|e| format!("Cannot clear {}: {e}", tmp.display()))?;
+    }
+    let mut file = fs::File::create_new(&tmp).map_err(|e| format!("Could not create {}: {e}", tmp.display()))?;
+    let result = file.write_all(text).and_then(|_| file.sync_all());
+    drop(file);
+    result.and_then(|_| fs::rename(&tmp, dir.join("mod.ini"))).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Could not write mod.ini: {e}")
+    })
+}
+
+// Keep each pair on its own mod, even across a restart or reorder. An
+// individual switch change supersedes the saved pair (mod_ini_with_parts).
+const RESUME: &[u8] = b"# ObeliskChamber restore switches: ";
+const PAUSED: &str = ".launcher-mods-off";
+
+pub fn paused(root: &Path) -> bool {
+    root.join(PAUSED).exists()
+}
+
+fn switch_one(root: &Path, folder: &str, restore: bool) -> Result<(), String> {
+    let dir = resolve(root, folder)?;
+    let bytes = read_ini(&dir)?.unwrap_or_default();
+    let (files, code) = parse_state(&bytes);
+    let next = if restore {
+        if files || code { return Ok(()); }
+        let Some(pair) = saved_pair(&bytes) else { return Ok(()) };
+        mod_ini_with_parts(&bytes, pair[0] == b'1', pair[1] == b'1')
+    } else {
+        if !files && !code { return Ok(()); }
+        let mut new = RESUME.to_vec();
+        new.extend_from_slice(&[b'0' + files as u8, b'0' + code as u8, b'\n']);
+        new.extend(mod_ini_with_parts(&bytes, false, false));
+        new
+    };
+    replace_ini(&dir, &next)
+}
+
+pub fn switch_all(root: &Path, restore: bool) -> Result<(), String> {
+    let _lock = write_lock();
+    let flag = root.join(PAUSED);
+    if restore && !paused(root) {
+        return Err("The switches changed. Refresh Mods first.".into());
+    }
+    // A second attempt leaves existing pairs alone and records only newly enabled mods.
+    if !restore {
+        if let Err(e) = fs::File::create_new(&flag) {
+            if e.kind() != std::io::ErrorKind::AlreadyExists || !fs::symlink_metadata(&flag).is_ok_and(|m| m.is_file()) {
+                return Err(format!("Could not create {}: {e}", flag.display()));
+            }
+        }
+    }
+    let mut failed = Vec::new();
+    for entry in discover(root).into_iter().filter(|m| restore || !m.off_by_name) {
+        if switch_one(root, &entry.folder, restore).is_err() { failed.push(entry.folder); }
+    }
+    if !failed.is_empty() {
+        return Err(format!("Could not change mod.ini for: {}. Check these folders and try again.", failed.join(", ")));
+    }
+    if restore { fs::remove_file(&flag).map_err(|e| format!("Could not remove {}: {e}", flag.display()))?; }
+    Ok(())
 }
 
 fn lower_ext(p: &Path) -> String {
@@ -401,7 +522,9 @@ fn walk(dir: &Path, rel: &str, out_files: &mut u64, out_bytes: &mut u64, romfs: 
     }
 }
 
-fn exefs_counts(dir: &Path) -> (u32, u32, u32) {
+fn exefs_counts(dir: &Path) -> (u32, u32, u32, bool) {
+    let mut misplaced = false;
+    let mut nested_dll = false;
     let (mut patches, mut dlls, mut sites) = (0, 0, 0);
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -417,14 +540,25 @@ fn exefs_counts(dir: &Path) -> (u32, u32, u32) {
             }
             match lower_ext(&p).as_str() {
                 "ips" | "ips32" | "pchtxt" => patches += 1,
-                "dll" => dlls += 1,
-                "so" if crate::NATIVE => dlls += 1,
-                "sites" => sites += 1,
+                "dll" if d == dir => dlls += 1,
+                "so" if crate::NATIVE && d == dir => dlls += 1,
+                "sites" if d == dir => sites += 1,
+                "dll" => nested_dll = true,
+                "so" if crate::NATIVE => nested_dll = true,
+                "sites" => misplaced = true,
+                "" if d != dir && whole_module(&p) => misplaced = true,
+                "" if d == dir && whole_module(&p) => patches += 1,
                 _ => {}
             }
         }
     }
-    (patches, dlls, sites)
+    (patches, dlls, sites, misplaced || (nested_dll && dlls == 0))
+}
+
+pub fn whole_module(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    matches!(name.as_str(), "main" | "sdk" | "rtld")
+        || name.strip_prefix("subsdk").is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
 }
 
 fn thumb_of(dir: &Path) -> Option<String> {
@@ -462,14 +596,18 @@ struct Found {
     off_by_name: bool,
 }
 
+fn enabled(game: &Path, key: &str) -> bool {
+    !game_setting(game, "fs", key).is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "0" | "no" | "false" | "off"))
+}
+
+fn has_data(dir: &Path, ext: bool) -> bool {
+    dir.join("romfs").is_dir() || (ext && (dir.join("romfslite").is_dir() || dir.join("romfs_ext").is_dir()))
+}
+
 /// The mods below `root`, switched-off ones too, as common.cpp find_mods walks them.
 fn discover(root: &Path) -> Vec<Found> {
     // [fs] romfs_ext = false: romfslite/ and romfs_ext/ do not make a mod, as in the game (common.cpp find_mods)
-    let ext_on = root
-        .parent()
-        .and_then(|g| game_setting(g, "fs", "romfs_ext"))
-        .map(|s| !matches!(s.to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"))
-        .unwrap_or(true);
+    let ext_on = root.parent().is_none_or(|g| enabled(g, "romfs_ext"));
     let parts: &[&str] = if ext_on { &["romfs", "romfslite", "romfs_ext", "exefs"] } else { &["romfs", "exefs"] };
     let mut out = Vec::new();
     fn rec(dir: &Path, name: &str, depth: usize, off: bool, parts: &[&str], out: &mut Vec<Found>) {
@@ -512,18 +650,53 @@ fn for_a_dlc(folder: &str) -> bool {
     folder.split('/').any(|s| is_hex_id(s) && u64::from_str_radix(s, 16).is_ok_and(crate::setup::is_dlc_id))
 }
 
-/// The reasons Set up left mods' code patches out, from its record of the last run (<game>/exefs/exefs_mods.txt, fefw_build.py
-/// write_exefs_record): mod folder -> why.
-fn patches_left_out(game_dir: &Path) -> HashMap<String, String> {
-    let text = fs::read(game_dir.join("exefs").join("exefs_mods.txt")).unwrap_or_default();
-    String::from_utf8_lossy(&text)
-        .lines()
-        .filter_map(|l| {
-            let mut t = l.splitn(3, '\t');
-            (t.next()? == "left out").then_some(())?;
-            Some((t.next()?.to_string(), t.next().unwrap_or("").trim().to_string()))
-        })
-        .collect()
+#[derive(serde::Deserialize, Clone)]
+pub struct BuildReport {
+    main_build_id: String,
+    results: Vec<PartResult>,
+}
+
+#[derive(serde::Deserialize, Serialize, Clone)]
+pub struct PartResult {
+    #[serde(rename = "mod")]
+    folder: String,
+    part: String,
+    status: String,
+    reason: String,
+    notes: Vec<String>,
+    #[serde(skip_deserializing)]
+    files_on: bool,
+    #[serde(skip_deserializing)]
+    dll_on: bool,
+}
+
+/// The code the game loads from the top of a mod's exefs/ (extension in lower case).
+pub fn is_code_ext(ext: &str) -> bool {
+    ext == "dll" || (crate::NATIVE && ext == "so")
+}
+
+impl BuildReport {
+    pub fn details(self, game: &Path, build: &str) -> Vec<PartResult> {
+        if self.main_build_id.len() != 40 || !self.main_build_id.eq_ignore_ascii_case(build)
+            || self.results.iter().any(|r| !matches!(r.part.as_str(), "patches" | "sites")
+                || !matches!(r.status.as_str(), "applied" | "left_out" | "wrong_version" | "unused")) {
+            return Vec::new();
+        }
+        if self.results.is_empty() { return Vec::new(); }
+        let root = crate::layout::with_suffix(&game.join("mods"), crate::layout::suffix_of(build));
+        let (dlls, ext) = (enabled(game, "dll_mods"), enabled(game, "romfs_ext"));
+        self.results.into_iter().filter_map(|mut row| {
+            if row.folder.split('/').any(|s| s.starts_with(['_', '-'])) { return None; }
+            let dir = resolve(&root, &row.folder).ok()?;
+            let (files, code) = read_state(&dir).ok()?;
+            if !code { return None; }
+            if row.status != "applied" {
+                row.files_on = files && has_data(&dir, ext);
+                row.dll_on = dlls && fs::read_dir(dir.join("exefs")).into_iter().flatten().flatten().any(|e| e.path().is_file() && is_code_ext(&lower_ext(&e.path())));
+            }
+            Some(row)
+        }).collect()
+    }
 }
 
 /// A folder left as `.oc-reorder-N-<name>` by a reorder that stopped half way gets its name back (or `<name> (2)` if taken).
@@ -553,11 +726,16 @@ pub fn mods_root(game_dir: &Path) -> PathBuf {
     crate::layout::with_suffix(&game_dir.join("mods"), crate::saves::version_suffix(game_dir))
 }
 
-/// What the Mods page shows.
-pub fn list(game_dir: &Path) -> Snapshot {
-    let root = mods_root(game_dir);
+/// List the prepared game's mods with recovery in isolated test folders.
+#[cfg(test)]
+fn list(game_dir: &Path) -> Snapshot {
+    snapshot(game_dir, &mods_root(game_dir), Some(None))
+}
+
+pub fn snapshot(game_dir: &Path, root: &Path, recovery: Option<crate::Lease>) -> Snapshot {
     let _g = write_lock();
-    let recovered = recover_reorder(&root) + crate::mod_install::recover_old(&root);
+    let recovered = if recovery.is_some() { recover_reorder(root) + crate::mod_install::recover_old(root) } else { 0 };
+    drop(recovery);
     // compared exactly, as fs.cpp does (anything but "last" is first)
     let priority = match game_setting(game_dir, "fs", "mod_priority") {
         Some(ref s) if s == "last" => "last",
@@ -565,27 +743,29 @@ pub fn list(game_dir: &Path) -> Snapshot {
     };
     let exact_case = game_setting(game_dir, "fs", "mod_name_case").map(|s| s.eq_ignore_ascii_case("exact")).unwrap_or(false);
     let exefs_order = if game_setting(game_dir, "mods", "exefs_order").is_some_and(|s| s.eq_ignore_ascii_case("case_sensitive") || s.eq_ignore_ascii_case("eden")) { "case_sensitive" } else { "ignore_case" };
-    let dll_mods = game_setting(game_dir, "fs", "dll_mods").map(|s| !matches!(s.to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no")).unwrap_or(true);
-    let left_out = patches_left_out(game_dir);
-    let hooks_left: HashMap<String, String> = crate::setup::hooks_left_out(game_dir, &root).into_iter().collect();
+    let dll_mods = enabled(game_dir, "dll_mods");
+    let ext = enabled(game_dir, "romfs_ext");
     let mut mods = Vec::new();
     let mut romfs_of: Vec<Vec<String>> = Vec::new();
     for f in discover(&root) {
         let manifest: Manifest = fs::read(f.dir.join("mod.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        let (romfs_on, exefs_on) = read_state(&f.dir);
+        let state = read_state(&f.dir);
+        let (romfs_on, exefs_on) = state.as_ref().copied().unwrap_or_default();
         // a DLC's mods change that DLC's files, not the game's: they never clash with the game's mods here
         let for_dlc = for_a_dlc(&f.folder);
         // romfslite/ and romfs_ext/ are data parts too (common.cpp find_mods), switched with romfs in mod.ini
-        let has_romfs = ["romfs", "romfslite", "romfs_ext"].iter().any(|p| f.dir.join(p).is_dir());
-        let has_exefs = f.dir.join("exefs").is_dir();
+        let has_romfs = has_data(&f.dir, ext);
+        let has_exefs = !for_dlc && f.dir.join("exefs").is_dir();
         // a DLC's mod: its exefs/ is not used (only the DLC's files are changed), so nothing of it is counted as code
-        let (patches, dlls, sites) = if has_exefs && !for_dlc { exefs_counts(&f.dir.join("exefs")) } else { (0, 0, 0) };
+        let (patches, dlls, sites, misplaced) = if has_exefs { exefs_counts(&f.dir.join("exefs")) } else { (0, 0, 0, false) };
         let (mut files, mut bytes) = (0u64, 0u64);
         let mut paths = Vec::new();
         if has_romfs {
             walk(&f.dir.join("romfs"), "", &mut files, &mut bytes, Some(&mut paths));
-            walk(&f.dir.join("romfslite"), "", &mut files, &mut bytes, Some(&mut paths));
-            walk(&f.dir.join("romfs_ext"), "", &mut files, &mut bytes, None);
+            if ext {
+                walk(&f.dir.join("romfslite"), "", &mut files, &mut bytes, Some(&mut paths));
+                walk(&f.dir.join("romfs_ext"), "", &mut files, &mut bytes, None);
+            }
             paths.sort();
             paths.dedup(); // a path in both romfs/ and romfslite/ is one file of this mod
         }
@@ -608,13 +788,13 @@ pub fn list(game_dir: &Path) -> Snapshot {
             off_by_name: f.off_by_name,
             has_romfs,
             has_exefs,
+            state_error: state.err(),
             romfs_on,
             exefs_on,
             patches,
             dlls,
             sites,
-            left_out: if has_exefs { left_out.get(&f.folder).cloned() } else { None },
-            hooks_left_out: hooks_left.get(&f.folder).cloned(),
+            misplaced,
             romfs_files,
             bytes,
             gamebanana_id: source.get("gamebanana_id").and_then(|v| v.as_str()).map(String::from),
@@ -666,12 +846,14 @@ pub fn list(game_dir: &Path) -> Snapshot {
         .collect();
     // shown in the game's order: the mod that wins clashes first
     let mods = order.iter().map(|&i| mods[i].clone()).collect();
-    Snapshot { mods_dir: root.to_string_lossy().into_owned(), mods, clashes, priority: priority.to_string(), exact_case, dll_mods, exefs_order: exefs_order.to_string(), recovered, last_run: last_run(game_dir) }
+    // The runtime wrote its DLL and hook history for the prepared game. A
+    // same-named mod in the newly selected version did not participate.
+    let last_run = if root == mods_root(game_dir) { last_run(game_dir) } else { None };
+    Snapshot { paused: paused(root), target: String::new(), version: String::new(), prepared: String::new(), mods_dir: root.to_string_lossy().into_owned(), mods, clashes, priority: priority.to_string(), exact_case, dll_mods, exefs_order: exefs_order.to_string(), recovered, last_run }
 }
 
 /// `folder` as a path inside mods/, refusing anything that could leave it.
-fn resolve(game_dir: &Path, folder: &str) -> Result<PathBuf, String> {
-    let root = mods_root(game_dir);
+fn resolve(root: &Path, folder: &str) -> Result<PathBuf, String> {
     let rel = Path::new(folder);
     if folder.is_empty() || rel.is_absolute() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
         return Err("That is not a mod folder.".into());
@@ -688,9 +870,9 @@ fn resolve(game_dir: &Path, folder: &str) -> Result<PathBuf, String> {
 }
 
 /// Switches a mod's parts in its mod.ini. A mod off by its name (`_name`) is given its name back when a part is switched on.
-pub fn set_parts(game_dir: &Path, folder: &str, romfs: bool, exefs: bool) -> Result<String, String> {
+pub fn set_parts(root: &Path, folder: &str, romfs: bool, exefs: bool) -> Result<String, String> {
     let _g = write_lock();
-    let mut dir = resolve(game_dir, folder)?;
+    let dir = resolve(root, folder)?;
     if let Some((parent, _)) = folder.rsplit_once('/') {
         if parent.split('/').any(|p| p.starts_with('-') || p.starts_with('_')) {
             return Err(format!("This mod is off because its folder {parent} starts with - or _: rename that folder to switch it on."));
@@ -707,30 +889,39 @@ pub fn set_parts(game_dir: &Path, folder: &str, romfs: bool, exefs: bool) -> Res
         if target.exists() {
             return Err(format!("There is already a folder named {plain}: rename one of them first."));
         }
-        fs::rename(&dir, &target).map_err(|e| format!("Could not rename the mod's folder: {e}"))?;
+        let old = read_ini(&dir)?;
+        replace_ini(&dir, &mod_ini_with_parts(old.as_deref().unwrap_or_default(), romfs, exefs))?;
+        if let Err(e) = fs::rename(&dir, &target) {
+            let back = match old {
+                Some(bytes) => replace_ini(&dir, &bytes),
+                None => fs::remove_file(dir.join("mod.ini")).map_err(|e| e.to_string()),
+            };
+            let why = back.err().map(|b| format!(" Could not restore mod.ini: {b}")).unwrap_or_default();
+            return Err(format!("Could not rename the mod's folder: {e}.{why}"));
+        }
         folder = match folder.rsplit_once('/') {
             Some((parent, _)) => format!("{parent}/{plain}"),
             None => plain.to_string(),
         };
-        dir = target;
+    } else {
+        write_state(&dir, romfs, exefs)?;
     }
-    write_state(&dir, romfs, exefs)?;
     Ok(folder)
 }
 
 /// Makes the top-level mods win in the order given (first = wins clashes): each is renamed `NN-name`, numbered for the game's
 /// [fs] mod_priority (with `first`, 01 wins; with `last`, the highest number). Two passes through temporary names, so a swap of two
 /// names never collides; a pass that stops half way is undone at the next list(). Returns old folder -> new folder.
-pub fn reorder(game_dir: &Path, wins_first: &[String]) -> Result<BTreeMap<String, String>, String> {
+pub fn reorder(root: &Path, wins_first: &[String]) -> Result<BTreeMap<String, String>, String> {
     let _g = write_lock();
-    let root = mods_root(game_dir);
+    let game_dir = root.parent().ok_or("Missing game folder.")?;
     let priority_last = game_setting(game_dir, "fs", "mod_priority").map(|s| s == "last").unwrap_or(false);
     let mut seen = std::collections::HashSet::new();
     for f in wins_first {
         if f.contains('/') || !seen.insert(f.clone()) {
             return Err("Only top-level mods can be reordered, each once.".into());
         }
-        resolve(game_dir, f)?;
+        resolve(root, f)?;
     }
     let n = wins_first.len();
     let width = 2usize;
@@ -771,14 +962,15 @@ pub fn reorder(game_dir: &Path, wins_first: &[String]) -> Result<BTreeMap<String
 }
 
 /// Deletes a mod's folder (asked first on the page).
-pub fn delete(game_dir: &Path, folder: &str) -> Result<(), String> {
+pub fn delete(root: &Path, folder: &str) -> Result<(), String> {
     let _g = write_lock();
-    let dir = resolve(game_dir, folder)?;
+    let dir = resolve(root, folder)?;
+    if crate::trinity::is_trinity_folder(folder) { crate::trinity::remember_copy(root)?; }
     fs::remove_dir_all(&dir).map_err(|e| format!("Could not delete the mod: {e}"))
 }
 
-pub fn dir_of(game_dir: &Path, folder: &str) -> Result<PathBuf, String> {
-    resolve(game_dir, folder)
+pub fn dir_of(root: &Path, folder: &str) -> Result<PathBuf, String> {
+    resolve(root, folder)
 }
 
 /// The name a mod has inside its title folder, as the game's mod_name_in_title (src/services/fs.cpp): "contents/<id>/X" and
@@ -815,6 +1007,130 @@ mod tests {
         d
     }
 
+    #[test]
+    fn repeat_all_off_and_retry_failed_switches_without_losing_pairs() {
+        let g = tmp();
+        let root = g.join("mods");
+        for name in ["A", "B", "C", "D"] { mk(&g, name, &["romfs/file", "exefs/a.dll"]); }
+        write_state(&root.join("A"), true, false).unwrap();
+        fs::create_dir(root.join("B/mod.ini")).unwrap();
+        fs::create_dir(root.join("C/mod.ini.tmp")).unwrap();
+        let error = switch_all(&root, false).unwrap_err();
+        assert!(error.contains("B, C") && paused(&root));
+        assert_eq!(read_state(&root.join("D")).unwrap(), (false, false));
+        fs::remove_dir(root.join("B/mod.ini")).unwrap();
+        fs::remove_dir(root.join("C/mod.ini.tmp")).unwrap();
+        write_state(&root.join("D"), false, true).unwrap();
+        switch_all(&root, false).unwrap();
+        fs::create_dir(root.join("B/mod.ini.tmp")).unwrap();
+        assert!(switch_all(&root, true).is_err() && paused(&root));
+        assert_eq!(read_state(&root.join("A")).unwrap(), (true, false));
+        assert_eq!(read_state(&root.join("D")).unwrap(), (false, true));
+        fs::remove_dir(root.join("B/mod.ini.tmp")).unwrap();
+        switch_all(&root, true).unwrap();
+        assert!(!paused(&root));
+        assert_eq!(read_state(&root.join("B")).unwrap(), (true, true));
+        fs::remove_dir_all(g).unwrap();
+    }
+
+    #[test]
+    fn reinstall_preserves_a_paused_mods_previous_switches() {
+        let g = tmp();
+        let root = g.join("mods");
+        mk(&g, "Blue", &["romfs/file", "exefs/a.dll"]);
+        let dir = root.join("Blue");
+        write_state(&dir, false, true).unwrap();
+        switch_all(&root, false).unwrap();
+        let ini = dir.join("mod.ini");
+        fs::write(&ini, merged_mod_ini(b"patch_rules = recomp\n", &fs::read(&ini).unwrap())).unwrap();
+        assert_eq!(read_state(&dir).unwrap(), (false, false));
+        switch_all(&root, true).unwrap();
+        assert_eq!(read_state(&dir).unwrap(), (false, true));
+        assert!(fs::read_to_string(ini).unwrap().contains("patch_rules = recomp"));
+        fs::remove_dir_all(g).unwrap();
+    }
+
+    #[test]
+    fn restore_switches_without_enabling_a_renamed_folder() {
+        let g = tmp();
+        let root = g.join("mods");
+        mk(&g, "Blue", &["romfs/file"]);
+        write_state(&root.join("Blue"), true, false).unwrap();
+        switch_all(&root, false).unwrap();
+        fs::rename(root.join("Blue"), root.join("_Blue")).unwrap();
+        switch_all(&root, true).unwrap();
+        assert_eq!(read_state(&root.join("_Blue")).unwrap(), (true, false));
+        assert!(list(&g).mods[0].off_by_name);
+        fs::remove_dir_all(g).unwrap();
+    }
+
+    #[test]
+    fn bundled_trinity_and_off_mods_do_not_request_startup_help() {
+        let g = tmp();
+        let root = g.join("mods");
+        assert_eq!(startup_mods(root.clone()), (None, false));
+        mk(&g, "01-TrinityCore", &["exefs/Trinity.dll"]);
+        mk(&g, "_Blue", &["romfs/item"]);
+        assert_eq!(startup_mods(root.clone()), (Some(root.clone()), false));
+        mk(&g, "Red", &["romfs/item"]);
+        assert!(startup_mods(root.clone()).1);
+        write_state(&root.join("Red"), false, true).unwrap();
+        assert!(!startup_mods(root).1);
+        fs::remove_dir_all(g).unwrap();
+    }
+
+    #[test]
+    fn turn_all_off_restores_only_the_parts_that_were_on() {
+        let g = tmp();
+        let root = g.join("mods");
+        for name in ["A", "B", "C", "Trinity", "_Never"] { mk(&g, name, &["romfs/file", "exefs/a.dll"]); }
+        write_state(&root.join("A"), false, true).unwrap();
+        write_state(&root.join("B"), true, false).unwrap();
+        write_state(&root.join("C"), false, false).unwrap();
+        switch_all(&root, false).unwrap();
+        assert!(paused(&root));
+        for name in ["A", "B", "C", "Trinity"] { assert_eq!(read_state(&root.join(name)).unwrap(), (false, false)); }
+        assert!(!root.join("_Never/mod.ini").exists());
+        switch_all(&root, true).unwrap();
+        assert!(!paused(&root));
+        for (name, pair) in [("A", (false, true)), ("B", (true, false)), ("C", (false, false)), ("Trinity", (true, true))] {
+            assert_eq!(read_state(&root.join(name)).unwrap(), pair);
+        }
+        fs::remove_dir_all(g).unwrap();
+    }
+
+    #[test]
+    fn switch_recovers_from_a_leftover_regular_temporary_file() {
+        let g = tmp();
+        fs::write(g.join("mod.ini"), "option=keep\n").unwrap();
+        fs::write(g.join("mod.ini.tmp"), "interrupted").unwrap();
+        write_state(&g, false, true).unwrap();
+        assert_eq!(read_state(&g).unwrap(), (false, true));
+        assert!(fs::read_to_string(g.join("mod.ini")).unwrap().contains("option=keep"));
+        fs::remove_dir_all(g).unwrap();
+    }
+
+    #[test]
+    fn failed_switch_never_activates_a_disabled_folder() {
+        let g = tmp();
+        mk(&g, "_Blue", &["romfs/a", "exefs/test.dll"]);
+        let root = g.join("mods");
+        let blue = root.join("_Blue");
+        fs::create_dir(blue.join("mod.ini.tmp")).unwrap();
+        assert!(set_parts(&root, "_Blue", true, false).is_err());
+        assert!(blue.is_dir() && !root.join("Blue").exists());
+        fs::remove_dir(blue.join("mod.ini.tmp")).unwrap();
+        fs::create_dir(blue.join("mod.ini")).unwrap();
+        assert!(read_state(&blue).is_err());
+        assert!(set_parts(&root, "_Blue", true, false).is_err());
+        assert!(blue.join("mod.ini").is_dir());
+        fs::remove_dir(blue.join("mod.ini")).unwrap();
+        fs::write(blue.join("mod.ini"), "ex efs = on").unwrap();
+        set_parts(&root, "_Blue", true, false).unwrap();
+        assert_eq!(read_state(&root.join("Blue")).unwrap(), (true, false));
+        fs::remove_dir_all(g).unwrap();
+    }
+
     /// The cases the game (common.cpp read_mod_state) and Set up (fefw_build.py mod_exefs_on) are tested against too.
     #[test]
     fn mod_ini_switches_shared_cases() {
@@ -825,7 +1141,7 @@ mod tests {
             let mut it = case.splitn(3, '\t');
             let (romfs, exefs, line) = (it.next().unwrap() == "on", it.next().unwrap() == "on", it.next().unwrap());
             fs::write(g.join("mod.ini"), format!("{line}\n")).unwrap();
-            assert_eq!(read_state(&g), (romfs, exefs), "mod.ini line {line:?}");
+            assert_eq!(read_state(&g).unwrap(), (romfs, exefs), "mod.ini line {line:?}");
             n += 1;
         }
         assert!(n >= 10);
@@ -841,7 +1157,14 @@ mod tests {
         assert_eq!(names, vec!["Ext", "Lite"]);
         assert!(s.mods.iter().all(|m| m.has_romfs));
         assert!(s.clashes.is_empty());
-        assert!(dir_of(&g, "Ext").is_ok());
+        assert!(dir_of(&g.join("mods"), "Ext").is_ok());
+        mk(&g, "Ext", &["exefs/main"]);
+        fs::write(g.join("ObeliskChamber.ini"), "[fs]\nromfs_ext = false\n").unwrap();
+        let s = list(&g);
+        assert!(!s.mods[0].has_romfs);
+        assert_eq!(s.mods[0].romfs_files, 0);
+        assert_eq!(s.mods[1].romfs_files, 1);
+        fs::remove_dir_all(g).unwrap();
     }
 
     #[test]
@@ -861,14 +1184,14 @@ mod tests {
     fn writing_the_parts_keeps_a_mods_own_lines() {
         let g = tmp();
         fs::write(g.join("mod.ini"), "\u{feff}exefs = off\r\npatch_rules = recomp ; made for EmblemWeave\r\nROMFS = off\n# Written by the game's mod menu.\n").unwrap();
-        assert_eq!(read_state(&g), (false, false));
+        assert_eq!(read_state(&g).unwrap(), (false, false));
         write_state(&g, true, false).unwrap();
         let text = fs::read_to_string(g.join("mod.ini")).unwrap();
         assert!(text.contains("romfs = on\nexefs = off\n"), "{text}");
         assert!(text.contains("patch_rules = recomp ; made for EmblemWeave"), "{text}");
         assert_eq!(text.matches("# Written by").count(), 1, "{text}");
         assert!(!text.contains("ROMFS"), "{text}");
-        assert_eq!(read_state(&g), (true, false));
+        assert_eq!(read_state(&g).unwrap(), (true, false));
     }
 
     #[test]
@@ -879,7 +1202,7 @@ mod tests {
         let bytes = fs::read(g.join("mod.ini")).unwrap();
         assert!(bytes.windows(6).any(|w| w == b"; \x83\x82\x83h"));
         assert!(bytes.windows(20).any(|w| w == b"patch_rules = recomp"));
-        assert_eq!(read_state(&g), (false, true));
+        assert_eq!(read_state(&g).unwrap(), (false, true));
     }
 
     #[test]
@@ -914,11 +1237,11 @@ mod tests {
         let a = s.mods.iter().find(|m| m.folder == "a").unwrap();
         assert_eq!((a.patches, a.romfs_files), (1, 1));
         // switching a's RomFS off in mod.ini ends the clash
-        set_parts(&g, "a", false, true).unwrap();
+        set_parts(&g.join("mods"), "a", false, true).unwrap();
         assert!(list(&g).clashes.is_empty());
         assert!(fs::read_to_string(g.join("mods/a/mod.ini")).unwrap().contains("romfs = off"));
         // switching on a mod that is off by name gives it its name back
-        assert_eq!(set_parts(&g, "_off", true, true).unwrap(), "off");
+        assert_eq!(set_parts(&g.join("mods"), "_off", true, true).unwrap(), "off");
         assert!(g.join("mods/off/romfs").is_dir());
         let _ = fs::remove_dir_all(&g);
     }
@@ -951,7 +1274,7 @@ mod tests {
         mk(&g, "Zed", &["romfs/x.bin"]);
         mk(&g, "01-Alpha", &["romfs/x.bin"]);
         mk(&g, "2-in-1 Pack", &["romfs/x.bin"]);
-        let map = reorder(&g, &["Zed".into(), "2-in-1 Pack".into(), "01-Alpha".into()]).unwrap();
+        let map = reorder(&g.join("mods"), &["Zed".into(), "2-in-1 Pack".into(), "01-Alpha".into()]).unwrap();
         assert_eq!(map.get("Zed").map(String::as_str), Some("01-Zed"));
         assert_eq!(map.get("2-in-1 Pack").map(String::as_str), Some("02-2-in-1 Pack"));
         assert_eq!(map.get("01-Alpha").map(String::as_str), Some("03-Alpha"));
@@ -962,25 +1285,46 @@ mod tests {
     }
 
     #[test]
-    fn left_out_reasons_come_from_set_ups_record_and_the_hook_rule() {
-        let g = std::env::temp_dir().join(format!("oc-mods-test-left-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&g);
-        for m in ["Pack/A", "B", "C"] {
-            fs::create_dir_all(g.join("mods").join(m).join("exefs")).unwrap();
+    fn distinguish_nested_code_from_helper_libraries() {
+        let g = tmp();
+        mk(&g, "A", &["exefs/lib/helper.dll"]);
+        let dir = g.join("mods/A/exefs");
+        assert_eq!(exefs_counts(&dir), (0, 0, 0, true));
+        mk(&g, "A", &["exefs/main.dll"]);
+        assert_eq!(exefs_counts(&dir), (0, 1, 0, false));
+        for name in ["main", "sdk", "subsdk0", "rtld"] {
+            let path = dir.join("lib").join(name);
+            fs::write(&path, b"x").unwrap();
+            assert_eq!(exefs_counts(&dir), (0, 1, 0, true));
+            fs::remove_file(path).unwrap();
         }
-        fs::write(g.join("mods/Pack/A/exefs/a.ips"), b"x").unwrap();
-        fs::write(g.join("mods/B/exefs/b.ips"), b"x").unwrap();
-        fs::write(g.join("mods/C/exefs/c.sites"), b"inline 0x7100000000\n").unwrap();
-        assert!(list(&g).mods.iter().all(|m| m.left_out.is_none() && m.hooks_left_out.is_none()), "nothing before the first Set up");
-        fs::create_dir_all(g.join("exefs")).unwrap();
-        fs::write(g.join("exefs/exefs_mods.txt"), "# written by Set up\napplied\tB\tleft out\nleft out\tPack/A\ta.ips is cut short\nleft out\tGone\tx\n").unwrap();
-        fs::write(g.join("exefs/main"), [0u8; 0x60]).unwrap();
-        let s = list(&g);
-        let of = |f: &str| s.mods.iter().find(|m| m.folder == f).unwrap();
-        assert_eq!(of("Pack/A").left_out.as_deref(), Some("a.ips is cut short"));
-        assert!(of("B").left_out.is_none() && of("B").hooks_left_out.is_none());
-        assert!(of("C").hooks_left_out.as_deref().unwrap().contains("has no @nsobid line"));
-        let _ = fs::remove_dir_all(&g);
+        fs::remove_dir_all(g).unwrap();
+    }
+
+    #[test]
+    fn current_build_details_include_notes_and_surviving_parts() {
+        let g = tmp();
+        mk(&g, "Pack/A", &["romfs/file", "exefs/a.dll", "exefs/nested/no.dll", "exefs/nested/no.sites", "exefs/nested/a.ips"]);
+        let build = "AB".repeat(20);
+        let report: BuildReport = serde_json::from_value(serde_json::json!({
+            "main_build_id": build, "results": [
+                {"mod":"Pack/A","part":"patches","status":"applied","reason":"","notes":["hook unavailable"]},
+                {"mod":"Pack/A","part":"sites","status":"wrong_version","reason":"different update","notes":[]}
+            ]
+        })).unwrap();
+        assert!(report.clone().details(&g, "other").is_empty());
+        let rows = report.clone().details(&g, &build);
+        assert_eq!(rows[0].notes, ["hook unavailable"]);
+        assert!(rows[1].files_on && rows[1].dll_on);
+        let m = &list(&g).mods[0];
+        assert_eq!((m.patches, m.dlls, m.sites, m.misplaced), (1, 1, 0, true));
+        write_state(&g.join("mods/Pack/A"), false, true).unwrap();
+        assert!(!report.clone().details(&g, &build)[1].files_on);
+        fs::rename(g.join("mods/Pack/A/exefs/a.dll"), g.join("mods/Pack/A/exefs/a.so")).unwrap();
+        assert_eq!(report.clone().details(&g, &build)[1].dll_on, crate::NATIVE);
+        write_state(&g.join("mods/Pack/A"), true, false).unwrap();
+        assert!(report.details(&g, &build).is_empty());
+        fs::remove_dir_all(g).unwrap();
     }
 
     #[test]
@@ -997,10 +1341,10 @@ mod tests {
     fn paths_outside_mods_are_refused() {
         let g = tmp();
         mk(&g, "A", &["romfs/x.bin"]);
-        assert!(resolve(&g, "../A").is_err());
-        assert!(resolve(&g, "").is_err());
-        assert!(resolve(&g, "A/romfs").is_err());
-        assert!(resolve(&g, "A").is_ok());
+        assert!(resolve(&g.join("mods"), "../A").is_err());
+        assert!(resolve(&g.join("mods"), "").is_err());
+        assert!(resolve(&g.join("mods"), "A/romfs").is_err());
+        assert!(resolve(&g.join("mods"), "A").is_ok());
         let _ = fs::remove_dir_all(&g);
     }
 
@@ -1041,6 +1385,7 @@ mod tests {
         assert!(last_run(&g).unwrap().dlls[0].changed);
         // the listing carries it
         assert!(list(&g).last_run.is_some());
+        assert!(snapshot(&g, &g.join("mods-131072"), None).last_run.is_none());
         // a file that is not the runtime's
         fs::write(g.join(STATUS_FILE), "not json").unwrap();
         assert_eq!(last_run(&g), None);
@@ -1050,7 +1395,7 @@ mod tests {
     #[test]
     fn a_crash_report_names_the_code_mod_it_stopped_in() {
         let run = LastRun {
-            phase: "started".into(),
+            run: "this".into(), phase: "started".into(),
             dll_mods: true,
             dlls: vec![
                 DllRun { mod_folder: "01-Cam".into(), dll: "PhotoStudio.dll".into(), state: "started".into(), ..Default::default() },
@@ -1058,14 +1403,27 @@ mod tests {
             ],
             ..Default::default()
         };
-        let report = "HOST EXCEPTION 0xC0000005 at host address 0x7ff8 on thread main (tid 1)\n  in photostudio.dll+0x1a2b (draw+0x10)\n";
-        assert_eq!(crashed_in(report, &run), Some(("01-Cam".into(), "PhotoStudio.dll".into())));
-        assert_eq!(crashed_in("HOST EXCEPTION 0xC0000005\n  in fefw_rt.dll+0x10\n", &run), None);
-        assert_eq!(crashed_in("HOST EXCEPTION 0xC0000005\n  in off.dll+0x10\n", &run), None, "a DLL that never loaded");
-        assert_eq!(crashed_in("HOST EXCEPTION 0xC0000005\n  in 0x7ff8\n", &run), None);
+        let report = "Mod run: this\nHOST EXCEPTION 0xC0000005 at host address 0x7ff8 on thread main (tid 1)\n  in photostudio.dll+0x1a2b (draw+0x10)\n";
+        assert_eq!(crashed_in(report, &run, "this"), Some(("01-Cam".into(), "PhotoStudio.dll".into())));
+        assert_eq!(crashed_in("Mod run: this\nHOST EXCEPTION 0xC0000005\n  in fefw_rt.dll+0x10\n", &run, "this"), None);
+        assert_eq!(crashed_in("Mod run: this\nHOST EXCEPTION 0xC0000005\n  in off.dll+0x10\n", &run, "this"), None, "a DLL that never loaded");
+        assert_eq!(crashed_in("Mod run: this\nHOST EXCEPTION 0xC0000005\n  in 0x7ff8\n", &run, "this"), None);
+        assert_eq!(crashed_in(report, &run, "earlier"), None);
+        assert_eq!(crashed_in(&report.replace("this", "earlier"), &run, "this"), None);
+        let mut unknown = run.clone();
+        unknown.active = Some(Active { folder: "01-Cam".into(), dll: "PhotoStudio.dll".into(), step: "future".into() });
+        assert_eq!(crashed_in(report, &unknown, "this"), None);
+        unknown.active.as_mut().unwrap().step = "early".into();
+        unknown.dlls[0].state = "future".into();
+        assert_eq!(crashed_in(report, &unknown, "this"), None);
+        let mut changed = run.clone();
+        changed.dlls[0].changed = true;
+        assert_eq!(crashed_in(report, &changed, "this"), None);
         let mut two = run.clone();
         two.dlls.push(DllRun { mod_folder: "Other".into(), dll: "photostudio.dll".into(), state: "declined_init".into(), ..Default::default() });
-        assert_eq!(crashed_in(report, &two), None, "two mods with that DLL name");
+        assert_eq!(crashed_in(report, &two, "this"), None, "two mods with that DLL name");
+        two.dlls.last_mut().unwrap().state = "load_error".into();
+        assert_eq!(crashed_in(report, &two, "this"), None);
     }
 
     #[test]

@@ -25,9 +25,9 @@ Everything about installing, setting up and playing Obelisk Chamber. The [README
     folder or in the launcher's `nup_dump\`, or you choose it under **Base game files**. Its other modules are checked against the
     known 131072 ones, and the 1.2.0 files are laid over its RomFS when the game runs.
 
-  When your files hold both versions, Setup builds the newest unless you pick the other under **Version**. Each version's game code
-  is built once: switching back to one you built before with the same release skips that step, though the shaders are translated
-  again for the version you switch to. Until the new build is finished, the old one stays playable.
+  When your files hold both versions, Setup chooses the newest unless you pick the other under **Version**. It reuses game
+  code and shaders when they still match. If a switch stops, choose the version again and finish **Set up** before starting
+  the game from Steam or the exe.
 
 ### Install and play
 
@@ -61,8 +61,24 @@ you whether **Set up** has to run again (only when the new release changes the g
 package. Launchers before 0.2.2 (and the original fefw-recomp's) look for updates in the original's repository, so update those by
 hand once; a launcher run from a source checkout says so and is updated with git.
 
-To update by hand instead, extract the new zip (or `.tar.gz`) to a new folder, copy into it your `save\` folder, `ObeliskChamber.ini`
-and `controls.ini`, and `mods\` and `upscalers\` if you use them, and run **Set up** again.
+### Updating by hand
+
+If **Settings** names a **Run folder**, clear it first so the new launcher uses the new folder. Close the game and launcher.
+Keep the old folder intact as a backup and extract the new package into a fresh folder. If your game files are in the
+old folder’s `nup_dump`, import the `.nup` again or keep the old folder in place.
+Copy `ObeliskChamber.ini`, `controls.ini`, and any `upscalers`, `sdmc` and `mods-removed` folders. Include hidden files.
+
+- **From 0.5 or later**, copy `save`, `save-backups` and `mods` for 1.2.0, and `save-131072`, `save-backups-131072` and
+  `mods-131072` for 131072, whichever exist. Copy **`save.layout`, `save-backups.layout` and `mods.layout`** beside them.
+  If a `.layout` file is missing and you have only the plain folder (no `-131072` folder beside it), open and close
+  the new launcher once before copying that plain folder. This creates its marker.
+- **From 0.4.x or earlier**, copy the plain `save`, `save-backups` and `mods` folders before starting the launcher.
+  It moves them to the 131072 folders once. If you used a test build with `-1.2.0` folders, bring those too.
+- If you changed `save_dir` or `sd_card_dir`, check those paths in the copied ini. The save marker sits beside the actual
+  save folder and uses its name, for example `MySaves.layout`.
+
+Check your dump path or import the package again. Choose **Version** if offered, press **Use these game files**, then
+**Set up**. Run **Set up** again after copying any code mods and when you first return to the other game version.
 
 ## Settings
 
@@ -226,9 +242,9 @@ or a `.pchtxt` with that `@nsobid`; patches for the other code files (`sdk`, `su
 compiled ahead of time, they are applied when the game is built, not when it starts: after adding, changing or removing one, press
 **Set up** again (the Play page says the build is out of date). Patches are read as Eden reads them, so a mod made for Eden works
 as it does there; a mod made for fefw-recomp or EmblemWeave may need the line `patch_rules = recomp` in its `mod.ini` (Set up's
-note says when). A mod whose patches cannot be applied (a patch on an instruction this port hooks, or a file Set up cannot read) is
-left out with a note naming it, and the other mods are still applied; the launcher's **Mods** page shows why ("Left out"), and the
-game's log says at each start which mods' patches are in the build and which were left out. Each game version reads its own mods folder (`mods\` for 1.2.0, `mods-131072\` for 131072), so
+note says when). If Set up cannot apply a mod’s code patches, it leaves those patches out. The mod’s files and DLL
+still load if enabled. Open **Mods** to see why the patches were left out. To disable the entire mod, turn off both
+**Files** and **Code**. Each game version reads its own mods folder (`mods\` for 1.2.0, `mods-131072\` for 131072), so
 install a mod in each folder you play. A patch may also add code in the padding right after main's code or rodata (a "code cave", up
 to the next 4 KiB page): Set up then grows that segment so the code is built in. Details for mod makers: [MODDING.md](MODDING.md).
 When a mod's hook and a code patch need the same instruction, the hook wins. To use the patch, turn off the hook mod's ExeFS

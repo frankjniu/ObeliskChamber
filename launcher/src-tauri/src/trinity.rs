@@ -99,7 +99,7 @@ pub fn find_all(mods: &Path) -> Vec<Installed> {
             let dir = e.path();
             Some(Installed {
                 // switched off by name, or by the Mods page (mod.ini exefs = off)
-                enabled: !(folder.starts_with('-') || folder.starts_with('_')) && crate::mods::read_state(&dir).1,
+                enabled: !(folder.starts_with('-') || folder.starts_with('_')) && crate::mods::read_state(&dir).is_ok_and(|s| s.1),
                 version: read_manifest(&dir.join("plugin.json")).map(|m| m.version).filter(|v| !v.is_empty()),
                 has_dll: dir.join("exefs").join(DLL).is_file(),
                 folder,
@@ -144,8 +144,11 @@ fn ensure_installed_with(
     lock: fn() -> Option<std::sync::MutexGuard<'static, ()>>,
 ) -> Result<Option<String>, String> {
     let Some(b) = bundled(launcher_dir) else { return Ok(None) };
-    if updating() {
+    if updating() || crate::mods::paused(mods) {
         return Ok(None);
+    }
+    if find_installed(mods).is_some() && !mods.join(MARKER).exists() {
+        remember_copy(mods)?;
     }
     let want = version_of(&b.version).unwrap();
     let due = || match find_installed(mods) {
@@ -162,6 +165,17 @@ fn ensure_installed_with(
     if !due() {
         return Ok(None);
     }
+    install_bundle(mods, &b).map(Some)
+}
+
+pub fn remember_copy(mods: &Path) -> Result<(), String> {
+    if !mods.join(MARKER).exists() {
+        fs::write(mods.join(MARKER), "installed").map_err(|e| format!("Cannot remember Trinity Core in {}: {e}", mods.display()))?;
+    }
+    Ok(())
+}
+
+fn install_bundle(mods: &Path, b: &Bundled) -> Result<String, String> {
     // a complete folder first, then one swap (as an online update)
     let work = mods.parent().unwrap_or(mods).join("trinity-update");
     let _ = fs::remove_dir_all(&work);
@@ -185,7 +199,7 @@ fn ensure_installed_with(
     let _ = fs::write(mods.join(MARKER), &b.version);
     let folder = find_installed(mods).map(|i| i.folder).unwrap_or_else(|| FOLDER.into());
     let dir = mods.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "mods".into());
-    Ok(Some(format!("Trinity Core {} installed in {dir}/{folder}", b.version)))
+    Ok(format!("Trinity Core {} installed in {dir}/{folder}", b.version))
 }
 
 // ---- the online path ----
@@ -207,7 +221,11 @@ pub struct Release {
 
 /// The latest stable Trinity release with a Windows x64 archive and a SHA256SUMS.
 pub fn latest() -> Result<Release, String> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    release("latest")
+}
+
+fn release(which: &str) -> Result<Release, String> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/{which}");
     let out = crate::update::curl()
         .args(["--retry", "2", "--retry-all-errors", "--max-time", "30", "--header", "Accept: application/vnd.github+json", &url])
         .stdin(Stdio::null())
@@ -362,9 +380,12 @@ pub fn swap_in(mods: &Path, stage: &Path, version: &str) -> Result<String, Strin
     let mut backup = None;
     if target.exists() {
         // the player's files at the top of the folder (the settings file, notes) come along; the release's own files and exefs/ don't
-        for e in fs::read_dir(&target).map_err(|e| e.to_string())?.flatten() {
+        crate::mods::read_ini(&target)?;
+        for e in fs::read_dir(&target).map_err(|e| e.to_string())? {
+            let e = e.map_err(|e| e.to_string())?;
             let to = stage.join(e.file_name());
-            if e.file_type().map(|t| t.is_file()).unwrap_or(false) && !to.exists() {
+            let player = e.file_name().eq_ignore_ascii_case("mod.ini") || e.file_name().eq_ignore_ascii_case(SETTINGS);
+            if e.file_type().map_err(|e| e.to_string())?.is_file() && (player || !to.exists()) {
                 fs::copy(e.path(), &to).map_err(|err| format!("cannot keep {}: {err}", e.path().display()))?;
             }
         }
@@ -386,6 +407,19 @@ pub fn swap_in(mods: &Path, stage: &Path, version: &str) -> Result<String, Strin
     Ok(format!("Trinity Core {version} is installed. It loads at the next game start."))
 }
 
+pub fn repair(launcher: &Path, mods: &Path, folder: &str, version: &str, work: &Path) -> Result<String, String> {
+    let check = || find_installed(mods).is_some_and(|i| i.folder == folder && !i.has_dll && i.version.as_deref() == Some(version));
+    if !check() { return Err("That damaged copy is no longer there. Check Trinity Core again.".into()); }
+    let (a, b, c) = version_of(version).ok_or("Cannot tell which version to repair.")?;
+    if let Some(bundle) = bundled(launcher).filter(|b| b.version == version) {
+        let _g = crate::mods::write_lock();
+        return install_bundle(mods, &bundle);
+    }
+    let rel = release(&format!("tags/v{a}.{b}.{c}"))?;
+    if rel.version != version || !check() { return Err("The installed version changed. Check Trinity Core again.".into()); }
+    install_release(&rel, mods, work)
+}
+
 /// Downloads, checks and installs `rel`. `work` is a scratch folder on the same drive as `mods` (the swap is a rename).
 pub fn install_release(rel: &Release, mods: &Path, work: &Path) -> Result<String, String> {
     if UPDATING.swap(true, Ordering::SeqCst) {
@@ -398,9 +432,11 @@ pub fn install_release(rel: &Release, mods: &Path, work: &Path) -> Result<String
         }
     }
     let _clear = Clear;
-    if let Some(have) = find_installed(mods).and_then(|i| i.version).as_deref().and_then(version_of) {
-        if have >= version_of(&rel.version).unwrap_or_default() {
-            return Err(format!("Trinity Core {} is already installed.", rel.version));
+    let before = find_installed(mods);
+    if let Some(have) = before.as_ref().and_then(|i| i.version.as_deref()).and_then(version_of) {
+        let want = version_of(&rel.version).unwrap_or_default();
+        if have > want || (have == want && before.as_ref().is_some_and(|i| i.has_dll)) {
+            return Err(format!("The same or a newer Trinity Core is already installed (requested {}).", rel.version));
         }
     }
     let _ = fs::remove_dir_all(work);
@@ -422,6 +458,9 @@ pub fn install_release(rel: &Release, mods: &Path, work: &Path) -> Result<String
         let version = unpack(&zip_path, &stage)?;
         fs::create_dir_all(mods).map_err(|e| format!("cannot create {}: {e}", mods.display()))?;
         let _g = crate::mods::write_lock();
+        if version != rel.version || find_installed(mods) != before {
+            return Err("Trinity Core changed or the archive has the wrong version. Check again.".into());
+        }
         swap_in(mods, &stage, &version)
     })();
     let _ = fs::remove_dir_all(work);
@@ -550,6 +589,41 @@ mod tests {
         assert!(ensure_installed_waiting(&launcher, &mods).unwrap().is_none());
         assert!(!mods.join(FOLDER).exists());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn explicit_repair_keeps_switches_and_never_resurrects_a_deleted_folder() {
+        let root = tmp("repair");
+        let mods = root.join("mods");
+        bundle(&root, "0.3.0", b"repaired");
+        install(&mods, FOLDER, "0.3.0", b"old");
+        let dir = mods.join(FOLDER);
+        fs::remove_file(dir.join("exefs").join(DLL)).unwrap();
+        fs::write(dir.join("mod.ini"), "exefs = off").unwrap();
+        fs::write(dir.join(SETTINGS), "keep").unwrap();
+        assert!(ensure_installed_waiting(&root, &mods).unwrap().is_none());
+        assert!(!find_installed(&mods).unwrap().has_dll);
+        repair(&root, &mods, FOLDER, "0.3.0", &root.join("work")).unwrap();
+        let fixed = find_installed(&mods).unwrap();
+        assert!(fixed.has_dll && !fixed.enabled);
+        assert_eq!(fs::read_to_string(dir.join(SETTINGS)).unwrap(), "keep");
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(repair(&root, &mods, FOLDER, "0.3.0", &root.join("work")).is_err());
+        assert!(ensure_installed_waiting(&root, &mods).unwrap().is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_older_damaged_copy_is_updated_from_the_bundle() {
+        let root = tmp("older-damaged");
+        let mods = root.join("mods");
+        bundle(&root, "0.3.0", b"dll030");
+        install(&mods, FOLDER, "0.2.0", b"dll020");
+        let dll = mods.join(FOLDER).join("exefs").join(DLL);
+        fs::remove_file(&dll).unwrap();
+        assert!(ensure_installed_waiting(&root, &mods).unwrap().is_some());
+        assert_eq!(fs::read(&dll).unwrap(), b"dll030");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

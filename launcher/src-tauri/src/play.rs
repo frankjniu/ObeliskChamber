@@ -29,6 +29,9 @@ pub struct Status {
     pub state: String,
     pub code: Option<i32>,
     pub crashed: bool,
+    pub run: String,
+    pub mods_dir: Option<PathBuf>,
+    pub player_mods: bool,
     pub files: Vec<ReportFile>,
     pub message: String,
     /// "building": pipelines built so far and to build (0 / 0 until the build has counted them)
@@ -38,7 +41,7 @@ pub struct Status {
 
 impl Default for Status {
     fn default() -> Self {
-        Status { state: "idle".into(), code: None, crashed: false, files: vec![], message: String::new(), done: 0, total: 0 }
+        Status { state: "idle".into(), code: None, crashed: false, run: String::new(), mods_dir: None, player_mods: false, files: vec![], message: String::new(), done: 0, total: 0 }
     }
 }
 
@@ -237,7 +240,7 @@ fn on_path(name: &str) -> bool {
 /// The command that starts ObeliskChamber.exe in the run folder `dir` through `runner` (runner()), with what the game needs around it:
 /// the host environment (not an AppImage's), the runner's NAME=value words, STEAM_COMPAT_MOUNTS for Steam's container, umu-run's GAMEID,
 /// NXRT_LAUNCHER_DIR, and no console window. Play and the pipeline build (pipelines.rs) start it the same way.
-pub fn game_command(exe: &Path, dir: &Path, launcher_dir: &Path, runner: &[String]) -> Command {
+pub fn game_command(exe: &Path, dir: &Path, launcher_dir: &Path, runner: &[String]) -> (Command, String) {
     // leading NAME=value words are environment variables, as in a shell (there is none in between here)
     let n = runner.iter().take_while(|w| w.split_once('=').is_some_and(|(k, _)| !k.is_empty() && !k.contains('/'))).count();
     let (assign, words) = runner.split_at(n);
@@ -279,7 +282,11 @@ pub fn game_command(exe: &Path, dir: &Path, launcher_dir: &Path, runner: &[Strin
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no stray console
     }
-    cmd
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let time = SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let token = format!("{}-{time}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    cmd.env("NXRT_MOD_RUN", &token);
+    (cmd, token)
 }
 
 /// `launcher_dir`: the folder the package's upscalers/ is in (the AppImage's folder, not its mount).
@@ -290,7 +297,7 @@ pub fn set_auto_backup(on: bool) {
     AUTO_BACKUP.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-pub fn start(app: &AppHandle, exe: &Path, game_dir: &Path, launcher_dir: &Path, minimize: bool, runner_setting: &str) -> Result<(), String> {
+pub fn start(app: &AppHandle, exe: &Path, game_dir: &Path, launcher_dir: &Path, minimize: bool, runner_setting: &str, lease: crate::Lease) -> Result<(), String> {
     if busy(app) {
         return Err("The game is already running.".into());
     }
@@ -304,6 +311,7 @@ pub fn start(app: &AppHandle, exe: &Path, game_dir: &Path, launcher_dir: &Path, 
     let launcher_dir = launcher_dir.to_path_buf();
     set_status(app, Status { state: "running".into(), message: format!("Starting {GAME}..."), ..Default::default() });
     std::thread::spawn(move || {
+        let _lease = lease;
         // a copy of the saves first, when one is due (the first Play, a new launcher, Set up built the game again, a day passed): it
         // never stops the game from starting
         if AUTO_BACKUP.load(std::sync::atomic::Ordering::Relaxed) {
@@ -313,17 +321,19 @@ pub fn start(app: &AppHandle, exe: &Path, game_dir: &Path, launcher_dir: &Path, 
                 Err(e) => eprintln!("saves: no backup before play: {e}"),
             }
         }
-        let mut cmd = game_command(&exe, &dir, &launcher_dir, &runner);
+        let (mut cmd, run) = game_command(&exe, &dir, &launcher_dir, &runner);
+        let root = crate::mods::mods_root(&dir);
+        let (mods_dir, player_mods) = crate::mods::startup_mods(root);
         let started = SystemTime::now();
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
                 let what = if runner.is_empty() { String::new() } else { format!(" ({})", runner.join(" ")) };
-                set_status(&app2, Status { state: "exited".into(), crashed: true, message: format!("Could not start {GAME}: {e}{what}"), ..Default::default() });
+                set_status(&app2, Status { state: "exited".into(), crashed: true, mods_dir, player_mods, message: format!("Could not start {GAME}: {e}{what}"), ..Default::default() });
                 return;
             }
         };
-        set_status(&app2, Status { state: "running".into(), message: format!("{GAME} started (process {})", child.id()), ..Default::default() });
+        set_status(&app2, Status { state: "running".into(), run: run.clone(), mods_dir: mods_dir.clone(), player_mods, message: format!("{GAME} started (process {})", child.id()), ..Default::default() });
         if minimize {
             if let Some(w) = app2.get_webview_window("main") {
                 let _ = w.minimize();
@@ -333,8 +343,8 @@ pub fn start(app: &AppHandle, exe: &Path, game_dir: &Path, launcher_dir: &Path, 
             Ok(s) => (s.code(), None),
             Err(e) => (None, Some(e.to_string())),
         };
-        let (files, crashed, message) = how_it_ended(&dir, started, code, wait_err.as_deref());
-        set_status(&app2, Status { state: "exited".into(), code, crashed, files, message, ..Default::default() });
+        let (files, crashed, message) = how_it_ended(&dir, &run, started, code, wait_err.as_deref());
+        set_status(&app2, Status { state: "exited".into(), code, crashed, run, mods_dir, player_mods, files, message, ..Default::default() });
         if minimize {
             if let Some(w) = app2.get_webview_window("main") {
                 let _ = w.unminimize();
@@ -347,7 +357,7 @@ pub fn start(app: &AppHandle, exe: &Path, game_dir: &Path, launcher_dir: &Path, 
 
 /// How a run of ObeliskChamber.exe in `dir` that began at `started` ended: the report files, whether it crashed, and the message for the
 /// player (the cause the game wrote, the processor, a missing DLL, or the exit code). Play and `--play` (prepare.rs) both say it.
-pub(crate) fn how_it_ended(dir: &Path, started: SystemTime, code: Option<i32>, wait_err: Option<&str>) -> (Vec<ReportFile>, bool, String) {
+pub(crate) fn how_it_ended(dir: &Path, token: &str, started: SystemTime, code: Option<i32>, wait_err: Option<&str>) -> (Vec<ReportFile>, bool, String) {
     let files = report_files(&dir, started);
     let crash_file = files.iter().any(|f| f.fresh && f.name != "ObeliskChamber.log");
     let crashed = crash_file || code.map_or(true, |c| c != 0);
@@ -366,19 +376,23 @@ pub(crate) fn how_it_ended(dir: &Path, started: SystemTime, code: Option<i32>, w
         other_fatal = likely_cause(&report);
         // a crash inside a code mod's DLL (the report's "  in <module>+0x" line), by this run's code-mod results
         if other_fatal.is_none() {
-            let since = started.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0).saturating_sub(2);
-            if let Some((folder, dll)) = crate::mods::last_run(&dir).filter(|r| r.at >= since).and_then(|r| crate::mods::crashed_in(&report, &r)) {
+            if let Some((folder, dll)) = crate::mods::last_run(dir).and_then(|r| crate::mods::crashed_in(&report, &r, token)) {
                 other_fatal = Some(format!(
-                    "The game stopped inside the code mod {folder} ({dll}). Switch its exefs part off on the Mods page and play again; if the game then runs, the mod may not work with this version."
+                    "The game stopped inside the code mod {folder} ({dll}). Switch it off on the Mods page, run Set up if requested and try again."
                 ));
             }
+        }
+    }
+    if crashed && other_fatal.is_none() {
+        if let Some(a) = crate::mods::last_run(dir).filter(|r| !token.is_empty() && r.run == token).and_then(|r| r.active) {
+            other_fatal = Some(format!("The game stopped while starting {} ({}). This mod may be the cause. Switch it off and try again.", a.folder, a.dll));
         }
     }
     let message = match (wait_err, code) {
         (None, Some(73)) if crate::NATIVE => crate::native::SAVE_BUSY.into(),
         (Some(e), _) => format!("Lost track of {GAME}: {e}"),
+        _ if other_fatal.is_some() => other_fatal.unwrap_or_default(),
         (None, Some(0)) => format!("{GAME} exited normally."),
-        (None, Some(_)) if other_fatal.is_some() => other_fatal.unwrap_or_default(),
         (None, Some(4)) if cpu_fatal => match crate::cpu::build_variant() {
             // ObeliskChamber.exe was built for another processor (the folder moved, the processor changed): Set up builds the one for this
             Some(_) => format!("{GAME} stopped before the game started: it was built for a processor with features this one lacks (ObeliskChamber_fatal.txt says which). Run Set up again: it builds the version of the game for this processor."),
@@ -455,7 +469,7 @@ mod tests {
     #[test]
     fn exit_report_names_the_packaged_game() {
         let dir = std::env::temp_dir().join(format!("oc_exit_{}", std::process::id()));
-        let (_, _, message) = how_it_ended(&dir, SystemTime::now(), Some(124), None);
+        let (_, _, message) = how_it_ended(&dir, "", SystemTime::now(), Some(124), None);
         assert_eq!(message, format!("{GAME} exited with code 124 (0x0000007C)."));
     }
 

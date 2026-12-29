@@ -1,3 +1,4 @@
+import { actionError } from './rusttext.js';
 import { invoke } from '@tauri-apps/api/core';
 import {
   createIcons,
@@ -41,4 +42,4 @@ export function toast(message, kind = '') {
   setTimeout(() => el.remove(), kind === 'error' ? 7000 : 3500);
 }
 
-export const errText = (e) => (typeof e === 'string' ? e : e?.message ?? String(e));
+export const errText = (e) => actionError(typeof e === 'string' ? e : e?.message ?? String(e));

@@ -740,6 +740,7 @@ export async function render(el, ctx) {
       if (JSON.stringify(cfgNew) !== JSON.stringify(cfg)) await api('save_config', { config: cfgNew });
       setNintendoButtons(cfgNew.nintendo_buttons);
       toast(t('common.settingsSaved'), 'ok');
+      ctx.guard(null);
       ctx.go('settings');
     } catch (e) {
       toast(errText(e), 'error');

@@ -231,6 +231,7 @@ pub fn start(
     force: bool,
     play_after: Option<bool>,
     remember: Box<dyn FnOnce(&BuildStatus) + Send>,
+    lease: crate::Lease,
 ) -> Result<(), String> {
     if play::busy(app) {
         return Err("The game is already running.".into());
@@ -247,7 +248,7 @@ pub fn start(
         let stop_path = dir.join(format!("{STATUS_FILE}.stop"));
         let _ = std::fs::remove_file(&status_path);
         let _ = std::fs::remove_file(&stop_path);
-        let mut cmd = play::game_command(&exe, &dir, &launcher_dir, &runner);
+        let (mut cmd, _) = play::game_command(&exe, &dir, &launcher_dir, &runner);
         cmd.args(["--build-pipelines", "--status", STATUS_FILE, "--log", LOG_FILE]);
         cmd.env("NXRT_LOG", LOG_FILE); // ObeliskChamber.ini's [log] path would win over --log: the environment wins over it
         if force {
@@ -308,7 +309,7 @@ pub fn start(
         let message = outcome(&st, skipped, code);
         play::set_status(&app, Status { state: "idle".into(), message: message.clone(), ..Default::default() });
         if let Some(minimize) = play_after {
-            if let Err(e) = play::start(&app, &exe, &dir, &launcher_dir, minimize, &runner_setting) {
+            if let Err(e) = play::start(&app, &exe, &dir, &launcher_dir, minimize, &runner_setting, lease) {
                 play::set_status(&app, Status { state: "exited".into(), crashed: true, message: e, ..Default::default() });
             }
         }

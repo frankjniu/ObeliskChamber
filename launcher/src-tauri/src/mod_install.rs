@@ -96,6 +96,9 @@ impl Drop for ProgressScope {
 }
 
 struct Session {
+    destination: PathBuf,
+    root_dlc: Option<String>,
+    finished: HashMap<String, String>,
     /// Where the mods are read from: the staging folder of an archive, or the source folder itself.
     root: PathBuf,
     /// The staging folder to remove afterwards (archives only).
@@ -171,6 +174,8 @@ pub struct Pick {
 #[derive(Serialize, Debug)]
 pub struct Installed {
     pub names: Vec<String>,
+    pub failed: Option<String>,
+    pub finished: Vec<String>,
     /// Some of them replaced an installed folder, which is in mods-removed now.
     pub replaced: bool,
     /// One of them has exefs patches or hooks: Setup has to build the game again.
@@ -600,20 +605,35 @@ fn copy_all(from: &Path, to: &Path) -> Result<(), String> {
 /// The installed folder a mod installed into `dir` as `name` would replace: the one of that name, else the one with the same plain name
 /// (off or numbered: `03-Name` for `Name`), as the names suggested by the preview find it. A name typed with a number of its own is only
 /// that folder: `32-9 UI` does not replace `21-9 UI`.
-fn taken_by(dir: &Path, name: &str) -> Option<String> {
+fn taken_by(dir: &Path, name: &str, finished: &[PathBuf]) -> Option<String> {
     let same = installed_in(dir);
     let plain = name.trim_start_matches(['-', '_']).to_lowercase();
     same.iter()
         .find(|(_, n)| n == name)
         .or_else(|| same.iter().find(|(_, n)| n.to_lowercase() == name.to_lowercase()))
-        .or_else(|| same.iter().find(|(p, _)| p.to_lowercase() == plain))
+        // Another pick may just have installed 01-Foo alongside Foo. Only
+        // the fallback to a plain name skips it, never an exact target.
+        .or_else(|| same.iter().find(|(p, n)| p.to_lowercase() == plain && !finished.contains(&dir.join(n))))
         .map(|(_, n)| n.clone())
         .or_else(|| dir.join(name).exists().then(|| name.to_string()))
 }
 
+fn finished_paths(root: &Path, names: &HashMap<String, String>) -> Vec<PathBuf> {
+    names.values().map(|n| match n.split_once('/') {
+        Some((id, leaf)) => dlc_folder(root, id).join(leaf),
+        None => root.join(n),
+    }).collect()
+}
+
 /// For each pick, the installed folder it would replace under the name given (None: it is new, or the name is not one install takes).
 /// The page asks the player before it installs over one.
-pub fn install_replaces(mods_dir: &Path, picks: &[Pick]) -> Vec<Option<String>> {
+pub fn install_replaces(mods_dir: &Path, session: &str, picks: &[Pick]) -> Result<Vec<Option<String>>, String> {
+    let (dlc, done) = with_sessions(|m| m.get(session).filter(|s| s.destination == mods_dir).map(|s| (s.root_dlc.clone(), s.finished.clone())))
+        .ok_or("The preview changed. Choose the source again.")?;
+    Ok(replacements(mods_dir, dlc, &finished_paths(mods_dir, &done), picks))
+}
+
+fn replacements(mods_dir: &Path, root_dlc: Option<String>, finished: &[PathBuf], picks: &[Pick]) -> Vec<Option<String>> {
     picks
         .iter()
         .map(|p| {
@@ -621,9 +641,9 @@ pub fn install_replaces(mods_dir: &Path, picks: &[Pick]) -> Vec<Option<String>> 
             if name != p.name.trim() {
                 return None;
             }
-            match dlc_dir_of(&p.rel) {
-                Some(d) => taken_by(&dlc_folder(mods_dir, &d), &name),
-                None => taken_by(mods_dir, &name),
+            match dlc_dir_of(&p.rel).or_else(|| root_dlc.clone()) {
+                Some(d) => taken_by(&dlc_folder(mods_dir, &d), &name, finished),
+                None => taken_by(mods_dir, &name, finished),
             }
         })
         .collect()
@@ -674,7 +694,12 @@ fn inspect_with(mods_dir: &Path, source: &Path, remote: Option<Remote>) -> Resul
     let _p = ProgressScope;
     fs::create_dir_all(mods_dir).map_err(|e| format!("Could not create the mods folder: {e}"))?;
     clean_stale(mods_dir);
-    let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Mod".into());
+    let stem = (if source.is_dir() { source.file_name() } else { source.file_stem() }).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Mod".into());
+    let root_dlc = source.is_dir().then(|| dlc_dir_of(&stem)).flatten();
+    if source.is_dir() && stem.len() == 16 && stem.bytes().all(|b| b.is_ascii_hexdigit())
+        && root_dlc.is_none() && u64::from_str_radix(&stem, 16) != Ok(crate::setup::PROGRAM_ID) {
+        return Err("That folder is for a different game.".into());
+    }
     let (root, staging, clashes) = if source.is_dir() {
         let (cs, cm) = (source.canonicalize().map_err(|e| e.to_string())?, mods_dir.canonicalize().map_err(|e| e.to_string())?);
         if cs.starts_with(&cm) || cm.starts_with(&cs) {
@@ -715,7 +740,8 @@ fn inspect_with(mods_dir: &Path, source: &Path, remote: Option<Remote>) -> Resul
     let mut candidates = Vec::new();
     for (rel, dir, inside) in found {
         let plain = suggest(&dir, &rel, &stem);
-        let same = match dlc_dir_of(&rel) {
+        let dlc = dlc_dir_of(&rel).or_else(|| root_dlc.clone());
+        let same = match &dlc {
             // a DLC's mod goes in mods/<data id>/: the same plain name there (off or numbered too) is the same mod
             Some(d) => installed_in(&dlc_folder(mods_dir, &d)).into_iter().find(|(p, _)| *p == plain.to_ascii_lowercase()).map(|(_, n)| n),
             None => installed.iter().find(|(p, _)| *p == plain.to_ascii_lowercase()).map(|(_, n)| n.clone()),
@@ -727,8 +753,8 @@ fn inspect_with(mods_dir: &Path, source: &Path, remote: Option<Remote>) -> Resul
             exists: same.is_some(),
             has_romfs: ["romfs", "romfslite", "romfs_ext"].iter().any(|p| child_ci(&dir, p).is_some()),
             has_exefs: child_ci(&dir, "exefs").is_some(),
-            patches: p.patches,
-            dlls: p.dlls,
+            patches: if dlc.is_none() { p.patches } else { 0 },
+            dlls: if dlc.is_none() { p.dlls } else { 0 },
             files: p.files_n,
             bytes: p.bytes,
             rel,
@@ -760,7 +786,7 @@ fn inspect_with(mods_dir: &Path, source: &Path, remote: Option<Remote>) -> Resul
         candidates[i].exists = same.is_some();
         candidates[i].name = same.unwrap_or(plain);
     }
-    with_sessions(|s| s.insert(session.clone(), Session { root, staging, clashes, remote }));
+    with_sessions(|s| s.insert(session.clone(), Session { root_dlc, finished: HashMap::new(), destination: mods_dir.to_owned(), root, staging, clashes, remote }));
     Ok(Preview { session, source: source.to_string_lossy().into_owned(), candidates })
 }
 
@@ -982,8 +1008,10 @@ impl Plan {
         self.bytes += len;
         match part {
             Part::Exefs => match to.extension().map(|x| x.to_string_lossy().to_ascii_lowercase()).as_deref() {
-                Some("ips" | "ips32" | "pchtxt" | "sites") => self.patches += 1,
-                Some("dll") => self.dlls += 1,
+                Some("ips" | "ips32" | "pchtxt") => self.patches += 1,
+                Some("sites") if to.components().count() == 2 => self.patches += 1,
+                Some(x) if crate::mods::is_code_ext(x) && to.components().count() == 2 => self.dlls += 1,
+                None if to.components().count() == 2 && crate::mods::whole_module(&to) => self.patches += 1,
                 _ => {}
             },
             Part::Romfs => {}
@@ -1036,7 +1064,7 @@ type Meta = (serde_json::Value, serde_json::Value, Option<PathBuf>);
 /// Copies one mod in, as planned (see plan), plus what the Browse tab knows (meta), into a new folder first; then a mod already there of
 /// that name is swapped out (its mod.ini kept) and goes to `removed`, and the new one takes its place. Whatever fails before the swap
 /// leaves mods/ as it was. Returns a note when the old one could not be moved to `removed`.
-fn install_one(mods_dir: &Path, plan: &Plan, name: &str, meta: Option<&Meta>, removed: &Path) -> Result<Option<String>, String> {
+fn install_one(mods_dir: &Path, plan: &Plan, name: &str, expected: &Option<String>, finished: &[PathBuf], meta: Option<&Meta>, removed: &Path) -> Result<Option<String>, String> {
     let target = mods_dir.join(name);
     let mut note = None;
     let tmp = mods_dir.join(format!("{STAGE_PREFIX}new-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -1061,15 +1089,16 @@ fn install_one(mods_dir: &Path, plan: &Plan, name: &str, meta: Option<&Meta>, re
                 }
             }
         }
-        if target.exists() {
-            if target.join("mod.ini").is_file() {
-                // the player's romfs / exefs switches stay; the new version's own lines (patch_rules) replace the old ones when it
-                // ships a mod.ini (the player's patch_rules stays when it has none), else the old file is kept whole
-                match fs::read(tmp.join("mod.ini")) {
-                    Ok(new) => fs::write(tmp.join("mod.ini"), crate::mods::merged_mod_ini(&new, &target)),
-                    Err(_) => fs::copy(target.join("mod.ini"), tmp.join("mod.ini")).map(|_| ()),
-                }
-                .map_err(|e| format!("Could not keep mod.ini: {e}"))?;
+        if &taken_by(mods_dir, name, finished) != expected || (expected.is_some() && !is_mod(&target, "", &Clashes::new())) {
+            return Err(format!("{name} changed during the install. Check the folder and try again."));
+        }
+        if expected.is_some() {
+            if let Some(old) = crate::mods::read_ini(&target)? {
+                let kept = match crate::mods::read_ini(&tmp)? {
+                    Some(new) => crate::mods::merged_mod_ini(&new, &old),
+                    None => old,
+                };
+                fs::write(tmp.join("mod.ini"), kept).map_err(|e| format!("Could not keep mod.ini: {e}"))?;
             }
             let old = mods_dir.join(format!("{STAGE_PREFIX}old-{}-{}-{name}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
             fs::rename(&target, &old).map_err(|e| format!("Could not replace {name} (is a file of it open?): {e}"))?;
@@ -1093,10 +1122,15 @@ fn install_one(mods_dir: &Path, plan: &Plan, name: &str, meta: Option<&Meta>, re
 
 /// Installs the picked mods of a session under the names given, then ends the session. A mod that would take the place of an installed
 /// folder is refused unless its pick says `replace`; it then keeps that folder's name (its place in the order and its on / off).
-pub fn install(mods_dir: &Path, session: &str, picks: &[Pick]) -> Result<Installed, String> {
+#[cfg(test)]
+fn install(mods_dir: &Path, session: &str, picks: &[Pick]) -> Result<Installed, String> {
+    install_approved(mods_dir, session, picks, &install_replaces(mods_dir, session, picks)?)
+}
+
+pub fn install_approved(mods_dir: &Path, session: &str, picks: &[Pick], approved: &[Option<String>]) -> Result<Installed, String> {
     let _g = crate::mods::write_lock();
-    let (root, meta, clashes) = with_sessions(|m| {
-        m.get(session).map(|s| {
+    let (root, meta, clashes, root_dlc, mut finished) = with_sessions(|m| {
+        m.get(session).filter(|s| s.destination == mods_dir).map(|s| {
             let meta = s.remote.as_ref().map(|r| {
                 let mut j = serde_json::json!({ "name": r.name });
                 if let Some(v) = &r.version { j["version"] = v.clone().into(); }
@@ -1104,30 +1138,42 @@ pub fn install(mods_dir: &Path, session: &str, picks: &[Pick]) -> Result<Install
                 if let Some(v) = &r.description { j["description"] = v.clone().into(); }
                 (j, r.source.clone(), r.thumb.clone())
             });
-            (s.root.clone(), meta, s.clashes.clone())
+            (s.root.clone(), meta, s.clashes.clone(), s.root_dlc.clone(), s.finished.clone())
         })
     })
-    .ok_or("That install was cancelled or has finished: look into the source again.")?;
+    .ok_or("The destination changed or this preview expired. Choose the source again.")?;
+    let mut installed = finished_paths(mods_dir, &finished);
     let mut names = Vec::new();
     let mut replaced = false;
     let mut seen = std::collections::HashSet::new();
-    for p in picks {
+    let mut selected = std::collections::HashSet::new();
+    for (index, p) in picks.iter().enumerate() {
         let mut name = clean_name(&p.name);
         if name != p.name.trim() {
             return Err(format!("\"{}\" cannot be a folder name: try \"{name}\".", p.name));
         }
-        let dlc = dlc_dir_of(&p.rel);
+        let dlc = dlc_dir_of(&p.rel).or_else(|| root_dlc.clone());
         let dir = dlc.as_ref().map_or_else(|| mods_dir.to_path_buf(), |d| dlc_folder(mods_dir, d));
-        let old = taken_by(&dir, &name);
+        let old = taken_by(&dir, &name, &installed);
+        if approved.get(index) != Some(&old) {
+            return Err(format!("{name} changed after the preview. Check the folder and try again."));
+        }
         if let Some(old) = &old {
+            if !is_mod(&dir.join(old), "", &Clashes::new()) {
+                return Err(format!("{old} is not a single mod. Choose another folder name."));
+            }
             if !p.replace {
                 return Err(format!("{old} is already installed: give the new mod another folder name, or confirm that it replaces {old}."));
             }
             name = old.clone();
         }
         replaced |= old.is_some();
-        if !seen.insert((dlc.clone(), name.to_ascii_lowercase())) {
+        if !seen.insert((dlc.clone(), fold(&name))) {
             return Err(format!("Two mods would both be named {name}."));
+        }
+        let destination = dlc.as_ref().map_or_else(|| name.clone(), |d| format!("{d}/{name}"));
+        if finished.contains_key(&p.rel) || finished.values().any(|n| fold(n) == fold(&destination)) || !selected.insert(&p.rel) {
+            return Err(format!("{name} was already picked or installed. Check the remaining choices."));
         }
         let rel = if p.rel.is_empty() { PathBuf::new() } else { safe_rel(&p.rel).ok_or("That mod is not in the source.")? };
         let key = fold(&rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"));
@@ -1154,24 +1200,32 @@ pub fn install(mods_dir: &Path, session: &str, picks: &[Pick]) -> Result<Install
         plans.push(p);
     }
     set_progress("install", 0, total);
-    for ((name, _, _, inner, dlc), p) in names.iter().zip(&plans) {
-        // Set up has to build the game again for exefs patches (not for a patch-like file elsewhere in the mod)
+    let mut failed = None;
+    for (index, ((name, _, _, inner, dlc), p)) in names.iter().zip(&plans).enumerate() {
         needs_setup |= p.patches > 0 && dlc.is_none();
-        // a DLC's mod: in mods/<data id>/ (the game lays it over that DLC's files; a DLC mod's exefs/ is not used)
-        let dir = match dlc {
-            Some(d) => {
-                let dir = dlc_folder(mods_dir, d);
-                fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-                dir
+        let dir = dlc.as_ref().map_or_else(|| mods_dir.to_path_buf(), |d| dlc_folder(mods_dir, d));
+        let dest = dlc.as_ref().map_or_else(|| name.clone(), |d| format!("{d}/{name}"));
+        let result = fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display())).and_then(|_| {
+            install_one(&dir, p, name, &approved[index], &installed, if *inner { None } else { meta.as_ref() }, &removed)
+        });
+        match result {
+            Ok(note) => notes.extend(note),
+            Err(e) if done.is_empty() => return Err(format!("{dest}: {e}")),
+            Err(e) => {
+                failed = Some(format!("{dest}: {e}"));
+                break;
             }
-            None => mods_dir.to_path_buf(),
-        };
-        let note = install_one(&dir, p, name, if *inner { None } else { meta.as_ref() }, &removed).map_err(|e| if done.is_empty() { e } else { format!("{e} ({} installed before it)", done.len()) })?;
-        notes.extend(note);
-        done.push(name.clone());
+        }
+        let rel = picks[index].rel.clone();
+        installed.push(dir.join(name));
+        finished.insert(rel.clone(), dest.clone());
+        with_sessions(|m| {
+            if let Some(s) = m.get_mut(session) { s.finished.insert(rel, dest.clone()); }
+        });
+        done.push(dest);
     }
-    cancel_locked(session);
-    Ok(Installed { names: done, replaced, needs_setup, note: (!notes.is_empty()).then(|| notes.join(" ")) })
+    if failed.is_none() { cancel_locked(session); }
+    Ok(Installed { names: done, failed, finished: finished.into_keys().collect(), replaced, needs_setup, note: (!notes.is_empty()).then(|| notes.join(" ")) })
 }
 
 #[cfg(test)]
@@ -1294,14 +1348,14 @@ mod tests {
         let go = |name: &str, replace| install(&mods, &inspect(&mods, &src).unwrap().session, &pick(name, replace));
         // a name typed over the suggested one that is another mod's: refused, and nothing changed
         for (typed, folder) in [("Other", "03-Other"), ("other", "03-Other"), ("03-Other", "03-Other"), ("Off", "_Off"), ("exact", "Exact")] {
-            assert_eq!(install_replaces(&mods, &pick(typed, false)), vec![Some(folder.to_string())], "{typed}");
+            assert_eq!(replacements(&mods, None, &[], &pick(typed, false)), vec![Some(folder.to_string())], "{typed}");
             let e = go(typed, false).unwrap_err();
             assert!(e.contains(folder), "{e}");
         }
         assert_eq!(names_in(&mods).iter().filter(|n| !n.starts_with('.')).count(), 3);
         assert!(mods.join("03-Other/romfs/sub/old.bin").is_file());
         // a number of its own makes it another mod
-        assert_eq!(install_replaces(&mods, &[pick("New", false), pick("a/b", false), pick("32-Other", false)].concat()), vec![None, None, None]);
+        assert_eq!(replacements(&mods, None, &[], &[pick("New", false), pick("a/b", false), pick("32-Other", false)].concat()), vec![None, None, None]);
         assert!(!go("New", false).unwrap().replaced);
         // confirmed: it takes the folder's place in the order, and the old one is in mods-removed, twice when done twice
         for n in 1..=2 {
@@ -1360,6 +1414,83 @@ mod tests {
     }
 
     #[test]
+    fn checking_a_typed_name_does_not_reserve_the_game_folder() {
+        let g = tmp("name-check");
+        let mods = g.join("mods");
+        fs::create_dir_all(g.join("src/romfs")).unwrap();
+        let pv = inspect(&mods, &g.join("src")).unwrap();
+        let picks = pick_all(&pv);
+        let lease = crate::reserve(&g).unwrap();
+        assert_eq!(install_replaces(&mods, &pv.session, &picks).unwrap(), vec![None]);
+        assert!(install_replaces(&g.join("other"), &pv.session, &picks).is_err());
+        drop(lease);
+        cancel(&pv.session);
+        fs::remove_dir_all(g).unwrap();
+    }
+
+    #[test]
+    fn numbered_and_plain_siblings_in_one_pack_stay_separate() {
+        let g = tmp("siblings");
+        for (i, pair) in [["01-Foo", "Foo"], ["Foo", "_Foo"], ["21-9 UI", "32-9 UI"]].iter().enumerate() {
+            let mods = g.join(i.to_string()).join("mods");
+            let src = g.join(i.to_string()).join("src");
+            for folder in pair { fs::create_dir_all(src.join(folder).join("romfs")).unwrap(); }
+            let pv = inspect(&mods, &src).unwrap();
+            let picks: Vec<_> = pair.iter().map(|n| Pick { rel: n.to_string(), name: n.to_string(), replace: false }).collect();
+            let result = install(&mods, &pv.session, &picks).unwrap();
+            assert!(result.failed.is_none() && !result.replaced);
+            for folder in pair { assert!(mods.join(folder).join("romfs").is_dir()); }
+        }
+        fs::remove_dir_all(g).unwrap();
+    }
+
+    #[test]
+    fn a_retry_never_installs_a_completed_pick_again() {
+        let g = tmp("partial");
+        let mods = g.join("mods");
+        let src = g.join("src");
+        for folder in ["A", "B"] { fs::create_dir_all(src.join(folder).join("romfs")).unwrap(); }
+        fs::create_dir_all(mods.join("B/romfs")).unwrap();
+        fs::create_dir(mods.join("B/mod.ini")).unwrap();
+        let pv = inspect(&mods, &src).unwrap();
+        let picks = pick_all(&pv);
+        let first = install(&mods, &pv.session, &picks).unwrap();
+        assert_eq!(first.names, ["A"]);
+        assert!(first.failed.unwrap().contains("B"));
+        fs::write(mods.join("A/mine"), "mine").unwrap();
+        fs::remove_dir(mods.join("B/mod.ini")).unwrap();
+        assert!(install(&mods, &pv.session, &picks).is_err());
+        assert_eq!(install(&mods, &pv.session, &picks[1..]).unwrap().names, ["B"]);
+        assert!(mods.join("A/mine").exists());
+        fs::remove_dir_all(g).unwrap();
+    }
+
+    #[test]
+    fn preserve_names_containers_and_confirmations_before_copy() {
+        let g = tmp("collisions");
+        let mods = g.join("mods");
+        let src = g.join("src");
+        for folder in ["A", "Blue.v2"] { fs::create_dir_all(src.join(folder).join("romfs")).unwrap(); }
+        let single = inspect(&mods, &src.join("Blue.v2")).unwrap();
+        assert_eq!(single.candidates[0].name, "Blue.v2");
+        cancel(&single.session);
+        let pv = inspect(&mods, &src).unwrap();
+        let mut picks = pick_all(&pv);
+        picks[0].name = "Éclair".into();
+        picks[1].name = "éclair".into();
+        assert!(install(&mods, &pv.session, &picks).is_err());
+        assert!(!mods.join("Éclair").exists());
+        picks[1].name = "Pack".into();
+        let old = install_replaces(&mods, &pv.session, &picks).unwrap();
+        for folder in ["A", "B"] { fs::create_dir_all(mods.join("Pack").join(folder).join("romfs")).unwrap(); }
+        assert!(install_approved(&mods, &pv.session, &picks, &old).is_err());
+        assert!(install(&mods, &pv.session, &picks).is_err());
+        assert!(mods.join("Pack/B/romfs").exists() && !mods.join("Éclair").exists());
+        cancel(&pv.session);
+        fs::remove_dir_all(g).unwrap();
+    }
+
+    #[test]
     fn a_dlc_mod_installs_under_its_data_id_folder() {
         let g = tmp("dlc");
         let mods = g.join("mods");
@@ -1375,6 +1506,10 @@ mod tests {
         let r = install(&mods, &pv.session, &[Pick { rel: pv.candidates[0].rel.clone(), name: "Outfit".into(), replace: true }]).unwrap();
         assert!(!r.needs_setup);
         assert!(mods.join(dlc.to_ascii_uppercase()).join("Outfit/romfs/Data/a.bin").is_file());
+        assert!(inspect(&mods, &src.join(other)).is_err());
+        let direct = inspect(&mods, &src.join(&dlc)).unwrap();
+        let again = install(&mods, &direct.session, &pick_all(&direct)).unwrap();
+        assert_eq!(again.names, [format!("{}/Outfit", dlc.to_ascii_uppercase())]);
         assert!(!mods.join("Outfit").exists(), "not at the top of mods/");
         // installing it again finds it there, also when switched off by name
         let pv = inspect(&mods, &src).unwrap();
@@ -1474,6 +1609,18 @@ mod tests {
         } else {
             zip_of(path, files);
         }
+    }
+
+    #[test]
+    fn preview_cannot_follow_a_version_change() {
+        let d = tmp("pin");
+        let src = d.join("Blue");
+        fs::create_dir_all(src.join("romfs")).unwrap();
+        fs::write(src.join("romfs/file"), "data").unwrap();
+        let pv = inspect(&d.join("mods"), &src).unwrap();
+        assert!(install(&d.join("mods-131072"), &pv.session, &pick_all(&pv)).is_err());
+        cancel(&pv.session);
+        fs::remove_dir_all(d).unwrap();
     }
 
     fn pick_all(pv: &Preview) -> Vec<Pick> {
@@ -1706,7 +1853,18 @@ mod tests {
         fs::write(src.join("exefs/sub/hook.dll"), "x").unwrap();
         let pv = inspect(&mods, &src).unwrap();
         let c = &pv.candidates[0];
-        assert_eq!((c.files, c.patches, c.dlls), (5, 1, 1));
+        assert_eq!((c.files, c.patches, c.dlls), (5, 1, 0), "a DLL in a subfolder is copied but never loaded");
+        cancel(&pv.session);
+        fs::write(src.join("exefs/hook.dll"), "x").unwrap();
+        fs::write(src.join("exefs/sub/ignored.sites"), "x").unwrap();
+        fs::write(src.join("exefs/main"), "x").unwrap();
+        let pv = inspect(&mods, &src).unwrap();
+        let c = &pv.candidates[0];
+        assert_eq!((c.files, c.patches, c.dlls), (8, 2, 1));
+        cancel(&pv.session);
+        fs::write(src.join("exefs/hook.so"), "x").unwrap();
+        let pv = inspect(&mods, &src).unwrap();
+        assert_eq!(pv.candidates[0].dlls, if crate::NATIVE { 2 } else { 1 }, "native Linux loads .so files");
         cancel(&pv.session);
         assert!(install_folder(&mods, &src, "B").unwrap().needs_setup);
         let _ = fs::remove_dir_all(&g);

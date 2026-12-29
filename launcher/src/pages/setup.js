@@ -67,6 +67,7 @@ function toolsHtml(tools) {
 
 
 function stepsHtml(s) {
+  const left = [...new Set((s.mod_results || []).filter(r => r.status !== 'applied').map(r => r.mod))];
   const p = s.progress;
   const running = p.state === 'running';
   const pct = p.total ? Math.floor((100 * p.done) / p.total) : 0;
@@ -81,7 +82,7 @@ function stepsHtml(s) {
           <p class="faint">${esc((p.total ? t('setup.progressDone', { done: p.done, total: p.total }) : '') + t('setup.pauseHint'))}</p>` : ''}
         ${(p.warnings || []).map((w) => `<div class="banner warn">${icon('triangle-alert')}<div>${esc(warnText(w))}</div></div>`).join('')}
         ${p.state === 'error' ? `<div class="banner danger">${icon('circle-x')}<div style="white-space: pre-wrap">${esc(progressMsg(p.message))}</div></div>` : ''}
-        ${p.state === 'cancelled' || p.state === 'done' ? `<p class="dim">${esc(progressMsg(p.message))}</p>` : ''}
+        ${p.state === 'done' && left.length ? `<div class="banner warn">${esc(t('mods.finishedLeft', { list: left.join(', ') }))}</div>` : p.state === 'cancelled' || p.state === 'done' ? `<p class="dim">${esc(progressMsg(p.message))}</p>` : ''}
         ${!running && !s.complete && p.state !== 'error' ? `<p class="faint">${esc(t('setup.firstRunHint', { jobs: s.jobs }))}</p>` : ''}
         <div class="row">
           ${running
@@ -108,6 +109,7 @@ export async function render(el, ctx) {
   let status = null;
   let log = [];
   let nupBusy = false;
+  ctx.guard(() => !nupBusy);
   let backup = '', importError = '';
   let nupProgress = null;
   const refresh = async () => {
@@ -214,6 +216,7 @@ export async function render(el, ctx) {
           <div class="logbox" id="log"></div>
         </div>
       </div>`;
+    if (nupBusy) el.querySelectorAll('button, input, select').forEach((control) => { control.disabled = true; });
     refreshIcons();
     drawLog();
     const input = el.querySelector('#path');

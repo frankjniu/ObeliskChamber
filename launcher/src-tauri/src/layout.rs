@@ -135,6 +135,26 @@ mod tests {
     }
 
     #[test]
+    fn hand_update_keeps_each_marked_folder_with_its_version() {
+        let d = tmp("transfer");
+        for name in ["save", "mods", "save-backups", "MySaves"] {
+            for (plain, old) in [(true, false), (false, true), (true, true)] {
+                let base = d.join(format!("{plain}-{old}")).join(name);
+                let other = with_suffix(&base, "-131072");
+                if plain { put(&base.join("item"), "new"); }
+                if old { put(&other.join("item"), "old"); }
+                put(&marker(&base).unwrap(), "flipped");
+                assert_eq!(flip(&base).unwrap(), None);
+                assert_eq!(base.exists(), plain);
+                assert_eq!(other.exists(), old);
+                if plain { assert_eq!(read(base.join("item")), "new"); }
+                if old { assert_eq!(read(other.join("item")), "old"); }
+            }
+        }
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn old_layout_with_both_versions() {
         let d = tmp("both");
         put(&d.join("save/account/a.meta"), "131072");
@@ -168,6 +188,11 @@ mod tests {
         assert_eq!(flip(&d.join("save-backups")).unwrap(), None);
         assert!(is_flipped(&d.join("save-backups")));
         assert!(!d.join("save-backups").exists() && !d.join("save-backups-131072").exists());
+        // Opening an empty install before copying a lone 1.2.0 folder gives that folder its marker.
+        put(&d.join("save-backups/latest/save/data"), "1.2.0");
+        assert_eq!(flip(&d.join("save-backups")).unwrap(), None);
+        assert_eq!(read(d.join("save-backups/latest/save/data")), "1.2.0");
+        assert!(!d.join("save-backups-131072").exists());
         // the save folder in a parent that does not exist yet
         assert_eq!(flip(&d.join("x/save")).unwrap(), None);
         assert!(is_flipped(&d.join("x/save")));

@@ -102,7 +102,6 @@ function drawKeys() {
 /** Esc, Backspace or B: a panel screen goes back to the title. */
 async function back() {
   if (current === TITLE) return;
-  if (leaveGuard && !(await leaveGuard())) return;
   go(TITLE);
 }
 
@@ -122,6 +121,7 @@ function redrawForLang() {
 }
 
 async function go(page, opts = {}) {
+  if (leaveGuard && !(await leaveGuard())) return;
   current = page;
   statusHandler = null;
   setupHandler = null;
