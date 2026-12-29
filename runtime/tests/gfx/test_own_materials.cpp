@@ -2959,6 +2959,32 @@ NXTEST(hidden_ground_without_memory) {
     view->high = 8;
     view->weight = 0.75f;
     view->mask = true;
+    // Refusing a required pipeline for memory is temporary. A permanent driver refusal still retires this battle.
+    for (VkResult failure : {VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_UNKNOWN}) {
+        static VkResult result;
+        struct Pipelines {
+            Pipelines() { own::pipeline_result_for_test = [](const char* name) { return std::string_view(name).starts_with("the world") ? result : VK_SUCCESS; }; }
+            ~Pipelines() { own::pipeline_result_for_test = nullptr; }
+        } const pipelines;
+        result = VK_SUCCESS;
+        view->battle = std::make_shared<own::SightBattle>();
+        none = "-";
+        Rig r;
+        REQUIRE(r.make());
+        r.put(1, {{0, 0, 0, 255}});
+        r.put(2, {{255, 255, 255, 255}}, false);
+        std::vector<uint8_t> px;
+        result = failure;
+        CHECK(!r.draw(s, &px, 1));
+        CHECK(r.own.refused());
+        CHECK(view->battle->refused.load() == (failure == VK_ERROR_UNKNOWN));
+        result = VK_SUCCESS;
+        if (failure == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+            int waited = 0;
+            while (waited < 2 * int{own::kPipelineRetry} && !r.draw(s, &px, 1)) ++waited;
+            CHECK(waited <= int{own::kPipelineRetry} && r.own.stats().hidden_ground);
+        }
+    }
     for (const bool shown : {false, true}) {
         for (const char* name : {"own scene colour", "own instances", "own materials", "own normals and material", "own picture"}) {
             const std::string what = name + std::string(shown ? ", shown before" : "");

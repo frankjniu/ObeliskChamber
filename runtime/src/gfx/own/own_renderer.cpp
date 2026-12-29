@@ -440,7 +440,7 @@ bool Renderer::refused(const Open& open) {
     refused_ = true;
     no_memory_ = open.c.no_memory;
     by_driver_ = open.c.refused == kByDriver;
-    if (const auto& sight = open.now.scene.world->sight; sight && open.c.refused) keep_covered_scene(*sight);
+    if (const auto& sight = open.now.scene.world->sight; sight && by_driver_) keep_covered_scene(*sight);
     return true;
 }
 
