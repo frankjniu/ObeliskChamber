@@ -38,6 +38,8 @@ class SetUp:
         self.game, self.mods, self.other, self.refuse, self.fail, self.links = game, {}, False, None, None, 0
         self.ran, self.said, self.exefs, self.gone, self.held = [], None, os.path.join(game, 'dump'), False, False
         os.makedirs(self.exefs)
+        self.checked = {}
+        self.replacement = None
         self.sites = []
         self.options(options)
         for n in ('verify', 'pick_variant', 'tool_stamp', 'collect_exefs_patches', 'collect_module_patches', 'collect_mod_sites', 'apply_mod_patches',
@@ -64,13 +66,14 @@ class SetUp:
             s['mod_sites'] = sites
         return dict(s, exefs_patches=patches) if patches else s
 
-    def collect_exefs_patches(self, game, bid, notes=None, rules=None):
+    def collect_exefs_patches(self, game, bid, notes=None, rules=None, inputs=None):
         return [(n, n + '.ips', [(0, v.encode())]) for n, v in sorted(self.mods.items())], {}, []
 
-    def collect_module_patches(self, game, exefs, notes=None):
+    def collect_module_patches(self, game, exefs, notes=None, inputs=None):
         return {}
 
-    def collect_mod_sites(self, game, bid, code=None, left_out=None):
+    def collect_mod_sites(self, game, bid, code=None, left_out=None, inputs=None):
+        inputs.site_files.update(f.site_mod(w) for w, _, _ in self.sites)
         return self.sites
 
     def layered_exefs(self, game):
@@ -82,7 +85,10 @@ class SetUp:
         with open(os.path.join(out, 'main'), 'w', encoding='utf-8') as o:
             o.write('game')
 
-    def apply_mod_patches(self, exefs, plain, build, *rest):
+    def apply_mod_patches(self, exefs, plain, build, *rest, replaced, checked_writes):
+        checked_writes.update(self.checked)
+        if self.replacement and self.mods:
+            replaced.add(('a', self.replacement))
         self.write_exefs(exefs, plain)
         with open(os.path.join(plain, 'main'), 'a', encoding='utf-8') as o:
             o.write(repr(sorted(self.mods.items())) if self.mods else '')
@@ -91,7 +97,8 @@ class SetUp:
             o.write('0 4\n')
         return sorted(self.mods), {}, {'main': ranges if self.mods else None, 'sdk': ranges if self.other else None}
 
-    def write_sites(self, main, sites, build):
+    def write_sites(self, main, sites, build, omitted=()):
+        self.omitted = set(omitted)
         path = os.path.join(build, 'main.sites')
         with open(path, 'w', encoding='utf-8') as o:
             for _, kind, pc in sites:
@@ -112,16 +119,18 @@ class SetUp:
         with open(os.path.join(exefs, 'main'), encoding='utf-8') as i:
             return i.read()
 
-    def lift(self, runner, exefs, gen, jobs, sites, *rest, kept=(), facts=None, facts_key=None):
+    def lift(self, runner, exefs, gen, jobs, sites, *rest, kept=(), facts=None, keys=None, hooks=None):
         self.ran.append('lift ' + self.text(exefs))
         if facts:
             with open(facts, 'w', encoding='utf-8') as o:
-                o.write(facts_key)
-            f.write_json(facts + '.json', {'lift': facts_key, 'sha256': f.sha256(facts)})
+                o.write(keys['main'])
+            f.write_json(facts + '.json', {'lift': keys['main'], 'sha256': f.sha256(facts)})
 
     def lift_swap(self, runner, exefs, out, facts, *rest):
         self.ran.append('delta ' + self.text(exefs))
         assert os.path.isfile(facts)
+        if getattr(self, 'warning', None):
+            rest[-1].collect(self.warning)
         return self.refuse
 
     def compile_all(self, runner, gen, cache, jobs, env, variant, kept=None):
@@ -195,10 +204,10 @@ class SetUp:
 def renderer_flows(game):
     # A relink with all modules cached gets its record from units.json without lifting main.
     s = SetUp(game, {})
-    s.sites = [('extra', 'inline', 0x100)]
+    s.sites = [('extra', 'inline', 0x100), ('Hooks/exefs/h.sites:2', 'midhook', 0x120)]
     cache, _ = f.build_paths(game, BID)
     os.makedirs(cache)
-    f.write_json(os.path.join(cache, 'units.json'), {'modules': {'main': {'renderer': 'verified'}}})
+    f.write_json(os.path.join(cache, 'units.json'), {'modules': {'main': {'renderer': 'verified', 'hooks': [[0x120, 0x100]]}}})
     kept = {name: [name + '.o'] for name, *_ in f.MODULES}
     with patch.object(f, 'modules_to_keep', return_value=kept), patch.object(f, 'renderer_unit') as unit:
         assert s.run() == (['link'], None)
@@ -206,6 +215,9 @@ def renderer_flows(game):
     path = os.path.join(game, 'build', 'done.json')
     done = f.read_json(path)
     assert done.get('renderer') == 'verified' and s.current()[0]
+    rows = f.read_json(Path(game) / 'build/mod_results.json')['results']
+    hooks, = [r for r in rows if r['mod'] == 'Hooks']
+    assert 'because another mod changes' in hooks['notes'][0]
     s.sites.clear()
     assert s.current()[0]  # unused extra sites are safe after verification
     # A verified renderer does not make a previously blocked patch current.
@@ -224,6 +236,80 @@ def renderer_flows(game):
             assert f.read_json(path)['renderer'] == outcome and s.current()[0]
             s.sites.clear()
         assert unit.call_count == 2
+
+
+def changed_functions(game):
+    s = SetUp(game, {'mod_swap': False})
+    s.mods = {'a': '1', 'b': '2', 'other': '3'}
+    s.checked = {'a': 0x150, 'b': 0x243}
+    cache, _ = f.build_paths(game, BID)
+    os.makedirs(cache)
+    kept = {name: [name + '.o'] for name, *_ in f.MODULES}
+    for cached, result in [(False, 'function changed'), (True, 'function changed'), (True, 'verified')]:
+        f.write_json(os.path.join(cache, 'units.json'), {'modules': {'main': {'renderer': result}}})
+        with patch.object(f, 'modules_to_keep', return_value=kept if cached else {}), \
+                patch.object(f, 'renderer_unit', return_value=result) as verify, patch.object(f, 'progress') as log:
+            s.run()
+            assert not s.omitted and verify.called != cached
+            record = Path(game, 'exefs', f.EXEFS_RECORD).read_text('utf8')
+            for name, offset in s.checked.items():
+                note = f'{name}: applied. It changes code that Tessera checks at main+{offset:#x}'
+                assert (note in record) == (result == 'function changed')
+                assert any(note in str(call) for call in log.call_args_list) == (result == 'function changed')
+            assert 'other: applied.' not in record
+
+
+def replacement_flow(game, variant, cached):
+    s = SetUp(game, {'mod_swap': True})
+    checker = f.renderer_checker()
+    pc = checker.required(checker.BUILDS[BID])[0][1]
+    s.replacement = pc
+    path = os.path.join(game, 'build', 'done.json')
+    with patch.object(f, 'pick_variant', return_value=(variant, '')), patch.object(f, 'renderer_unit', return_value='verified') as verify:
+        if cached:
+            s.run()
+        s.mods = {'a': '1'}
+        with patch.object(f, 'swap_exe_current', side_effect=AssertionError('must bypass swap base')):
+            if not cached:
+                s.run(1)
+                assert 'verification succeeded' in s.said[1] and 'link' not in s.ran
+            verify.return_value = 'missing hook'
+            assert s.run() == (["lift game[('a', '1')]", 'link'], None)
+        assert s.omitted == {pc} and f.read_json(path)['renderer'] == 'missing hook'
+        assert f.check(game, variant)[0]
+        record = Path(game, 'exefs', f.EXEFS_RECORD).read_text('utf8')
+        assert '\napplied\ta\t' in record and 'Tessera' in record and 'main+0x' in record
+        s.mods.clear()
+        assert not f.check(game, variant)[0]
+        verify.return_value = 'verified'
+        s.run()
+        assert not s.omitted and f.read_json(path)['renderer'] == 'verified' and f.check(game, variant)[0]
+
+
+def hook_warning(game):
+    s = SetUp(game, {'mod_swap': True})
+    pc = f.MODULES[0][2]
+    s.mods = {'Patch': '1'}
+    s.sites = [('Hooks/exefs/h.sites:2', 'midhook', pc + 32)]
+    s.warning = 'hook not called on every path: midhook 0x%x in the function at 0x%x, which a mod patches as well' % (pc + 32, pc)
+    path = Path(game) / 'build/mod_results.json'
+    s.run()
+    # A stop after placing a different DLL must keep its note, even with the previous done.json.
+    s.mods = {'Patch': '3'}
+    with patch.object(f, 'write_lifted_sites', side_effect=OSError('interrupted')):
+        s.run(1)
+    assert s.run() == ([], s.dll())
+    site, = [r for r in f.read_json(path)['results'] if r['part'] == 'sites']
+    assert site['status'] == 'applied' and 'because Patch changes' in site['notes'][0]
+    s.warning, s.mods = None, {'Other': '2'}
+    s.run()
+    assert all(not r['notes'] for r in f.read_json(path)['results'])
+    s.mods = {'Patch': '3'}
+    assert s.run() == ([], s.dll())
+    assert site in f.read_json(path)['results']
+    s.sites, s.mods = [], {}
+    s.run()
+    assert f.read_json(path)['results'] == []
 
 
 def flows(game):
@@ -379,6 +465,17 @@ def flows(game):
     assert 'swap' not in f.read_json(os.path.join(game, 'build', 'done.json'))
 
 
+def resume(d):
+    from unittest.mock import Mock
+    runner = Mock()
+    runner.run.return_value = (0, '')
+    kept = [name for name, *_ in f.MODULES[1:]]
+    for byte in (b'a', b'a', b'b'):
+        (Path(d) / 'main').write_bytes(byte)
+        f.lift(runner, d, os.path.join(d, 'lift'), 1, 'sites', kept=kept)
+    assert runner.run.call_count == 2, runner.run.call_count
+
+
 def parts(d):
     exe = os.path.join(d, 'x.exe')
     exe_file(exe, 7)
@@ -436,21 +533,36 @@ def release_path(root, checker, sdk):
         struct.pack_into('<I', data, start + size - 4, 0xd65f03c0)
     functions = [(a, n, f.hashlib.sha256(data[a:a+n]).hexdigest()) for a, n in layout]
     calls = checker.required(functions)
-    sites.write_text(''.join(f'{k} 0x{pc:x}\n' for k, pc in calls))
+    sites.write_text(''.join(f'{k} 0x{pc:x}   # tessera-only\n' for k, pc in calls))
     main.write_bytes(b'NSO0' + bytes(60) + bytes.fromhex(build))
     image = checker.Image('main', checker.BASE, bytes(data), (0, len(data)))
-    env = checker.Env(image, full=False)
-    checker.load_sites(sites, env)
-    env.ends = {checker.BASE + a: checker.BASE + a + n for a, n in layout}
-    env.starts = sorted(env.ends)
-    for pc in env.sites['midhook']:
-        env.ends[pc] = env.extent(pc)
-    env.starts = sorted(env.ends)
-    body = '\n'.join(lift_function(env, pc)[0] for pc in env.starts)
-    (folder / 'module_main.cpp').write_text('\n'.join(f'{{ 0x{pc:x}ULL, f_{pc:x} }}' for pc in env.starts))
+
+    def lift_sites(path):
+        env = checker.Env(image, full=False)
+        checker.load_sites(path, env)
+        env.ends = {checker.BASE + a: checker.BASE + a + n for a, n in layout}
+        env.starts = sorted(env.ends)
+        for pc in env.sites['midhook']:
+            env.ends[pc] = env.extent(pc)
+        env.starts = sorted(env.ends)
+        body = '\n'.join(lift_function(env, pc)[0] for pc in env.starts)
+        (folder / 'module_main.cpp').write_text('\n'.join(f'{{ 0x{pc:x}ULL, f_{pc:x} }}' for pc in env.starts))
+        (folder / 'c_000.cpp').write_text(body)
+        return body
+
     with patch.dict(checker.BUILDS, {build: functions}), patch.dict(f.TUNE, main_shards=1), \
             patch.object(checker.Image, 'from_nso', return_value=image):
         unit = folder / 'renderer_hooks.cpp'
+        # Original bytes, but a patch owns one instruction. The real lift must omit
+        # its callout (including a midhook's continuation) and verification must fail.
+        with patch.object(f, 'RECOMP', str(root)), patch.object(f, 'SITES', sites.name):
+            for kind in ('inline', 'midhook'):
+                pc = next(pc for k, pc in calls if k == kind)
+                filtered = f.write_sites(main, [], gen, {pc})
+                lift_sites(filtered)
+                assert f.renderer_unit(main, filtered, folder) == 'missing hook'
+                assert 'ULL' not in unit.read_text()
+        body = lift_sites(sites)
         (folder / 'c_000.cpp').write_text(body.replace('nx_site_inline', 'omitted', 1))
         assert f.renderer_unit(main, sites, folder) == 'missing hook'
         assert 'missing hook' in unit.read_text() and 'ULL' not in unit.read_text()
@@ -466,6 +578,8 @@ def release_path(root, checker, sdk):
         def run(self, cmd, **kw):
             commands.append(cmd)
             if '--lift-one' in cmd:
+                if kw.get('on_line'):
+                    kw['on_line']('hook not called on every path: midhook 0x123 in the function at 0x100, which a mod patches as well')
                 (swap / 'swap_table.cpp').write_text(table(0, [address], [], []))
             elif cmd[1] == 'ar':
                 for path in Path(cmd[-1][1:]).read_text(encoding='utf-8').splitlines():
@@ -490,7 +604,10 @@ def release_path(root, checker, sdk):
     assert archived == [(str(root / 'obj/fefw_main.a'), '"' + Path(record).as_posix() + '"')]
 
     def delta():
-        return f.lift_swap(runner, str(root), str(swap), 'facts', str(sites), {}, None, {})
+        warnings = f.HookWarnings()
+        why = f.lift_swap(runner, str(root), str(swap), 'facts', str(sites), {}, None, {}, warnings)
+        assert warnings == {(0x123, 0x100)}
+        return why
     assert delta() is None
     address = checker.BASE + checker.BUILDS[build][0][0] + 4
     assert 'verified renderer function' in delta()
@@ -514,6 +631,8 @@ def renderer(d, build):
     with patch.object(f, 'SDK', str(fake_sdk)):
         stamp = f.tool_stamp('fma')
         assert stamp['renderer'] == [f.sha256(f.HOOK_CHECK), f.RENDERER_RECORD_VERSION]
+        with patch.object(f, 'RENDERER_RECORD_VERSION', 1):
+            assert f.tool_stamp('fma') != stamp
         keys = f.lift_keys(d, 'sites')
         with patch.object(f, '__file__', __file__):
             assert f.tool_stamp('fma') == stamp
@@ -585,11 +704,17 @@ def main():
             print('SKIP release stub link test (pass a C++ compiler to run it)')
         for build in f.renderer_checker().BUILDS:
             renderer(os.path.join(d, build), build)
+        resume(d)
         parts(d)
         global BID
         for BID in f.renderer_checker().BUILDS:
             renderer_flows(os.path.join(d, 'records-' + BID))
+            changed_functions(os.path.join(d, 'changed-' + BID))
+            for variant in ('compat', 'fma'):
+                for cached in (False, True):
+                    replacement_flow(os.path.join(d, f'{BID}-{variant}-{cached}'), variant, cached)
             with patch.object(f, 'renderer_unit', return_value='verified') as unit:
+                hook_warning(os.path.join(d, 'warnings-' + BID))
                 game = os.path.join(d, 'game-' + BID)
                 os.makedirs(game)
                 flows(game)

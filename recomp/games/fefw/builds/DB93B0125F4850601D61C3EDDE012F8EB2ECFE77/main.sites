@@ -321,11 +321,11 @@ inline 0x71011eb59c
 inline 0x7101041d7c
 entryhook 0x7100d039e0
 # The renderer reads the depth and plant lists and follows graph entry, each pass and graph exit.
-midhook 0x7100b6fbac
-midhook 0x7100c77eb0
-inline 0x7100b49340
-inline 0x7100b49408
-inline 0x7100b4940c
-inline 0x7100b49464
+midhook 0x7100b6fbac   # tessera-only
+midhook 0x7100c77eb0   # tessera-only
+inline 0x7100b49340   # tessera-only
+inline 0x7100b49408   # tessera-only
+inline 0x7100b4940c   # tessera-only
+inline 0x7100b49464   # tessera-only
 # Particle emitter step, before it tests whether to advance.
-inline 0x71005cc7c0
+inline 0x71005cc7c0   # tessera-only

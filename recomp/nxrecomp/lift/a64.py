@@ -122,6 +122,9 @@ class Fn:
         if self.entry <= target < self.end:
             self.targets.add(target)
             return 'goto L_%x;' % target
+        hook = getattr(self.env, 'hook_through', None)       # program.hooks_behind_patches; the oracle tools' stubs have none
+        if hook and target in hook:
+            return '{ if (nx_site_midhook(c, 0x%xULL)) return; %s return; }' % (target, self.env.call(target))
         return '{ %s return; }' % self.env.call(target)
 
     def lift(self, w, pc):

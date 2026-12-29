@@ -181,7 +181,11 @@ class Delta:
             return self.scan[a][0] == e
         s = self.old['scan'].get(a)
         i = bisect.bisect_left(self.at, a)
-        return s is not None and s[0] == e and not (i < len(self.at) and self.at[i] < e)
+        if s is None or s[0] != e or (i < len(self.at) and self.at[i] < e):
+            return False
+        # a function that goes to a hook it now has to call (program.hooks_behind_patches)
+        hooks = self.env.hook_through
+        return not hooks or (hooks.isdisjoint(s[2]) and not (s[3] and e in hooks))
 
     def replaced(self):
         """The functions to put in the DLL, sorted (see the top of this file)."""

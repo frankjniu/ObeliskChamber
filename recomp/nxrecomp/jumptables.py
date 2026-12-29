@@ -238,13 +238,43 @@ def _is_tail_br_def(img, f, d):
     return False
 
 
+def function(env, cs, s, e):
+    """The function [s, e) as this module reads it."""
+    img = env.img
+    data = img.mem[s - img.base:e - img.base]
+    insns = {}
+    for a in range(s, e, 4):
+        ins = list(cs.disasm(data[a - s:a - s + 4], a))
+        if ins:
+            insns[a] = (ins[0].mnemonic, ins[0].op_str)
+    return _Fn(s, e, insns)
+
+
+def where(img, f, b):
+    """Where the `br` at b in function f goes: the sorted targets of its jump table, () for an indirect tail call, None when unresolved."""
+    try:
+        tg = _jump_table(img, f, b)
+    except (KeyError, IndexError, ValueError, AttributeError, TypeError):
+        tg = None
+    if tg:
+        return tg
+    try:
+        return () if _is_tail_br(img, f, b) else None
+    except (KeyError, IndexError, ValueError, AttributeError, TypeError):
+        return None
+
+
+def disassembler():
+    return capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
+
+
 def resolve(env):
     """Fill env.jt for every `br xN` (not x16 PLT stubs, not `ret`) of every listed function, and env.tailbr with the
     unresolved ones that are indirect tail calls."""
     env.jt = {}
     env.tailbr = set()
     img = env.img
-    cs = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
+    cs = disassembler()
     words = img.words()
     ts = env.text_lo
     # functions that contain a `br xN`: br is 0xd61f0000 | Rn << 5
@@ -266,22 +296,9 @@ def resolve(env):
             continue
         f = done.get(s)
         if f is None:
-            data = img.mem[s - img.base:e - img.base]
-            insns = {}
-            for a in range(s, e, 4):
-                ins = list(cs.disasm(data[a - s:a - s + 4], a))
-                if ins:
-                    insns[a] = (ins[0].mnemonic, ins[0].op_str)
-            f = done[s] = _Fn(s, e, insns)
-        try:
-            tg = _jump_table(img, f, b)
-        except (KeyError, IndexError, ValueError, AttributeError, TypeError):
-            tg = None
+            f = done[s] = function(env, cs, s, e)
+        tg = where(img, f, b)
         if tg:
             env.jt[b] = tg
-        else:
-            try:
-                if _is_tail_br(img, f, b):
-                    env.tailbr.add(b)
-            except (KeyError, IndexError, ValueError, AttributeError, TypeError):
-                pass
+        elif tg is not None:
+            env.tailbr.add(b)

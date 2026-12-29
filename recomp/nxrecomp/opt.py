@@ -85,6 +85,10 @@ LABEL = re.compile(r'^(L_\w+): ')
 HEAD = re.compile(r'^(?:__attribute__\(\(section\("[^"]*"\)\)\) )?((?:NX_OPTNONE |__attribute__\(\(noinline\)\) )?)void ([fu])_([0-9a-f]+)\(Ctx \*__restrict (?:NX_NOESC )?c(, uint64_t rp)?\) \{$')
 
 
+# the callouts program.lift_function puts before a statement: `{ nx_site_inline(..); if (nx_site_midhook(..)) return; <statement> }`
+CALLOUTS = re.compile(r'\{ (?:nx_site_inline\(c, 0x[0-9a-f]+ULL\); )?(?:if \(nx_site_midhook\(c, 0x[0-9a-f]+ULL\)\) return; )?')
+
+
 class Skip(Exception):
     pass
 
@@ -96,8 +100,11 @@ def _xs(regs):
 class Func:
     """One lifted function, split into nodes (one per statement line; the rp and dispatch switches one node each)."""
 
-    def __init__(self, lines, vregs=True, xregs=True, vstore=False):
+    def __init__(self, lines, vregs=True, xregs=True, vstore=False, behind_callouts=False):
         self.head = lines[0]
+        # Whether a branch with a hook on it is seen to run on into the next statement when it is not taken. Without it the code behind it
+        # counts as unreachable: no loss where no flags meet the context (flags_abi), and the text of the unmodded game stays as it was.
+        self.behind_callouts = behind_callouts
         self.pre = []                 # lines before the first node: `c->fn = ...;`, the entry hook
         nodes = []                    # [label or None, text, is_block]
         i, n = 1, len(lines) - 1      # lines[-1] == '}'
@@ -143,9 +150,16 @@ class Func:
             s = [self.index[g] for g in GOTO.findall(text) if g in self.index]
             if any(g not in self.index for g in GOTO.findall(text)):
                 raise Skip('goto to an unknown label')
-            if not self._terminal(text, block) and k + 1 < len(nodes):
+            if not self.terminal(text, block) and k + 1 < len(nodes):
                 s.append(k + 1)
             self.succ.append(sorted(set(s)))
+
+    def terminal(self, text, block):
+        if self.behind_callouts and not block:
+            m = CALLOUTS.match(text)
+            if m and text.startswith('if (', m.end()):
+                return False
+        return self._terminal(text, block)
 
     @staticmethod
     def _terminal(text, block):
@@ -210,7 +224,7 @@ def optimize(text, flags_abi=True, vregs=True, keep_cs=True, xregs=True, vstore=
     if m.group(1).startswith('NX_OPTNONE'):
         return text, {'skipped': 'optnone'}
     try:
-        func = Func(lines, vregs, xregs, vstore)
+        func = Func(lines, vregs, xregs, vstore, not flags_abi)
     except Skip as e:
         return text, {'skipped': str(e)}
     N = len(func.nodes)
@@ -305,6 +319,7 @@ def optimize(text, flags_abi=True, vregs=True, keep_cs=True, xregs=True, vstore=
         toks = func.toks[k]
         out, pos = [], 0
         L, D = set(L), set(D)
+        blocks = []                              # per open brace: whether the flags were still to be stored there
         # flags: always 'in their local'; 'f' in D means written since the last sync (stored in safe mode)
         edges = []
         # segment starts: the node start, and right after each sync token
@@ -324,6 +339,11 @@ def optimize(text, flags_abi=True, vregs=True, keep_cs=True, xregs=True, vstore=
         L |= need
         for i, mt in enumerate(toks):
             g = mt.lastgroup
+            for ch in '' if flags_abi else text[pos:mt.start()]:
+                if ch == '{':
+                    blocks.append('f' in D)
+                elif ch == '}':
+                    del blocks[-1:]
             if emit:
                 out.append(text[pos:mt.start()])
             rep = mt.group(0)
@@ -375,6 +395,11 @@ def optimize(text, flags_abi=True, vregs=True, keep_cs=True, xregs=True, vstore=
                     L, D = {x for x in L if x[0] != 'v'}, {x for x in D if x[0] != 'v'}
                 elif g == 'ret':
                     rep = '{ %s return; }' % stores(D)
+                    # `if (...) { store the flags; f_x(c); return; }`, and one case of a switch: what follows runs when this block did not,
+                    # so its flags are still to be stored. Only where every function around may read them from the context (code a
+                    # mod patched): with flags_abi nothing does but the functions reported in flag_entry / flag_after_call.
+                    if blocks and blocks[-1]:
+                        D.add('f')
                 if g != 'ret':
                     nd = segment_loads(i + 1)
                     if nd:
@@ -396,7 +421,7 @@ def optimize(text, flags_abi=True, vregs=True, keep_cs=True, xregs=True, vstore=
         k = work.pop()
         edges, L, D, _ = walk(k, Lin[k], Din[k], None, False)
         text, block = func.nodes[k][1], func.nodes[k][2]
-        if k + 1 < N_ and not Func._terminal(text, block):
+        if k + 1 < N_ and not func.terminal(text, block):
             edges.append((k + 1, frozenset(L), frozenset(D)))
         for t, l2, d2 in edges:
             nl = l2 if Lin[t] is None else Lin[t] | l2
@@ -418,7 +443,7 @@ def optimize(text, flags_abi=True, vregs=True, keep_cs=True, xregs=True, vstore=
     out = [lines[0]] + pre + decl
     for k, (lab, text, block) in enumerate(func.nodes):
         _, L, D, new = walk(k, Lin[k], Din[k], Lin, True)
-        if k + 1 < N_ and (k + 1) in func.succ[k] and not Func._terminal(text, block):
+        if k + 1 < N_ and (k + 1) in func.succ[k] and not func.terminal(text, block):
             fix = Lin[k + 1] - L
             if fix:
                 new = new + ' ' + loads(fix)

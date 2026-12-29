@@ -13,6 +13,8 @@ import shutil
 import sys
 import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
@@ -101,6 +103,119 @@ class Base(unittest.TestCase):
             return applied, left, read_nso(f.read())
 
 
+class RendererSites(Base):
+    def setUp(self):
+        super().setUp()
+        fb.site_addresses = self._sites
+        self.addCleanup(fb.select_build, BID)
+        self.enterContext(patch.object(fb, 'RECOMP', os.path.join(ROOT, 'recomp')))
+        self.enterContext(patch.object(fb, 'PATCH_BLOCKERS', set()))
+
+    def test_patches_replace_only_the_renderer_rows(self):
+        checker = fb.renderer_checker()
+        for bid, functions in checker.BUILDS.items():
+            fb.select_build(bid)
+            required = checker.required(functions)
+            hard = fb.site_addresses()
+            self.assertTrue(hard)
+            for kind, pc in required:
+                off = pc - fb.MODULES[0][2]
+                self.assertNotIn(off, hard)
+                # Put our small synthetic text at this hook. A partial write followed by
+                # a second mod restoring the original byte still owns the instruction.
+                image = bytearray(make_nso())
+                for i, (start, _) in enumerate((TEXT, RO, DATA)):
+                    pos = 0x14 + 16 * i
+                    image[pos:pos + 4] = (off + start).to_bytes(4, 'little')
+                Path(self.main).write_bytes(image)
+                mods = [('a', 'a/exefs/a.ips', [(off + 3, b'X'), (off + 9, b'Y')]),
+                        ('b', 'b/exefs/b.ips', [(off + 3, bytes([0x11]))])]
+                replaced = set()
+                self.assertEqual(fb.apply_exefs_patches(self.main, mods, replaced=replaced), (['a', 'b'], {}))
+                self.assertEqual(replaced, {('a', pc), ('b', pc)})
+                self.assertEqual(read_nso(Path(self.main).read_bytes())[0][1][9], ord('Y'))
+                path = fb.write_sites(self.main, [], self.dir, {pc})
+                rows = [line.split('#')[0].split() for line in Path(path).read_text('utf8').splitlines()]
+                for k, a in required:
+                    self.assertEqual([k, hex(a)] in rows, a != pc)
+                self.assertEqual(fb.write_sites(self.main, [], self.dir), os.path.join(fb.RECOMP, *fb.SITES.split('/')))
+
+                dll = [('hook/exefs/h.sites:1', kind, pc)]
+                fb.write_lifted_sites(self.dir, path, bid)
+                self.assertFalse(fb.mod_sites_lifted(self.dir, dll, bid, mods))
+                self.assertTrue(fb.mod_sites_lifted(self.dir, [], bid, mods))
+                fb.write_lifted_sites(self.dir, fb.write_sites(self.main, [], self.dir), bid)
+                self.assertTrue(fb.mod_sites_lifted(self.dir, dll, bid, mods))
+                self.assertFalse(fb.mod_sites_lifted(self.dir, [], bid, mods))
+                replaced.clear()
+                applied, left = fb.apply_exefs_patches(self.main, mods, dll, replaced=replaced)
+                self.assertEqual((applied, sorted(left), replaced), ([], ['a', 'b'], set()))
+                self.assertIn(pc, fb.PATCH_BLOCKERS)
+                self.assertEqual(fb.sites_for_patches(dll, mods, {'a': 'recomp'}), [])
+                self.assertEqual(fb.sites_for_patches(dll, mods, {'hook': 'recomp'}), dll)
+
+    def test_other_owner_and_incomplete_tags(self):
+        fb.select_build(fb.FIRST_BUILD)
+        kind, pc = fb.renderer_checker().required(fb.renderer_checker().BUILDS[fb.MAIN_BUILD])[0]
+        off = pc - fb.MODULES[0][2]
+        text = (Path(fb.RECOMP) / fb.SITES).read_text('utf8')
+        with patch.object(fb, 'RECOMP', self.dir), patch.object(fb, 'SITES', 'own.sites'):
+            path = Path(self.dir) / fb.SITES
+            path.write_text(text + f'\n{kind} {pc:#x}\n', 'utf8')
+            self.assertEqual(fb.site_addresses()[off], kind)
+            path.write_text(text.replace('# tessera-only', '', 1), 'utf8')
+            with self.assertRaises(fb.Fail):
+                fb.site_addresses()
+
+    def test_checked_functions_only_track_accepted_main_writes(self):
+        fb.select_build(fb.FIRST_BUILD)
+        checker = fb.renderer_checker()
+        pc = fb.MODULES[0][2] + 0x110
+        with patch.dict(checker.BUILDS, {fb.MAIN_BUILD: [(0x110, 0x20, '')]}), \
+                patch.object(checker, 'required', return_value=[('inline', pc)]), \
+                patch.object(fb, 'RECOMP', self.dir), patch.object(fb, 'SITES', 'own.sites'):
+            Path(self.dir, fb.SITES).write_text(f'inline {pc:#x} # tessera-only\n', 'utf8')
+            patches = [('first', 'first/a.ips', [(0x117, b'A'), (0x118, b'B')]),
+                       ('last', 'last/exefs/main', [(0x12f, b'CD')]),
+                       ('edge', 'edge/a.ips', [(0x130, b'E'), (0x10f, b'F')]),
+                       ('retry', 'retry/a.ips', [(0x120, b'G')])]
+            Path(self.dir, 'sdk').write_bytes(make_nso())
+            modules = {'sdk': ([('retry', 'retry/s.ips', [(0x5000, b'X')]),
+                                ('sdk', 'sdk/s.ips', [(0x118, b'X')])], {}, {})}
+            replaced, checked = set(), {}
+            applied, left, _ = fb.apply_mod_patches(self.dir, os.path.join(self.dir, 'plain'), self.dir,
+                                                    patches, {}, {}, modules, [], [], False,
+                                                    replaced=replaced, checked_writes=checked)
+            self.assertCountEqual(applied, ['first', 'last', 'edge', 'sdk'])
+            self.assertIn('retry', left)
+            self.assertEqual(checked, {'first': 0x117, 'last': 0x12f})
+            self.assertFalse(replaced)
+
+    def test_layered_and_rejected_writes(self):
+        fb.select_build(fb.FIRST_BUILD)
+        checker = fb.renderer_checker()
+        pc = fb.MODULES[0][2] + 0x100
+        with patch.object(checker, 'required', return_value=[('inline', pc)]), \
+                patch.object(fb, 'RECOMP', self.dir), patch.object(fb, 'SITES', 'own.sites'):
+            Path(self.dir, fb.SITES).write_text(f'inline {pc:#x} # tessera-only\npatch {pc+4:#x}\n', 'utf8')
+            other = bytearray(make_nso())
+            other[0x201] = 0
+            records, why = fb.layered_records(make_nso(), bytes(other))
+            self.assertFalse(why)
+            replaced = set()
+            applied, left = fb.apply_exefs_patches(self.main, [('layer', 'layer/exefs/main', records)],
+                                                    rules='emulator', replaced=replaced)
+            self.assertEqual((applied, left, replaced), (['layer'], {}, {('layer', pc)}))
+            Path(self.dir, 'sdk').write_bytes(make_nso())
+            plain = os.path.join(self.dir, 'plain')
+            patches = [('bad', 'bad/a.ips', [(0x100, b'A'), (0x104, b'B')]),
+                       ('retry', 'retry/a.ips', [(0x103, b'C')])]
+            modules = {'sdk': ([('retry', 'retry/s.ips', [(0x5000, b'X')])], {}, {})}
+            applied, left, _ = fb.apply_mod_patches(self.dir, plain, self.dir, patches, {}, {}, modules,
+                                                    [], [], False, replaced=replaced)
+            self.assertEqual((applied, sorted(left), replaced), ([], ['bad', 'retry'], set()))
+
+
 class Segments(Base):
     def test_patch_inside_text(self):
         applied, left, segs = self.apply([('m', 'm/exefs/a.ips', [(0x10, b'\xAA\xBB')])])
@@ -122,6 +237,28 @@ class Segments(Base):
         segs = [(0, 0x0, 0x10), (0x10, 0x10, 0x10), (0x20, 0x20, 0x10)]
         self.assertEqual(fb.split_at_segments([(0x0E, b'abcd'), (0x05, b''), (0x0F, bytes(0x13))], segs),
                          [(0x0E, b'ab'), (0x10, b'cd'), (0x05, b''), (0x0F, bytes(1)), (0x10, bytes(0x10)), (0x20, bytes(2))])
+
+    def test_short_cave_ends_on_an_instruction_boundary(self):
+        sys.path.insert(0, os.path.join(ROOT, 'recomp'))
+        try:
+            from nxrecomp import funcs
+            from nxrecomp.image import Image
+        finally:
+            sys.path.pop(0)
+        for size in (5, 6, 7):
+            nso = bytearray(make_nso())
+            nso[0x104:0x108] = (0x20).to_bytes(4, 'little')
+            nso[0x120:0x124] = b'MOD0'
+            Path(self.main).write_bytes(nso)
+            cave = bytes.fromhex('c0035fd6') + b'x' * (size - 4)
+            written = []
+            fb.apply_exefs_patches(self.main, [('A', 'A/exefs/c.ips', [(TEXT[1], cave)])], module=1, written=written)
+            text = read_nso(Path(self.main).read_bytes())[0][1]
+            img = Image('sdk', fb.MODULES[1][2], text, (0, len(text)))
+            img.mod0 = 0x20
+            funcs.analyse(img)
+            self.assertEqual(text[TEXT[1]:], cave.ljust(8, b'\0'))
+            self.assertEqual(written, [(TEXT[1], size)])
 
     def test_code_cave_after_text_grows_it(self):
         cave = TEXT[1]                       # the first byte after main's code
@@ -435,7 +572,7 @@ class HookNotes(Base):
             os.makedirs(os.path.dirname(os.path.join(game, f)), exist_ok=True)
             open(os.path.join(game, f), 'w').close()
         tools = {'mod_sites': 'sites of before'}
-        done = {'format': fb.FORMAT, 'main_build_id': BID, 'tools': tools}
+        done = {'format': fb.FORMAT, 'main_build_id': BID, 'tools': tools, 'outputs': {}}
         stale = 'the hook sites of mods changed (Set up lifts the game with them)'
         for blockers, sites, want in (([], [], False), ([0x7100000010], [], True),
                                       ([0x7100000010], [('h/exefs/h.sites:2', 'inline', 0x7100000010)], False)):
@@ -515,7 +652,7 @@ class ExefsOrder(Base):
                     f.write('%s %x\n' % (kind, a))
             tools = stamp('fma', fb.exefs_patch_stamp(patches, left, rules), fb.mod_sites_stamp(sites))
             with open(os.path.join(self.game, 'build', 'done.json'), 'w') as f:
-                json.dump(dict(format=fb.FORMAT, main_build_id=BID, tools=tools), f)
+                json.dump(dict(format=fb.FORMAT, main_build_id=BID, tools=tools, outputs={}), f)
             self.assertTrue(current())
 
         with mock.patch.object(fb, 'hash_builds', return_value=[dict(main_build_id=BID)]), mock.patch.object(fb, 'tool_stamp', stamp):
@@ -875,6 +1012,362 @@ class BssPatches(Base):
         self.assertNotEqual(fb.exefs_patch_stamp(p, {}, 'emulator'), fb.exefs_patch_stamp(p, {}, 'emulator', False))
 
 
+class SetupInputs(unittest.TestCase):
+    """Run the builder and check with real patch inputs and only the compiler and dump checks replaced."""
+    def setUp(self):
+        self.game = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.game)
+        self.dump = self.game / 'dump'
+        self.dump.mkdir()
+        self.ids = {}
+        for i, (name, *_) in enumerate(fb.MODULES):
+            nso = bytearray(make_nso())
+            bid = BID if not i else ('%02x' % i) * 20
+            nso[0x40:0x54] = bytes.fromhex(bid)
+            self.ids[name] = bid
+            (self.dump / name).write_bytes(nso)
+        (self.dump / 'main.npdm').touch()
+        sites = self.game / 'games/fefw/builds' / BID.upper() / 'main.sites'
+        sites.parent.mkdir(parents=True)
+        sites.touch()
+        want = dict(main_build_id=BID, sha256={}, files={}, version='test')
+
+        def link(runner, objects, obj, game, env, variant, before_replace, before_retry):
+            exe = self.game / 'ObeliskChamber.exe'
+            before_replace(exe)
+            exe.touch()
+            return exe
+
+        def tools(cpu, patches=None, sites=None):
+            return {k: v for k, v in [('exefs_patches', patches), ('mod_sites', sites)] if v}
+
+        from unittest.mock import Mock
+        self.real_lift = fb.lift
+        for p in [patch.object(sys, 'argv', ['setup', '--game', str(self.game), '--exefs', str(self.dump)]),
+                  patch.multiple(fb, RECOMP=str(self.game), ZIG=__file__, hash_build=Mock(return_value=want),
+                                 hash_builds=Mock(return_value=[want]), verify=Mock(return_value=want),
+                                 pick_variant=Mock(return_value=('fma', '')), tool_stamp=tools, progress=Mock(), say=Mock(),
+                                 compile_inputs=Mock(return_value=['zig']), lift=Mock(), compile_all=Mock(return_value={}),
+                                 link=link, prune_objects=Mock(), write_units=Mock())]:
+            p.start()
+            self.addCleanup(p.stop)
+        self.done = self.game / 'build/done.json'
+
+    def put(self, name, file, text):
+        path = self.game / 'mods' / name / 'exefs' / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def build(self):
+        self.assertEqual(fb.main(), 0, fb.say.call_args)
+        return fb.read_json(self.done)
+
+    def current(self):
+        return fb.check(str(self.game), 'fma')[0]
+
+    def test_denied_subfolders_do_not_change_the_stamp(self):
+        mods = self.game / 'mods'
+        self.build()
+        for name in ('Locked', '-Locked', '_Off', 'Pack/Hidden'):
+            (mods / name).mkdir(parents=True)
+        listing, is_dir = os.listdir, fb.is_mod_dir
+
+        def denied(path):
+            if Path(path).name in ('Locked', '-Locked'):
+                raise PermissionError('offline')
+            return listing(path)
+
+        def stat_denied(path):
+            if Path(path).name in ('Hidden', '_Off'):
+                raise PermissionError('denied')
+            return is_dir(path)
+
+        with patch.object(os, 'listdir', denied), patch.object(fb, 'is_mod_dir', stat_denied):
+            self.assertTrue(self.current())
+            self.assertEqual(self.build()['tools'], {})
+            self.put('Good', 'p.pchtxt', '@nsobid-%s\n@enabled\n00000110 AB\n' % BID)
+            self.build()
+            self.assertTrue(self.current())
+            rows = fb.read_json(self.game / 'build/mod_results.json')['results']
+            self.assertEqual({r['mod']: r['status'] for r in rows},
+                             {'Locked': 'left_out', 'Pack/Hidden': 'left_out', 'Good': 'applied'})
+            self.assertTrue(all(Path(r['mod']).name in r['reason'] for r in rows if r['status'] == 'left_out'))
+        self.assertTrue(self.current())
+        self.put('Locked', 'p.pchtxt', '@nsobid-%s\n@enabled\n00000114 CD\n' % BID)
+        self.assertFalse(self.current())
+        with patch.object(os, 'listdir', side_effect=PermissionError('root')):
+            with self.assertRaisesRegex(fb.Fail, 'Cannot list the mods'):
+                fb.find_mod_dirs(str(mods))
+
+    def test_no_retry_without_sites_and_repeat_until_stable(self):
+        with patch.object(fb, 'apply_mod_patches', wraps=fb.apply_mod_patches) as apply:
+            self.build()
+            self.assertEqual(apply.call_count, 1)
+        base = fb.MODULES[0][2]
+        for name, off in [('A', 4), ('B', 8)]:
+            self.put(name, 'hook.sites', '@nsobid %s\ninline %x\n' % (BID, base + TEXT[1] + off))
+        bounds = [(0, 0x2000), (0, TEXT[1] + 8), (0, TEXT[1])]
+        with patch.object(fb, 'code_range', side_effect=bounds), patch.object(fb, 'apply_mod_patches', wraps=fb.apply_mod_patches) as apply:
+            done = self.build()
+            self.assertEqual(apply.call_count, 3)
+            self.assertEqual(set(done['dropped_sites']), {'A', 'B'})
+        self.assertTrue(self.current())
+        rows = fb.read_json(self.game / 'build/mod_results.json')['results']
+        self.assertEqual([(r['mod'], r['status']) for r in rows], [('A', 'left_out'), ('B', 'left_out')])
+
+    def test_removing_a_hook_releases_a_whole_file_with_larger_bss(self):
+        main = bytearray(make_nso())
+        main[0x110] = 0xab
+        main[0x3c:0x40] = (0x2000).to_bytes(4, 'little')
+        self.put('Whole', 'main', '').write_bytes(main)
+        hook = self.put('Hooks', 'h.sites', '@nsobid %s\ninline %x\n' % (BID, fb.MODULES[0][2] + 16))
+        self.build()
+        self.assertTrue(self.current())
+        hook.unlink()
+        self.assertFalse(self.current())
+        self.build()
+        self.assertEqual((self.game / 'exefs/main').read_bytes()[0x110], 0xab)
+        self.assertTrue(self.current())
+
+    def test_late_site_refusal_releases_patch_once(self):
+        base = fb.MODULES[0][2]
+        sites = '@nsobid %s\ninline %x\ninline %x\n' % (BID, base + 16, base + TEXT[1])
+        hook = self.put('H', 'h.sites', sites)
+        self.put('P', 'p.pchtxt', '@nsobid-%s\n@enabled\n00000110 AB\n' % BID)
+        done = self.build()
+        self.assertEqual((self.game / 'exefs/main').read_bytes()[0x110], 0xab)
+        self.assertFalse(done.get('patch_blockers'))
+        self.assertTrue(self.current() and self.current())
+        hook.write_text(sites.splitlines(True)[0] + sites.splitlines(True)[1])
+        self.assertFalse(self.current())
+        self.build()
+        self.assertEqual((self.game / 'exefs/main').read_bytes()[0x110], 0x11)
+        self.assertTrue(self.current())
+        hook.unlink()
+        self.assertFalse(self.current())
+
+    def test_padding_site_and_write_in_same_mod_are_stable(self):
+        pc = fb.MODULES[0][2] + TEXT[1]
+        for name in ('A', '_H'):
+            self.put(name, 'h.sites', '@nsobid %s\ninline %x\n' % (BID, pc))
+        self.put('A', 'p.pchtxt', '@nsobid-%s\n@enabled\n%08X AB\n' % (BID, TEXT[1] + 0x100))
+        self.build()
+        self.assertTrue(self.current() and self.current())
+        self.assertEqual((self.game / 'exefs/main').read_bytes()[0x100 + TEXT[1]], 0xab)
+        self.build()
+        self.assertTrue(self.current())
+
+    def test_version_two_build_needs_one_refresh(self):
+        with patch.object(fb, 'FORMAT', 2):
+            self.build()
+        self.assertFalse(self.current())
+        self.build()
+        self.assertTrue(self.current())
+
+    def test_results_follow_skipped_inputs_without_rebuilding(self):
+        self.build()
+        path = self.game / 'build/mod_results.json'
+        self.assertEqual(fb.read_json(path), {'main_build_id': BID, 'results': []})
+        self.put('Pack/A', 'unused.pchtxt', '@nsobid-%s\n00000120 AB\n' % BID)
+        self.put('Other', 'ff1234567890.ips', 'PATCH')
+        self.put('Other', 'h.sites', '@nsobid %s\ninline 10\n' % ('dd' * 20))
+        self.assertTrue(self.current())
+        report = fb.read_json(path)
+        rows = {(r['mod'], r['part']): r for r in report['results']}
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows['Other', 'patches']['status'], 'wrong_version')
+        self.assertEqual(rows['Other', 'sites']['status'], 'wrong_version')
+        row = rows['Pack/A', 'patches']
+        self.assertEqual(row['status'], 'unused')
+        self.assertTrue(row['reason'])
+        self.assertIn('patch_rules', ' '.join(row['notes']))
+        with patch.object(fb, 'write_json', side_effect=AssertionError('unchanged report rewritten')):
+            self.assertTrue(self.current())
+        path.unlink()
+        with patch.object(fb, 'write_json', side_effect=PermissionError('held')):
+            self.assertTrue(self.current())
+        with patch.object(sys, 'argv', ['setup', '--check', '--game', str(self.game)]), patch('sys.stdout', new_callable=io.StringIO) as stdout:
+            self.assertEqual(fb.main(), 0)
+            self.assertEqual(json.loads(stdout.getvalue()), dict(report, current=True, reason='ObeliskChamber.exe matches this release'))
+
+    def test_shelf_restore_refreshes_the_report(self):
+        self.build()
+        fb.shelve_other(str(self.game), 'ff' * 20)
+        self.put('A', 'unused.pchtxt', '@nsobid-%s\n00000120 AB\n' % BID)
+        fb.lift.reset_mock()
+        self.build()
+        fb.lift.assert_not_called()
+        self.assertEqual(fb.read_json(self.game / 'build/mod_results.json')['results'][0]['status'], 'unused')
+
+    def test_whole_file_conflict_names_the_winner_even_when_another_patch_applies(self):
+        main = bytearray(make_nso())
+        main[0x110] = 0xab
+        self.put('First', 'main', '').write_bytes(main)
+        self.build()
+        self.put('Second', 'main', '').write_bytes(main)
+        report = self.game / 'build/mod_results.json'
+        self.assertTrue(self.current())
+        first, second = fb.read_json(report)['results']
+        self.assertEqual((first['status'], second['status']), ('applied', 'unused'))
+        self.assertIn('First', second['reason'])
+        self.assertIn('Second/exefs/main', second['reason'])
+        self.put('Second', 'p.pchtxt', '@nsobid-%s\n@enabled\n00000120 CD\n' % BID)
+        self.build()
+        rows = fb.read_json(report)['results']
+        self.assertEqual(rows[1]['status'], 'applied')
+        self.assertIn(second['reason'], rows[1]['notes'])
+        self.assertTrue(self.current())
+        self.assertEqual(rows, fb.read_json(report)['results'])
+
+    def test_rules_can_skip_a_patch_for_an_installed_module(self):
+        self.build()
+        p = self.put('Strict', 'p.pchtxt', '@nsobid-%s\n@enabled\n00000110 AB\n' % self.ids['sdk'])
+        (p.parent.parent / 'mod.ini').write_text('patch_rules = recomp\n')
+        report = self.game / 'build/mod_results.json'
+        self.assertTrue(self.current())
+        row, = fb.read_json(report)['results']
+        self.assertEqual(row['status'], 'unused')
+        self.assertIn('patch_rules', row['reason'])
+        with patch.dict(os.environ, NXRT_MODS_MODULE_PATCHES='off'):
+            self.put('IPS', self.ids['rtld'] + '.ips', 'not read')
+            self.put('Text', 'p.pchtxt', '@nsobid-%s\n@enabled\n00000110 AB\n' % self.ids['sdk'])
+            self.put('Other', 'p.pchtxt', '@nsobid-%s\n@enabled\n00000110 AB\n' % ('ff' * 20))
+            self.assertTrue(self.current())
+            rows = {r['mod']: r for r in fb.read_json(report)['results']}
+            self.assertEqual(rows['Other']['status'], 'wrong_version')
+            for name in ('IPS', 'Text', 'Strict'):
+                self.assertEqual(rows[name]['status'], 'unused')
+                self.assertIn('module_patches', rows[name]['reason'])
+            self.build()
+            self.assertTrue(self.current())
+            self.assertEqual(rows, {r['mod']: r for r in fb.read_json(report)['results']})
+
+    def test_skipped_hook_lines_are_reported_on_each_check(self):
+        self.put('Mixed', 'h.sites', '@nsobid %s\ninline %x\nretaddr 123\n' % (BID, fb.MODULES[0][2] + 16))
+        self.put('Skipped', 'h.sites', '@nsobid %s\nretaddr 123\n' % BID)
+        self.build()
+        report = self.game / 'build/mod_results.json'
+        mixed, skipped = fb.read_json(report)['results']
+        self.assertEqual((mixed['status'], skipped['status']), ('applied', 'unused'))
+        for row, line in [(mixed, 3), (skipped, 2)]:
+            note, = row['notes']
+            self.assertIn('h.sites:%d' % line, note)
+            self.assertIn('retaddr', note)
+        self.assertTrue(self.current())
+        self.assertEqual([mixed, skipped], fb.read_json(report)['results'])
+
+    def test_results_per_part_and_module(self):
+        self.put('A', 'sdk.pchtxt', '@nsobid-%s\n@enabled\n00000120 AB CD\n' % self.ids['sdk'])
+        self.put('A', 'older.pchtxt', '@nsobid-%s\n@enabled\n00000120 11\n' % ('dd' * 20))
+        self.put('B', 'bad.pchtxt', '@nsobid-%s\n@enabled\n00000120 ZZ\n' % BID)
+        self.put('B', 'good.sites', '@nsobid %s\ninline %x\n' % (BID, fb.MODULES[0][2] + 16))
+        self.build()
+        path = self.game / 'build/mod_results.json'
+        report = fb.read_json(path)
+        self.assertTrue(self.current())
+        self.assertEqual(report, fb.read_json(path))
+        self.assertEqual(len(report['results']), 3)
+        rows = {(r['mod'], r['part']): r for r in report['results']}
+        self.assertEqual(rows['A', 'patches']['status'], 'applied')
+        self.assertIn('spaced groups', ' '.join(rows['A', 'patches']['notes']))
+        self.assertEqual(rows['B', 'patches']['status'], 'left_out')
+        self.assertIn('bad.pchtxt', rows['B', 'patches']['reason'])
+        self.assertEqual(rows['B', 'sites']['status'], 'applied')
+        for row in rows.values():
+            self.assertEqual(set(row), {'mod', 'part', 'status', 'reason', 'notes'})
+
+    def test_hook_notes_distinguish_one_mod_and_required_port_hooks(self):
+        (self.game / 'build').mkdir()
+        inputs = fb.ModInputs(str(self.game), BID)
+        inputs.site_files.add('One')
+        base = fb.MODULES[0][2]
+        sites = [('One/exefs/hooks.sites:2', 'midhook', base + 32)]
+        for bid in fb.renderer_checker().BUILDS:
+            with patch.multiple(fb, MAIN_BUILD=bid, RECOMP=os.path.join(ROOT, 'recomp'),
+                                SITES='games/fefw/builds/%s/main.sites' % bid):
+                optional = set()
+                required = fb.site_addresses(optional=optional)
+                port = next(base + off for off, kind in required.items() if kind == 'midhook')
+                tessera = next(pc for kind, pc in fb.renderer_checker().required(fb.renderer_checker().BUILDS[bid])
+                               if kind == 'midhook' and pc in optional)
+                built = dict(applied=['One'], hooks=[[pc, base, 'One'] for pc in (base + 32, port, tessera)])
+                fb.progress.reset_mock()
+                report = fb.mod_results(str(self.game), bid, inputs, built, [], [], sites, {}, announce=True)
+                patches, hooks = report['results']
+                self.assertIn('own patch', hooks['notes'][0])
+                self.assertIn('author', hooks['notes'][0])
+                self.assertNotIn('one of the two', hooks['notes'][0])
+                self.assertEqual(len(patches['notes']), 1)
+                self.assertIn('0x%x' % port, patches['notes'][0])
+                self.assertEqual(fb.progress.call_count, 2)
+                self.assertNotIn('0x%x' % tessera, str(fb.progress.call_args_list))
+
+    def test_hook_note_survives_resume_and_disappears_with_site(self):
+        base = fb.MODULES[0][2]
+        hook = self.put('Hooks', 'h.sites', '@nsobid %s\nmidhook %x\n' % (BID, base + 32))
+        self.put('Patch', 'p.pchtxt', '@nsobid-%s\n@enabled\n00000110 AB\n' % BID)
+        line = 'hook not called on every path: midhook 0x%x in the function at 0x%x, which a mod patches as well' % (base + 32, base)
+        expected = ('Hooks: its hook at 0x%x may not run every time, because Patch changes the same function (0x%x). '
+                    'If something from Hooks is missing in the game, turn one of the two off.' % (base + 32, base))
+
+        def translate(cmd, on_line=None, **kw):
+            if on_line and 'main' in cmd[-1]:
+                on_line(line)
+                on_line(line)
+            return 0, ''
+
+        report = self.game / 'build/mod_results.json'
+        with patch.object(fb, 'lift', self.real_lift), patch.object(fb.Runner, 'run', side_effect=translate) as run, \
+                patch.object(sys, 'argv', sys.argv + ['--keep']):
+            for count in (6, 0):
+                self.build()
+                self.assertEqual(run.call_count, count)
+                run.reset_mock()
+                rows = fb.read_json(report)['results']
+                site, = [r for r in rows if r['part'] == 'sites']
+                self.assertEqual((site['status'], site['notes']), ('applied', [expected]))
+                self.assertEqual(sum(expected in str(c) for c in fb.progress.call_args_list), 1)
+                fb.progress.reset_mock()
+                self.assertTrue(self.current())
+                self.assertEqual(fb.read_json(report)['results'], rows)
+            hook.unlink()
+            self.assertTrue(self.current())
+            self.assertEqual([r['part'] for r in fb.read_json(report)['results']], ['patches'])
+
+    def test_failure_names_only_mods_in_the_build(self):
+        for stage in (fb.lift, fb.compile_all):
+            stage.side_effect = fb.Fail('tool stopped')
+            self.assertEqual(fb.main(), 1)
+            self.assertEqual(fb.say.call_args.args, ('error', 'tool stopped'))
+            self.put('Patch', 'p.pchtxt', '@nsobid-%s\n@enabled\n00000120 AB\n' % BID)
+            self.put('Hooks', 'h.sites', '@nsobid %s\ninline %x\n' % (BID, fb.MODULES[0][2] + 16))
+            self.put('Skipped', 'ff1234567890.ips', 'PATCH')
+            self.assertEqual(fb.main(), 1)
+            error = fb.say.call_args.args[1]
+            for word in ('tool stopped', 'Patch', 'Hooks', 'switch', 'Set up again'):
+                self.assertIn(word, error)
+            self.assertNotIn('Skipped', error)
+            stage.side_effect = None
+            shutil.rmtree(self.game / 'mods')
+
+    def test_changing_only_the_target_module(self):
+        last = None
+        for name, bid in self.ids.items():
+            self.put('A', 'one.pchtxt', '@nsobid-%s\n@enabled\n00000120 AB\n' % bid)
+            if last:
+                self.assertFalse(self.current(), name)
+            stamp = self.build()['tools']['exefs_patches']
+            self.assertTrue(self.current(), name)
+            if not last:
+                rows = [('A', 'A/exefs/one.pchtxt', [(0x20, b'\xab')])]
+                self.assertEqual(stamp, fb.exefs_patch_stamp(rows, {}, {'A': 'emulator'}))
+            self.assertNotEqual(stamp, last)
+            last = stamp
+            for target in self.ids:
+                self.assertEqual((self.game / 'exefs' / target).read_bytes()[0x120], 0xab if name == target else 0x11)
+
+
 class ModulePatches(unittest.TestCase):
     """[mods] module_patches: patches for sdk / subsdk / rtld are found by those NSOs' build IDs, as Eden applies them per module."""
     def setUp(self):
@@ -1064,6 +1557,86 @@ class LayeredExeFS(unittest.TestCase):
         nso = bytearray(make_nso())
         nso[0x100 + at] = val
         return bytes(nso)
+
+    def test_expansion_limit_counts_overlaps_and_files_per_mod(self):
+        run = b'\x00\x01\x20\x00\x00\x00\x04\xab'
+        self.put('Big', BID + '.a.ips', b'PATCH' + run * 2 + b'EOF')
+        self.put('Big', BID + '.b.ips', b'PATCH' + run + b'EOF')
+        self.put('Good', BID + '.ips', b'PATCH' + run + b'EOF')
+        with patch.object(fb, 'MAX_PATCH_BYTES', 10, create=True):
+            found, left, _ = fb.collect_exefs_patches(self.game, BID)
+        self.assertEqual([m for m, _, _ in found], ['Good'])
+        self.assertIn('Big/exefs/', left['Big'])
+        self.assertIn('limit', left['Big'])
+
+    def test_declared_image_limit_before_unpacking(self):
+        for field in (0x18, 0x3c):
+            data = bytearray(make_nso())
+            data[field:field + 4] = (0x50000000).to_bytes(4, 'little')
+            data[12] = int(field == 0x18)
+            self.put('Big', 'main', data)
+            with patch('nso_unpack.unpack') as unpack:
+                out, left, _, _ = self.collect()
+                unpack.assert_not_called()
+            self.assertFalse(out)
+            self.assertIn('Big/exefs/main', left['Big'])
+            self.assertIn('limit', left['Big'])
+
+    def test_short_or_locked_whole_file(self):
+        self.put('Good', BID + '.ips', b'PATCH\x00\x01\x10\x00\x01\xAAEOF')
+        short = bytearray(self.changed_main()) + b'x'
+        short[0x38:0x3c] = (DATA[1] + 16).to_bytes(4, 'little')
+        for data in (self.changed_main()[:-1], short):
+            self.put('Bad', 'main', data)
+            out, left, _, _ = self.collect()
+            self.assertFalse(out)
+            self.assertIn('Bad/exefs/main', left['Bad'])
+        self.put('Bad', 'main', self.changed_main())
+        path = Path(self.game, 'mods/Bad/exefs/main')
+        calls = []
+
+        def locked(p, *args, **kwargs):
+            if Path(p) == path:
+                calls.append(p)
+                if len(calls) == 1:
+                    raise PermissionError('held')
+            return open(p, *args, **kwargs)
+
+        with patch.object(fb, 'open', locked, create=True):
+            out, left, stamp, _ = self.collect()
+        self.assertEqual(len(calls), 1)
+        self.assertIn('Bad/exefs/main', left['Bad'])
+        self.assertFalse(out)
+        self.assertNotEqual(self.collect()[2], stamp)
+        self.assertEqual(fb.collect_exefs_patches(self.game, BID)[0][0][0], 'Good')
+
+    def test_unreadable_folder_or_switch_is_not_an_enabled_subset(self):
+        for name in ('Bad', 'Good'):
+            self.put(name, BID + '.ips', b'PATCH\x00\x01\x10\x00\x01\xAAEOF')
+        folder = Path(self.game, 'mods/Bad')
+        (folder / 'exefs/sub').mkdir()
+        scan = os.scandir
+
+        def denied(path):
+            if Path(path) == folder / 'exefs/sub':
+                raise PermissionError(13, 'held', path)
+            return scan(path)
+
+        with patch.object(os, 'scandir', denied):
+            found, left, _ = fb.collect_exefs_patches(self.game, BID)
+        self.assertEqual([m for m, _, _ in found], ['Good'])
+        self.assertIn('sub', left['Bad'])
+        (folder / 'mod.ini').mkdir()
+        found, left, _ = fb.collect_exefs_patches(self.game, BID)
+        self.assertEqual([m for m, _, _ in found], ['Good'])
+        self.assertIn('mod.ini', left['Bad'])
+        (folder / 'mod.ini').rmdir()
+        (folder / 'mod.ini').write_text('exe fs = off')
+        self.assertEqual([m for m, _, _ in fb.collect_exefs_patches(self.game, BID)[0]], ['Good'])
+
+    def test_missing_shipped_list_stops_patching(self):
+        with patch.object(fb, 'RECOMP', self.game), self.assertRaisesRegex(fb.Fail, 'main.sites'):
+            fb.site_addresses()
 
     def test_same_build_file_becomes_records_first_mod_wins(self):
         self.put('a', 'MAIN', self.changed_main(0x140, 0xBB))       # names matched case-insensitively
