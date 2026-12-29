@@ -16,6 +16,7 @@ memory, up to one fewer than your CPU threads and always at least one.
 Choose a positive number in Settings to set your own limit.
 
 Add to Steam creates a separate Linux shortcut. Leave compatibility tools off.
+If /tmp doesn't allow programs to run, put TMPDIR=/path/to/a/writable/folder before %command% in Steam's launch options.
 The shortcut uses the launcher with --play. Run Set up in Desktop Mode again
 after changing game updates or code patches. For unattended setup, run the
 same AppImage with --prepare --game "/path/to/your dump" before using --play.

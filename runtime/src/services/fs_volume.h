@@ -13,6 +13,7 @@
 // runtime/fs/nnfs.c (GPL-3.0); the code is new.
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -92,7 +93,8 @@ public:
     // Test hook: when set to 1 commit() stops after phase 1 (the marker is written, nothing applied); 2 stops inside phase 2 after the
     // first applied change. The volume object is left as a crashed process would leave the folders.
     static void set_crash_point_for_tests(int point);
-    void fail_next_copy_for_tests();   // leave a short destination as on a full disk
+    void fail_next_copy_for_tests(unsigned busy_removals = 0);   // short write, then this many refused removals
+    void after_copy_for_tests(std::function<void(const std::string&)> hook);   // after the copy, before its result is handled
 
 private:
     struct Impl;
