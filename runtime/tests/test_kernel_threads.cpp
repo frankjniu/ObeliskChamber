@@ -23,10 +23,10 @@
 #include <cpuid.h>
 #include <signal.h>
 #include <sys/syscall.h>
+#include <ucontext.h>
 #include <unistd.h>
 
 #include <cerrno>
-#include <filesystem>
 #endif
 #include <memory>
 #include <mutex>
@@ -528,6 +528,7 @@ NXTEST(null_page_reads_zero_and_drops_writes) {
 struct NullPageLoop {
     uint64_t rounds = 0, bad = 0, done = 0;
     bool block_trap = false;
+    std::atomic<pid_t> tid{0};      // of the thread while it runs the loop
 };
 [[gnu::target("avx2")]] NXTEST_NOINLINE void fn_null_page_instructions(::Ctx* c) {
     NullPageLoop* p = reinterpret_cast<NullPageLoop*>(c->x[0]);
@@ -535,6 +536,7 @@ struct NullPageLoop {
     sigemptyset(&trap);
     sigaddset(&trap, SIGTRAP);
     if (p->block_trap) pthread_sigmask(SIG_BLOCK, &trap, nullptr);
+    p->tid = static_cast<pid_t>(syscall(SYS_gettid));
     uint64_t bad = 0;
     for (uint64_t n = 0; n < p->rounds; ++n) {
         const uint64_t off = 8 * (n % 512);     // the object: null or a small number
@@ -586,6 +588,7 @@ struct NullPageLoop {
         if (got || red) bad |= 256;
         if (errno != 1234) bad |= 512;
     }
+    p->tid = 0;
     pthread_sigmask(SIG_BLOCK, nullptr, &before);
     if ((sigismember(&before, SIGTRAP) == 1) != p->block_trap) bad |= 1024;
     if (p->block_trap) pthread_sigmask(SIG_UNBLOCK, &trap, nullptr);
@@ -593,7 +596,8 @@ struct NullPageLoop {
     p->done = 1;
 }
 
-// Two threads at once, tens of thousands of answered instructions each, while other signals keep arriving between an instruction and its trap.
+// Two threads at once, tens of thousands of answered instructions each: first undisturbed, then while other signals keep arriving, also
+// between an instruction and its trap.
 NXTEST(null_page_instructions_on_two_threads_with_signals) {
     unsigned eax = 0, ebx = 0, ecx = 0, edx = 0;
     if (!__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) || !(ebx & bit_AVX2)) {
@@ -603,35 +607,45 @@ NXTEST(null_page_instructions_on_two_threads_with_signals) {
     begin();
     nxrt::config_set("memory", "unmapped_access", "zero");
     mem::unmapped_install();
-    static std::atomic<uint64_t> s_signals;
-    s_signals = 0;
+    static std::atomic<uint64_t> s_signals, s_between;
     struct sigaction sa{}, old{};
-    sa.sa_handler = [](int) { s_signals.fetch_add(1, std::memory_order_relaxed); };
-    sa.sa_flags = SA_RESTART;
+    sa.sa_sigaction = [](int, siginfo_t*, void* uc) {
+        s_signals.fetch_add(1, std::memory_order_relaxed);
+        // the trap flag is set: the instruction's trap is still to come
+        if (static_cast<ucontext_t*>(uc)->uc_mcontext.gregs[REG_EFL] & 0x100) s_between.fetch_add(1, std::memory_order_relaxed);
+    };
+    sa.sa_flags = SA_RESTART | SA_SIGINFO;
     REQUIRE(sigaction(SIGURG, &sa, &old) == 0);
-    NullPageLoop a, b;
-    a.rounds = b.rounds = 4000;
-    b.block_trap = true;
-    std::atomic<bool> stop{false};
-    std::thread noise([&] {      // to every thread of the process in turn
-        while (!stop.load()) {
-            for (const auto& e : std::filesystem::directory_iterator("/proc/self/task")) {
-                const pid_t t = static_cast<pid_t>(std::atoi(e.path().filename().c_str()));
-                if (t != static_cast<pid_t>(syscall(SYS_gettid))) syscall(SYS_tgkill, getpid(), t, SIGURG);
+    for (const bool signals : {false, true}) {
+        s_signals = s_between = 0;
+        NullPageLoop a, b;
+        a.rounds = b.rounds = 4000;
+        b.block_trap = true;
+        std::atomic<bool> stop{!signals};
+        std::thread noise([&] {      // only to the two threads in their loops: a sleep that is interrupted this often may never end
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            while (!stop.load() && std::chrono::steady_clock::now() < end) {
+                for (const NullPageLoop* l : {&a, &b})
+                    if (const pid_t t = l->tid.load()) syscall(SYS_tgkill, getpid(), t, SIGURG);
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
             }
+        });
+        const bool ran = run_as_lifted(fn_null_page_instructions, {reinterpret_cast<uint64_t>(&a), reinterpret_cast<uint64_t>(&b)});
+        stop = true;
+        noise.join();
+        CHECK(ran);
+        CHECK_EQ(a.done, 1ull);
+        CHECK_EQ(b.done, 1ull);
+        CHECK_EQ(a.bad, 0ull);
+        CHECK_EQ(b.bad, 0ull);
+        if (signals) {
+            std::printf("    %llu signals, %llu between an instruction and its trap\n", static_cast<unsigned long long>(s_signals.load()),
+                        static_cast<unsigned long long>(s_between.load()));
+            CHECK(s_signals.load() > 100);
+            CHECK(s_between.load() > 0);
         }
-    });
-    const bool ran = run_as_lifted(fn_null_page_instructions, {reinterpret_cast<uint64_t>(&a), reinterpret_cast<uint64_t>(&b)});
-    stop = true;
-    noise.join();
-    nxtest::sleep_ms(20);        // the last ones
+    }
     sigaction(SIGURG, &old, nullptr);
-    REQUIRE(ran);
-    CHECK_EQ(a.done, 1ull);
-    CHECK_EQ(b.done, 1ull);
-    CHECK_EQ(a.bad, 0ull);
-    CHECK_EQ(b.bad, 0ull);
-    CHECK(s_signals.load() > 100);
     end_case();
 }
 #endif
