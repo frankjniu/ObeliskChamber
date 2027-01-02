@@ -1,0 +1,40 @@
+{
+ "name": "saves_120",
+ "description": "1.2.0 with the original 131072 test_build saves. This route expects the first-run update notices.",
+ "cases": [
+  {
+   "name": "rotate_and_restore",
+   "route": "autosave_120.tt",
+   "about": "Enter and exit Dagsion twice, then restore the previous autosave after wrapping a three-slot history.",
+   "save_slot": "002",
+   "timeout_s": 360,
+   "ini": {
+    "fefw.continue_list": "false",
+    "fefw.autosave_count": "3"
+   },
+   "expect": {
+    "shots_not_blank": true,
+    "end_reason": "script pass",
+    "log_contains": [
+     "boot: update 1.2.0: save data in",
+     "Keeping 3 rotating autosaves",
+     "Autosave: checkpoint committed to Auto000",
+     "Autosave: checkpoint committed to Auto001",
+     "Autosave: checkpoint committed to Auto002",
+     "rows on 3 tab(s)",
+     "Load: yes, slot Auto002 in use"
+    ],
+    "log_lacks": [
+     "checkpoint committed to Auto003",
+     "Cannot publish autosave",
+     "Save: saved to slot"
+    ],
+    "save_changes": {
+     "added": ["*/Auto000/Auto", "*/Auto001/Auto", "*/Auto002/Auto"],
+     "unchanged": ["*/000/*", "*/001/*", "*/002/*", "*/003/*", "*/004/*"],
+     "no_removed": true
+    }
+   }
+  }
+ ]
+}

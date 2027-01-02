@@ -251,19 +251,21 @@ bool get_path(const Request& req, size_t n, std::string* out, uint32_t* err) {
 // A game module's say over the paths of the account save data (services.h set_save_path_hook): `sr` is the save's host folder, empty for
 // every other file system.
 std::atomic<SavePathHook> g_save_path_hook{nullptr};
-void slot_path(const std::string& sr, std::string* path, bool write) {
-    if (sr.empty()) return;
-    if (const SavePathHook h = g_save_path_hook.load()) h(sr, path, write);
+std::atomic<SaveCommitHook> g_save_commit_hook{nullptr};
+bool slot_path(const std::string& sr, std::string* path, SaveAccess access) {
+    if (sr.empty()) return true;
+    const SavePathHook hook = g_save_path_hook.load();
+    return !hook || hook(sr, path, access);
 }
 
-// `write`: the command changes the file system (creates, deletes, renames, or opens for writing).
-#define PATH_OR_FAIL(var, n, write)                \
-    std::string var;                               \
-    {                                              \
-        uint32_t perr = 0;                         \
-        if (!get_path(req, n, &var, &perr)) return perr; \
-        slot_path(sr, &var, write);                \
+#define PATH_ACCESS(var, n, access)                                    \
+    std::string var;                                                    \
+    {                                                                   \
+        uint32_t perr = 0;                                              \
+        if (!get_path(req, n, &var, &perr)) return perr;                \
+        if (!slot_path(sr, &var, access)) return fs::rc::kGenericFailure; \
     }
+#define PATH_OR_FAIL(var, n, write) PATH_ACCESS(var, n, (write) ? SaveAccess::Write : SaveAccess::Read)
 
 // Gauges (include/nxrt/gauge.h). An open file or directory counts while its service object lives: the command handlers hold OpenCount.
 GaugeCounter g_open_files("fs.open_files");
@@ -381,7 +383,7 @@ std::shared_ptr<Service> make_filesystem(std::shared_ptr<Volume> v, std::string 
             return v->create_file(p, req.arg<int64_t>(8));
         });
         s.add_cmd(1, "DeleteFile", [v, sr](Request& req, Response&) -> uint32_t {
-            PATH_OR_FAIL(p, 0, true);
+            PATH_ACCESS(p, 0, SaveAccess::Delete);
             return v->delete_file(p);
         });
         s.add_cmd(2, "CreateDirectory", [v, sr](Request& req, Response&) -> uint32_t {
@@ -389,11 +391,11 @@ std::shared_ptr<Service> make_filesystem(std::shared_ptr<Volume> v, std::string 
             return v->create_dir(p);
         });
         s.add_cmd(3, "DeleteDirectory", [v, sr](Request& req, Response&) -> uint32_t {
-            PATH_OR_FAIL(p, 0, true);
+            PATH_ACCESS(p, 0, SaveAccess::Delete);
             return v->delete_dir(p);
         });
         s.add_cmd(4, "DeleteDirectoryRecursively", [v, sr](Request& req, Response&) -> uint32_t {
-            PATH_OR_FAIL(p, 0, true);
+            PATH_ACCESS(p, 0, SaveAccess::Delete);
             return v->delete_dir_recursive(p);
         });
         s.add_cmd(5, "RenameFile", [v, sr](Request& req, Response&) -> uint32_t {
@@ -439,7 +441,14 @@ std::shared_ptr<Service> make_filesystem(std::shared_ptr<Volume> v, std::string 
             rsp.push_object(make_dir(std::move(keep)));
             return 0;
         });
-        s.add_cmd(10, "Commit", [v, sr](Request&, Response&) -> uint32_t { return v->commit(); });
+        s.add_cmd(10, "Commit", [v, sr](Request&, Response&) -> uint32_t {
+            const uint32_t rc = v->commit();
+            if (!sr.empty()) {
+                if (const auto hook = g_save_commit_hook.load())
+                    if (!hook(sr, rc == 0) && !rc) return fs::rc::kGenericFailure;
+            }
+            return rc;
+        });
         s.add_cmd(11, "GetFreeSpaceSize", [v, sr](Request& req, Response& rsp) -> uint32_t {
             PATH_OR_FAIL(p, 0, false);
             const uint64_t cap = v->capacity();
@@ -453,7 +462,7 @@ std::shared_ptr<Service> make_filesystem(std::shared_ptr<Volume> v, std::string 
             return 0;
         });
         s.add_cmd(13, "CleanDirectoryRecursively", [v, sr](Request& req, Response&) -> uint32_t {
-            PATH_OR_FAIL(p, 0, true);
+            PATH_ACCESS(p, 0, SaveAccess::Delete);
             return v->clean_dir_recursive(p);
         });
         s.add_cmd(14, "GetFileTimeStampRaw", [v, sr](Request& req, Response& rsp) -> uint32_t {
@@ -1189,7 +1198,10 @@ void fs_reset() {
     st().ids.clear();
 }
 
-void set_save_path_hook(SavePathHook hook) { g_save_path_hook.store(hook); }
+void set_save_path_hook(SavePathHook hook, SaveCommitHook commit) {
+    g_save_commit_hook.store(commit);
+    g_save_path_hook.store(hook);
+}
 
 int save_move_pending(const std::string& host_root, const std::string& from, const std::string& to) {
     std::shared_ptr<Volume> v;

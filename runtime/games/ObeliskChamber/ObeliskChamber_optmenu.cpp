@@ -113,6 +113,7 @@ const auto& kMSlotHelp = g_build.menu.kMSlotHelp;
 const auto& kMSlotMinus = g_build.menu.kMSlotMinus;
 const auto& kMSlotBuild = g_build.menu.kMSlotBuild;
 const auto& kMSlotKeyHelp = g_build.menu.kMSlotKeyHelp;
+constexpr int kISlotCursor = 9;
 constexpr int kISlotText = 2, kISlotNext = 39, kISlotPrev = 40, kISlotRedraw = 55, kISlotReady = 58, kISlotValue = 70, kFSlotInvoke = 6;
 const auto& kMenuCurrent = g_build.menu.kMenuCurrent;
 const auto& kMenuTab = g_build.menu.kMenuTab;
@@ -130,8 +131,9 @@ int g_pending = kScreenNone;         // our entry is inside the game's create ca
 // kMenuSlotsMax (ObeliskChamber_build.h): kMenuSlots in the build with the most; the copies below use the first kMenuSlots
 uint64_t g_mvt[2 + kMenuSlotsMax] = {}, g_ivt[2 + kItemSlots] = {}, g_fvt[2 + kTabFnSlots] = {};
 uint64_t g_mvt2[2 + kMenuSlotsMax] = {}, g_ivt2[2 + kItemSlots] = {};
+uint64_t g_scroll_vt[2 + 24] = {}, g_header_vt[2 + 17] = {};
 OptList g_list;                      // the pick list being shown
-constexpr int kListMax = 2001;       // a save tab ("New" and the folders 000 to 999) and a load tab (the folders)
+constexpr int kListMax = 3003;       // Save, Load, and up to 1000 autosaves plus a legacy Auto
 constexpr int kListPages = 3;        // the tab bar's own count: no more cursor slots needed
 const auto& kBaseNext = g_build.optmenu.kBaseNext;   // BasicMenuItem's own slots 39 / 40: no value, no change
 const auto& kBasePrev = g_build.optmenu.kBasePrev;
@@ -1001,6 +1003,29 @@ void item_next(::Ctx* c) { item_step(c, 1); }
 void item_prev(::Ctx* c) { item_step(c, -1); }
 
 // The pick list's rows: a label, a value that only describes, and A picks the row and closes the list.
+// ProcConfigMenu::GetLayoutName. Only Save / Load uses the extra layout in CommonMenu.arc.
+void list_layout(::Ctx* c) {
+    static char reports[] = "Common_Reports";
+    if (g_list.report) c->x[0] = ptr(reports);
+    else pass(c, g_mvt[2 + 33]);
+}
+void list_title(::Ctx* c) {
+    switch (g_list.file_menu) {
+    case OptList::FileMenu::Load: c->x[0] = ptr(msg_ready() ? kLoadMid : "MID_Title_Continue"); break;
+    case OptList::FileMenu::Delete: c->x[0] = ptr("MID_Title_SaveDelete"); break;
+    case OptList::FileMenu::Save: c->x[0] = ptr("MID_SysMenu_Save"); break;
+    }
+}
+void list_visible(::Ctx* c) { c->x[0] = save_layout::visible; }
+// The layout builder reserves one entry per nested part and a stack for the part tree.
+void list_parts(::Ctx* c) {
+    if (g_list.report) c->x[0] = 160;
+    else pass(c, g_mvt[2 + 40]);
+}
+void list_depth(::Ctx* c) {
+    if (g_list.report) c->x[0] = 16;
+    else pass(c, g_mvt[2 + 41]);
+}
 void list_text(::Ctx* c) {
     const int i = list_row(c->x[0]);
     g_list_label[0] = 0;
@@ -1010,8 +1035,20 @@ void list_text(::Ctx* c) {
 void list_value(::Ctx* c) {
     const uint64_t item = c->x[0];
     const int i = list_row(item);
+    if (i < 0) return;
+    const uint64_t row = g_list.report || g_list.sort ? part_alive(item + 0x30) : 0;
+    // The game's value redraw leaves the label alone. A sort can put a
+    // different file under the same native row, so update both together.
+    if (row && g_list.sort && g_list.label) {
+        g_list.label(i, g_list_label, sizeof g_list_label);
+        call(c, g_base + kSetText, {row, g_base + kStrTxt, ptr(g_list_label)});
+    }
+    if (g_list.report) {
+        if (row) g_list.report(c, i, row);
+        return;
+    }
     const uint64_t base = part_alive(item + kItemBase);
-    if (i < 0 || !base) return;
+    if (!base) return;
     g_list_value[0] = 0;
     if (g_list.value) g_list.value(i, g_list_value, sizeof g_list_value);
     call(c, g_base + kSetText, {base, g_base + kStrTxt, ptr(g_list_value)});
@@ -1170,7 +1207,8 @@ bool under_prompt(::Ctx* c, uint64_t item) {
         int left = 0;
         for (int k = 0; k < n; ++k) left += std::find(g_prompt_snap, g_prompt_snap + g_prompt_snap_n, over[k]) == g_prompt_snap + g_prompt_snap_n;
         const auto waited = std::chrono::steady_clock::now() - g_prompt_at;
-        if (!left || waited > kAfterWait) {
+        // Delete's second prompt waits for the player. Never let that answer also activate the row below it.
+        if (!left || (g_list.file_menu != OptList::FileMenu::Delete && waited > kAfterWait)) {
             if (g_guard_logs < 32) {
                 ++g_guard_logs;
                 NXLOG_I(kTag, "pick list: the step(s) after the prompt %s after %lld ms", left ? "are still up, the guard lifts" : "are gone",
@@ -1257,19 +1295,29 @@ void list_bcall(::Ctx* c) {
     }
     pass(c, g_ivt[2 + kISlotBCall]);
 }
-// Y on the list (OptList::y): the game's menus give Y nothing here, so the button is read from the pads the game reads (the hid service's
-// last sample: pads and the keyboard's pad keys; nothing while an overlay or the on-screen keyboard holds the input), on the current row's
-// update, once per press. A press must start after the list opened (g_list_y_held starts true).
-bool g_list_y_held = true;
-bool y_down() { return (hid::sampled_buttons() & hid::btn(hid::kBtnY)) != 0; }
-void list_y(::Ctx* c, uint64_t item, int i, bool prompt) {
+// Only handle new presses on the current row. Consume presses under a prompt
+// so holding a button while dismissing it cannot change the next selection.
+uint64_t g_list_held = 0;
+bool g_list_date = false;  // order currently shown in the native X button hint
+bool list_buttons(::Ctx* c, uint64_t item, int i, bool prompt) {
     uint64_t cur = 0;
-    if (!g_list_menu || !rd(g_list_menu + kMenuCurrent, &cur) || cur != item) return;
-    const bool down = y_down();
-    const bool press = down && !g_list_y_held;
-    g_list_y_held = down;
-    (void)c;
-    if (press && !prompt) g_list.y(i);
+    if (!g_list_menu || !rd(g_list_menu + kMenuCurrent, &cur) || cur != item) return false;
+    const auto down = hid::sampled_buttons();
+    const auto pressed = down & ~g_list_held;
+    g_list_held = down;
+    if (prompt || g_prompt != kPromptNone) return false;
+    const bool sorted = g_list.sort && (pressed & hid::btn(hid::kBtnX)) && g_list.sort(i);
+    const bool date = g_list.sorted_by_date && g_list.sorted_by_date(i);
+    if (g_list.report && date != g_list_date) {
+        // Switching to Autosaves can change the order without an X press.
+        // Header slot 12 rebuilds the title and button hints on both builds.
+        g_list_date = date;
+        const auto refresh = g_header_vt[2 + 12];
+        if (fn_lookup(refresh)) call(c, refresh, {g_list_menu + kMenuCount - 16});
+    }
+    if (sorted) return true;
+    if (g_list.y && (pressed & hid::btn(hid::kBtnY))) g_list.y(i);
+    return false;
 }
 
 // The row's update (slot 18): while the owner says its values may have changed, they are drawn again a few times a second.
@@ -1280,7 +1328,7 @@ void list_update(::Ctx* c) {
     pass(c, g_update_orig);
     const int i = list_row(item);
     const bool prompt = i >= 0 && under_prompt(c, item);
-    if (i >= 0 && g_list.y) list_y(c, item, i, prompt);
+    if (i >= 0 && (g_list.y || g_list.sort) && list_buttons(c, item, i, prompt)) ++g_list_gen;
     // the owner asks for the list to close (a save changed what its rows are), once nothing is over it any more
     if (i >= 0 && !prompt && g_prompt == kPromptNone && g_list.close && g_list.close()) {
         optmenu_close_list(c);
@@ -1301,7 +1349,7 @@ void list_update(::Ctx* c) {
     // before its text part is there (list_value then sets nothing, and the row showed the text the game's reused part last held: another
     // slot's details on the New Slot row, seen on a PC). A row whose part is not there yet is tried again on its next update.
     if (g_list_seen[i] == g_list_gen) return;
-    if (!part_alive(item + kItemBase)) return;
+    if (!part_alive(item + (g_list.report ? 0x30 : kItemBase))) return;
     // The game runs this update for every row of the page, on screen or not, and a row's part shows whichever row is in that line now:
     // a redraw of a row below the screen wrote its slot's details into a row on screen (the options menu's stale values, #304). So a row
     // off screen waits until it is on screen. Without positions (the menu does not read as expected) every row draws, as before.
@@ -1517,6 +1565,75 @@ const char* row_help(const Row& r) {
     return r.help;
 }
 
+// The game's list recycles one more row than is visible. Preserve its row pitch and scroll
+// positions. Only the contents of the parts move while New Save File is at the top.
+struct ReportRow {
+    uint64_t frame = 0, overlay = 0, label = 0, note = 0, report = 0;
+};
+ReportRow g_report_rows[save_layout::parts]{};
+// Only New Save File is shorter. Every file below it moves up by the same amount.
+float report_offset(int index) {
+    using namespace save_layout;
+    return index ? height - new_file : (height - new_file) / 2.f;
+}
+bool compact_reports(uint64_t menu, int row) {
+    uint32_t top = 0;
+    return g_list.file_menu == OptList::FileMenu::Save && row >= 0 && g_list.page(row) == 0 &&
+           rd(menu + kMenuTop, &top) && top == 0;
+}
+// BasicMenuItem::GetCursorPosition returns an XYZ triple in s0..s2. The original
+// accounts for the frame height. Add the offset of its centre inside the row.
+void list_cursor(::Ctx* c) {
+    const auto item = c->x[0];
+    pass(c, g_ivt[2 + kISlotCursor]);
+    if (g_list.report) {
+        const int row = list_row(item);
+        if (compact_reports(g_list_menu, row))
+            c->v[1].f[0] += report_offset(row);
+    }
+}
+void report_spacing(::Ctx* c, uint64_t menu, int row) {
+    if (!g_report_rows[0].frame) {
+        const auto align = call(c, g_base + kFindAlign, {menu + kMenuLayout, ptr("MenuItemList")});
+        if (!align) return;
+        each_child(align, [&](uint64_t pane) {
+            for (int i = 0; i < save_layout::parts; ++i) {
+                char part[] = "L_MenuItem00";
+                part[11] += i;
+                if (!pane_named(pane, part)) continue;
+                auto& parts = g_report_rows[i];
+                each_child(pane, [&](uint64_t p) {
+                    if (pane_named(p, "Frm")) parts.frame = p;
+                    if (pane_named(p, "Overlay")) parts.overlay = p;
+                    if (pane_named(p, "L_Report")) parts.report = p;
+                    if (pane_named(p, "T_Txt")) parts.label = p;
+                    if (pane_named(p, "T_Note")) parts.note = p;
+                });
+            }
+        });
+    }
+    const bool compact = compact_reports(menu, row);
+    auto place = [](uint64_t p, float y, float height = 0.f, float x = 0.f) {
+        uint8_t flags = 0;
+        if (!p || !rd(p + 0x58, &flags)) return;
+        wr<float>(p + 0x34, y);
+        if (x) wr<float>(p + 0x30, x);
+        if (height) wr<float>(p + 0x54, height);
+        wr<uint8_t>(p + 0x58, flags | 0x10);
+    };
+    for (int i = 0; i < save_layout::parts; ++i) {
+        const auto& parts = g_report_rows[i];
+        const bool create = compact && i == 0;
+        const float y = compact ? report_offset(i) : 0.f;
+        const float h = create ? save_layout::new_file : save_layout::height;
+        place(parts.frame, y, h);
+        place(parts.overlay, y, h);
+        place(parts.label, create ? y : y + save_layout::label_y);
+        place(parts.note, create ? y : y + save_layout::note_y, 0.f, create ? save_layout::width - 152.f : save_layout::text_x);
+        place(parts.report, y + save_layout::report_y);
+    }
+}
+
 // slot 88: the current row's help line
 void menu_help(::Ctx* c) {
     const uint64_t menu = c->x[0];
@@ -1524,6 +1641,10 @@ void menu_help(::Ctx* c) {
     rd(menu + kMenuCurrent, &cur);
     const Row* r = cur ? row_of(cur) : nullptr;
     const int li = cur ? list_row(cur) : -1;
+    if (li >= 0 && g_list.report) {
+        report_spacing(c, menu, li);
+        return;
+    }
     if (!r && li < 0) return;
     const char* text = r && r->help ? row_help(*r) : kEmpty;
     std::string dynres_help;
@@ -1790,7 +1911,21 @@ void menu_minus(::Ctx* c) {
 // 40-byte entries, the message id at +8)
 void menu_keyhelp(::Ctx* c) {
     const uint64_t vec = c->x[1];
+    const bool reports = is_list_menu(c->x[0]) && g_list.report;
     const bool keep_reset = !is_list_menu(c->x[0]) && g_reset_ok;
+    bool sort = reports && g_list.sort && msg_ready();
+    const char* sort_mid = g_list_date ? kSortDateMid : kSortSlotMid;
+    if (sort && g_list.y) {
+        // The game appends Reset + Change, growing its own vector as needed.
+        // Keep one extra Reset for Sort before it appends Notes + Confirm.
+        uint64_t begin = 0, end = 0, first = 0, last = 0, mid = 0;
+        if (rd(vec, &begin) && rd(vec + 8, &end) && end >= begin) {
+            call(c, g_base + kKeyHelp, {c->x[0], vec});
+            if (!rd(vec, &first) || !rd(vec + 8, &last) || last - first != end - begin + 80 ||
+                !rd(last - 72, &mid) || mid != g_base + kStrResetMid) return;
+            wr<uint64_t>(vec + 8, last - 40);
+        }
+    }
     pass(c, g_base + kKeyHelp);
     const uint64_t ret = c->x[0];
     uint64_t b = 0, e = 0;
@@ -1798,7 +1933,16 @@ void menu_keyhelp(::Ctx* c) {
         for (uint64_t p = b; p + 40 <= e;) {
             uint64_t mid = 0;
             std::memcpy(&mid, reinterpret_cast<const void*>(p + 8), 8);
+            if (mid == g_base + kStrResetMid && reports && (sort || g_list.y) && msg_ready()) {
+                wr<uint64_t>(p + 8, ptr(sort ? sort_mid : kNotesMid));
+                wr<uint32_t>(p + 0x14, sort ? 2 : 3);  // X / Y
+                sort = false;
+                p += 40;
+                continue;
+            }
             if (mid != g_base + kStrResetMid) {
+                static char decide[] = "MID_Menu_Decide";
+                if (reports) wr<uint64_t>(p + 8, ptr(decide));
                 p += 40;
                 continue;
             }
@@ -1810,6 +1954,11 @@ void menu_keyhelp(::Ctx* c) {
     c->x[0] = ret;
 }
 
+void list_keyhelp(::Ctx* c) {
+    c->x[0] -= kMenuCount - 16;
+    menu_keyhelp(c);
+}
+
 // The menu the game's create call just made becomes ours: our vtable, four tabs, our rows.
 void build_ours(::Ctx* c, uint64_t menu, int screen) {
     uint64_t heap_var = 0, heap = 0;
@@ -1817,6 +1966,7 @@ void build_ours(::Ctx* c, uint64_t menu, int screen) {
     const bool list = screen == kScreenList;
     const int rows = list ? std::clamp(g_list.count, 0, kListMax) : kRowCount;
     if (list) {
+        for (auto& row : g_report_rows) row = {};
         g_prompt = kPromptNone, g_list_menu = menu;
         g_report_at_open = 0, g_report_seen = 0;
         if (g_report_ok) rd(g_base + kReportWindow, &g_report_at_open);
@@ -1827,6 +1977,10 @@ void build_ours(::Ctx* c, uint64_t menu, int screen) {
         g_list_opened_at = std::chrono::steady_clock::now();
     } else assign_option_pages();
     wr<uint64_t>(menu, ptr(list ? &g_mvt2[2] : &g_mvt[2]));
+    if (list && g_list.report) {
+        wr<uint64_t>(menu + 0xb0, ptr(&g_scroll_vt[2]));
+        wr<uint64_t>(menu + kMenuCount - 16, ptr(&g_header_vt[2]));
+    }
     wr<int32_t>(menu + kMenuTab, list ? std::clamp(g_list.pages, 1, kListPages) - 1 : pages() - 1);   // the last tab's index
     wr<int32_t>(menu + kMenuCount, 0);                     // no entries of the game's table
     if (!list) {
@@ -1912,7 +2066,8 @@ void optmenu_frame() {
     for (uint64_t f : {kCreate, kBuild, kKeyHelp, kAllocate, kAddItem, kVecAppend, kGetPart, kSetupText, kReleaseWeak, kSetText, kFindAlign, kAlignUpdate,
                        kArrow, kMapNotify})
         functions = functions && fn_lookup(g_base + f);
-    if (!vtables || !strings || !functions || !mem::is_mapped(g_base + kVtMenu - 16, (2 + kMenuSlots) * 8) || !mem::is_mapped(g_base + kVtList - 16, sizeof g_ivt) ||
+    if (!vtables || !strings || !functions || !mem::is_mapped(g_base + kVtMenu - 16, (2 + kMenuSlots) * 8 + sizeof g_scroll_vt + sizeof g_header_vt) ||
+        !mem::is_mapped(g_base + kVtList - 16, sizeof g_ivt) ||
         !mem::is_mapped(g_base + kVtTabFn - 16, sizeof g_fvt)) {
         g_failed = true;
         NXLOG_W(kTag, "this build's Options screen is not the one this was written for (vtables %d, strings %d, functions %d): Recomp Options opens the F1 menu",
@@ -1965,6 +2120,18 @@ void optmenu_frame() {
     g_ivt[2 + kISlotUpdate] = hle_register("fefw.optmenu.item_update", item_update);
     g_fvt[2 + kFSlotInvoke] = hle_register("fefw.optmenu.tab_label", tab_label);
     for (int slot : {kMSlotOnInit, kMSlotHelp, kMSlotMinus, kMSlotKeyHelp, kMSlotClose}) g_mvt2[2 + slot] = g_mvt[2 + slot];
+    // ProcConfigMenu has separate interfaces for scrolling and for the screen header and button hints.
+    const uint64_t scroll = g_base + kVtMenu + kMenuSlots * 8;
+    const uint64_t header = scroll + sizeof g_scroll_vt;
+    std::memcpy(g_scroll_vt, reinterpret_cast<const void*>(scroll), sizeof g_scroll_vt);
+    std::memcpy(g_header_vt, reinterpret_cast<const void*>(header), sizeof g_header_vt);
+    g_scroll_vt[2 + 1] = hle_register("fefw.optmenu.list_visible", list_visible);
+    g_header_vt[2 + 3] = hle_register("fefw.optmenu.list_title", list_title);
+    g_header_vt[2 + 10] = hle_register("fefw.optmenu.list_keyhelp", list_keyhelp);
+    g_mvt2[2 + 33] = hle_register("fefw.optmenu.list_layout", list_layout);
+    g_mvt2[2 + 40] = hle_register("fefw.optmenu.list_parts", list_parts);
+    g_mvt2[2 + 41] = hle_register("fefw.optmenu.list_depth", list_depth);
+    g_ivt2[2 + kISlotCursor] = hle_register("fefw.optmenu.list_cursor", list_cursor);
     g_ivt2[2 + kISlotText] = hle_register("fefw.optmenu.list_text", list_text);
     g_ivt2[2 + kISlotACall] = hle_register("fefw.optmenu.list_acall", list_acall);
     g_ivt2[2 + kISlotValue] = hle_register("fefw.optmenu.list_value", list_value);
@@ -2063,13 +2230,15 @@ bool optmenu_open(::Ctx* c, uint64_t item) {
 
 // A pick list of up to three tabs on the same screen class, opened from a menu item's ACall (item = that item). A on a row calls
 // list.pick(c, row), whose answer says what happens next. False: not available.
+bool optmenu_list_ready() { return g_ready; }
 bool optmenu_open_list(::Ctx* c, uint64_t item, const OptList& list) {
     if (!g_ready || list.count < 1) return false;
     uint64_t menu = 0, root = 0;
     if (!rd(item + 0x8, &menu) || !menu) return false;
     if (rd(menu + 0x98, &root) && root) menu = root;
     g_list = list;
-    g_list_y_held = true;
+    g_list_date = list.sorted_by_date && list.sorted_by_date(0);
+    g_list_held = ~uint64_t{0};
     g_pending = kScreenList;
     call(c, g_base + kCreate, {menu, 0, 0});
     const bool built = g_pending == kScreenNone;

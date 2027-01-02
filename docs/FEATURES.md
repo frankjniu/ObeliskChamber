@@ -18,9 +18,8 @@ still here: see [what Goldoire's fefw-recomp gives players](CREDITS.md#the-origi
 ### Inside the game's own menus
 - **Recomp Options** under **+ > System**: Display, Graphics, Frame Rate and Audio tabs built from the game's own Settings widgets.
   Most settings apply to the running game.
-- **Save slots**: several saves side by side, each its own playthrough, chosen from the title screen's own Continue, New Game and
-  Delete Save. Slots can carry a note (**Y** in the Save list), and the + menu has one-press **Save** and **Load** lists showing
-  chapter and play time.
+- **Save slots** keep the last 50 autosaves by default. Manual saves have their own numbered files. Open **+ > Save** to see
+  each file's portrait, chapter, location and play time in the game's save box. Press **Y** to add a note.
 - **DLC / Mods** on the title screen: every mod listed on a RomFS tab and an ExeFS tab, switched on or off there.
 - **Quit Game** under **+ > System**, in the game's own yes / no dialog.
 
@@ -79,9 +78,16 @@ Release by release: [docs/releases](releases) (0.3.0 onwards; earlier notes are 
   and more); **-** restores the defaults after a confirmation
 - **Quit Game**: the last entry under **+ > System**. It asks in the game's own yes / no dialog, then ends the game the same way as
   the F1 menu's **Quit game**
-- **Save slots**: several saves side by side, chosen from the game's own Continue, New Game and Delete Save entries on the title
-- **Save and Load lists** in the + menu: one press saves or loads a slot through the game's own prompts, and each row shows the
-  chapter and play time
+- **Continue** opens Load with the latest valid autosave selected. Without one, manual saves default to newest first.
+- **Extras > Delete Save Data** lists only numbered files and is disabled when there are none. Confirm twice to delete a file.
+- **Sort** with **X** (**R** on the default keyboard) to switch between slot number and newest first.
+  The button prompt shows the active order on the current tab as **Sorted by Slot** or **Sorted by Date**.
+  Save, Load and Delete share one sort order. Autosaves has its own. The game remembers both in the INI across launches.
+  New Save File and Latest Autosave stay at the top of their tabs. Sorting leaves the rotation unchanged.
+- **Autosaves** initially lists checkpoints newest first. Switch tabs with L / R from **Continue** or **+ > Save**.
+  **New Game** joins the same rotation at its first successful checkpoint.
+- **Save and Load** in the + menu show the game's save box for every visible file. Only a confirmed manual save
+  can replace a numbered file. Set `[fefw] autosave_count` to keep 1 to 1,000 checkpoints.
 - **DLC / Mods** on the title screen: every mod listed on a RomFS tab and an ExeFS tab, switched on or off there
 
 **Picture and performance**

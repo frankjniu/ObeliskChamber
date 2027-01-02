@@ -1,0 +1,43 @@
+# Extras > Delete Save Data. Cancel each native dialog, then leave the file list.
+@timeout 0
+@at 10200
+@until events:load >= 1 timeout=6000
+press A
+@sleep 8600
+press DOWN
+@sleep 400
+press DOWN
+@sleep 600
+press A
+@sleep 1400
+press DOWN
+@sleep 450
+press DOWN
+@sleep 800
+@shot 01_extra
+press A
+@sleep 1800
+@shot 02_files
+press DOWN
+@sleep 700
+press A
+@sleep 1700
+@shot 03_prompt
+press B
+@sleep 1800
+@shot 04_cancel
+press UP
+@sleep 850
+press A
+@sleep 1700
+press A
+# The second prompt defaults to No. Wait past the ordinary list's four-second guard.
+@sleep 5100
+@shot 05_reconfirm
+press A
+@sleep 1800
+@shot 06_no
+press B
+@sleep 2000
+@shot 07_back
+@pass

@@ -344,6 +344,8 @@ struct BuildTable {
         uint64_t kContinueA;
         uint64_t kNewGameA;
         uint64_t kDeleteA;
+        uint64_t kVtDeleteYes;
+        uint64_t kDeleteYes;
         uint64_t kSaveA;
         uint64_t kContinueNewA;
         uint64_t kBaseNext;
@@ -361,6 +363,12 @@ struct BuildTable {
         uint64_t kVtPromptYes;
         uint64_t kVtPromptNo;
         uint64_t kPromptYes;
+        uint64_t kReadReport;
+        uint64_t kSetMessage;
+        uint64_t kFillReport;
+        uint64_t kShowPane;
+        uint64_t kVtSaveYes;
+        uint64_t kSaveYes;
         uint64_t kVtSaveNo;
         uint64_t kSaveNo;
         uint64_t kSaveMounts;

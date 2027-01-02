@@ -1,0 +1,90 @@
+# 1.2.0 with the original test_build saves from 131072. Acknowledge both update pages.
+@timeout 0
+@at 13500
+@until events:load >= 1 timeout=15000
+press A
+@sleep 7000
+press A
+@sleep 2350
+press A
+@sleep 4600
+@shot title
+# Continue from 002 at Dagsion on the world map.
+press A
+@sleep 2600
+press A
+@sleep 15500
+@shot start
+# Enter and leave Dagsion twice for four checkpoints with a three-slot limit.
+press A
+@sleep 750
+press A
+@sleep 900
+press A
+@sleep 950
+press A
+@sleep 16000
+# The first visit grants the free update items.
+@shot update_items
+press A
+@sleep 2200
+press A
+@sleep 3500
+stick left 0 -1
+@sleep 10200
+stick left 0 0
+@sleep 850
+press UP
+@sleep 550
+press A
+@sleep 7000
+@shot exit1
+press A
+@sleep 750
+press A
+@sleep 900
+press A
+@sleep 950
+press A
+@sleep 9800
+stick left 0 -1
+@sleep 10200
+stick left 0 0
+@sleep 850
+press UP
+@sleep 550
+press A
+@sleep 7000
+@shot exit2
+# The latest checkpoint wraps to Auto000. Load the previous one from the third tab.
+press PLUS
+@sleep 1500
+press DOWN
+@sleep 350
+press DOWN
+@sleep 350
+press DOWN
+@sleep 350
+press DOWN
+@sleep 700
+press A
+@sleep 2200
+@shot save
+press R
+@sleep 1500
+@shot load
+press R
+@sleep 1500
+@shot autosaves
+@sleep 900
+press DOWN
+@sleep 700
+press A
+@sleep 1700
+@shot older
+@sleep 600
+press A
+@sleep 16000
+@shot restored
+@sleep 600
+@pass

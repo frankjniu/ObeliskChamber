@@ -193,6 +193,10 @@ void sysmenu_frame();                  // main thread, once per frame
 void menu_ask_quit();
 // ObeliskChamber_msg.cpp: our messages in the game's message files (the dialogs' file, every language), so the game's own dialogs show
 // our text. msg_install before the game's file system is set up; msg_ready once a file got them.
+constexpr const char* kSortSlotMid = "MID_ObeliskChamber_SortSlot";
+constexpr const char* kSortDateMid = "MID_ObeliskChamber_SortDate";
+constexpr const char* kNotesMid = "MID_ObeliskChamber_Notes";
+constexpr const char* kLoadMid = "MID_ObeliskChamber_Load";
 constexpr const char* kQuitMid = "MID_ObeliskChamber_Quit_Confirm";
 void msg_install();
 bool msg_ready();
@@ -218,16 +222,34 @@ struct OptList {
     void (*back)() = nullptr;          // B on a row: the list is closing
     bool (*dirty)() = nullptr;         // true while the rows' values may have changed: they are drawn again (a few times a second)
     int (*side)(::Ctx* c, int row, int dir) = nullptr;   // left (-1) / right (+1) on a row, on the game thread: nonzero = its value changed
+    bool (*sorted_by_date)(int row) = nullptr;  // current order on this tab
+    bool (*sort)(int row) = nullptr;  // X changes the display order and requests a redraw
     void (*y)(int row) = nullptr;      // Y on the current row (no prompt over the list), once per press, on the game thread
     bool (*close)() = nullptr;         // asked each frame while no prompt (or step after one) is over the list: true closes it
+    void (*report)(::Ctx*, int, uint64_t) = nullptr;   // save file layout, draws into a native row part
+    enum class FileMenu { Save, Load, Delete };
+    FileMenu file_menu = FileMenu::Save;  // Load and Delete open from the title with no New Save File row
     uint64_t fn[5] = {};               // internal: the tab label function object
 };
+bool optmenu_list_ready();
 bool optmenu_open_list(::Ctx* c, uint64_t item, const OptList& list);
 void optmenu_close_list(::Ctx* c);      // closes the open list as B on a row does
 bool optmenu_prompt_up();               // a prompt a pick opened, or a step after it, is still over the list (any thread)
 void optmenu_release_help();            // a Load from the list goes ahead: give back the details box block our menus hold ([fefw] help_unblock)
 // ObeliskChamber_saveslot.cpp: several copies of the game's save folder ("000", "001", ...) chosen from the game's own Continue, New Game, Delete Save
 // and Save entries ([fefw] save_slots, [fefw] save_slot)
+// The game recycles one extra item during scrolling. All dimensions are in the native 1080p layout.
+namespace save_layout {
+constexpr int visible = 3, parts = visible + 1;
+// Common_DialogSave's SaveBg, with the same uniform scale on both tabs.
+constexpr float native_width = 1000.f, native_height = 370.f, scale = .7f;
+constexpr float width = native_width * scale + 10.f, height = native_height * scale + 7.f;
+constexpr float gap = 6.f, new_file = 72.f;
+constexpr float viewport = new_file + visible * (height + gap);
+constexpr float report_y = -230.f * scale, text_x = 42.f, label_y = -42.f, note_y = -85.f;
+}
+void save_layout_install();
+bool save_layout_ready();
 void saveslot_install(uint64_t base);
 void saveslot_frame();                 // main thread, once per frame
 bool saveslot_dir(std::string* out);   // the host folder (UTF-8) of the slot in use (empty before the game's first save access or without slots); false: busy, try later
@@ -236,7 +258,9 @@ uint64_t saveslot_writes();            // how many writes the game made to its s
 // Tests (games/ObeliskChamber/tests): a Save to slot `target` while slot `active` is in use, in the slot folder `root` (UTF-8), as the
 // game's next save write runs it (no game, no mounted save); the slot the save went to (empty, nothing done, while an ini is loaded).
 // The module's own state is put back after.
-std::string saveslot_save_to_for_tests(const std::string& root, const std::string& active, const std::string& target);
+std::string saveslot_save_to_for_tests(const std::string& root, const std::string& active, const std::string& target, bool commit = true, int count = 50);
+std::string saveslot_order_for_tests(const std::string& root, bool by_date);
+std::string saveslot_preferred_for_tests(const std::string& root);
 bool save_idle();                     // no save or load of the game is running (ObeliskChamber_saveslot.cpp)
 struct SaveHeader {
     int route = 0, part = 0, chapter = 0, hours = 0, minutes = 0;

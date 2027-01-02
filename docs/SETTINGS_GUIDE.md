@@ -334,10 +334,12 @@ when `ObeliskChamber.ini` doesn't set the same key.
 | `[fefw] system_menu_entry` | `true` | **Recomp Options** under **+ > System** | `false` to hide it |
 | `[fefw] native_options` | `true` | Recomp Options is a screen in the game's own style. `false` opens the F1 menu instead | You prefer the F1 menu |
 | `[fefw] system_menu_quit` | `true` | **Quit Game** under **+ > System**, after the game's own yes / no prompt (cursor on No) | `false` to hide it |
-| `[fefw] save_slots` / `save_slot` | `true` / `000` | Several save slots, picked on the title screen | `false` for the game's single save |
+| `[fefw] save_slots` / `save_slot` | `true` / `Auto` | The latest valid autosave comes first in **Load**. Use **+ > Save** for numbered manual files. **Extras > Delete Save Data** only lists numbered files and asks twice before deleting one. It is disabled when no manual files exist. | `false` for the game's single save |
+| `[fefw] autosave_count` | `50` | Keep 1 to 1,000 checkpoints in **Autosaves**, newest first. Each completed autosave replaces the oldest once full. A new game shares the same history. | Change in `ObeliskChamber.ini` and restart. On the next checkpoint, excess history from a reduced limit moves to `autosave-archive`. |
+| `[fefw] continue_list` | `true` | **Continue** opens Load with the newest valid autosave selected. Without one, it defaults to the newest valid manual save unless you choose slot order. | `false` to start on `save_slot`, choose a slot with left / right and go straight to its confirmation prompt |
 | `[fefw] achievements` | `true` | Achievements in RecompLauncher, when RecompLauncher starts the game. Does nothing otherwise | `false` to send nothing |
 | `[fefw] save_notes` | `true` | In **+ > Save**, Y on a slot gives it a name or note (shown on the row) | `false` to turn it off |
-| `[fefw] new_game_global` | `false` | With save slots, New Game starts an empty slot: each slot is a playthrough of its own. `true` copies the Global file of the slot in use into the new slot, as up to 0.3.4 | Leave it: `true` brings back the Part 2 bug of #292 |
+| `[fefw] new_game_global` | `false` | New Game joins the existing autosave rotation at its first successful checkpoint. `true` copies the Global file of the slot in use into the new playthrough, as up to 0.3.4 | Leave it: `true` brings back the Part 2 bug of #292 |
 | `[fefw] mod_menu` | `true` | **DLC / Mods** on the title screen | `false` for the game's own DLC entry |
 | `[fefw] prompt_glyphs` | `1` | Button glyphs in the game's text follow your controller (PlayStation, Xbox, keyboard) | `0` for the Switch glyphs |
 | `[fefw] pager_dpad` | `small` | A D-pad for the tutorial's page-turn glyphs with a PlayStation or Xbox pad | Taste |
