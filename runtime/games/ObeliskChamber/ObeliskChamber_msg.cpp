@@ -35,6 +35,10 @@ struct Msg {
     const char* zh;
 };
 const Msg kMsgs[] = {
+    {kLoadMid, "Load", "\u8bfb\u53d6"},
+    {kSortSlotMid, "Sorted by Slot", "\u6309\u680f\u4f4d\u6392\u5e8f"},
+    {kSortDateMid, "Sorted by Date", "\u6309\u65e5\u671f\u6392\u5e8f"},
+    {kNotesMid, "Notes", "\u5907\u6ce8"},
     {kQuitMid, "Quit the game?\nProgress since your last save will be lost.", "要退出游戏吗？\n上次存档之后的进度将会丢失。"},
 };
 

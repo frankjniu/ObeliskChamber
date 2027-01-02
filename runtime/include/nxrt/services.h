@@ -167,8 +167,11 @@ bool mods_toggle(ModInfo& mod, bool exefs, std::string* err);
 // ("/a/b", it may rewrite it) and whether the command changes the file system; it runs on the calling guest thread before the path is
 // used. With a hook set the save has no size limit (the hook may keep several copies of the game's save in the folder). Set it before
 // the game mounts its save data; nullptr removes it.
-using SavePathHook = void (*)(const std::string& host_root, std::string* path, bool write);
-void set_save_path_hook(SavePathHook hook);
+enum class SaveAccess { Read, Write, Delete };
+// False rejects the request before it touches the volume. The optional commit callback runs after the volume lock is released.
+using SavePathHook = bool (*)(const std::string& host_root, std::string* path, SaveAccess access);
+using SaveCommitHook = bool (*)(const std::string& host_root, bool success);
+void set_save_path_hook(SavePathHook hook, SaveCommitHook commit = nullptr);
 // For a save path hook: the account save in `host_root` (the folder the hook was given) hands its uncommitted changes below `from`
 // ("/001") to `to` ("/002"), so the game's next commit applies them there and `from` keeps its last committed state (fs::Volume::
 // move_pending). Returns the number of changes moved, 0 when nothing was pending or the save is not mounted, -1 on failure (nothing

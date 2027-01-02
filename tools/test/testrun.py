@@ -106,6 +106,11 @@ def one_launch(cfg, case, case_dir, exe, run_tag):
     ini_edits = dict(case.get('ini', {}))
     if case.get('save_slot'):
         ini_edits['fefw.save_slot'] = case['save_slot']
+    # These recordings confirm the preselected save immediately after Continue.
+    # New routes exercise the title's file picker by default.
+    if os.path.basename(case.get('route') or '') in (
+            'smoke_continue.tt', 'save_new_slot.tt', 'menu_saves.tt', 'perf_walk.tt', 'soak_walk.tt', 'fefw_map.tt'):
+        ini_edits.setdefault('fefw.continue_list', 'false')
     ini, save_dir = sandbox.make(cfg, case_dir, ini_edits, saves=case.get('saves', True))
     with open(ini, encoding='utf-8', errors='replace') as f:
         saves_used = sandbox.used_save_dir(cfg, save_dir, f.read())   # save-131072 under update 131072 (the game adds it)

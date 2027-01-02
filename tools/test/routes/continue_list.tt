@@ -1,0 +1,21 @@
+# Continue opens Load. A shoulder press can reach Autosaves when present, never Save.
+@timeout 0
+@at 10200
+press A
+@at 19900
+@shot 01_title
+press A
+@sleep 2600
+@shot 02_load
+press R
+@sleep 800
+press A
+@sleep 2000
+@shot 03_prompt
+press B
+@sleep 1800
+@shot 04_load
+press B
+@sleep 1800
+@shot 05_title
+@pass
