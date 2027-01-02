@@ -232,18 +232,104 @@ NXTEST(manual_save_from_auto_and_overwrite_same_slot) {
 }
 
 NXTEST(failed_auto_fork_never_falls_back_to_numbered_save) {
-    TempDir t("locked");
+    TempDir t("blocked");
     write_file(t.p / "003" / "Auto", checkpoint(1));
-    write_file(t.p / "Auto000" / "Auto", "old");
-    write_file(t.p / "Auto000.bak" / "held", "x");
-    HANDLE h = CreateFileW((t.p / "Auto000.bak" / "held").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    CHECK(h != INVALID_HANDLE_VALUE);
+    write_file(t.p / "Auto000" / "Auto", checkpoint(2));
+    // An unrelated file blocks the rollback directory on every platform.
+    write_file(t.p / "Auto000.bak", "occupied");
     const auto u = t.p.u8string();
     const auto result = saveslot_save_to_for_tests(std::string(u.begin(), u.end()), "003", "Auto", true, 1);
-    CloseHandle(h);
     CHECK(result.empty());
-    CHECK_EQ(read_file(t.p / "003" / "Auto"), std::string(checkpoint(1)));
-    CHECK_EQ(read_file(t.p / "Auto000" / "Auto"), std::string("old"));
+    CHECK_EQ(read_file(t.p / "003" / "Auto"), checkpoint(1));
+    CHECK_EQ(read_file(t.p / "Auto000" / "Auto"), checkpoint(2));
+    CHECK_EQ(read_file(t.p / "Auto000.bak"), std::string("occupied"));
+}
+
+NXTEST(auxiliary_commits_survive_restart_and_follow_the_source) {
+    TempDir t("aux");
+    const auto u = t.p.u8string();
+    const std::string root(u.begin(), u.end());
+    write_file(t.p / "001" / "Auto", checkpoint(10));
+    write_file(t.p / "001" / "Global", "original");
+    write_file(t.p / "001" / "note.txt", "note");
+    write_file(t.p / "002" / "Auto", checkpoint(11));
+    write_file(t.p / "002" / "Global", "other");
+    CHECK_EQ(saveslot_aux_for_tests(root, "001", "Global", "updated"), std::string("updated"));
+    CHECK_EQ(saveslot_aux_for_tests(root, "001", "Chapter_Kai_1_3", "chapter"), std::string("chapter"));
+    CHECK_EQ(saveslot_aux_for_tests(root, "001", "Route_Kai", "route"), std::string("route"));
+    CHECK_EQ(saveslot_aux_for_tests(root, "002", "Global"), std::string("other"));
+    CHECK_EQ(saveslot_aux_for_tests(root, "001", "Global"), std::string("updated"));
+    CHECK_EQ(saveslot_aux_for_tests(root, "001", "Route_Kai"), std::string("route"));
+    CHECK_EQ(read_file(t.p / "001" / "Global"), std::string("original"));
+    CHECK(!stdfs::exists(t.p / "001" / "Route_Kai"));
+    CHECK_EQ(saveslot_preferred_for_tests(root), std::string("002"));
+    CHECK(saveslot_aux_for_tests(root, "001", "Global", "failed", false).empty());
+    CHECK_EQ(saveslot_aux_for_tests(root, "001", "Global"), std::string("updated"));
+    CHECK_EQ(saveslot_save_to_for_tests(root, "001", "Auto"), std::string("Auto000"));
+    CHECK_EQ(read_file(t.p / "Auto000" / "Global"), std::string("updated"));
+    CHECK_EQ(read_file(t.p / "Auto000" / "Chapter_Kai_1_3"), std::string("chapter"));
+    CHECK_EQ(read_file(t.p / "Auto000" / "Route_Kai"), std::string("route"));
+    CHECK(!stdfs::exists(t.p / "Auto000" / "note.txt"));
+    CHECK_EQ(read_file(t.p / "001" / "note.txt"), std::string("note"));
+    write_file(t.p / "001" / "Auto", checkpoint(15));
+    CHECK_EQ(saveslot_aux_for_tests(root, "001", "Global"), std::string("original"));
+}
+
+NXTEST(auxiliary_commits_follow_migration_and_archiving) {
+    TempDir t("move");
+    const auto u = t.p.u8string();
+    const std::string root(u.begin(), u.end());
+    write_file(t.p / "Auto" / "Auto", checkpoint(1));
+    write_file(t.p / "000" / "Auto", checkpoint(2));
+    CHECK_EQ(saveslot_aux_for_tests(root, "Auto", "Global", "legacy"), std::string("legacy"));
+    CHECK_EQ(saveslot_save_to_for_tests(root, "000", "Auto"), std::string("Auto001"));
+    CHECK_EQ(saveslot_aux_for_tests(root, "Auto000", "Global"), std::string("legacy"));
+    CHECK(!stdfs::exists(t.p / "Auto.state"));
+    CHECK_EQ(saveslot_aux_for_tests(root, "Auto001", "Global", "recent"), std::string("recent"));
+    CHECK_EQ(saveslot_save_to_for_tests(root, "000", "Auto", true, 1), std::string("Auto000"));
+    CHECK_EQ(read_file(t.p / "autosave-archive" / "Auto001.state" / "Global"), std::string("recent"));
+    CHECK(!stdfs::exists(t.p / "Auto001.state"));
+    CHECK(!stdfs::exists(t.p / "Auto000.state"));
+}
+
+NXTEST(interrupted_replacement_recovers_only_checkpoint_before_continue) {
+    TempDir t("recover_swap");
+    const auto u = t.p.u8string();
+    const std::string root(u.begin(), u.end());
+    // Crash after moving the old slot aside but before installing auto.tmp.
+    write_file(t.p / "Auto000.bak" / "Auto", checkpoint(5));
+    write_file(t.p / "Auto000.bak" / "Global", "old");
+    write_file(t.p / "auto.tmp" / "Auto", checkpoint(10));
+    write_file(t.p / "001.bak" / "Auto", checkpoint(20));  // deliberately deleted manual
+    CHECK_EQ(saveslot_preferred_for_tests(root), std::string("Auto000"));
+    CHECK_EQ(read_file(t.p / "Auto000" / "Auto"), checkpoint(5));
+    CHECK_EQ(read_file(t.p / "Auto000" / "Global"), std::string("old"));
+    CHECK(!stdfs::exists(t.p / "001"));
+    CHECK_EQ(saveslot_save_to_for_tests(root, "Auto000", "Auto", true, 1), std::string("Auto000"));
+    // Crash after installation but before retiring the backup.
+    write_file(t.p / "Auto000.bak" / "Auto", checkpoint(1));
+    CHECK_EQ(saveslot_preferred_for_tests(root), std::string("Auto000"));
+    CHECK_EQ(read_file(t.p / "Auto000" / "Auto"), checkpoint(5));
+    CHECK(!stdfs::exists(t.p / "Auto000.bak"));
+    write_file(t.p / "Auto000" / "Auto", "truncated");
+    write_file(t.p / "Auto000.bak" / "Auto", checkpoint(3));
+    saveslot_preferred_for_tests(root);
+    CHECK_EQ(read_file(t.p / "Auto000.bak" / "Auto"), checkpoint(3));
+}
+
+NXTEST(interrupted_state_and_manual_swaps_recover_independently) {
+    TempDir t("state_swap");
+    const auto u = t.p.u8string();
+    const std::string root(u.begin(), u.end());
+    write_file(t.p / "001.replacing" / "Auto", checkpoint(5));
+    write_file(t.p / "001.state.bak" / "Auto", checkpoint(5));
+    write_file(t.p / "001.state.bak" / "Global", "committed");
+    CHECK_EQ(saveslot_preferred_for_tests(root), std::string("001"));
+    CHECK_EQ(saveslot_aux_for_tests(root, "001", "Global"), std::string("committed"));
+    CHECK_EQ(saveslot_save_to_for_tests(root, "001", "001"), std::string("001"));
+    CHECK_EQ(read_file(t.p / "001" / "Global"), std::string("committed"));
+    CHECK_EQ(read_file(t.p / "001.bak" / "Auto"), checkpoint(5));
+    CHECK(!stdfs::exists(t.p / "001.state"));
 }
 
 NXTEST(failed_commit_leaves_manual_and_auto_intact) {

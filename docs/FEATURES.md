@@ -86,6 +86,8 @@ Release by release: [docs/releases](releases) (0.3.0 onwards; earlier notes are 
   New Save File and Latest Autosave stay at the top of their tabs. Sorting leaves the rotation unchanged.
 - **Autosaves** initially lists checkpoints newest first. Switch tabs with L / R from **Continue** or **+ > Save**.
   **New Game** joins the same rotation at its first successful checkpoint.
+  When backing up or moving saves, keep each slot’s `.state` folder with it if present. It holds changes
+  the game saved between checkpoints, including global settings and chapter or route progress.
 - **Save and Load** in the + menu show the game's save box for every visible file. Only a confirmed manual save
   can replace a numbered file. Set `[fefw] autosave_count` to keep 1 to 1,000 checkpoints.
 - **DLC / Mods** on the title screen: every mod listed on a RomFS tab and an ExeFS tab, switched on or off there

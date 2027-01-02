@@ -93,7 +93,7 @@ constexpr const char* kWorking = "auto.tmp";
 constexpr int kMaxAutosaves = 1000;
 constexpr int kDefaultAutosaves = 50;
 int g_autosave_count = kDefaultAutosaves;
-bool g_staged = false;  // automatic writes may span several commits before the checkpoint
+bool g_staged = false;  // uncommitted automatic writes in auto.tmp
 
 uint64_t g_base = 0;
 bool g_on = true, g_hooked = false, g_failed = false;
@@ -107,6 +107,7 @@ constexpr size_t kNoteMax = 40;  // characters
 std::mutex g_mu;                 // everything below: the game's threads (the path hook) and its main thread (the menus)
 std::string g_root;              // the account save's host folder (UTF-8), known from the first path the game asks for
 std::string g_active = kAuto;    // the folder the game's "000" means
+std::string g_state;             // committed Global/chapter/route data for this checkpoint, if any
 std::string g_before_new;        // the slot in use before New Game moved to an empty one (Continue goes back to it)
 bool g_had_save = false;         // the slot in use was seen with a save: when it has none any more, it was deleted
 Pending g_pending = kPendNone;   // what the game's next write to the save does first
@@ -217,8 +218,35 @@ std::string next_free(std::initializer_list<std::string_view> skip = {}) {
     }
     return std::string();   // every folder holds a save
 }
-void set_active(const std::string& slot, bool reload_global = true) {
+// A non-checkpoint commit is a complete working snapshot. It belongs to the
+// exact source checkpoint, not to any future save that reuses the slot number.
+bool same_checkpoint(const stdfs::path& a, const stdfs::path& b) {
+    std::error_code ec;
+    if (!stdfs::exists(a, ec)) return !ec && !stdfs::exists(b, ec) && !ec;
+    std::ifstream left(a, std::ios::binary), right(b, std::ios::binary);
+    char x[4096], y[4096];
+    while (left && right) {
+        left.read(x, sizeof x);
+        right.read(y, sizeof y);
+        if (left.gcount() != right.gcount() || std::memcmp(x, y, static_cast<size_t>(left.gcount()))) return false;
+    }
+    return left.eof() && right.eof() && !left.bad() && !right.bad();
+}
+
+const std::string& committed_slot() { return g_state.empty() ? g_active : g_state; }
+
+void resume_state(const std::string& slot) {
     g_staged = false;
+    g_state.clear();
+    if (g_root.empty() || !loadable_name(slot)) return;
+    const std::string state = slot + ".state";
+    std::error_code ec;
+    if (stdfs::is_directory(dir_of(state), ec) && same_checkpoint(dir_of(slot) / "Auto", dir_of(state) / "Auto"))
+        g_state = state;
+}
+
+void set_active(const std::string& slot, bool reload_global = true) {
+    resume_state(slot);
     if (slot == g_active) return;
     g_active = slot;
     if (reload_global) g_global_stale = true;  // copying the current playthrough keeps the same Global
@@ -641,22 +669,80 @@ std::string loadable() {
     return all.empty() ? g_active : all.front();
 }
 
-// Replace a whole folder only after its copy is complete. Keep the previous save beside it and restore it on failure.
-bool publish(const std::string& from, const std::string& target) {
-    const auto dst = dir_of(target), bak = dir_of(target + ".bak");
+// A manual .bak is a user-visible backup, even after a deliberate delete.
+// Keep incomplete manual replacements distinct so startup never resurrects it.
+std::string rollback_name(const std::string& target) {
+    return target + (slot_name(target) ? ".replacing" : ".bak");
+}
+
+bool recover_replacement(const std::string& target) {
+    const auto dst = dir_of(target), old = dir_of(rollback_name(target));
     std::error_code ec;
+    if (!stdfs::exists(old, ec)) return !ec;
+    if (!stdfs::is_directory(old, ec)) return false;
+    const bool installed = stdfs::exists(dst, ec);
+    if (ec) return false;
+    if (!installed) {
+        stdfs::rename(old, dst, ec);
+        if (!ec) NXLOG_I(kTag, "Recovered interrupted replacement of %s", target.c_str());
+    } else if (slot_name(target)) {
+        stdfs::rename(old, dir_of(target + ".bak"), ec);
+    } else {
+        // Leave both copies for recovery if the installed checkpoint is unreadable.
+        if (auto_name(target) && !checked_save(dst / "Auto")) return false;
+        stdfs::remove_all(old, ec);
+    }
+    return !ec;
+}
+
+// The guest filesystem journal finishes before the folder swap. Repair the
+// gap between its two renames before deciding which slots are available.
+void recover_replacements() {
+    std::error_code ec;
+    std::vector<std::string> targets;
+    for (stdfs::directory_iterator it(root_path(), ec), end; !ec && it != end; it.increment(ec)) {
+        if (!it->is_directory(ec)) continue;
+        const auto name = it->path().filename().string();
+        if (!name.ends_with(".bak") && !name.ends_with(".replacing")) continue;
+        const auto target = name.substr(0, name.rfind('.'));
+        // The legacy Auto is never a rotation target. Leave its backups alone.
+        if (target == kAuto || name != rollback_name(target)) continue;
+        if (auto_name(target) && !has_save(name)) continue;
+        if (loadable_name(target) || (target.ends_with(".state") && loadable_name(target.substr(0, target.size() - 6))))
+            targets.push_back(target);
+    }
+    for (const auto& target : targets)
+        if (!recover_replacement(target)) NXLOG_W(kTag, "Cannot recover interrupted replacement of %s", target.c_str());
+}
+
+void discard_state(const std::string& slot) {
+    std::error_code ec;
+    stdfs::remove_all(dir_of(slot + ".state"), ec);
+    if (ec) NXLOG_W(kTag, "Cannot remove committed state for %s", slot.c_str());
+}
+
+bool publish(const std::string& from, const std::string& target) {
+    const auto dst = dir_of(target), old = dir_of(rollback_name(target));
+    std::error_code ec;
+    if (!recover_replacement(target)) return false;
     const bool existed = stdfs::exists(dst, ec);
     if (ec) return false;
     if (existed) {
-        stdfs::remove_all(bak, ec);
-        if (ec) return false;
-        stdfs::rename(dst, bak, ec);
+        if (slot_name(target)) {
+            stdfs::remove_all(dir_of(target + ".bak"), ec);
+            if (ec) return false;
+        }
+        stdfs::rename(dst, old, ec);
         if (ec) return false;
     }
     stdfs::rename(dir_of(from), dst, ec);
-    if (!ec) return true;
-    if (existed) stdfs::rename(bak, dst, ec);
-    return false;
+    if (ec) {
+        if (existed && !recover_replacement(target)) NXLOG_E(kTag, "Cannot roll back %s", target.c_str());
+        return false;
+    }
+    if (loadable_name(target)) discard_state(target);
+    if (existed && !recover_replacement(target)) NXLOG_W(kTag, "Cannot finalize replacement of %s", target.c_str());
+    return true;
 }
 
 bool prepare_copy(const std::string& work) {
@@ -664,16 +750,36 @@ bool prepare_copy(const std::string& work) {
     const auto dst = dir_of(work);
     stdfs::remove_all(dst, ec);
     if (ec) return false;
-    const auto src = dir_of(g_staged ? kWorking : g_active);
+    const auto src = dir_of(g_staged ? kWorking : committed_slot());
     const bool exists = stdfs::exists(src, ec);
     if (ec) return false;
     if (exists) stdfs::copy(src, dst, stdfs::copy_options::recursive, ec);
     else stdfs::create_directories(dst, ec);
     if (ec) return false;
     if (work != kManual || g_active != g_target) stdfs::remove(dst / kNoteFile, ec);
-    else if (g_staged && stdfs::exists(dir_of(g_active) / kNoteFile, ec))
+    else if ((g_staged || !g_state.empty()) && stdfs::exists(dir_of(g_active) / kNoteFile, ec))
         stdfs::copy_file(dir_of(g_active) / kNoteFile, dst / kNoteFile, stdfs::copy_options::overwrite_existing, ec);
     return !ec;
+}
+
+// Preserve independent commits when renumbering a legacy save or archiving
+// old checkpoints after the user reduces the history limit.
+void move_checkpoint(const std::string& slot, const stdfs::path& dest, std::error_code& ec) {
+    const auto state = dir_of(slot + ".state");
+    auto moved_state = dest;
+    moved_state += ".state";
+    const bool has_state = stdfs::exists(state, ec);
+    if (ec) return;
+    if (has_state) {
+        stdfs::rename(state, moved_state, ec);
+        if (ec) return;
+    }
+    stdfs::rename(dir_of(slot), dest, ec);
+    if (ec && has_state) {
+        std::error_code rollback;
+        stdfs::rename(moved_state, state, rollback);
+        if (rollback) NXLOG_W(kTag, "Cannot restore committed state for %s", slot.c_str());
+    }
 }
 
 // Only a successfully committed, readable checkpoint consumes a position. The
@@ -717,12 +823,7 @@ bool finish_auto(const std::string& work) {
         }
     }
     if (target.empty() || !publish(work, target)) return false;
-    if (full && std::erase(history, target)) {
-        // Manual replacements keep their .bak. A rotating history already has
-        // its own retention policy, so do not keep another copy of every slot.
-        stdfs::remove_all(dir_of(target + ".bak"), ec);
-        if (ec) NXLOG_W(kTag, "Cannot retire the previous contents of %s", target.c_str());
-    }
+    std::erase(history, target);
     while (history.size() >= limit) {
         const auto& excess = history.back();
         const auto archive = root_path() / "autosave-archive";
@@ -730,7 +831,7 @@ bool finish_auto(const std::string& work) {
         if (!ec) {
             auto dest = archive / excess;
             for (int i = 1; stdfs::exists(dest, ec) && !ec; ++i) dest = archive / (excess + "." + std::to_string(i));
-            if (!ec) stdfs::rename(dir_of(excess), dest, ec);
+            if (!ec) move_checkpoint(excess, dest, ec);
         }
         if (ec) NXLOG_W(kTag, "Cannot archive %s: %s", excess.c_str(), ec.message().c_str());
         history.pop_back();
@@ -739,7 +840,7 @@ bool finish_auto(const std::string& work) {
         for (int i = 0; i < kMaxAutosaves; ++i) {
             const auto dest = dir_of(auto_slot(i));
             if (stdfs::exists(dest, ec) || ec) continue;
-            stdfs::rename(dir_of(kAuto), dest, ec);
+            move_checkpoint(kAuto, dest, ec);
             if (ec) NXLOG_W(kTag, "Cannot migrate Auto: %s", ec.message().c_str());
             break;
         }
@@ -792,6 +893,7 @@ bool after_commit(const std::string& root, bool success) {
         if (g_delete_step == DeleteStep::Removing && success && !has_save(g_delete_slot)) {
             g_delete_step = DeleteStep::Resetting;
             std::error_code ec;
+            discard_state(g_delete_slot);
             stdfs::remove(dir_of(g_delete_slot) / kNoteFile, ec);
             stdfs::remove(dir_of(g_delete_slot) / kHeroFile, ec);
             g_cache_ok = false;
@@ -810,7 +912,19 @@ bool after_commit(const std::string& root, bool success) {
             g_staged = false;
             return false;
         }
-        if (!checkpoint) return true;  // Global, chapter and route writes stay in the working copy
+        if (!checkpoint) {
+            // New Game already has a private folder. A no-op mount commit
+            // must not publish an unrelated or abandoned staging folder.
+            if (!g_staged) return true;
+            g_staged = false;
+            const auto state = g_active + ".state";
+            if (!publish(kWorking, state)) {
+                NXLOG_E(kTag, "Cannot commit auxiliary save data for %s", g_active.c_str());
+                return false;
+            }
+            g_state = state;
+            return true;
+        }
         if (finish_auto(g_active == kNew ? kNew : kWorking)) return true;
         g_staged = false;
         NXLOG_E(kTag, "Cannot publish autosave. The last checkpoint is unchanged");
@@ -933,9 +1047,11 @@ bool path_hook(const std::string& host_root, std::string* path, services::SaveAc
     if (log) NXLOG_I(kTag, "save %s %s (slot %s in use)", write ? "write" : "read", path->c_str(), g_active.c_str());
     if (g_root.empty()) {
         g_root = host_root;
+        recover_replacements();
         // Direct Continue still honors its explicit slot (including recorded routes).
         const bool picker = config_get_bool("fefw", "native_options", true) && config_get_bool("fefw", "continue_list", true);
         if (picker || !checked_save(dir_of(g_active) / "Auto")) set_active(preferred_slot(), false);
+        else resume_state(g_active);
         g_had_save = has_save(g_active);
         g_prompt_made = true;      // a box copy a crashed run left behind
         prompt_drop();
@@ -1021,7 +1137,7 @@ bool path_hook(const std::string& host_root, std::string* path, services::SaveAc
             set_active(next);
         }
     }
-    path->replace(1, 3, g_pending == kWriting ? kManual : g_staged ? kWorking : g_active);
+    path->replace(1, 3, g_pending == kWriting ? kManual : g_staged ? kWorking : committed_slot());
     return true;
 }
 
@@ -1268,7 +1384,7 @@ void newgame_acall(::Ctx* c) {
         g_hero_trusted = false;                          // the name in memory is the last playthrough's until shown otherwise
         g_hero_at_new_game = hero_in_memory();
         if (!g_root.empty()) {
-            const stdfs::path src = dir_of(g_active), dst = dir_of(target);
+            const stdfs::path src = dir_of(committed_slot()), dst = dir_of(target);
             std::error_code ec;
             stdfs::remove_all(dst, ec);
             if (ec || !stdfs::create_directories(dst, ec)) {
@@ -1918,7 +2034,7 @@ bool saveslot_dir(std::string* out) {
     if (!lk.owns_lock()) return false;
     out->clear();
     if (!g_on || g_root.empty()) return true;
-    const std::u8string u = dir_of(g_active).u8string();
+    const std::u8string u = dir_of(committed_slot()).u8string();
     out->assign(u.begin(), u.end());
     return true;
 }
@@ -1940,15 +2056,51 @@ std::string saveslot_preferred_for_tests(const std::string& root) {
     std::lock_guard<std::mutex> lk(g_mu);
     const auto previous = g_root;
     g_root = root;
+    recover_replacements();
     const auto slot = preferred_slot();
     g_root = previous;
     return slot;
 }
+// One isolated mount per call, so tests cannot pass on in-memory staging alone.
+std::string saveslot_aux_for_tests(const std::string& root, const std::string& slot, const char* name, const char* contents, bool commit) {
+    if (!config_file_path().empty() || !loadable_name(slot)) return {};
+    std::unique_lock<std::mutex> lk(g_mu);
+    const auto root0 = g_root, active0 = g_active, state0 = g_state;
+    const auto time0 = g_written_at;
+    const auto writes0 = g_writes.load();
+    const bool staged0 = g_staged;
+    const auto before0 = g_before_new;
+    g_root = root;
+    g_active = slot;
+    recover_replacements();
+    resume_state(slot);
+    lk.unlock();
+    std::string path = std::string("/000/") + name;
+    std::string result;
+    if (path_hook(root, &path, contents ? services::SaveAccess::Write : services::SaveAccess::Read)) {
+        const auto file = root_path() / path.substr(1);
+        if (contents) {
+            std::ofstream out(file, std::ios::binary);
+            out << contents;
+            out.close();
+            if (after_commit(root, commit && out.good())) result = contents;
+        } else {
+            std::ifstream in(file, std::ios::binary);
+            result.assign(std::istreambuf_iterator<char>(in), {});
+        }
+    }
+    lk.lock();
+    g_before_new = before0;
+    g_root = root0, g_active = active0, g_state = state0, g_staged = staged0;
+    g_written_at = time0, g_writes = writes0, g_cache_ok = false;
+    return result;
+}
+
 std::string saveslot_save_to_for_tests(const std::string& root, const std::string& active, const std::string& target, bool commit, int count) {
     if (!config_file_path().empty()) return {};   // set_active writes [fefw] save_slot: never into an ini a test left loaded
     std::unique_lock<std::mutex> lk(g_mu);
     const Pending pending0 = g_pending;
-    const std::string root0 = g_root, active0 = g_active, target0 = g_target;
+    const std::string root0 = g_root, active0 = g_active, target0 = g_target, state0 = g_state;
     const Clock::time_point deadline0 = g_deadline;
     const bool close0 = g_close_list, stale0 = g_global_stale.load(), had0 = g_had_save;
     g_root = root;
@@ -1962,7 +2114,8 @@ std::string saveslot_save_to_for_tests(const std::string& root, const std::strin
     if (auto_save) g_target = active;
     const bool manual0 = g_checkpoint_written, staged0 = g_staged;
     const int count0 = g_autosave_count;
-    g_staged = g_checkpoint_written = false;
+    resume_state(active);
+    g_checkpoint_written = false;
     g_autosave_count = std::clamp(count, 1, kMaxAutosaves);
     const auto written0 = g_written_at;
     const uint64_t writes0 = g_writes.load();
@@ -1980,6 +2133,7 @@ std::string saveslot_save_to_for_tests(const std::string& root, const std::strin
     g_written_at = written0;
     g_checkpoint_written = manual0;
     g_staged = staged0;
+    g_state = state0;
     g_autosave_count = count0;
     g_root = root0, g_active = active0, g_target = target0, g_deadline = deadline0, g_pending = pending0;
     g_close_list = close0, g_global_stale = stale0, g_had_save = had0, g_cache_ok = false;

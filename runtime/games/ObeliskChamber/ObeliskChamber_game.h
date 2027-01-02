@@ -259,6 +259,7 @@ uint64_t saveslot_writes();            // how many writes the game made to its s
 // game's next save write runs it (no game, no mounted save); the slot the save went to (empty, nothing done, while an ini is loaded).
 // The module's own state is put back after.
 std::string saveslot_save_to_for_tests(const std::string& root, const std::string& active, const std::string& target, bool commit = true, int count = 50);
+std::string saveslot_aux_for_tests(const std::string& root, const std::string& slot, const char* name, const char* contents = nullptr, bool commit = true);
 std::string saveslot_order_for_tests(const std::string& root, bool by_date);
 std::string saveslot_preferred_for_tests(const std::string& root);
 bool save_idle();                     // no save or load of the game is running (ObeliskChamber_saveslot.cpp)
